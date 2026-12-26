@@ -3,7 +3,10 @@
 
 两条引擎（同一份命令行、同一份 JSON 行格式）：
 
-* **进程内 provider**（默认，历史路径）：``Config`` → ``OpenAICompatibleProvider`` →
+* **进程内 provider**（历史路径；本 CLI 的默认**不是**它——不加 ``--harness`` 时
+  ``run_agent`` 仍按 ``harness_session.engine_mode()`` 选路，只有显式写
+  ``assistant_harness_engine=off`` 或 ``DSH_PET_ASSISTANT_ENGINE=off`` 才落到这条；
+  默认 ``ENGINE_DEFAULT = ENGINE_PIPE`` 走下面的 Harness）：``Config`` → ``OpenAICompatibleProvider`` →
   ``build_registry``（助手命名空间、工作区写工具、受控执行、记忆/定时/ask_user 工具面）
   → 既有审计与 Turn Journal；
 * **Harness**（``--harness`` 或配置 ``assistant_harness_engine``）：Rust Harness 是
@@ -206,10 +209,10 @@ def _parse_agent_args(argv) -> AgentArgs:
 
 
 def _safe_error(exc) -> str:
-    """异常 → 一行可读文本；不落路径、不落凭据样串。"""
+    """异常 → 有界可读文本（上限 1200 字符）；凭据样串脱敏，主目录缩写。"""
     text = f"{type(exc).__name__}: {exc}"
     text = re.sub(r"(?i)(sk-[A-Za-z0-9_-]+|bearer\s+\S+|"
-                  r"(?:api[_-]?key|token|password|secret)\s*[=:]\s*\S+)",
+                  r"(?:api[_-]?key|token|password|secret)\s*[\"']?\s*[=:]\s*[\"']?[^\s,}\]]+)",
                   "[redacted]", text)
     try:
         home = str(Path.home())
@@ -217,7 +220,7 @@ def _safe_error(exc) -> str:
             text = text.replace(home, "~")
     except (OSError, RuntimeError):
         pass
-    return text[:400]
+    return text[:1200]
 
 
 def _truthy(value) -> bool:
@@ -334,8 +337,12 @@ def _provider_config(config):
     # 有凭据引用才去读系统钥匙串；空引用直接使用内存里的 api_key（测试/本地假端点
     # 因此不会因为 headless 而多一次钥匙串读取）。
     if str(getattr(provider, "api_key_ref", "") or "").strip():
+        from .chat.models import CredentialStoreUnavailable
+
         try:
             provider.api_key = config.resolve_api_key(provider) or provider.api_key
+        except CredentialStoreUnavailable as exc:
+            raise ConfigError(str(exc)) from exc
         except Exception:  # noqa: BLE001 - 读不到凭据就按空 key 发请求，由 provider 报错
             log.warning("解析 provider 凭据失败（按空 key 继续）", exc_info=True)
     provider.fallback_key = getattr(config, "resolve_api_key", None)
@@ -885,22 +892,19 @@ def _pin_ledger_turns(config, session_id, workspace, emit=None) -> None:
     from .assistant import harness_attachments as stage_mod
 
     ids = _ledger_turn_ids(config, session_id)
-    live_names = {name for name in (stage_mod._turn_name(turn) for turn in ids) if name}
-    try:
-        pinned = set(stage_mod.pinned_turns(workspace))
-    except Exception:  # noqa: BLE001 - 读不出已 pin 的清单就只补不撤（宁可多留）
-        log.warning("已 pin 的回合读不出来（这一次只补不撤）", exc_info=True)
-        pinned = set()
-    for name in pinned - live_names:
-        try:
-            stage_mod.unpin(workspace, name)
-        except Exception:  # noqa: BLE001 - 撤不掉只会多留一份，不拦这一轮
-            log.warning("附件副本的旧引用没能撤销（%s）", name, exc_info=True)
+    # 账本**不再引用**的回合要松手（与面板那条路同一份实现：pin 只加不撤，副本就永远
+    # 收不回来）。`owner` 是这本账的键：同一个工作区里另一个会话的 pin 是它自己的声明，
+    # 这里一条都不碰（撤别人的 = 它的副本会在几轮之后被当旧副本收走）。读不出已 pin 的
+    # 清单时这份实现只补不撤。
+    _released, stale = stage_mod.release_stale_pins(workspace, ids, owner=session_id)
+    for problem in stale:
+        log.warning("附件副本的旧引用没能撤销：%s", problem)
     for name in ids:
         if not name:
             continue
         try:
-            pinned_ok = stage_mod.pin(workspace, name, reason="附件账本仍引用这一轮")
+            pinned_ok = stage_mod.pin(workspace, name, owner=session_id,
+                                      reason="附件账本仍引用这一轮")
         except Exception:  # noqa: BLE001 - pin 失败本身是一件要看见的事实
             log.warning("附件副本的引用没能记下（%s）", name, exc_info=True)
             pinned_ok = False
@@ -1078,6 +1082,53 @@ def _image_input_declared(config, script):
     return harness_session.image_input_declared(provider, config=config)
 
 
+def _image_notice_facts(context, staged) -> dict | None:
+    """这一轮图片通知的全部事实；没有图片 → ``None``。
+
+    与面板共用 `harness_context.image_facts`（总数 = 候选与引用的较大者；`refused` =
+    候选里**没能**变成可发送引用的张数，也就是坏图那一档）。降级事实走**探针**：
+    headless 这条路径不跑本机 OCR（Qt-free 契约不许 import PySide6），所以它只会是
+    `not_wired`（本机有 OCR，但这条路径不转写）或 `unavailable`（本机没有模型），
+    两句话都是真的——不拿面板的行为替这里许愿。
+    """
+    from .assistant import harness_attachments as stage_mod
+    from .assistant import harness_context as context_mod
+    from .assistant import image_degrade
+
+    candidates = stage_mod.image_candidates(getattr(staged, "files", ()) or ())
+    images = list((getattr(context, "structured", {}) or {}).get("attachmentImages") or ())
+    if not candidates and not images:
+        return None
+    count, refused = context_mod.image_facts(images, candidates)
+    degraded, engine_note = image_degrade.fallback_fact()
+    return {"count": count, "refused": refused,
+            "degraded": degraded, "engine_note": engine_note}
+
+
+def _image_transport_text(declared, facts, *, submitted=None, over_budget: bool = False) -> str:
+    """headless 的图片状态那句话（**措辞唯一出处**仍是 `harness_context`）。
+
+    `submitted` / `over_budget` 是这里补上的两档：修前 headless 只说提交前的"计划"，
+    于是坏图、超预算、提交失败三档在这条路径上永远不可达（同一句话还漏了"未声明"
+    那一轮：那时 `declared is None`，旧代码干脆一个字都不说）。
+    """
+    if not facts:
+        return ""
+    from .assistant.harness_context import image_transport_notice
+
+    return image_transport_notice(
+        int(facts.get("count") or 0), declared, submitted=submitted,
+        refused=int(facts.get("refused") or 0), over_budget=over_budget,
+        degraded=str(facts.get("degraded") or ""),
+        engine_note=str(facts.get("engine_note") or ""))
+
+
+def _view_status_text(view) -> str:
+    """JSONL `status` 是机器轨迹记录，写完整诊断原文；`note_full` 缺失时回退 `note`。"""
+    full = getattr(view, "note_full", "") or ""
+    return str(full or getattr(view, "note", "") or "")
+
+
 def _run_agent_harness(task, *, workspace=None, config=None, turn_id=None,
                        session_id=None, emit=None, verify="", script="",
                        approval="", allow_interpreters=False,
@@ -1093,6 +1144,7 @@ def _run_agent_harness(task, *, workspace=None, config=None, turn_id=None,
     发不发由 Harness 按模型声明决定）。
     """
     from .assistant import harness_session
+    from .harness_client.errors import HarnessTimeout, HarnessTransportClosed
 
     config, workspace = _prepare_harness_config(config, workspace)
     engine = harness_session.engine_mode(config)
@@ -1173,9 +1225,10 @@ def _run_agent_harness(task, *, workspace=None, config=None, turn_id=None,
             emitted["reasoning"] = reasoning
             if delta:
                 emit({"type": "reasoning", "turn_id": turn_id, "text": delta})
-        if view.note and view.note != emitted["note"]:
-            emitted["note"] = view.note
-            emit({"type": "status", "turn_id": turn_id, "text": view.note})
+        note_text = _view_status_text(view)
+        if note_text and note_text != emitted["note"]:
+            emitted["note"] = note_text
+            emit({"type": "status", "turn_id": turn_id, "text": note_text})
         for row in view.tools[emitted["tools"]:]:
             emit({"type": "tool_call", "turn_id": turn_id, "tool": row.tool_name,
                   "code": row.outcome or row.state, "target": row.target})
@@ -1199,6 +1252,9 @@ def _run_agent_harness(task, *, workspace=None, config=None, turn_id=None,
           "engine": "harness"})
     emit({"type": "turn_started", "turn_id": turn_id})
     context = None
+    image_facts = None
+    declared = None
+    image_note = ""
     if staged.files:
         # 附件先落账本，再装上下文：账本失败不拦这一轮（与面板同一条），但必须说出来。
         _record_attachments(config, session_id, turn_id, task=task, staged=staged,
@@ -1211,13 +1267,12 @@ def _run_agent_harness(task, *, workspace=None, config=None, turn_id=None,
         declared = _image_input_declared(config, script)
         emit({"type": "attachments", "turn_id": turn_id,
               **_attachment_event(staged, declared=declared)})
-        images = [item for item in context.structured.get("attachmentImages") or ()]
-        if images and declared is not None:
-            from .assistant.harness_context import image_transport_notice
-
-            emit({"type": "status", "turn_id": turn_id,
-                  "text": image_transport_notice(len(images), bool(declared))})
-        # 视频（G6）：副本进了工作区但**发不到模型**（本版 Harness 没有视频面）。
+        # 图片这一轮的全部事实（总数 / 坏图 / 降级）。**未声明**（`None`）也要说：
+        # Harness 的缺省同样不发图，旧代码在那一档一个字都不说，等于静默丢图。
+        image_facts = _image_notice_facts(context, staged)
+        image_note = _image_transport_text(declared, image_facts)
+        if image_note:
+            emit({"type": "status", "turn_id": turn_id, "text": image_note})        # 视频（G6）：副本进了工作区但**发不到模型**（本版 Harness 没有视频面）。
         # 这条链会把每个附件的路径写进正文，所以这里必须说清"看得到路径、看不到画面"
         # ——否则用户会以为模型看过那段视频。
         from . import video_input
@@ -1241,7 +1296,7 @@ def _run_agent_harness(task, *, workspace=None, config=None, turn_id=None,
                 None if (approval or harness_session.approval_mode(config)) == "allow"
                 else decide_approval
             ),
-            timeout=timeout if timeout is not None else harness_session.terminal_timeout(config),
+            timeout=timeout,
         )
         receipt = turn.submit()
         stop.arm(turn)
@@ -1249,6 +1304,10 @@ def _run_agent_harness(task, *, workspace=None, config=None, turn_id=None,
         stop.close()
         assistant.close()
         message = _safe_error(exc)
+        # 图片在这一档确定没送出：改口说"提交失败"，别让屏上留着提交前那句"计划"。
+        failure_note = _image_transport_text(declared, image_facts, submitted=False)
+        if failure_note and failure_note != image_note:
+            emit({"type": "status", "turn_id": turn_id, "text": failure_note})
         emit({"type": "error", "turn_id": turn_id, "code": "harness_unavailable",
               "message": message})
         emit({"type": "turn_finished", "turn_id": turn_id, "status": "failed",
@@ -1258,17 +1317,20 @@ def _run_agent_harness(task, *, workspace=None, config=None, turn_id=None,
             status="failed", code="harness_unavailable", text="",
             trace={"source": "harness", "error": message}, events=[],
         )
+    accepted_note = _image_transport_text(declared, image_facts, submitted=True)
+    if accepted_note and accepted_note != image_note:
+        image_note = accepted_note
+        emit({"type": "status", "turn_id": turn_id, "text": accepted_note})
     emit({"type": "status", "turn_id": turn_id,
           "text": f"harness 已受理（{receipt.receipt.get('receiptId') or 'accepted'}）"})
 
     view = None
     error_text = ""
+    error_code = ""
     cancel_record = None
     cancel_error = ""
     try:
-        view = turn.wait(
-            timeout if timeout is not None else harness_session.terminal_timeout(config)
-        )
+        view = turn.wait(timeout)
         if view is not None and str(getattr(view, "terminal_state", "") or "") == "cancelled":
             # A6 的公开取消记录：客户端读到的就是 durable 那份 19 字段对象。读不到要**说出来**，
             # 不能把"读不到"降级成"这一轮没有问题"（与面板/客户端的同一条纪律）。
@@ -1295,18 +1357,25 @@ def _run_agent_harness(task, *, workspace=None, config=None, turn_id=None,
                           "code": "cancel_resolution_missing", "message": cancel_error})
     except Exception as exc:  # noqa: BLE001 - 等不到终态也要如实收口
         error_text = _safe_error(exc)
-        emit({"type": "error", "turn_id": turn_id, "code": "harness_timeout",
+        if isinstance(exc, HarnessTimeout):
+            error_code = "harness_timeout"
+        elif isinstance(exc, HarnessTransportClosed):
+            error_code = "harness_transport_closed"
+        else:
+            error_code = "harness_error"
+        emit({"type": "error", "turn_id": turn_id, "code": error_code,
               "message": error_text})
     finally:
         stop.close()
         assistant.close()
 
     if view is None:
+        code = error_code or "harness_timeout"
         emit({"type": "turn_finished", "turn_id": turn_id, "status": "failed",
-              "code": "harness_timeout", "exit_code": EXIT_FAILED})
+              "code": code, "exit_code": EXIT_FAILED})
         return HeadlessResult(
             exit_code=EXIT_FAILED, turn_id=turn_id, session_id=session_id,
-            status="failed", code="harness_timeout", text="", trace={
+            status="failed", code=code, text="", trace={
                 "source": "harness", "error": error_text,
                 "projectionDigest": "",
             }, events=[],
@@ -1341,6 +1410,15 @@ def _run_agent_harness(task, *, workspace=None, config=None, turn_id=None,
         emit({"type": "tool_call", "turn_id": turn_id, "tool": call["tool"],
               "code": call["outcome"] or call["state"], "target": call["target"]})
     emit({"type": "trace", "turn_id": turn_id, "trace": trace})
+    # 终态点名"装不下"时，图片确定没送出：把提交后那句改口（F04 的同一个口径）。
+    from .chat import terminal_reason as reason_mod
+
+    if (image_facts and reason_mod.REASON_CONTEXT_OVERFLOW
+            in tuple(str(code or "") for code in (view.reason_codes or ()))):
+        overflow_note = _image_transport_text(
+            declared, image_facts, submitted=True, over_budget=True)
+        if overflow_note and overflow_note != image_note:
+            emit({"type": "status", "turn_id": turn_id, "text": overflow_note})
     exit_code = EXIT_OK if outcome.status == "completed" else EXIT_FAILED
     emit({"type": "turn_finished", "turn_id": turn_id, "status": outcome.status,
           "code": outcome.code, "exit_code": exit_code,

@@ -6,15 +6,15 @@
 - 只做传输 + 投影，**不跑 provider**、**不写会话库**：权威会话在 Harness 的
   journal 里，客户端第二份真相是这次改造的反面；
 - 只认 ipc/1 的封闭方法目录：`session.submit` / `session.attach` /
-  `session.detach` / `event.fetch` / `turn.cancel` / `task.read` / `task.cancel` /
+  `session.detach` / `session.sideQuestion` / `session.sideQuestionCancel` / `event.fetch` / `turn.cancel` / `task.read` / `task.cancel` /
   `approval.respond` / `question.respond` / `ping` / `diagnostics.query`；`steer` 是 `session.submit` 的
   `payload.intentKind="steering"`，不是另造的方法；
 - 断线后从高水位恢复：`cursor = 已应用 sequence`，重放块连续无洞才算成功；
 - display 有洞就停止投影，正文由 durable 重建；durable 有洞先 `event.fetch`。
 
 线程模型：一个读线程负责收帧并**同步**更新投影；请求-响应靠 pending 表配对。
-公开的订阅回调在读线程里被调用，因此回调里**不许**发同步请求（会等自己）——
-需要发请求的地方（审批应答、补洞）都在调用方线程里做。
+帧订阅回调由发布线程同步调用，schedule 写失效的断线通知有界异步投递。回调里仍然**不许**发
+同步请求；需要发请求的地方（审批应答、补洞）都在调用方线程里做。
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ import queue
 import threading
 import time
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from . import protocol
@@ -40,7 +41,7 @@ from .errors import (
     RpcCode,
     rpc_error_from_payload,
 )
-from .identity import Routing, SessionIdentity, Submission
+from .identity import Routing, SessionIdentity, Submission, is_namespaced_id, payload_digest
 from .instance_facts import ConnectionExpectation, InstanceFacts
 from .history import (
     DEFAULT_MAX_BYTES,
@@ -54,6 +55,7 @@ from .history import (
     parse_blob,
     parse_session_list,
 )
+from .side_question import SideQuestionCancelResult, SideQuestionResult
 from .projection import (
     CANCEL_RESOLUTION_CATEGORY,
     CANCEL_RESOLUTION_FIELDS,
@@ -70,7 +72,16 @@ from .projection import (
     approval_from_notification,
     event_from_notification,
 )
-from .transport import StdioTransport, Transport
+from .schedule_host import FEATURE as SCHEDULE_FEATURE
+from .schedule_host import REQUEST_METHOD as SCHEDULE_REQUEST
+from .schedule_host import RESPONSE_METHOD as SCHEDULE_RESPONSE
+from .schedule_host import ScheduleHostChannel, ScheduleHostRequest
+from .schedule_notifications import (
+    SCHEDULE_NOTIFY_CAPACITY as SCHEDULE_NOTIFY_CAPACITY,
+    DisconnectNotifications,
+    schedule_notification_stats as schedule_notification_stats,
+)
+from .transport import NamedPipeTransport, StdioTransport, Transport
 
 LOGGER = logging.getLogger(__name__)
 
@@ -81,10 +92,23 @@ DEFAULT_STREAMS = ("assistant_text", "assistant_reasoning", "tool_output")
 #: `framing_incomplete` 断掉——模型回合里"等一次长思考"正好就是这个形状（实测：
 #: `session.submit` 之后 30.04 s 收到断链错误帧，回合被砍在 32 s）。契约里的数字是
 #: 服务端的权威值（H11），客户端不能要求它放宽，只能自己别沉默。14 行的心跳与
-#: `research/upstream/dim` 的 `daemon.ping` 同一做法：定时发一个便宜的请求，超时就
-#: 把连接判死交给上层，而不是让"对端还开着管道"伪装成"一切都好"。
+#: `research/upstream/dim` 的 `daemon.ping` 同一做法：定时发一个便宜的 `ping` 只探测
+#: IPC 活性，不读模型内容、不取消回合。进程死亡由读线程的 EOF 立即发现；心跳只兜
+#: 「管道还在但对端完全哑了」。服务端按帧顺序处理请求，重负载（多任务并行、CPU 被
+#: 工具占满）时一次 `ping` 可能排十几秒才回包，所以单次等待放宽到 60s，并连续错过
+#: 3 次才判失联——一次慢回应不能把正在干活的回合砍掉。
 HEARTBEAT_INTERVAL_S = 10.0
-HEARTBEAT_TIMEOUT_S = 10.0
+HEARTBEAT_TIMEOUT_S = 60.0
+HEARTBEAT_MAX_MISSES = 3
+#: 普通控制 RPC 的默认回答等待：覆盖 120 s 的用户决策 TTL（审批/确认超时按 deny/default
+#: 收口，Harness 业务规则）+ 5 s 传输余量（帧编解码 + 管道往返 + 服务端调度）。
+#:
+#: 这是**单条 RPC 的回答等待**，不是回合上限：长任务走事件流（`HarnessTurn._pump` 以
+#: 短 poll 取事件），回合墙钟只来自调用方显式 `terminal_timeout`，不受这个值约束。
+#: 有自己协议预算的调用显式传 `timeout=`（如 `task.*` 的 `CHILD_TASK_TIMEOUT`、
+#: `background.*` 的 `BACKGROUND_TIMEOUT`）；更长的等待留在事件流里。
+DEFAULT_REQUEST_TIMEOUT_MS = 125_000
+DEFAULT_REQUEST_TIMEOUT_S = DEFAULT_REQUEST_TIMEOUT_MS / 1000
 #: `session.list` 的 backend 作用域默认值（产品侧的 local-harness 后端）。
 BACKEND_DEFAULT = "backend:local-harness"
 
@@ -199,6 +223,61 @@ class TaskCancelResult:
 
 
 @dataclass(frozen=True)
+class TaskResumeResult:
+    """一次续跑的回执（`task.resume` 的 `taskResume`）。
+
+    `status` 只有两种拼写：`running`（这次受理、正在跑）与 `queued`（受理、等一个名额）。
+    "排队"不是"在跑"：`queued` 与 `status == "queued"` 说的是同一件事（H 的两处拼写），
+    合成一个"已续跑"就会把还在等名额的那一胎画成正在干活。
+
+    续的是**同一条** child：`child_session_id` 与它上一次跑的是同一个（不是新派一条）。
+    续不上**不是**这个对象的字段，而是 `-32602 data.reason=not_resumable` 的错误信封——
+    所以这里没有"失败"的字段，调用方看到异常就是拒绝了，绝不会把拒绝读成成功。
+    """
+
+    task_id: str
+    parent_turn_id: str
+    child_session_id: str
+    status: str
+    queued: bool
+
+    @classmethod
+    def from_wire(cls, payload: Mapping[str, Any]) -> "TaskResumeResult":
+        status = str(payload.get("status") or "")
+        return cls(
+            task_id=str(payload.get("taskId") or ""),
+            parent_turn_id=str(payload.get("parentTurnId") or ""),
+            child_session_id=str(payload.get("childSessionId") or ""),
+            status=status,
+            queued=bool(payload.get("queued")) or status == "queued",
+        )
+
+
+@dataclass(frozen=True)
+class TaskUsage:
+    """缓存已计入输入，推理已计入输出。缺少任一总数时整份用量未知。"""
+
+    input_tokens: int
+    output_tokens: int
+    cached_input_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+    @classmethod
+    def from_wire(cls, payload: object) -> TaskUsage | None:
+        if not isinstance(payload, Mapping):
+            return None
+
+        def count(key: str) -> int | None:
+            value = payload.get(key)
+            return value if type(value) is int and value >= 0 else None
+
+        incoming, outgoing = count("inputTokens"), count("outputTokens")
+        if incoming is None or outgoing is None:
+            return None
+        return cls(incoming, outgoing, count("cachedInputTokens"), count("reasoningTokens"))
+
+
+@dataclass(frozen=True)
 class TaskInfo:
     """`task.list` 的一行：一个 child 此刻的样子（不含它自己的工具行）。
 
@@ -227,6 +306,12 @@ class TaskInfo:
     role: Mapping[str, Any] | None = None
     #: 这一条 child 真的跑在哪个模型上（服务端在起进程时记下的身份）。
     identity: Mapping[str, Any] | None = None
+    #: `detached`：派单时鱼群开着，所以父回合**正常结束**既不等它、也不取消它。
+    #: 一条父回合已收尾却还在 queued/running 的 child，只有这个字段能证明它在后台继续，
+    #: 而不是"没人回报的孤儿"——视图不许把两者画成一句话。
+    detached: bool = False
+    usage: TaskUsage | None = None
+    usage_unavailable_reason: str = ""
 
     @property
     def queued(self) -> bool:
@@ -296,6 +381,8 @@ class TaskInfo:
             workspace_mode=str(payload.get("workspaceMode") or ""),
             phase=str(payload.get("phase") or ""),
             reserved_requests=int(payload.get("reservedRequests") or 0),
+            usage=TaskUsage.from_wire(payload.get("usage")),
+            usage_unavailable_reason=str(payload.get("usageUnavailableReason") or ""),
             last_progress=progress if isinstance(progress, Mapping) else None,
             result=result if isinstance(result, Mapping) else None,
             wall_clock_ms=int(payload.get("wallClockMs") or 0),
@@ -304,6 +391,7 @@ class TaskInfo:
             tool_time_exhausted=bool(payload.get("toolTimeExhausted")),
             role=role if isinstance(role, Mapping) else None,
             identity=identity if isinstance(identity, Mapping) else None,
+            detached=bool(payload.get("detached")),
         )
 
 
@@ -322,11 +410,32 @@ class TaskList:
     pool_request_limit: int
     children: tuple[TaskInfo, ...]
     ledger: Mapping[str, Any] | None = None
+    #: 共享池此刻真正可再给的请求数；`None` = 未知（无上限或老服务端没给）。
+    available: int | None = None
+    #: `finite` / `unbounded` / `unknown`；老服务端没有字段时是空串（也是未知，不当成 0）。
+    budget_mode: str = ""
+    #: 还没到终态的 child 数（含排队中的——与服务端预算拒绝口径同一个定义）。`None` = 未知。
+    pending_children: int | None = None
+    #: 正在等并行名额的 child 数（`pending_children` 的子集）。`None` = 未知。
+    queued_children: int | None = None
+    #: ledger 里所有 child 预留之和（服务端 `reservedRequestsTotal` 单一来源）。`None` = 未知；
+    #: 产品不重新求和 `ledger.reservedByChild`，避免两处各算一份。
+    reserved_total: int | None = None
+    children_usage: TaskUsage | None = None
+    # 显式 null 表示汇总不全，只有旧协议缺字段才允许按子会话回查合计。
+    has_children_usage: bool = False
 
     @classmethod
     def from_wire(cls, payload: Mapping[str, Any]) -> "TaskList":
         payload = payload if isinstance(payload, Mapping) else {}
         ledger = payload.get("ledger")
+
+        def optional_int(key: str) -> int | None:
+            value = payload.get(key)
+            if isinstance(value, bool) or not isinstance(value, int):
+                return None
+            return value
+
         return cls(
             parent_turn_id=str(payload.get("parentTurnId") or ""),
             max_children=int(payload.get("maxChildren") or 0),
@@ -338,6 +447,13 @@ class TaskList:
                 if isinstance(item, Mapping)
             ),
             ledger=ledger if isinstance(ledger, Mapping) else None,
+            available=optional_int("available"),
+            budget_mode=str(payload.get("budgetMode") or ""),
+            pending_children=optional_int("pendingChildren"),
+            queued_children=optional_int("queuedChildren"),
+            reserved_total=optional_int("reservedRequestsTotal"),
+            children_usage=TaskUsage.from_wire(payload.get("childrenUsage")),
+            has_children_usage="childrenUsage" in payload,
         )
 
 
@@ -373,6 +489,8 @@ class ChildTaskView:
     result: Mapping[str, Any] | None
     #: child 自己的 `{sessionId, branchId}`（服务端 `childIdentity`）；老服务端没有就是 `None`。
     child_identity_raw: Mapping[str, Any] | None = None
+    usage: TaskUsage | None = None
+    usage_unavailable_reason: str = ""
 
     @classmethod
     def from_wire(cls, payload: Mapping[str, Any]) -> "ChildTaskView":
@@ -396,6 +514,8 @@ class ChildTaskView:
             workspace_mode=str(payload.get("workspaceMode") or ""),
             phase=str(payload.get("phase") or ""),
             reserved_requests=int(payload.get("reservedRequests") or 0),
+            usage=TaskUsage.from_wire(payload.get("usage")),
+            usage_unavailable_reason=str(payload.get("usageUnavailableReason") or ""),
             wall_clock_ms=int(payload.get("wallClockMs") or 0),
             tool_time_ms=int(payload.get("toolTimeMs") or 0),
             tool_time_spent_ms=int(payload.get("toolTimeSpentMs") or 0),
@@ -685,6 +805,10 @@ class QuestionResult:
     answered_at: str
 
 
+#: `usage.query` 单次返回的请求行上限（服务端上限同值；默认真实长回合按上限读）。
+USAGE_QUERY_MAX_ROWS = 4096
+
+
 @dataclass(frozen=True)
 class UsageReport:
     """一个回合的逐请求用量账（`usage.query` 的结果，只读）。
@@ -751,17 +875,170 @@ class FetchResult:
     next_sequence: int
     high_watermark: int
     exhausted: bool
+    history_coordinate: tuple[int, int] | None = None
+
+
+#: `session.compact` 的四种结构化结局（契约 `sessionCompactResult.status`）。
+COMPACT_COMPLETED = "completed"
+COMPACT_ALREADY_RUNNING = "alreadyRunning"
+COMPACT_EMPTY = "empty"
+COMPACT_CANCELLED = "cancelled"
+COMPACT_STATUSES = (
+    COMPACT_COMPLETED, COMPACT_ALREADY_RUNNING, COMPACT_EMPTY, COMPACT_CANCELLED,
+)
+_COMPACT_STATUS_SET = frozenset(COMPACT_STATUSES)
+
+
+def _compact_optional_int(value: Any, field_name: str, *, minimum: int = 0) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise HarnessProtocolError(
+            f"sessionCompact.{field_name} must be an integer >= {minimum} or null"
+        )
+    return value
+
+
+@dataclass(frozen=True)
+class SessionCompactResult:
+    """`session.compact` 的结构化结果（契约 `sessionCompactResult`）。
+
+    `completed` 带持久压缩记录与摘要引用；`empty` / `alreadyRunning` / `cancelled`
+    只带说明。畸形响应在 `from_wire` 直接抛 `HarnessProtocolError`，绝不伪造成功。
+    """
+
+    session_id: str
+    status: str
+    branch_id: str = ""
+    summary_ref: Mapping[str, Any] | None = None
+    event_id: str = ""
+    sequence: int | None = None
+    context_revision: int | None = None
+    reason: str = ""
+    event_range: tuple[int, int] | None = None
+    summary_source: str = ""
+    summary_fallback: str = ""
+    detail: str = ""
+    raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_wire(cls, value: Any) -> "SessionCompactResult":
+        if isinstance(value, cls):
+            return value
+        if not isinstance(value, Mapping):
+            raise HarnessProtocolError("session.compact result must be an object")
+        if value.get("kind") != "sessionCompact":
+            raise HarnessProtocolError(
+                "session.compact did not answer with kind=sessionCompact"
+            )
+        session_id = value.get("sessionId")
+        if not isinstance(session_id, str) or not is_namespaced_id(session_id):
+            raise HarnessProtocolError("session.compact sessionId must be a namespaced id")
+        status = value.get("status")
+        if not isinstance(status, str) or status not in _COMPACT_STATUS_SET:
+            raise HarnessProtocolError(
+                f"session.compact status {status!r} is not one of {list(COMPACT_STATUSES)}"
+            )
+        branch_id = value.get("branchId")
+        if branch_id is not None and (not isinstance(branch_id, str)
+                                      or not is_namespaced_id(branch_id)):
+            raise HarnessProtocolError("session.compact branchId must be a namespaced id")
+        summary_ref = value.get("summaryRef")
+        if summary_ref is not None and not isinstance(summary_ref, Mapping):
+            raise HarnessProtocolError("session.compact summaryRef must be an object")
+        event_id = value.get("eventId")
+        if event_id is not None and not isinstance(event_id, str):
+            raise HarnessProtocolError("session.compact eventId must be a string")
+        sequence = _compact_optional_int(value.get("sequence"), "sequence", minimum=1)
+        context_revision = _compact_optional_int(
+            value.get("contextRevision"), "contextRevision", minimum=0)
+        reason = value.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            raise HarnessProtocolError("session.compact reason must be a string")
+        event_range = value.get("eventRange")
+        range_pair: tuple[int, int] | None = None
+        if event_range is not None:
+            if not isinstance(event_range, Mapping):
+                raise HarnessProtocolError("session.compact eventRange must be an object")
+            first = _compact_optional_int(
+                event_range.get("fromSequence"), "eventRange.fromSequence", minimum=1)
+            last = _compact_optional_int(
+                event_range.get("toSequence"), "eventRange.toSequence", minimum=1)
+            if first is None or last is None:
+                raise HarnessProtocolError("session.compact eventRange needs both sequences")
+            range_pair = (first, last)
+        summary_source = value.get("summarySource")
+        if summary_source is not None and summary_source not in ("mechanical", "model"):
+            raise HarnessProtocolError("session.compact summarySource is not a known source")
+        summary_fallback = value.get("summaryFallback")
+        if summary_fallback is not None and not isinstance(summary_fallback, str):
+            raise HarnessProtocolError("session.compact summaryFallback must be a string")
+        detail = value.get("detail")
+        if detail is not None and not isinstance(detail, str):
+            raise HarnessProtocolError("session.compact detail must be a string")
+        return cls(
+            session_id=session_id,
+            status=status,
+            branch_id=str(branch_id or ""),
+            summary_ref=dict(summary_ref) if summary_ref is not None else None,
+            event_id=str(event_id or ""),
+            sequence=sequence,
+            context_revision=context_revision,
+            reason=str(reason or ""),
+            event_range=range_pair,
+            summary_source=str(summary_source or ""),
+            summary_fallback=str(summary_fallback or ""),
+            detail=str(detail or ""),
+            raw=dict(value),
+        )
+
+
+
+def _receipt_matches_submission(receipt: Mapping[str, Any], digest: str) -> bool:
+    sequence = receipt.get('acceptedSequence')
+    # Fresh wire results have no resultRef. It refers to an already admitted
+    # journal event, so leave those results to durable replay.
+    return (receipt.get('payloadDigest') == digest and is_namespaced_id(receipt.get('receiptId'))
+            and is_namespaced_id(receipt.get('turnId')) and type(sequence) is int and sequence > 0
+            and isinstance(receipt.get('acceptedAt'), str) and bool(receipt['acceptedAt'].strip())
+            and receipt.get('resultRef') is None)
+
+
+def _history_coordinate(payload, sequence_key="visibleThroughSequence"):
+    if "historyVersion" not in payload and (sequence_key not in payload or sequence_key == "throughSequence"):
+        return None
+    sequence, version = payload.get(sequence_key), payload.get("historyVersion")
+    if type(sequence) is not int or sequence < 0 or type(version) is not int or version < 0:
+        raise HarnessProtocolError("invalid history authority coordinate")
+    return sequence, version
+
+
+@dataclass
+class _AttachHandoff:
+    read_only: bool
+    notices: list[Mapping[str, Any]]
 
 
 class _Pending:
-    __slots__ = ("event", "result", "error")
+    __slots__ = ("event", "result", "error", "on_result", "is_attach", "attach_claimed")
 
-    def __init__(self) -> None:
+    def __init__(self, on_result: Callable[[Any], None] | None = None, *, is_attach=False) -> None:
+        self.on_result = on_result
+        self.is_attach = is_attach
+        self.attach_claimed = False
         self.event = threading.Event()
         self.result: Any = None
         self.error: BaseException | None = None
 
 
+@dataclass(frozen=True)
+class ConnectionDisconnected:
+    kind = 'disconnect'
+    instance_id: str
+    instance_epoch: int
+
+
+@dataclass(frozen=True)
 class _Closed:
     """队列哨兵：读线程退出。"""
 
@@ -813,6 +1090,31 @@ def question_from_notification(params: Mapping[str, Any]) -> QuestionRequest | N
     )
 
 
+_SCHEDULE_CONNECTION_GENERATIONS = itertools.count(1)
+
+
+class SubmitNotSent(HarnessTransportClosed):
+    """Connection closed before session.submit entered transport.write."""
+
+    attempted = False
+    not_sent = True
+
+
+def _not_sent_error(error: BaseException) -> BaseException:
+    """Per-call copy carrying the fact that transport.write was not entered.
+
+    `HarnessBackpressure` keeps its original type so reconnect/overflow consumers
+    still catch it; the marker lives on this call's instance, never on the shared
+    client failure published by the reader thread.
+    """
+    if isinstance(error, HarnessBackpressure):
+        marked = HarnessBackpressure(str(error))
+        marked.attempted = False
+        marked.not_sent = True
+        return marked
+    return SubmitNotSent(str(error))
+
+
 class HarnessClient:
     """一个连接 = 一个 `hello` + 若干订阅。"""
 
@@ -827,7 +1129,7 @@ class HarnessClient:
         routing: Routing | None = None,
         max_frame_bytes: int = protocol.DEFAULT_MAX_FRAME_BYTES,
         queue_size: int = 1024,
-        request_timeout: float = 30.0,
+        request_timeout: float = DEFAULT_REQUEST_TIMEOUT_S,
         backend_id: str | None = None,
         heartbeat_interval: float | None = HEARTBEAT_INTERVAL_S,
         heartbeat_timeout: float = HEARTBEAT_TIMEOUT_S,
@@ -844,6 +1146,9 @@ class HarnessClient:
         self.client_kind = client_kind
         self.client_version = client_version
         self.features = tuple(dict(feature) for feature in features)
+        self._schedule_host = ScheduleHostChannel() if any(
+            feature.get("name") == SCHEDULE_FEATURE for feature in self.features
+        ) else None
         self.routing = routing or Routing()
         self.max_frame_bytes = int(max_frame_bytes)
         self.request_timeout = float(request_timeout)
@@ -857,15 +1162,21 @@ class HarnessClient:
         self._ids = itertools.count(1)
         self._ids_lock = threading.Lock()
         self._write_lock = threading.Lock()
+        self._schedule_stop = threading.Event()
+        self.schedule_connection_generation = next(_SCHEDULE_CONNECTION_GENERATIONS)
         self._pending: dict[str, _Pending] = {}
+        self._late_attaches: set[str] = set()
         self._pending_lock = threading.Lock()
 
         self._projections: dict[tuple[str, str], SessionProjection] = {}
         self._projections_lock = threading.Lock()
         self._subscriptions: dict[tuple[str, str], str] = {}
+        self._history_reader_refs: dict[str, int] = {}
+        self._attach_lock = threading.RLock()
+        self._attaching: dict[tuple[str, str], _AttachHandoff] = {}
+        # One routing marker per projected scope, not a tombstone per receipt.
+        self._record_routes: dict[tuple[str, str], str] = {}
 
-        self._callbacks: list[Callable[[Any], None]] = []
-        self._callbacks_lock = threading.Lock()
         self._queue: queue.Queue = queue.Queue(maxsize=max(1, int(queue_size)))
         self._overflow: HarnessBackpressure | None = None
         self.dropped_events = 0
@@ -879,7 +1190,10 @@ class HarnessClient:
         self._heartbeat: threading.Thread | None = None
         self._failure: BaseException | None = None
         self._failure_lock = threading.Lock()
+        self._disconnect_notifications = DisconnectNotifications(self._wait_for_writer, self._failure_lock)
         self._closed = threading.Event()
+        self._lifecycle_lock = threading.Lock()
+        self._starting = False
         self._started = False
         self.hello: HelloResult | None = None
 
@@ -896,15 +1210,10 @@ class HarnessClient:
         workspace: str | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
-        request_timeout: float = 30.0,
+        request_timeout: float = DEFAULT_REQUEST_TIMEOUT_S,
         **kwargs: Any,
     ) -> "HarnessClient":
-        """开发/测试形态：自己养一个 `pet-harness serve --stdio`。
-
-        握手失败**必须**在这里收口：`start()` 抬错时子进程还活着（它只是在等 stdin
-        上的帧），不关 transport 就留下一个没有登记的孤儿进程，而且它握着 store 的
-        lease——下一次连接会被它自己拒掉。
-        """
+        """开发/测试形态：自己养一个 `pet-harness serve --stdio`。"""
         from .locate import locate_pet_harness
 
         executable = locate_pet_harness(binary)
@@ -919,29 +1228,61 @@ class HarnessClient:
             env=dict(env) if env is not None else None,
         )
         client = cls(transport, profile_id=profile_id, request_timeout=request_timeout, **kwargs)
-        try:
-            client.start()
-        except BaseException:
-            # close() 关 stdin ⇒ 子进程退出；它同时唤醒挂起请求并收掉读线程。
-            client.close()
-            raise
+        client.start()
         return client
 
     def start(self, *, expect_instance: Mapping[str, Any] | None = None) -> HelloResult:
-        if self._started:
-            raise HarnessClientError("client already started")
-        if not self.transport.started:
-            self.transport.start()
-        self._reader = threading.Thread(target=self._reader_loop, name="harness-client-reader", daemon=True)
-        self._reader.start()
-        self.hello = self._handshake(expect_instance=expect_instance)
-        self._started = True
-        self._start_heartbeat()
-        return self.hello
+        """Start once; a failed startup retires the connection instead of retrying it."""
+        with self._lifecycle_lock:
+            self._require_open()
+            if self._starting or self._started:
+                raise HarnessClientError("client already started or starting")
+            self._starting = True
+        try:
+            if not self.transport.started:
+                self.transport.start()
+            reader = threading.Thread(
+                target=self._run_worker, args=(self._reader_loop,),
+                name="harness-client-reader", daemon=True,
+            )
+            with self._lifecycle_lock:
+                self._require_open()
+                reader.start()
+                self._reader = reader
+            hello = self._handshake(expect_instance=expect_instance)
+            heartbeat = self._new_heartbeat()
+            with self._lifecycle_lock:
+                self._require_open()
+                if heartbeat is not None:
+                    heartbeat.start()
+                    self._heartbeat = heartbeat
+                self.profile_id = hello.profile_id or self.profile_id
+                self.hello = hello
+                self._started = True
+                return hello
+        except BaseException as startup_error:
+            try:
+                self.close()
+            except BaseException as cleanup_error:
+                raise startup_error from cleanup_error
+            raise
+        finally:
+            with self._lifecycle_lock:
+                self._starting = False
+
+    def _require_open(self) -> None:
+        if self._closed.is_set():
+            raise HarnessTransportClosed("client is closed")
+
+    def _run_worker(self, target, *args) -> None:
+        with self._lifecycle_lock:
+            if self._closed.is_set():
+                return
+        target(*args)
 
     # ------------------------------------------------------------- 心跳
-    def _start_heartbeat(self) -> None:
-        """握手之后起心跳：连接活着就必须让服务端看得见入站流量。
+    def _new_heartbeat(self) -> threading.Thread | None:
+        """为握手提交准备心跳线程：连接活着就必须让服务端看得见入站流量。
 
         `partialFrameTimeoutMs` 是**服务端权威**的空闲窗口（契约 H11：`limits` 对那条
         连接权威，服务端照自己的表执行），客户端不能要求它放宽；能做的只有别沉默。
@@ -949,43 +1290,46 @@ class HarnessClient:
         """
         interval = self.heartbeat_interval
         if not interval or interval <= 0:
-            return
-        if self._heartbeat is not None:
-            return
-        self._heartbeat = threading.Thread(
-            target=self._heartbeat_loop,
-            args=(interval, self.heartbeat_timeout),
+            return None
+        return threading.Thread(
+            target=self._run_worker,
+            args=(self._heartbeat_loop, interval, self.heartbeat_timeout),
             name="harness-client-heartbeat",
             daemon=True,
         )
-        self._heartbeat.start()
 
     def _heartbeat_loop(self, interval: float, timeout: float) -> None:
+        """Probe IPC liveness only; never reads model output or cancels a turn."""
+        misses = 0
         while not self._closed.wait(interval):
             if self.failure is not None:
                 return
             try:
                 self._request("ping", {"nonce": "heartbeat"}, timeout=timeout)
             except HarnessTimeout:
-                self._fail(
-                    HarnessTransportClosed(
-                        f"the harness did not answer a heartbeat in {timeout:g}s"
-                    )
-                )
-                self._close_transport_quietly()
+                misses += 1
+                if misses < HEARTBEAT_MAX_MISSES:
+                    continue
+                self._fail_and_close_transport(HarnessTransportClosed(
+                    f"the harness did not answer {misses} heartbeats "
+                    f"({timeout:g}s each)"
+                ))
                 return
             except BaseException as error:  # noqa: BLE001 - 心跳失败必须让连接可见地死
                 if not isinstance(error, HarnessClientError):
                     error = HarnessTransportClosed(str(error))
-                self._fail(error)
-                self._close_transport_quietly()
+                self._fail_and_close_transport(error)
                 return
+            misses = 0
 
-    def _close_transport_quietly(self) -> None:
+    def _fail_and_close_transport(self, error: BaseException) -> None:
         try:
-            self.transport.close()
-        except Exception:  # noqa: BLE001 - 已经断了的传输再关一次不是错误
-            pass
+            self._fail(error)
+        finally:
+            try:
+                self.transport.close()
+            except Exception:  # noqa: BLE001 - preserve the worker's failure
+                LOGGER.exception("Unable to close failed Harness transport")
 
     def _handshake(self, *, expect_instance: Mapping[str, Any] | None) -> HelloResult:
         params = {
@@ -1021,7 +1365,6 @@ class HarnessClient:
                 f"endpoint belongs to {profile}, client expected {self.profile_id}",
                 {"expected": self.profile_id, "actual": profile},
             )
-        self.profile_id = profile or self.profile_id
         # 连上之后核对身份（H0-W75-G5-LEGACY-14）。管道名只由 profile 派生，与 root
         # 无关，所以"profile 对（甚至 instanceId 也对）"完全不足以说明"这就是我要的
         # 那个实例"。任何一项不符都拒绝：断开，并指出这条连接属于谁。
@@ -1031,14 +1374,12 @@ class HarnessClient:
             if self.expect is not None:
                 # 有期望却核对不了 = 不能证明它是同一个实例 = 拒绝。方向必须保守：
                 # 一条"大概没错"的连接不许被用（H0-W75-G5-LEGACY-14）。
-                self._close_transport_quietly()
                 raise
             # 没有期望（诊断面 / 直接调用方）：留着帧继续读，`raw` 里能拿到什么报什么。
             facts = None
         if facts is not None and self.expect is not None:
             mismatches = self.expect.mismatches(facts)
             if mismatches:
-                self._close_transport_quietly()
                 raise HarnessInstanceMismatch(
                     "connected to an endpoint that belongs to another instance: "
                     + "; ".join(item.text() for item in mismatches)
@@ -1065,21 +1406,29 @@ class HarnessClient:
         return hello
 
     def close(self) -> None:
-        if self._closed.is_set():
-            return
-        self._closed.set()
+        error = HarnessTransportClosed("client closed")
+        with self._lifecycle_lock, self._pending_lock, self._failure_lock:
+            if self._closed.is_set():
+                return
+            reader, heartbeat = self._reader, self._heartbeat
+            schedule = self._schedule_host is not None
+            terminal = self._disconnect_event() if reader is not None or schedule else None
+            notify = self._seal_disconnect(terminal=terminal, deferred=schedule)
+            self._closed.set()
+            self._settle_all_pending(error)
         try:
-            self.transport.close()
+            if notify is not None:
+                notify()
         finally:
-            self._wake_pending(HarnessTransportClosed("client closed"))
             try:
-                self._queue.put_nowait(_Closed())
-            except queue.Full:
-                pass
-            if self._reader is not None:
-                self._reader.join(timeout=5)
-            if self._heartbeat is not None:
-                self._heartbeat.join(timeout=5)
+                self.transport.close()
+            finally:
+                self._wake_pending(error)
+                self._signal_closed()
+                current = threading.current_thread()
+                for worker in (reader, heartbeat):
+                    if worker is not None and worker is not current:
+                        worker.join(timeout=5)
 
     def __enter__(self) -> "HarnessClient":
         if not self._started:
@@ -1106,42 +1455,216 @@ class HarnessClient:
         with self._failure_lock:
             return self._failure
 
+    @property
+    def connection_usable(self) -> bool:
+        with self._failure_lock:
+            return (self._failure is None and not self._schedule_stop.is_set()
+                    and not (isinstance(self.transport, NamedPipeTransport) and self.transport.sealed))
+
     # ---------------------------------------------------------------- 请求
     def _next_id(self) -> int:
         with self._ids_lock:
             return next(self._ids)
 
-    def _request(self, method: str, params: Mapping[str, Any], timeout: float | None = None) -> Any:
+    def _request(
+        self, method: str, params: Mapping[str, Any], timeout: float | None = None,
+        *, schedule_deadline: float | None = None, on_result: Callable[[Any], None] | None = None,
+        before_write: Callable[[], None] | None = None,
+    ) -> Any:
+        if threading.current_thread() is self._reader:
+            raise HarnessClientError("a synchronous RPC cannot run on the Harness reader thread")
         if self._closed.is_set():
             raise HarnessTransportClosed("client is closed")
         failure = self.failure
         if failure is not None:
             raise failure
+        budget = self.request_timeout if timeout is None else timeout
+        # 回包走**一份**截止：调用方把线上有效期换算成单调时刻传进来（缺省才用本地预算），
+        # 等写锁、写、等 ACK 三段共用它。形参带 `schedule_` 前缀是故意的：别的 RPC 只有
+        # `timeout` 这一份预算，传错就当场拒绝，不静默忽略。
+        if method == SCHEDULE_RESPONSE:
+            deadline = time.monotonic() + budget if schedule_deadline is None else schedule_deadline
+        elif schedule_deadline is not None:
+            raise HarnessClientError("only a schedule reply takes a deadline; pass timeout=")
+        else:
+            deadline = None
         request_id = self._next_id()
-        pending = _Pending()
+        pending = _Pending(on_result, is_attach=method == 'session.attach')
         key = str(request_id)
         with self._pending_lock:
+            if deadline is not None:
+                self._check_schedule_write_open()
+            else:
+                failure = self.failure
+                if failure is not None:
+                    raise failure
             self._pending[key] = pending
         try:
             frame = protocol.encode_request(request_id, method, dict(params))
-            with self._write_lock:
-                self.transport.write(frame)
-        except BaseException:
+            if deadline is None:
+                with self._write_lock:
+                    if (failure := self.failure) is not None:
+                        raise failure
+                    if self._closed.is_set():
+                        raise HarnessTransportClosed("client is closed")
+                    if before_write is not None:
+                        before_write()
+                    self.transport.write(frame)
+            else:
+                if before_write is None:
+                    self._write_schedule(frame, deadline)
+                else:
+                    self._write_schedule(frame, deadline, before_write=before_write)
+        except BaseException as error:
             with self._pending_lock:
+                # A reader response can settle this entry before the write wrapper
+                # loses its receipt. Keep that result without reviving the connection.
+                if (deadline is not None and isinstance(error, Exception)
+                        and pending.event.is_set() and pending.error is None):
+                    return pending.result
                 self._pending.pop(key, None)
             raise
-        if not pending.event.wait(self.request_timeout if timeout is None else timeout):
-            with self._pending_lock:
-                self._pending.pop(key, None)
-            raise HarnessTimeout(f"{method} did not answer in time (id={request_id})")
+        if not pending.event.wait(
+                budget if deadline is None else max(0, deadline - time.monotonic())):
+            # 截止到了不等于超时成立：先试着**取走**自己的条目。取不到说明已经有人
+            # （真实 ACK，或连接级失败）在同一把锁里结算过它，那条结果才是答案——
+            # 否则一次合法 ACK 会既结算成功、又被回包方另判一个超时。
+            timeout = HarnessTimeout(f"{method} did not answer in time (id={request_id})")
+            if method == 'session.attach':
+                with self._pending_lock:
+                    if self._pending.get(key) is pending and not pending.attach_claimed:
+                        del self._pending[key]
+                        self._late_attaches.add(key)
+                        raise timeout
+                # The reader claimed this ACK before the deadline. Wait only for
+                # local registration, not for another wire response.
+                pending.event.wait()
+            elif self._settle_pending(key, pending, error=timeout):
+                raise timeout
+            if pending.error is not None:
+                raise pending.error
+            return pending.result
         if pending.error is not None:
             raise pending.error
         return pending.result
 
-    def _wake_pending(self, error: BaseException) -> None:
+    def _settle_pending(self, key: str, pending: _Pending, *,
+                        result: Any = None, error: BaseException | None = None) -> bool:
+        """结算一条 pending：取走条目、写结果、置位 event 全在同一把锁里做完。
+
+        返回 False = 别人已经取走并写完了结果。这时调用方只能读，不许覆盖，也不许再
+        宣布一个更早或更晚的结论：一条在飞的回包只允许一个结算者。
+        """
         with self._pending_lock:
-            pending = list(self._pending.values())
-            self._pending.clear()
+            if self._pending.pop(key, None) is not pending:
+                return False
+            pending.result, pending.error = result, error
+            pending.event.set()
+        return True
+
+    def _check_schedule_write_open(self) -> None:
+        stopped = self._schedule_stop.is_set() or self._closed.is_set()
+        failure = self.failure
+        if failure is not None:
+            raise failure
+        if stopped:
+            raise HarnessTransportClosed("schedule reply cancelled")
+
+    def _write_schedule(self, frame: bytes, deadline: float, *, before_write=None) -> None:
+        """写一张回执：等写锁、写前、真写都用**同一个**单调截止。"""
+        while True:
+            self._check_schedule_write_open()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise HarnessTimeout("schedule reply expired before it could be written")
+            if self._write_lock.acquire(timeout=min(0.02, remaining)):
+                break
+        notify = None
+        try:
+            self._check_schedule_write_open()
+            if deadline <= time.monotonic():
+                raise HarnessTimeout("schedule reply expired before it could be written")
+            try:
+                if before_write is not None:
+                    before_write()
+                self.transport.write_schedule(frame, deadline, self._schedule_stop)
+            except (HarnessTimeout, HarnessTransportClosed) as error:
+                if getattr(error, "written", None) == 0:
+                    # 传输层**确知**一字节都没写出去（发起之前就过期）：流还停在帧边界上，
+                    # 只结算这条回包，连接照旧可用。已经交给内核的超时不带 `written`
+                    # （字节数不可知），落到下面的保守分支。
+                    #
+                    # "一字节没写出去"只说明这条回包没上网，不说明连接还是好的：溢出线程
+                    # 可以在写前 gate 之后、真正发起之前抢先把连接判死。首发故障若已发布，
+                    # 它才是这条回包的归宿，不许用一条更晚的超时冒充结论。
+                    failure = self.failure
+                    if failure is not None and failure is not error:
+                        raise failure from error
+                    raise
+                notify = self._publish_failure(error, defer_disconnect=True)
+                self._abort_schedule_transport()
+                failure = self.failure
+                if failure is not None and failure is not error:
+                    raise failure from error
+                raise
+            except BaseException as error:
+                failure = HarnessTransportClosed(f"schedule reply write interrupted: {type(error).__name__}")
+                notify = self._publish_failure(failure, defer_disconnect=True)
+                self._abort_schedule_transport()
+                if isinstance(error, Exception):
+                    raise (self.failure or failure) from error
+                raise
+        finally:
+            self._write_lock.release()
+            if notify is not None:
+                notify()
+
+    def _wait_for_writer(self) -> None:
+        with self._write_lock:
+            pass
+
+    def observe_schedule_disconnect(self, callback: Callable[[HarnessClient], None]) -> None:
+        self._disconnect_notifications.observe(callback, self)
+
+    def _seal_disconnect(self, *, terminal, deferred=False):
+        if self._schedule_stop.is_set():
+            return None
+        hooks = self._schedule_host.seal() if self._schedule_host is not None else ()
+        notify = self._disconnect_notifications.seal(self, terminal, hooks, deferred=deferred)
+        self._schedule_stop.set()
+        return notify
+
+    def _abort_schedule_transport(self) -> None:
+        try:
+            self.transport.abort_schedule_io()
+        except Exception:  # noqa: BLE001 - a teardown fault must not mask the published failure
+            LOGGER.exception("Unable to interrupt schedule reply I/O")
+
+    def cancel_schedule_io(self) -> None:
+        notify = self._publish_failure(
+            HarnessTransportClosed("schedule reply cancelled during shutdown"), defer_disconnect=True)
+        try:
+            self._abort_schedule_transport()
+        finally:
+            if notify is not None:
+                notify()
+
+    def _signal_closed(self) -> None:
+        try:
+            self._queue.put_nowait(_Closed())
+        except queue.Full:
+            pass
+
+    def _wake_pending(self, error: BaseException) -> None:
+        # 先写结果再清表都在同一把锁里：见到"条目已不在表里"的一方据此可以确定结果
+        # 已经写完（`_settle_pending` 的同一规则）。
+        with self._pending_lock:
+            self._settle_all_pending(error)
+
+    def _settle_all_pending(self, error: BaseException) -> None:
+        pending = list(self._pending.values())
+        self._pending.clear()
+        self._late_attaches.clear()
         for entry in pending:
             entry.error = error
             entry.event.set()
@@ -1173,29 +1696,52 @@ class HarnessClient:
                     )
                     break
                 self._dispatch(frame)
+                if self._overflow is not None and not isinstance(self.transport, StdioTransport):
+                    raise self._overflow
         except BaseException as error:  # noqa: BLE001 - 读线程的失败必须可见地传播
             failure = error
         if failure is None:
             failure = HarnessTransportClosed(
                 self._closed_message("the harness connection ended")
             )
-        self._fail(failure)
+        self._fail_and_close_transport(failure)
 
-    def _fail(self, error: BaseException) -> None:
-        with self._failure_lock:
-            if self._failure is None:
-                self._failure = error
-        self._wake_pending(error)
-        try:
-            self._queue.put_nowait(_Closed())
-        except queue.Full:
-            pass
+    def _publish_failure(self, error: BaseException, *, defer_disconnect=False):
+        # Claim/revoke is decided before stop is visible or any pending RPC wakes.
+        with self._pending_lock, self._failure_lock:
+            if self._failure is not None:
+                return None
+            notify = self._seal_disconnect(terminal=self._disconnect_event(), deferred=defer_disconnect)
+            self._failure = error
+            self._settle_all_pending(error)
+        self._signal_closed()
+        return notify
+
+    def _fail(self, error: BaseException, *, final_notice=None) -> None:
+        notify = self._publish_failure(error, defer_disconnect=self._schedule_host is not None)
+        if notify is not None:
+            notify(final_notice)
+
+    def _disconnect_event(self) -> ConnectionDisconnected | None:
+        hello = self.hello
+        if hello is not None:
+            return ConnectionDisconnected(hello.instance_id, hello.instance_epoch)
+        return None
 
     def _dispatch(self, frame: Mapping[str, Any]) -> None:
         if "id" in frame and ("result" in frame or "error" in frame):
             key = str(frame.get("id"))
             with self._pending_lock:
-                pending = self._pending.pop(key, None)
+                pending = self._pending.get(key)
+                late_attach = key in self._late_attaches
+                self._late_attaches.discard(key)
+                if pending is not None and pending.is_attach:
+                    pending.attach_claimed = True
+            if late_attach:
+                result = frame.get('result')
+                if isinstance(result, Mapping) and result.get('kind') == 'attach' and result.get('subscriptionId'):
+                    self._release_attach_in_background(str(result['subscriptionId']))
+                return
             if pending is None:
                 # 从不在飞的 id：入审计，不执行（F10）。**除了连接级故障**：服务端用
                 # 一个 `id: null` 的错误帧说明这条连接为什么要断（空闲窗口 / 半帧 /
@@ -1206,22 +1752,38 @@ class HarnessClient:
                 self._raise_closing_fault(frame)
                 return
             if "error" in frame:
-                pending.error = rpc_error_from_payload(dict(frame.get("error") or {}))
-            else:
-                pending.result = frame.get("result")
-            pending.event.set()
+                self._settle_pending(key, pending, error=rpc_error_from_payload(dict(frame.get("error") or {})))
+                return
+            result = frame.get("result")
+            if pending.on_result is not None:
+                try:
+                    pending.on_result(result)
+                except HarnessClientError as error:
+                    self._settle_pending(key, pending, error=error)
+                    raise
+            self._settle_pending(key, pending, result=result)
             return
         method = frame.get("method")
         params = frame.get("params") or {}
         if not isinstance(params, Mapping):
             raise HarnessProtocolError("notification params must be an object")
+        if method == SCHEDULE_REQUEST:
+            if self._schedule_host is not None:
+                try:
+                    self._schedule_host.receive(self, params)
+                except Exception:  # noqa: BLE001 - a host adapter must not kill the reader
+                    LOGGER.error("schedule host handler failed")
+            return
         if method == "event":
             self._on_event(params)
             return
         if method == "approval.request":
             request = approval_from_notification(params)
-            self._projection_for_wire(request.route_identity).note_approval(request)
-            self._publish(request)
+            projection = self._projection_for_wire(request.route_identity)
+            if projection.note_approval(request):
+                self._publish(request)
+            elif projection.resync_required:
+                raise HarnessTransportClosed('approval admission overflow: reconnect and resynchronize')
             return
         if method == "question.request":
             # 模型在问人一件事。静默丢掉这一帧（修前的形态）就是让界面什么都不显示，
@@ -1243,9 +1805,181 @@ class HarnessClient:
             self._publish(question)
             return
         if method == "server.notice":
-            self._publish(ServerNotice(kind=str(params.get("kind") or ""), params=params))
+            kind = str(params.get("kind") or "")
+            if kind == "history_invalidated" and not self._apply_history_boundary(params):
+                return
+            if params.get("closeAfter") is True or params.get("resync") == "full_required":
+                with self._projections_lock:
+                    for projection in self._projections.values():
+                        projection.require_resync(kind)
+                error = HarnessTransportClosed(f"{kind}: reconnect and resynchronize")
+                self._fail(error, final_notice=ServerNotice(kind=kind, params=params))
+                raise error
+            self._publish(ServerNotice(kind=kind, params=params))
             return
         self._publish(ProtocolNotice(message=f"unknown notification {method!r}", raw=frame))
+
+    def _apply_history_boundary(self, params: Mapping[str, Any]) -> bool:
+        mode = params.get('mode')
+        wire = params.get('identity')
+        identity = wire if isinstance(wire, Mapping) else {}
+        subscription = params.get('subscriptionId')
+        through = params.get('throughSequence')
+        if self.hello is None:
+            self._publish(ProtocolNotice(message='history_invalidated before hello', raw=params))
+            return False
+        if any(
+            type(identity.get(field)) is type(expected) and identity[field] != expected
+            for field, expected in (('profileId', self.profile_id), ('instanceId', self.instance_id),
+                                    ('instanceEpoch', self.instance_epoch))
+            if identity.get(field) not in (None, '')
+        ):
+            return False
+
+        def matches(field, expected):
+            value = identity.get(field)
+            return not isinstance(value, str) or not value or value == expected
+
+        with self._projections_lock:
+            scoped = {
+                key: projection for key, projection in self._projections.items()
+                if matches('sessionId', key[0]) and matches('branchId', key[1])
+                and matches('backendId', projection.identity.backend_id)
+            }
+            active = [(projection, self._subscriptions[key] == self._record_routes.get(key))
+                      for key, projection in scoped.items() if key in self._subscriptions
+                      and (not isinstance(subscription, str) or not subscription
+                           or self._subscriptions[key] == subscription)]
+            if not active:
+                for key in scoped.keys() & self._attaching.keys():
+                    waiting = self._attaching[key].notices
+                    if len(waiting) >= self._queue.maxsize:
+                        raise HarnessBackpressure('history notices exceeded the attach handoff bound')
+                    waiting.append(params)
+                return False
+
+        fact = mode in ('forget', 'purge')
+        valid = (type(params.get('version')) is int and params['version'] == 1
+                 and type(identity.get('instanceEpoch')) is int
+                 and all(isinstance(identity.get(field), str) and identity[field]
+                         for field in ('profileId', 'instanceId', 'backendId', 'sessionId', 'branchId'))
+                 and isinstance(subscription, str) and bool(subscription)
+                 and type(through) is int and through >= 0)
+        if fact:
+            revision, scope = params.get('factRevision'), params.get('factScope')
+            if (valid and type(revision) is int and revision > 0 and through == 0
+                    and isinstance(scope, Mapping) and isinstance(scope.get('id'), str) and scope['id']
+                    and scope.get('kind') in ('user', 'session', 'workspace', 'persona')
+                    and (scope['kind'] != 'session' or scope['id'] == identity['sessionId'])):
+                projection, read_only = active[0]
+                applied = projection.apply_fact_revision(revision)
+                if read_only and applied:
+                    self._disconnect_notifications.frame(ServerNotice(kind='history_invalidated', params=params))
+                return applied and not read_only
+        elif valid and mode in ('clear', 'delete', 'recall'):
+            try:
+                coordinate = _history_coordinate(params, 'throughSequence')
+            except HarnessProtocolError:
+                coordinate = None
+            if coordinate is not None:
+                projection, read_only = active[0]
+                applied = self._apply_boundary(projection, *coordinate, read_only=read_only)
+                if read_only:
+                    self._disconnect_notifications.frame(ServerNotice(kind='history_invalidated', params=params))
+                    return False
+                if not applied:
+                    # A fetch may have seeded the coordinate before the wire notice.
+                    # That does not retire any independently displayed record page.
+                    self._disconnect_notifications.frame(ServerNotice(
+                        kind='records_history_boundary', params=params))
+                return applied
+
+        self._publish(ProtocolNotice(message='malformed history_invalidated notice', raw=params))
+        if fact:
+            for projection, _ in active:
+                self._publish(ServerNotice(kind='fact_authority_unknown', params={
+                    'identity': self._identity_wire(projection.identity),
+                }))
+            return False
+        for projection, _ in active:
+            projection.require_resync('malformed_history_invalidated')
+        raise HarnessTransportClosed('malformed history_invalidated: reconnect and resynchronize')
+
+    def _is_record_subscription(self, key):
+        with self._projections_lock:
+            receipt = self._subscriptions.get(key)
+            return receipt is not None and receipt == self._record_routes.get(key)
+
+    def _apply_boundary(self, projection, sequence, version, *, read_only=False):
+        notices = []
+        applied = projection.apply_history_boundary(sequence, version=version, notices=notices)
+        if not read_only:
+            for notice in notices:
+                self._publish(notice)
+        return applied
+
+    def _accept_history_ack(self, result, request):
+        if not isinstance(result, Mapping) or result.get('invalidated') is not True:
+            return
+        coordinate = _history_coordinate(result)
+        if coordinate is None:
+            return
+        identity = EventIdentity.from_wire(request['identity']).session()
+        sequence, version = coordinate
+        read_only = self._is_record_subscription(identity.key)
+        if self._apply_boundary(self.projection(identity), sequence, version, read_only=read_only):
+            notice = ServerNotice(kind='history_invalidated', params={
+                'identity': request['identity'], 'mode': request['mode'], 'version': 1,
+                'throughSequence': sequence, 'historyVersion': version,
+            })
+            if read_only:
+                self._disconnect_notifications.frame(notice)
+            else:
+                self._publish(notice)
+
+    def _seed_history_coordinate(self, projection, coordinate, *, read_only=False):
+        if coordinate is not None:
+            sequence, version = coordinate
+            self._apply_boundary(projection, sequence, version, read_only=read_only)
+            notices = projection.seed_history_cursor(projection.history_floor)
+            if not read_only:
+                for notice in notices:
+                    self._publish(notice)
+
+    def _request_attach(self, identity, params, timeout, *, read_only=False):
+        handoff = _AttachHandoff(read_only, [])
+        with self._projections_lock:
+            previous = self._subscriptions.pop(identity.key, None)
+            self._attaching[identity.key] = handoff
+            if read_only:
+                self._record_routes.setdefault(identity.key, '')
+        if previous is not None:
+            # H can replace the old receipt even if this ACK never reaches P.
+            self._notify_subscription_retiring(identity)
+
+        def register(result):
+            if not isinstance(result, Mapping) or result.get('kind') != 'attach' or not result.get('subscriptionId'):
+                raise HarnessProtocolError('session.attach returned no subscription')
+            self._seed_history_coordinate(self.projection(identity), _history_coordinate(result), read_only=read_only)
+            with self._projections_lock:
+                receipt = self._subscriptions[identity.key] = str(result['subscriptionId'])
+                if read_only:
+                    self._record_routes[identity.key] = receipt
+                self._attaching.pop(identity.key)
+            for notice in handoff.notices:
+                if self._apply_history_boundary(notice):
+                    self._publish(ServerNotice(kind='history_invalidated', params=notice))
+
+        try:
+            return self._request('session.attach', params, timeout, on_result=register)
+        except HarnessClientError:
+            if previous is not None:
+                # A rejected request may not have replaced the old ID at H.
+                self._release_attach_in_background(previous)
+            raise
+        finally:
+            with self._projections_lock:
+                self._attaching.pop(identity.key, None)
 
     def _raise_closing_fault(self, frame: Mapping[str, Any]) -> None:
         """`id: null` 的错误帧 = 这条连接要断了；把它变成**可读的失败**。
@@ -1279,34 +2013,50 @@ class HarnessClient:
 
     def _on_event(self, params: Mapping[str, Any]) -> None:
         event = event_from_notification(params)
+        if isinstance(event, DurableEvent) and event.subscription_id:
+            key = (event.identity.session_id, event.identity.branch_id)
+            with self._projections_lock:
+                if key in self._record_routes:
+                    handoff = self._attaching.get(key)
+                    retired = self._record_routes[key]
+                    active = self._subscriptions.get(key)
+                    # A live attach can deliver replay before its ACK. Keep that
+                    # path, but never project frames from the retiring read receipt.
+                    if (event.subscription_id == retired or (handoff is not None and handoff.read_only)
+                            or (handoff is None and event.subscription_id != active)):
+                        return
         projection = self._projection_for_wire(event.identity)
         if isinstance(event, DurableEvent):
+            if self._schedule_host is not None and event.category == "turn_terminal" and event.identity.turn_id:
+                owner_scope = SessionIdentity(event.identity.profile_id, event.identity.backend_id,
+                                              event.identity.session_id, event.identity.branch_id)
+                self._schedule_host.revoke(identity=owner_scope, turn=event.identity.turn_id)
             notices = projection.apply_durable(event)
             self._publish(event)
             for notice in notices:
                 self._publish(notice)
             return
         if isinstance(event, DisplayUpdate):
-            notices = projection.apply_display(event)
-            self._publish(event)
+            with projection.read_lock():
+                admitted = projection.permits_ephemeral(event.identity.turn_id)
+                notices = projection.apply_display(event)
+            if admitted:
+                self._publish(event)
             for notice in notices:
                 self._publish(notice)
             return
         if isinstance(event, DiagnosticUpdate):
             # 诊断帧只贡献进度/说明（C6）；投影必须看到它，否则界面拿不到百分比。
-            projection.apply_diagnostic(event)
-            self._publish(event)
+            with projection.read_lock():
+                admitted = projection.permits_ephemeral(event.identity.turn_id)
+                projection.apply_diagnostic(event)
+            if admitted:
+                self._publish(event)
             return
         self._publish(event)
 
     def _publish(self, item: Any) -> None:
-        with self._callbacks_lock:
-            callbacks = list(self._callbacks)
-        for callback in callbacks:
-            try:
-                callback(item)
-            except Exception:  # noqa: BLE001 - 订阅者异常不许打死读线程
-                LOGGER.exception("harness client subscriber raised")
+        self._disconnect_notifications.frame(item)
         try:
             self._queue.put_nowait(item)
         except queue.Full:
@@ -1315,30 +2065,35 @@ class HarnessClient:
                 return
             if self._overflow is None:
                 self._overflow = HarnessBackpressure(
-                    "the client event queue is full and a durable frame cannot be dropped"
+                    "the client event queue is full; reconnect and resynchronize"
                 )
+                notify = self._publish_failure(
+                    self._overflow, defer_disconnect=self._schedule_host is not None,
+                )
+                with self._projections_lock:
+                    for projection in self._projections.values():
+                        projection.apply_server_notice({"kind": "client_overflow", "resync": "full_required"})
+                if notify is not None:
+                    notify(ServerNotice(kind="client_overflow", params={"resync": "full_required"}))
 
     def subscribe(self, callback: Callable[[Any], None]) -> Callable[[], None]:
-        """注册订阅回调（在读线程里被调用；回调里不许发同步请求）。"""
-        with self._callbacks_lock:
-            self._callbacks.append(callback)
-
-        def unsubscribe() -> None:
-            with self._callbacks_lock:
-                if callback in self._callbacks:
-                    self._callbacks.remove(callback)
-
-        return unsubscribe
+        """Subscribe to frames and terminal disconnect. Callbacks must not issue RPCs."""
+        return self._disconnect_notifications.subscribe(callback)
 
     def next_event(self, timeout: float | None = None) -> Any:
-        """取下一个类型化事件；超时抛 `HarnessTimeout`。"""
-        if self._overflow is not None:
-            raise self._overflow
+        """取下一个类型化事件；超时抛 `HarnessTimeout`。
+
+        `timeout` 是一次短 poll（消费方传 0.1 s 级别），不是回合预算；连接关闭/心跳
+        超时/读线程失败会立即唤醒（队列里有 `_Closed` 且 `failure` 已置位），所以在
+        不传 timeout 时也不会对一次失联无限阻塞。
+        """
+        if self.failure is not None:
+            raise self.failure
         try:
             item = self._queue.get(timeout=timeout) if timeout is not None else self._queue.get()
         except queue.Empty as error:
             raise HarnessTimeout("no event arrived in time") from error
-        if isinstance(item, _Closed):
+        if isinstance(item, _Closed) or self.failure is not None:
             failure = self.failure
             raise failure if failure is not None else HarnessTransportClosed("connection closed")
         return item
@@ -1360,6 +2115,8 @@ class HarnessClient:
         with self._consumer_lock:
             if self._consumer_owner is owner:
                 self._consumer_owner = None
+                if self._schedule_host is not None:
+                    self._schedule_host.revoke(owner=owner)
 
     @property
     def consumer_busy(self) -> bool:
@@ -1417,10 +2174,20 @@ class HarnessClient:
         timeout: float | None = None,
         allow_resync: bool = True,
     ) -> AttachResult:
-        """高水位 attach：原子移交 + 重放补齐；返回时投影已追平 highWatermark。"""
+        """Attach and replay through the advertised watermark."""
+        with self._attach_lock:
+            return self._attach(identity, cursor_sequence, want_display, streams,
+                                want_diagnostics, guard, timeout, allow_resync)
+
+    def _attach(self, identity, cursor_sequence, want_display, streams,
+                want_diagnostics, guard, timeout, allow_resync):
         self._require_profile(identity)
         projection = self.projection(identity)
         sequence = projection.applied_sequence if cursor_sequence is None else int(cursor_sequence)
+        with self._projections_lock:
+            existing = self._subscriptions.get(identity.key)
+        if existing and existing not in self._history_reader_refs:
+            self.detach(existing, reason="client_switch")
         params: dict[str, Any] = {
             "identity": self._identity_wire(identity),
             "cursor": {
@@ -1438,7 +2205,7 @@ class HarnessClient:
         if guard:
             params["guard"] = dict(guard)
         try:
-            result = self._request("session.attach", params, timeout)
+            result = self._request_attach(identity, params, timeout)
         except HarnessRpcError as error:
             if error.rpc_code is RpcCode.ATTACH_OVERRUN:
                 return self._attach_after_overrun(
@@ -1459,7 +2226,7 @@ class HarnessClient:
                 )
                 return replace(resynced, resynced=True)
             raise
-        return self._finish_attach(identity, result, resynced=False)
+        return self._finish_or_detach(identity, result, resynced=False)
 
     def _resync_cursor(self, error: HarnessRpcError) -> int:
         data = error.data if isinstance(error.data, Mapping) else {}
@@ -1488,8 +2255,21 @@ class HarnessClient:
             "instanceEpoch": self.instance_epoch,
             "sequence": 0,
         }
-        result = self._request("session.attach", live_params, timeout)
-        return self._finish_attach(identity, result, resynced=resynced)
+        result = self._request_attach(identity, live_params, timeout)
+        return self._finish_or_detach(identity, result, resynced=resynced)
+
+    def _finish_or_detach(self, identity, result, *, resynced):
+        try:
+            return self._finish_attach(identity, result, resynced=resynced)
+        except HarnessClientError:
+            self._detach_failed_attach(str(result['subscriptionId']))
+            raise
+
+    def _detach_failed_attach(self, subscription):
+        try:
+            self.detach(subscription, reason='error')
+        except HarnessClientError:
+            LOGGER.debug('failed to detach after history synchronization failed', exc_info=True)
 
     def _finish_attach(
         self, identity: SessionIdentity, result: Mapping[str, Any], *, resynced: bool
@@ -1515,7 +2295,8 @@ class HarnessClient:
                 )
             )
         for event in events:
-            projection.apply_durable(event)
+            for notice in projection.apply_durable(event):
+                self._publish(notice)
         high_watermark = int(result.get("highWatermark") or 0)
         truncated = replay.get("truncated")
         if isinstance(truncated, Mapping):
@@ -1525,10 +2306,9 @@ class HarnessClient:
             )
         if projection.applied_sequence < high_watermark:
             self.repair_history(identity, from_sequence=projection.applied_sequence + 1)
+        if projection.applied_sequence < high_watermark:
+            raise HarnessProtocolError("attach did not establish a contiguous history boundary")
         subscription_id = str(result.get("subscriptionId") or "")
-        if subscription_id:
-            with self._projections_lock:
-                self._subscriptions[identity.key] = subscription_id
         return AttachResult(
             subscription_id=subscription_id,
             high_watermark=high_watermark,
@@ -1545,45 +2325,113 @@ class HarnessClient:
         )
 
     def attach_recent(self, identity: SessionIdentity, *, limit_events: int,
-                      timeout: float | None = None) -> int:
+                      timeout: float | None = None, want_display: bool = True) -> int:
         """Register live delivery at H, then seed only a bounded suffix through H."""
+        with self._attach_lock:
+            return self._attach_recent(identity, limit_events, timeout, want_display)
+
+    def _attach_recent(self, identity, limit_events, timeout, want_display):
         if not 1 <= limit_events <= 1000:
             raise ValueError("limit_events must be 1..1000")
         self._require_profile(identity)
         projection = self.projection(identity)
         with self._projections_lock:
             existing = self._subscriptions.get(identity.key)
-        if existing and projection.high_watermark and not projection.needs_resync:
+        if existing and (not want_display or (not self._is_record_subscription(identity.key)
+                        and projection.high_watermark and not projection.needs_resync)):
             return projection.high_watermark
-        if existing:
+        if existing and existing not in self._history_reader_refs:
             self.detach(existing, reason="client_switch")
-        result = self._request("session.attach", {
+        result = self._request_attach(identity, {
             "identity": self._identity_wire(identity),
             "cursor": {"mode": "live_only", "instanceId": self.instance_id,
                        "instanceEpoch": self.instance_epoch, "sequence": 0},
-            "subscription": {"wantDisplay": True, "streams": list(DEFAULT_STREAMS),
-                             "wantDiagnostics": True},
-        }, timeout)
+            "subscription": {"wantDisplay": want_display,
+                             "streams": list(DEFAULT_STREAMS) if want_display else [],
+                             "wantDiagnostics": want_display},
+            **({} if want_display else {"guard": {"replayLimitEvents": 0}}),
+        }, timeout, read_only=not want_display)
         if not isinstance(result, Mapping) or result.get("kind") != "attach":
             raise HarnessProtocolError("session.attach did not answer with kind=attach")
         subscription = str(result["subscriptionId"])
-        with self._projections_lock:
-            self._subscriptions[identity.key] = subscription
         try:
             high = int(result["highWatermark"])
-            if high:
+            if high and want_display:
                 start = max(1, high - limit_events + 1)
-                events = self.fetch_range(identity, start, high, timeout=timeout)
-                if not events or events[-1].sequence != high:
+                events = []
+                last_coordinate = None
+                while start <= high:
+                    fetched = self.fetch(
+                        identity, start, limit_events=high - start + 1, timeout=timeout,
+                    )
+                    last_coordinate = fetched.history_coordinate
+                    self._seed_history_coordinate(projection, last_coordinate)
+                    page = self._range_events(fetched, identity, start, high)
+                    if not page:
+                        break
+                    events.extend(page)
+                    next_sequence = fetched.next_sequence
+                    if next_sequence <= page[-1].sequence:
+                        raise HarnessProtocolError("history pagination did not advance")
+                    start = next_sequence
+                    if fetched.exhausted:
+                        break
+                if not events:
+                    if _history_coordinate(result) is not None or last_coordinate is not None:
+                        if projection.history_floor < high:
+                            raise HarnessProtocolError('empty fetch does not establish the visible history boundary')
+                    elif high != int(result.get("resumeFrom") or 0) - 1:
+                        raise HarnessProtocolError("empty history does not match the attach watermark")
+                    for notice in projection.seed_history_cursor(high):
+                        self._publish(notice)
+                elif events[-1].sequence != high:
                     raise HarnessProtocolError("recent history did not reach its attach watermark")
-                projection.apply_recent(events)
+                else:
+                    for notice in projection.apply_recent(events):
+                        self._publish(notice)
+                if projection.high_watermark < high:
+                    raise HarnessProtocolError("recent attach did not establish a contiguous history boundary")
             return high
         except Exception:
-            try:
-                self.detach(subscription, reason="error")
-            except HarnessClientError:
-                LOGGER.debug("failed to detach after recent history read failed", exc_info=True)
+            self._detach_failed_attach(subscription)
             raise
+
+    def attach_history_reader(self, identity, *, timeout=None) -> str:
+        """Borrow an existing subscription or return ownership of a temporary one."""
+        with self._attach_lock:
+            receipt = self._subscriptions.get(identity.key)
+            if receipt and not self._is_record_subscription(identity.key):
+                return ""
+            if not receipt:
+                self.attach_recent(identity, limit_events=1, want_display=False, timeout=timeout)
+                receipt = self._subscriptions[identity.key]
+            self._history_reader_refs[receipt] = self._history_reader_refs.get(receipt, 0) + 1
+            return receipt
+
+    def detach_history_reader(self, identity, subscription):
+        with self._attach_lock:
+            count = self._history_reader_refs.get(subscription, 0)
+            if count > 1:
+                self._history_reader_refs[subscription] = count - 1
+                return
+            self._history_reader_refs.pop(subscription, None)
+            if not count or self._subscriptions.get(identity.key) != subscription:
+                return
+            try:
+                self.detach(subscription)
+            except HarnessClientError:
+                self._release_attach_in_background(subscription)
+
+    def _release_attach_in_background(self, receipt):
+        def release():
+            try:
+                # A retired ID cannot become live again. Do not hold the attach
+                # lock waiting for its cleanup ACK against a shared connection.
+                self._request('session.detach', {'subscriptionId': receipt, 'reason': 'error'})
+            except HarnessClientError:
+                LOGGER.debug('could not confirm release of attach receipt %s', receipt, exc_info=True)
+
+        threading.Thread(target=release, name='harness-attach-release', daemon=True).start()
 
     def fetch_range(self, identity: SessionIdentity, first: int, last: int, *,
                     timeout: float | None = None) -> tuple[DurableEvent, ...]:
@@ -1591,6 +2439,10 @@ class HarnessClient:
         if not 1 <= first <= last <= first + 999:
             raise ValueError("invalid bounded event range")
         result = self.fetch(identity, first, limit_events=last - first + 1, timeout=timeout)
+        return self._range_events(result, identity, first, last)
+
+    @staticmethod
+    def _range_events(result, identity, first, last):
         events = tuple(event for event in result.events if first <= event.sequence <= last)
         if any(event.identity.session() != identity for event in events):
             raise HarnessProtocolError("history returned an event for another branch")
@@ -1598,16 +2450,25 @@ class HarnessClient:
             raise HarnessProtocolError("history returned a non-contiguous page")
         return events
 
+    def _notify_subscription_retiring(self, identity):
+        self._disconnect_notifications.frame(ServerNotice(kind='subscription_retiring', params={
+            'identity': self._identity_wire(identity),
+        }))
+
     def detach(self, subscription_id: str, *, reason: str = "idle") -> dict:
         if reason not in ("client_switch", "idle", "error"):
             raise ValueError("reason must be client_switch, idle or error")
-        result = self._request(
-            "session.detach", {"subscriptionId": subscription_id, "reason": reason}
-        )
-        with self._projections_lock:
-            for key, value in list(self._subscriptions.items()):
-                if value == subscription_id:
-                    del self._subscriptions[key]
+        with self._attach_lock:
+            with self._projections_lock:
+                detached = [self._projections[key].identity for key, value in self._subscriptions.items()
+                            if value == subscription_id]
+                for identity in detached:
+                    del self._subscriptions[identity.key]
+            for identity in detached:
+                self._notify_subscription_retiring(identity)
+            result = self._request(
+                "session.detach", {"subscriptionId": subscription_id, "reason": reason}
+            )
         return dict(result or {})
 
     def fetch(
@@ -1621,6 +2482,55 @@ class HarnessClient:
             "instance": {"instanceId": self.instance_id, "instanceEpoch": self.instance_epoch},
         }
         result = self._request("event.fetch", params, timeout) or {}
+        return FetchResult(
+            events=self._fetched_events(result),
+            next_sequence=int(result.get("nextSequence") or from_sequence),
+            high_watermark=int(result.get("highWatermark") or 0),
+            exhausted=bool(result.get("exhausted")),
+            history_coordinate=_history_coordinate(result),
+        )
+
+    def canonical_history_page(self, identity: SessionIdentity, before: int | None, *,
+                               limit_events: int, timeout: float | None = None):
+        """Read a bounded backwards page in lineage, not live projection, coordinates."""
+        self._require_profile(identity)
+        params = {
+            "identity": self._identity_wire(identity), "canonical": True,
+            "limitEvents": limit_events,
+            "instance": {"instanceId": self.instance_id, "instanceEpoch": self.instance_epoch},
+        }
+        if before is not None:
+            params["beforeSequence"] = before
+        result = self._request("event.fetch", params, timeout)
+        if not isinstance(result, Mapping) or result.get("kind") != "canonicalHistory":
+            raise HarnessProtocolError("engine does not support canonical history pagination")
+        events = self._fetched_events(result)
+        if len(events) > limit_events or any(
+            event.identity.session_id != identity.session_id
+            or event.identity.profile_id != identity.profile_id
+            or event.identity.backend_id != identity.backend_id for event in events
+        ):
+            raise HarnessProtocolError("canonical history returned events outside its scope")
+        positions = [event.sequence for event in events]
+        if (positions != sorted(set(positions)) or any(position < 1 for position in positions)
+                or (before is not None and positions and positions[-1] >= before)):
+            raise HarnessProtocolError("canonical history did not move backwards")
+        cursor = result.get("nextBeforeSequence")
+        if cursor is not None and (type(cursor) is not int or not positions or cursor != positions[0]):
+            raise HarnessProtocolError("canonical history returned an invalid cursor")
+        coordinate = _history_coordinate(result)
+        if coordinate is None:
+            raise HarnessProtocolError("canonical history returned no visibility coordinate")
+        projection = self.projection(identity)
+        self._seed_history_coordinate(projection, coordinate, read_only=self._is_record_subscription(identity.key))
+        through, version = coordinate
+        revision = projection.history_revision
+        if revision != (version, through) and not (coordinate == (0, 0) and revision == (0, -1)):
+            raise HarnessProtocolError("canonical history visibility changed during read")
+        return events, cursor, revision
+
+    @staticmethod
+    def _fetched_events(result):
         events: list[DurableEvent] = []
         for raw in result.get("events") or ():
             envelope = raw.get("envelope") if isinstance(raw, Mapping) else None
@@ -1636,19 +2546,14 @@ class HarnessClient:
                     delivery="fetch",
                 )
             )
-        return FetchResult(
-            events=tuple(events),
-            next_sequence=int(result.get("nextSequence") or from_sequence),
-            high_watermark=int(result.get("highWatermark") or 0),
-            exhausted=bool(result.get("exhausted")),
-        )
+        return tuple(events)
 
     def usage(
         self,
         identity: SessionIdentity,
         *,
         turn_id: str | None = None,
-        limit_rows: int = 64,
+        limit_rows: int = USAGE_QUERY_MAX_ROWS,
         timeout: float | None = None,
     ) -> UsageReport:
         """读**这个**回合的逐请求用量账（`usage.query`，只读、有界、按 session/turn）。
@@ -1657,8 +2562,8 @@ class HarnessClient:
         服务端对"还没有终态的回合"和"终态已被保留窗口裁掉的回合"都返回错误而不是空
         列表：空列表会被读成"这一轮没花钱"。
         """
-        if not 1 <= int(limit_rows) <= 64:
-            raise ValueError("limit_rows must be 1..64")
+        if not 1 <= int(limit_rows) <= USAGE_QUERY_MAX_ROWS:
+            raise ValueError(f"limit_rows must be 1..{USAGE_QUERY_MAX_ROWS}")
         params: dict[str, Any] = {
             "identity": self._identity_wire(identity, turn_id=turn_id),
             "limitRows": int(limit_rows),
@@ -1693,9 +2598,11 @@ class HarnessClient:
         pages = 0
         while pages < max_pages:
             pages += 1
-            fetched = self.fetch(identity, page_from)
+            fetched = self.fetch(identity, page_from, timeout=timeout)
+            self._seed_history_coordinate(projection, fetched.history_coordinate)
             for event in fetched.events:
-                projection.apply_durable(event)
+                for notice in projection.apply_durable(event):
+                    self._publish(notice)
             if fetched.exhausted or not fetched.events:
                 break
             page_from = fetched.next_sequence
@@ -1711,36 +2618,124 @@ class HarnessClient:
             pages += 1
             start = projection.applied_sequence + 1
             fetched = self.fetch(identity, start)
+            self._seed_history_coordinate(projection, fetched.history_coordinate)
             if not fetched.events:
                 break
             for event in fetched.events:
-                projection.apply_durable(event)
+                for notice in projection.apply_durable(event):
+                    self._publish(notice)
         return projection.applied_sequence
 
-    def submit(self, submission: Submission, *, timeout: float | None = None) -> SubmitResult:
+    def submit(
+        self, submission: Submission, *, timeout: float | None = None, schedule_owner: Any = None,
+    ) -> SubmitResult:
         self._require_profile(submission.identity)
-        result = self._request(
-            "session.submit",
-            submission.to_wire_params(
-                instance_id=self.instance_id, instance_epoch=self.instance_epoch
-            ),
-            timeout,
-        )
+        projection = self.projection(submission.identity)
+        scope = projection.submission_scope()
+        if schedule_owner is not None:
+            channel = self._schedule_host
+            with self._consumer_lock:
+                if channel is None or self._consumer_owner is not schedule_owner:
+                    raise HarnessClientError("schedule routing requires the current consumer")
+
+        params = submission.to_wire_params(instance_id=self.instance_id, instance_epoch=self.instance_epoch)
+        # No digest work on the reader thread. Before any history cut there is
+        # no receipt-based admission; durable events retain their normal role.
+        expected_digest = (submission.payload_digest or payload_digest(params['submission']['payload'])
+                           if scope[0][1] >= 0 else None)
+
+        def on_result(result: Any) -> None:
+            if not isinstance(result, Mapping) or result.get('kind') != 'submit':
+                return
+            receipt = result.get('receipt')
+            if isinstance(receipt, Mapping):
+                claim_scope = None
+                if ('duplicateOf' in result and result['duplicateOf'] is None and expected_digest
+                        and _receipt_matches_submission(receipt, expected_digest)):
+                    claim_scope = scope
+                for notice in projection.note_receipt(submission.submission_id, dict(receipt), scope=claim_scope):
+                    self._publish(notice)
+            if schedule_owner is not None:
+                with self._consumer_lock:
+                    if self._consumer_owner is schedule_owner:
+                        channel.note_submit(result, submission.identity, schedule_owner)
+        attempted = False
+
+        def mark_write():
+            nonlocal attempted
+            attempted = True
+
+        try:
+            result = self._request('session.submit', params, timeout, on_result=on_result,
+                                   before_write=mark_write)
+        except SubmitNotSent:
+            raise
+        except Exception as exc:  # noqa: BLE001 - classify by whether transport.write was entered
+            if attempted:
+                raise
+            raise _not_sent_error(exc) from exc
         if not isinstance(result, Mapping) or result.get("kind") != "submit":
             raise HarnessProtocolError("session.submit did not answer with kind=submit")
-        receipt = dict(result.get("receipt") or {})
-        projection = self.projection(submission.identity)
-        projection.note_receipt(submission.submission_id, receipt)
+        receipt = result.get("receipt")
+        if not isinstance(receipt, Mapping):
+            raise HarnessProtocolError("session.submit did not return a receipt object")
         return SubmitResult(
-            receipt=receipt,
+            receipt=dict(receipt),
             duplicate_of=result.get("duplicateOf"),
             submission_id=submission.submission_id,
         )
 
-    def steer(self, submission: Submission, *, timeout: float | None = None) -> SubmitResult:
-        """转向 = `session.submit` 带 `payload.intentKind="steering"`（不是新方法）。"""
+    def set_schedule_host_handler(self, handler: Callable[[ScheduleHostRequest], None] | None) -> None:
+        """Set one transport callback; it must only enqueue or signal, never run the operation."""
+        if self._schedule_host is None:
+            raise HarnessClientError("scheduleHost.v1 was not requested at hello")
+        self._schedule_host.set_handler(handler)
+
+    def revoke_schedule_owner(self, owner: Any) -> None:
+        if self._schedule_host is not None:
+            self._schedule_host.revoke(owner=owner)
+
+    def schedule_host_is_current(self, request: ScheduleHostRequest) -> bool:
+        return (not self._schedule_stop.is_set() and self.failure is None and self._schedule_host is not None
+                and self._schedule_host.current(request))
+
+    def respond_schedule_host(self, request: ScheduleHostRequest, receipt: Mapping[str, Any]) -> bool:
+        """Send one receipt on a caller-owned worker. Never retry after an uncertain delivery."""
+        if threading.current_thread() is self._reader:
+            raise HarnessClientError("schedule host replies must leave the reader thread")
+        channel = self._schedule_host
+        if channel is None or not channel.consume(request):
+            return False
+        result = self._request(SCHEDULE_RESPONSE, {"identity": request.identity.to_wire(
+            instance_id=self.instance_id, instance_epoch=self.instance_epoch, turn_id=request.turn_id,
+            operation_id=request.operation_id, request_id=request.request_id,
+        ), "receipt": dict(receipt)}, schedule_deadline=self._reply_deadline(request))
+        return isinstance(result, Mapping) and result.get("kind") == "scheduleHost" and result.get("accepted") is True
+
+    def _reply_deadline(self, request: ScheduleHostRequest) -> float:
+        """H 端有效期 → 本次单调截止：与本地 RPC 预算取较早的那一个。
+
+        有效期是 H 的依据（它过期就拒收），本地预算只是我们的耐心上限。两张表各自
+        管自己那一半，回包只认这一个时刻：等写锁、写前、等 ACK 都按它算。
+        """
+        remaining = (request.deadline - datetime.now(timezone.utc)).total_seconds()
+        return time.monotonic() + min(remaining, self.request_timeout)
+
+    def steer(self, submission: Submission, *, turn_id: str = "",
+              timeout: float | None = None) -> SubmitResult:
+        """转向 = `session.submit` 带 `payload.intentKind="steering"`（不是新方法）。
+
+        `turn_id` 是**这条插话要投给哪个回合**（线上 `payload.turnId`）。引擎只把它交给
+        那一个仍在跑的回合；回合已经结束、或这一拍不是它了，引擎回 `-32042 not_attached`
+        并留下一条 `undelivered` 的转向回执，既不会另起回合，也不会投给分支上后来的
+        那一轮。老调用方不传时线缆形状与修前逐字相同（那次提交按普通新提交处理——产品
+        路径必须传，见 `harness_session.HarnessTurn.steer`）。
+        """
         payload = dict(submission.payload)
         payload["intentKind"] = "steering"
+        target = str(turn_id or "").strip()
+        if target:
+            payload["turnId"] = target
         return self.submit(submission.with_payload(payload), timeout=timeout)
 
     def cancel(
@@ -1765,6 +2760,8 @@ class HarnessClient:
         ) or {}
         if result.get("kind") != "cancel":
             raise HarnessProtocolError("turn.cancel did not answer with kind=cancel")
+        if self._schedule_host is not None and result.get("cancelRequested") and result.get("turnId"):
+            self._schedule_host.revoke(identity=identity, turn=result["turnId"])
         return CancelResult(
             turn_id=str(result.get("turnId") or ""),
             cancel_requested=bool(result.get("cancelRequested")),
@@ -1884,6 +2881,51 @@ class HarnessClient:
         if result.get("kind") != "taskCancel":
             raise HarnessProtocolError("task.cancel did not answer with kind=taskCancel")
         return TaskCancelResult.from_wire(result)
+
+    def resume_child(
+        self,
+        identity: SessionIdentity,
+        task_id: str,
+        *,
+        prompt: str,
+        turn_id: str = "",
+        timeout: float | None = None,
+    ) -> "TaskResumeResult":
+        """继续**同一条** child（`task.resume`）：同一个会话/分支，`prompt` 是这一轮的新指令。
+
+        为什么必须有 `prompt`：续一条没有新事的 child 就是把同一份活再跑一遍——服务端拿
+        "非空指令"当"这次真的多了一件事"的凭据（`-32602 data.reason=prompt_missing`），
+        所以这里也在发出之前就拒（少一个来回，也多一条能读的错）。
+
+        **不吞错误**：续不上（还在跑 / 结果未知 / 没有完整执行快照 / 引擎重启过 / 名额满）
+        一律是 `-32602 data.reason=not_resumable` 的 `HarnessRpcError`，原信封上抛；
+        所有权不属于当前回合是 `-32042 data.reason=not_your_child`。调用方据此上屏原因，
+        不许把"被拒"读成"已续"。
+
+        `turn_id` 是**父回合**（必填）：服务端拿它（连同 sessionId）核对所有权，并且续跑
+        要占那个回合还开着的名额与预算池。
+        """
+        key = str(task_id or "").strip()
+        if not key:
+            raise HarnessProtocolError("task.resume needs a taskId")
+        parent = str(turn_id or "").strip()
+        if not parent:
+            raise HarnessProtocolError(
+                "task.resume needs the parent turn: a resume that names no turn cannot be "
+                "ownership-checked")
+        instruction = str(prompt or "").strip()
+        if not instruction:
+            raise HarnessProtocolError(
+                "task.resume needs a non-empty prompt: it is what the child should do next")
+        wire = self._identity_wire(identity, turn_id=parent)
+        result = self._request(
+            "task.resume",
+            {"identity": wire, "taskId": key, "prompt": instruction},
+            CHILD_TASK_TIMEOUT if timeout is None else timeout,
+        ) or {}
+        if result.get("kind") != "taskResume":
+            raise HarnessProtocolError("task.resume did not answer with kind=taskResume")
+        return TaskResumeResult.from_wire(result)
 
     def read_child(
         self,
@@ -2146,13 +3188,8 @@ class HarnessClient:
         scope: dict[str, Any] = {}
         if isinstance(request, ApprovalRequest):
             request_id = request.request_id
-            if identity is None:
-                identity = SessionIdentity(
-                    profile_id=request.identity.profile_id,
-                    backend_id=request.identity.backend_id,
-                    session_id=request.identity.session_id,
-                    branch_id=request.identity.branch_id,
-                )
+            identity = request.identity.session()
+            route_identity = request.route_identity.session()
             # 应答要报出**这一条审批**的作用域：服务端按 session+branch+turn+operation
             # 核对（D4.5-A2），只报 requestId 不足以证明"答复的是这一条"。
             if request.identity.turn_id:
@@ -2165,6 +3202,7 @@ class HarnessClient:
                 target_digest = request.target_digest
         else:
             request_id = str(request)
+            route_identity = identity
         if identity is None:
             raise ValueError("identity is required when the approval is passed by id")
         if approval_revision is None or target_digest is None:
@@ -2176,8 +3214,10 @@ class HarnessClient:
             "approvalRevision": int(approval_revision),
             "targetDigest": target_digest,
         }
+        # 不传 timeout 时用默认 RPC 预算：它覆盖 120 s 用户决策 TTL + 协议余量，
+        # 避免服务端还在等这张卡时客户端先判死。
         result = self._request("approval.respond", params, timeout) or {}
-        self.projection(identity).resolve_approval(request_id)
+        self.projection(route_identity).resolve_approval(request_id)
         return ApprovalResult(
             request_id=request_id,
             resolved=bool(result.get("resolved")),
@@ -2241,6 +3281,7 @@ class HarnessClient:
             raise ValueError(
                 "questionRevision is required: it says which card this answer belongs to"
             )
+        # 与审批同一份默认预算：覆盖提问 TTL（未答走默认答案）+ 协议余量。
         result = self._request("question.respond", params, timeout) or {}
         revision = result.get("questionRevision")
         return QuestionResult(
@@ -2351,8 +3392,8 @@ class HarnessClient:
         )
 
     def list_all_sessions(self, *, backend_id: str | None = None,
-                          page_limit: int = DEFAULT_PAGE_LIMIT, max_pages: int = 200,
-                          timeout: float | None = None) -> tuple[SessionSummary, ...]:
+                          page_limit: int = DEFAULT_PAGE_LIMIT, max_pages: int | None = 200,
+                          timeout: float | None = None, cancel=None) -> tuple[SessionSummary, ...]:
         """翻页把会话清单读完（游标不许打转、同一条不许出现两次）。"""
         seen: dict[tuple[str, str], SessionSummary] = {}
         cursors: set[str] = set()
@@ -2360,7 +3401,9 @@ class HarnessClient:
         pages = 0
         while True:
             pages += 1
-            if pages > int(max_pages):
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("session discovery cancelled")
+            if max_pages is not None and pages > int(max_pages):
                 raise HarnessProtocolError(
                     f"session.list did not finish in {max_pages} pages")
             page = self.list_sessions(backend_id=backend_id, cursor=cursor,
@@ -2460,15 +3503,170 @@ class HarnessClient:
     def diagnostics(self) -> dict:
         return dict(self._request("diagnostics.query", {}) or {})
 
-    def call(self, method: str, params: Mapping[str, Any] | None = None) -> Any:
+    def compact_session(
+        self,
+        session_id: str,
+        branch_id: str | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> SessionCompactResult:
+        """`session.compact`：手动压缩当前明确会话/分支，不创建普通 turn、不排队。
+
+        参数 `{sessionId, branchId?}`（两个都必须是 namespaced id）；省略 `branchId`
+        时由服务端在唯一分支解析（多分支回 `branch_required`）。结构化结果含
+        `completed` / `alreadyRunning` / `empty` / `cancelled`；主回合运行或分支被占
+        时服务端回 `-32002`，由调用方按忙/占用处理。畸形响应抛
+        `HarnessProtocolError`，非法 id 在本地拒绝。
+        """
+        if not is_namespaced_id(session_id):
+            raise ValueError(f"sessionId must be a namespaced id: {session_id!r}")
+        branch: str | None = None
+        if branch_id is not None:
+            branch = str(branch_id).strip()
+            if not is_namespaced_id(branch):
+                raise ValueError(f"branchId must be a namespaced id: {branch_id!r}")
+        params: dict[str, Any] = {"sessionId": session_id}
+        if branch is not None:
+            params["branchId"] = branch
+        result = self._request("session.compact", params, timeout=timeout)
+        return SessionCompactResult.from_wire(result)
+
+    compact = compact_session
+
+    def side_question(
+        self,
+        session_id: str,
+        question: str,
+        *,
+        branch_id: str | None = None,
+        side_question_id: str | None = None,
+        resume: bool = False,
+        timeout: float | None = None,
+    ) -> SideQuestionResult:
+        """`session.sideConversation`：开始或续用独立只读副会话。
+
+        线缆形状见 `contracts/ipc.schema.json#sideQuestionParams/sideQuestionResult`：
+        请求 `{sessionId, branchId?, sideQuestionId?, question, resume?}`，响应是带
+        `kind="sideQuestion"` 的结构化结果；`resume=true` 只用于续用已有副会话。
+        `branch_id` 给出时显式传入，省略时由服务端
+        在唯一分支时解析（多分支 `branch_required`，绝不静默跨分支）；`side_question_id`
+        允许调用方预先生成 id 以便在响应前用 `side_question_cancel` 取消。旧调用
+        `side_question(session_id, question)` 保持兼容。畸形响应抛 `HarnessProtocolError`；
+        空问题/非法 id 在本地就拒绝，不发请求。
+        """
+        if not is_namespaced_id(session_id):
+            raise ValueError(f"sessionId must be a namespaced id: {session_id!r}")
+        branch: str | None = None
+        if branch_id is not None:
+            branch = str(branch_id).strip()
+            if not is_namespaced_id(branch):
+                raise ValueError(f"branchId must be a namespaced id: {branch_id!r}")
+        caller_id: str | None = None
+        if side_question_id is not None:
+            caller_id = str(side_question_id).strip()
+            if not is_namespaced_id(caller_id):
+                raise ValueError(
+                    f"sideQuestionId must be a namespaced id: {side_question_id!r}"
+                )
+        text = str(question or "").strip()
+        if not text:
+            raise ValueError("side question must not be empty")
+        params: dict[str, Any] = {"sessionId": session_id, "question": text}
+        if branch is not None:
+            params["branchId"] = branch
+        if caller_id is not None:
+            params["sideQuestionId"] = caller_id
+        if resume:
+            params["resume"] = True
+        result = self._request(
+            "session.sideConversation",
+            params,
+            timeout=timeout,
+        )
+        if not isinstance(result, Mapping) or result.get("kind") != "sideQuestion":
+            raise HarnessProtocolError(
+                "session.sideQuestion did not answer with kind=sideQuestion"
+            )
+        return SideQuestionResult.from_wire(result)
+
+    def side_question_cancel(
+        self,
+        session_id: str,
+        side_question_id: str,
+        *,
+        branch_id: str | None = None,
+        timeout: float | None = None,
+    ) -> SideQuestionCancelResult:
+        """`session.sideQuestionCancel`：取消一个在途 `/btw` 旁路问答。
+
+        线缆形状见 `contracts/ipc.schema.json#sideQuestionCancelParams/sideQuestionCancelResult`：
+        请求 `{sessionId, sideQuestionId, branchId?}`。返回真实业务状态
+        （`cancel_requested` / `already_finished` / `not_found`）；畸形响应抛
+        `HarnessProtocolError`，非法 id 在本地拒绝。
+        """
+        if not is_namespaced_id(session_id):
+            raise ValueError(f"sessionId must be a namespaced id: {session_id!r}")
+        if not is_namespaced_id(side_question_id):
+            raise ValueError(
+                f"sideQuestionId must be a namespaced id: {side_question_id!r}"
+            )
+        params: dict[str, Any] = {
+            "sessionId": session_id,
+            "sideQuestionId": side_question_id,
+        }
+        if branch_id is not None:
+            branch = str(branch_id).strip()
+            if not is_namespaced_id(branch):
+                raise ValueError(f"branchId must be a namespaced id: {branch_id!r}")
+            params["branchId"] = branch
+        result = self._request(
+            "session.sideQuestionCancel",
+            params,
+            timeout=timeout,
+        )
+        if not isinstance(result, Mapping) or result.get("kind") != "sideQuestionCancel":
+            raise HarnessProtocolError(
+                "session.sideQuestionCancel did not answer with kind=sideQuestionCancel"
+            )
+        return SideQuestionCancelResult.from_wire(result)
+
+    def call(
+        self, method: str, params: Mapping[str, Any] | None = None, *, timeout: float | None = None,
+    ) -> Any:
         """一次普通请求：给没有专用方法的那些（`config.*`、`runtime.describe`）。
 
         专用方法之所以存在，是因为它们要做的转换多于一次请求（握手、分页、投影）；
         这些新方法没有转换，再为每个方法加一个包装只会让协议目录和客户端各多一份要
         同步的清单。错误照旧统一抛 `HarnessRpcError` 的子类，调用方看到的语义与专用
         方法一致。
+
+        写前失败按 `submit()` 的同一条结构事实收口：还没进入 `transport.write` 的异常
+        带上本次零写标记（普通异常包成 `SubmitNotSent`，`HarnessBackpressure` 保持原
+        类型并附 `not_sent`/`attempted`）；写中/写后异常保持原样。
+        `HarnessBackpressure` 是客户端队列自身的可见故障（调用方要按重连重同步处理），
+        保持原异常类型，不冒充“没写出”。
         """
-        return self._request(method, dict(params or {}))
+        request = dict(params or {})
+        on_result = None
+        if method == "history.invalidate":
+            on_result = lambda result: self._accept_history_ack(result, request)
+        attempted = False
+
+        def mark_write():
+            nonlocal attempted
+            attempted = True
+
+        try:
+            return self._request(
+                method, request, timeout=timeout, on_result=on_result,
+                before_write=mark_write,
+            )
+        except SubmitNotSent:
+            raise
+        except Exception as exc:  # noqa: BLE001 - classify by whether transport.write was entered
+            if attempted:
+                raise
+            raise _not_sent_error(exc) from exc
 
     # ------------------------------------------------------------ 等待与消费
     def wait_for_terminal(
@@ -2514,9 +3712,11 @@ __all__ = [
     "ApprovalResult",
     "AttachResult",
     "CancelResult",
+    "COMPACT_STATUSES",
     "FetchResult",
     "HarnessClient",
     "HelloResult",
+    "SessionCompactResult",
     "SubmitResult",
     "HarnessDisplayGap",
     "HarnessSequenceGap",

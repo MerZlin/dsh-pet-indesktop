@@ -41,12 +41,6 @@ BUILTIN_ASSISTANT_PERSONA = (
 
 
 def resolve_persona(raw) -> str:
-    """本轮生效的助手人设：非空自定义（strip + 截断）否则内置简版。
-
-    容错口径：非字符串（手改配置/旧版本写入）一律按"空"处理，**绝不抛**——
-    人设解析失败不该让一次对话发不出去。
-    """
+    """只返回用户显式填写的人设；空值不向提示词添加默认人设。"""
     text = raw.strip() if isinstance(raw, str) else ""
-    if not text:
-        return BUILTIN_ASSISTANT_PERSONA
     return text[:PERSONA_MAX_CHARS]

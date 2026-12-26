@@ -7,7 +7,8 @@
 `policy` 的 A3/L1/`catchup=none`、`service._ensure_goal()`，见 `harness_action.py`），
 生产投递口 `goal.submitWindow` 也接上了；缺的一直是**用户能按到的那一下**：产品里没有
 任何界面会创建一个 `class: goal` 的定时任务，于是"每隔 N 分钟自动推进一次"只存在于
-配置与模型侧的动作里。本模块给那一页（`goal_page.py` 的目标卡）提供判定层。
+配置与模型侧的动作里。本模块给目标判据层（`goal_page.GoalPage`）提供判定层——那一层只把
+开关动作转成一次判定调用（`enable_schedule` / `disable_schedule` / `rearm_schedule`）。
 
 ## 三条不许让的规矩
 

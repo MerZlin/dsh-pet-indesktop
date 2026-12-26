@@ -15,7 +15,7 @@
    半张结果表；
 5. **坏路径都可见**：空查询、纯标点、超长查询、结果上限、搜索失败各有合理表现，
    面板不崩；
-6. **旧行为不变**：没有查询时会话列表一字未改（分组、空态、计数都在原地）。
+6. **无查询时会话列表照旧**：没有查询时照旧显示会话列表（单工作区也保留组头，空态、计数都在原地）。
 
 **不改任何磁盘数据**：本文件里的用例只读会话库，`store.save()` 只用来造夹具。
 """
@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 import time
 
@@ -33,13 +34,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
+from pet.assistant import harness_lane, harness_session, harness_sessions  # noqa: E402
 from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import search_ui  # noqa: E402
 from pet.assistant import session as asst_session  # noqa: E402
 from pet.assistant import session_search as ss  # noqa: E402
 from pet.chat.models import ChatMessage  # noqa: E402
 from pet.config import Config  # noqa: E402
-from tests.test_assistant_panel import _FakeService, _pump_until  # noqa: E402
+from tests.test_assistant_panel import _FakeService, _pump_deferred, _pump_until  # noqa: E402
+from tests.test_harness_client_support import harness_binary, isolated, write_script  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -102,15 +105,161 @@ def _results(panel):
 
 
 # ---------------------------------------------------------------- 1. 能搜到正文
-def test_a_query_that_only_lives_in_message_bodies_is_found(tmp_path):
+@pytest.fixture
+def harness_search_panel(tmp_path, request):
+    assert harness_binary() is not None, "building pet-harness is required for the search regression"
+    with isolated(tmp_path):
+        count = getattr(request, "param", 2)
+        replies = ["填充回复内容。" * 42] * count
+        replies[0] = BODY_ROWS[1][1][1][1]
+        replies[-1] = "最后一轮已结束。" * 80
+        script = write_script(tmp_path, [
+            {"text": text, "finishReason": "stop"} for text in replies
+        ])
+        cfg = Config(base=tmp_path)
+        cfg.set("assistant_harness_engine", harness_session.ENGINE_STDIO)
+        cfg.set("assistant_harness_script", str(script))
+        cfg.set("assistant_harness_verify", "off")
+        cfg.set("chat_agent_write_root", str(tmp_path))
+        assert cfg.save()
+        panel = asst_panel.AssistantPanel(cfg, service=_FakeService())
+        try:
+            panel.show()
+            for text in ("写个周报\n私人请求针", *(f"补充第 {i} 轮" for i in range(1, count))):
+                panel.set_input_text(text)
+                panel.send_message()
+                assert _pump_until(lambda: not panel._busy, budget=30), panel.state_text()
+            lane = harness_lane.lane_for(panel)
+            session_id = lane.harness_session_id()
+            old_id = panel.current_session_id()
+            assert harness_session.session_token(old_id) == session_id
+            database = harness_session.harness_root(cfg) / "harness.sqlite3"
+            with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as conn:
+                assert conn.execute(
+                    "SELECT count(*) FROM events WHERE session_id=? AND category='model_message'",
+                    (session_id,),
+                ).fetchone()[0] >= 2
+            harness_sessions.note_session(cfg, session_id, title="周报")
+            panel.new_session()
+            panel.open_history()
+            panel.refresh_sessions()
+            assert session_id in [panel.session_list.item(i).data(0x0100)
+                                  for i in range(panel.session_list.count())]
+            yield panel, cfg, session_id, old_id
+        finally:
+            harness_lane.close_lane(panel)
+            panel.deleteLater()
+            _pump_deferred()
+
+
+def _query_done(panel, query):
+    panel.session_search.setText(query)
+    assert _pump_until(lambda: panel.search_report() is not None
+                       and panel.search_report().query == query, budget=10), (
+        panel.search_results().head_text())
+    return panel.search_report()
+
+
+def test_harness_search_opens_the_exact_older_message_without_a_legacy_duplicate(
+    harness_search_panel, monkeypatch,
+):
+    panel, cfg, session_id, old_id = harness_search_panel
+    legacy = asst_session.new_session(cfg, provider_id="p", system_prompt="s")
+    legacy.session_id = old_id
+    legacy.messages = [ChatMessage("assistant", "番茄钟 legacy copy")]
+    panel.store.save(legacy)
+    panel.store.flush()
+    monkeypatch.setattr(harness_sessions, "RECENT_HISTORY_EVENTS", 3)
+    report = _query_done(panel, "番茄钟")
+    assert [(hit.session_id, hit.role) for hit in report.hits] == [(session_id, "assistant")]
+    assert _query_done(panel, "这个词不存在于会话").total_matches == 0
+    report = _query_done(panel, "私人请求针")
+    assert [(hit.session_id, hit.role) for hit in report.hits] == [(session_id, "user")]
+    _query_done(panel, "番茄钟")
+    hit = panel.search_report().hits[0]
+    revealed = []
+    original_reveal = panel._reveal_message
+
+    def record_reveal(anchor):
+        revealed.append(anchor)
+        original_reveal(anchor)
+
+    monkeypatch.setattr(panel, "_reveal_message", record_reveal)
+    assert panel.search_results().activate_row(0)
+    assert revealed == [hit.message_id], "短会话也必须以稳定消息标识调用定位"
+    assert _pump_until(lambda: any("番茄钟" in b.text() for b in panel._bubbles), budget=10)
+    lane = harness_lane.lane_for(panel)
+    assert lane.harness_session_id() == session_id
+    assert panel.current_page() == "conversation"
+    target = next(b for b in panel._bubbles if "番茄钟" in b.text())
+    assert target.role == "assistant"
+    viewport = panel.conversation.viewport()
+    assert _pump_until(lambda: viewport.rect().intersects(
+        target.rect().translated(target.mapTo(viewport, target.rect().topLeft()))))
+    user_texts = [bubble.text() for bubble in panel._bubbles if bubble.role == "user"]
+    assert user_texts == ["写个周报\n私人请求针", "补充第 1 轮"], (
+        "历史气泡画的必须是用户原话，不是整份请求内容：" + repr(user_texts))
+
+
+@pytest.mark.parametrize(("failure", "reason"), [
+    ("deleted", "会话可能已删除"),
+    ("unavailable", "找不到执行引擎"),
+    ("list-failed", "无法确认这条会话是否仍在"),
+    ("disconnected", "重新连接后再试"),
+    ("anchor-gone", "这条消息已不在当前会话历史中"),
+], ids=["deleted", "unavailable", "list-failed", "disconnected", "anchor-gone"])
+def test_harness_search_rejects_stale_hits_with_a_visible_reason(
+    harness_search_panel, monkeypatch, tmp_path, failure, reason,
+):
+    panel, cfg, session_id, _ = harness_search_panel
+    report = _query_done(panel, "番茄钟")
+    assert [hit.session_id for hit in report.hits] == [session_id]
+    results = panel.search_results()
+    assert results.isVisible()
+    lane = harness_lane.lane_for(panel)
+    before = (lane.harness_session_id(), panel.current_page())
+    client = lane.assistant().client()
+    list_sessions = client.list_all_sessions
+
+    def changed_list(**kwargs):
+        if failure == "list-failed":
+            raise ConnectionError("session.list connection went away")
+        if failure == "disconnected":
+            from pet.harness_client.errors import HarnessTransportClosed
+
+            raise HarnessTransportClosed("connection closed")
+        return tuple(row for row in list_sessions(**kwargs) if row.session_id != session_id)
+
+    with monkeypatch.context() as patch:
+        if failure == "unavailable":
+            patch.setenv("PET_HARNESS_BIN", str(tmp_path / "missing-pet-harness.exe"))
+        elif failure == "anchor-gone":
+            database = harness_session.harness_root(cfg) / "harness.sqlite3"
+            with sqlite3.connect(database) as conn:
+                conn.execute("UPDATE events SET event_id=? WHERE event_id=?",
+                             ("event:changed", report.hits[0].message_id))
+        else:
+            patch.setattr(client, "list_all_sessions", changed_list)
+        opened = results.activate_row(0)
+        assert opened is False, "结果仍在搜索列表里，不代表点击后真的打开了"
+        assert results.note_label.isVisible() and reason in results.note_label.text()
+        assert (lane.harness_session_id(), panel.current_page()) == before
+        assert results.row_count() == 1, "拒绝后应保留结果供用户重试"
+
+
+@pytest.mark.parametrize("use_harness", [False, True], ids=["legacy-off", "harness"])
+def test_a_query_that_only_lives_in_message_bodies_is_found(tmp_path, use_harness, request):
     """**这一条是整批的核心**：标题与首条用户消息都没有「番茄钟」，旧过滤器必然空表。"""
-    panel, _service, cfg = _panel(tmp_path)
-    try:
+    if use_harness:
+        panel, _, _, _ = request.getfixturevalue("harness_search_panel")
+    else:
+        panel, _service, cfg = _panel(tmp_path)
+        cfg.set("assistant_harness_engine", harness_session.ENGINE_OFF)
         _seed(cfg, BODY_ROWS)
         panel.show()
         panel.open_history()
         panel.refresh_sessions()
-
+    try:
         # 旧过滤器（标题 + 首条用户消息）对这个查询一条都看不见
         assert panel.session_query() == ""
         panel.session_search.setText("番茄钟")
@@ -126,8 +275,9 @@ def test_a_query_that_only_lives_in_message_bodies_is_found(tmp_path):
         # 时间：相对时间（与侧轨同一种说法），空串说明没读到消息时刻
         assert any(word in text for word in ("刚刚", "分钟前", "小时前", "昨天", "-")), text
     finally:
-        panel.close()
-        _pump(60)
+        if not use_harness:
+            panel.close()
+            _pump(60)
 
 
 def test_chinese_and_case_insensitive_queries_both_work(tmp_path):
@@ -519,7 +669,8 @@ def test_without_a_query_the_session_list_is_exactly_as_before(tmp_path):
         panel.refresh_sessions()
 
         assert _results(panel).isHidden(), "没有查询时结果区整块收起（不占位）"
-        assert len(_labels(panel)) == 3
+        labels = _labels(panel)
+        assert labels[0] == "今天" and set(labels[1:]) == {"读一份资料", "周报", "归档笔记"}
         assert panel.recent_label.isHidden(), "没有搜索时不显示计数"
         assert panel.rail_empty.isHidden()
         assert panel.session_search.text() == ""
@@ -531,7 +682,8 @@ def test_without_a_query_the_session_list_is_exactly_as_before(tmp_path):
         panel.session_search.clear()
         _pump(120)
         assert _results(panel).isHidden()
-        assert len(_labels(panel)) == 3
+        labels = _labels(panel)
+        assert labels[0] == "今天" and set(labels[1:]) == {"读一份资料", "周报", "归档笔记"}
     finally:
         panel.close()
         _pump(60)
@@ -600,3 +752,174 @@ def test_the_results_view_uses_only_pinned_visual_tokens():
     import re
 
     assert not re.search(r"#[0-9A-Fa-f]{6}\b", module), "Python 侧不许新造色值"
+
+
+def test_harness_ownership_uses_engine_discovery_without_sidecar(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    cfg = Config(base=tmp_path)
+    discovered = 'session:discovered'
+    stale = 'session:stale'
+    harness_sessions.note_session(cfg, stale, title='stale')
+    monkeypatch.setattr(harness_sessions, 'note_discovered', lambda *args, **kwargs: None)
+    monkeypatch.setattr(harness_lane, 'sessions_mod', harness_sessions)
+    client = SimpleNamespace(list_all_sessions=lambda **kwargs: [SimpleNamespace(
+        session_id=discovered, updated_at='', event_count=1, terminal_state='')])
+    assistant = SimpleNamespace(available=lambda: True, client=lambda: client)
+    lane = SimpleNamespace(panel=SimpleNamespace(config=cfg), assistant=lambda: assistant,
+                           _run_off_gui=lambda work, name: work())
+    assert not harness_sessions.is_known(cfg, discovered)
+    assert harness_lane.HarnessLane.owns_session(lane, discovered)
+    assert not harness_lane.HarnessLane.owns_session(lane, stale)
+
+
+@pytest.mark.parametrize('harness_search_panel', [8], indirect=True)
+def test_harness_search_scrolls_to_an_old_hit_across_multiple_screens(harness_search_panel):
+    panel, _, session_id, _ = harness_search_panel
+    from tests.test_assistant_journey_45 import _in_viewport
+
+    lane = harness_lane.lane_for(panel)
+    bar = panel.conversation.verticalScrollBar()
+    assert lane.open_if_owned(session_id) is True
+    def old_hits():
+        return [b for b in panel._bubbles if '番茄钟' in b.text()]
+
+    assert _pump_until(lambda: bar.maximum() > 0 and old_hits()
+                       and not any(_in_viewport(panel, b) for b in old_hits()), budget=5), (
+        f'普通打开后旧命中应位于视口外：maximum={bar.maximum()}, '
+        f'value={bar.value()}, bubbles={len(panel._bubbles)}, hits={len(old_hits())}')
+
+    panel.open_history()
+    report = _query_done(panel, '番茄钟')
+    message_id = report.hits[0].message_id
+    assert panel.search_results().activate_row(0)
+    assert _pump_until(lambda: len(lane.history) == 8, budget=5), (
+        f'锚点页应包含 8 轮历史，实得 {len(lane.history)} 轮')
+
+    target = next(b for b in panel._bubbles if b.property('harnessMessageId') == message_id)
+    viewport = panel.conversation.viewport()
+    assert _pump_until(lambda: bar.maximum() > viewport.height()
+                       and _in_viewport(panel, target)
+                       and not _in_viewport(panel, panel._bubbles[-1]), budget=5), (
+        f'锚点布局未到位：maximum={bar.maximum()}, viewport={viewport.height()}, '
+        f'value={bar.value()}')
+    assert panel.conversation.verticalScrollBar().maximum() > panel.conversation.viewport().height()
+    assert _in_viewport(panel, target)
+    assert not _in_viewport(panel, panel._bubbles[-1])
+
+
+# ------------------------------------------- 失效命中的下一步（审计榜第 8 条，2026-12-05）
+def _hit(**overrides):
+    from pet.assistant.session_search import SearchHit
+
+    values = dict(
+        session_id="session:stale", character_id="c", session_title="周报",
+        session_preview="写个周报", session_created_at="2026-12-01T10:00:00",
+        session_updated_at="2026-12-01T10:00:00", session_pinned=False,
+        message_id="event:gone", role="assistant",
+        message_at="2026-12-01T10:00:00", message_index=3,
+        snippet="本周把番茄钟功能的收尾做完了", coverage=1.0, occurrences=1,
+        exact_phrase=False, clipped=False,
+    )
+    values.update(overrides)
+    return SearchHit(**values)
+
+
+def _report(hits, query="番茄钟"):
+    from pet.assistant.session_search import SearchReport
+
+    return SearchReport(
+        query=query, terms=(query,), hits=tuple(hits), scanned_sessions=1,
+        scanned_messages=len(hits), skipped_sessions=0, total_matches=len(hits),
+        truncated_results=False, truncated_scan=False, truncated_query=False,
+        reason="", elapsed_ms=1.0, cache_hits=0, cache_misses=0,
+    )
+
+
+def test_a_stale_hit_offers_two_next_steps_and_no_dead_buttons():
+    """点不开的命中：两个**真能点**的出口；调用方没接的那一路一枚都不摆出来。"""
+    calls = []
+    results = search_ui.SessionSearchResults(
+        open_hit=lambda *_args: "这条消息已不在当前会话历史中",
+        research=lambda: calls.append("research"),
+        open_session=lambda session_id: calls.append(("open", session_id)),
+    )
+    results.apply_report(_report([_hit()]))
+    assert results.activate_row(0) is False
+    assert "这条消息已不在当前会话历史中" in results.note_label.text()
+    actions = results.recovery_actions()
+    assert set(actions) == {"research", "open_session"}, actions
+    assert all(button.isVisible() for button in actions.values())
+    actions["research"].click()
+    assert calls == ["research"], calls
+    assert not results._recovery.isVisible(), "重搜之后旧的出口还摆着"
+    results.deleteLater()
+
+
+def test_without_wired_actions_a_stale_hit_shows_no_buttons_at_all():
+    """没有下一步就不许显示成可点：没接动作时一枚都不摆出来（不是灰着）。"""
+    results = search_ui.SessionSearchResults(
+        open_hit=lambda *_args: "会话可能已删除，或已不在当前执行引擎中。")
+    results.apply_report(_report([_hit()]))
+    assert results.activate_row(0) is False
+    assert "会话可能已删除" in results.note_label.text()
+    assert results.recovery_actions() == {}
+    assert not results.research_button.isVisible()
+    assert not results.open_session_button.isVisible()
+    assert not results._recovery.isVisible()
+    results.deleteLater()
+
+
+def test_a_partial_wiring_shows_only_the_action_that_can_really_run():
+    """只接了「重搜」时，屏上就只有「重搜」——另一个不许摆成能点的样子。"""
+    calls = []
+    results = search_ui.SessionSearchResults(
+        open_hit=lambda *_args: "这条消息已不在当前会话历史中",
+        research=lambda: calls.append("research"),
+    )
+    results.apply_report(_report([_hit()]))
+    assert results.activate_row(0) is False
+    actions = results.recovery_actions()
+    assert set(actions) == {"research"}, actions
+    assert not results.open_session_button.isVisible()
+    results.deleteLater()
+
+
+def test_an_expired_hit_opens_the_session_without_the_dead_anchor(
+    harness_search_panel, monkeypatch,
+):
+    """「只打开该会话」真的打开它，并且**不再**拿那条失效锚点去定位。"""
+    panel, cfg, session_id, _ = harness_search_panel
+    report = _query_done(panel, "番茄钟")
+    results = panel.search_results()
+    database = harness_session.harness_root(cfg) / "harness.sqlite3"
+    with sqlite3.connect(database) as conn:
+        conn.execute("UPDATE events SET event_id=? WHERE event_id=?",
+                     ("event:changed", report.hits[0].message_id))
+    assert results.activate_row(0) is False
+    actions = results.recovery_actions()
+    assert set(actions) == {"research", "open_session"}, actions
+
+    revealed = []
+    monkeypatch.setattr(panel, "_reveal_message", lambda anchor: revealed.append(anchor))
+    actions["open_session"].click()
+    lane = harness_lane.lane_for(panel)
+    assert lane.harness_session_id() == session_id
+    assert panel.current_page() == "conversation"
+    assert revealed == [], "只打开会话时又拿失效锚点定位了一次"
+    assert not results.note_label.isVisible()
+
+
+def test_researching_the_same_keyword_starts_a_fresh_query(harness_search_panel):
+    """「重新搜索当前关键词」= 按现在输入框里的字立刻再搜一遍（不是一个死文案）。"""
+    panel, _, session_id, _ = harness_search_panel
+    report = _query_done(panel, "番茄钟")
+    results = panel.search_results()
+    results._show_recovery(session_id)          # 与"点不开"之后同一块出口
+    actions = results.recovery_actions()
+    assert "research" in actions, actions
+    actions["research"].click()
+    assert results.head_text() == search_ui.SEARCHING_TEXT, results.head_text()
+    assert not results.note_label.isVisible(), "重搜之后旧的失效说明还留着"
+    assert _pump_until(lambda: panel.search_report() is not report
+                       and panel.search_report().query == "番茄钟", budget=10)

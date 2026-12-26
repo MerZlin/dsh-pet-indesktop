@@ -391,6 +391,7 @@ REASON_TEXT = {
     'fs_no_text': '没给正文',
     'memory_empty_text': '没给内容',
     'memory_lock_conflict': '记忆文件正被占用',
+    'memory_service_unavailable': '记忆服务暂不可用，重连后再试',
     'web_empty_query': '搜索词是空的',
     'web_no_url': '没给网页地址',
     'web_no_results': '搜索引擎没有返回结果',

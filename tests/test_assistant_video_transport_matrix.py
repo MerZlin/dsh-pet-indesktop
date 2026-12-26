@@ -31,6 +31,7 @@ def test_no_wire_video_for_any_model_declaration(tmp_path, monkeypatch, protocol
     old_video = {"state": state, "source": "user" if state != "unknown" else "absent"}
     record["models"][0]["facts"]["inputVideo"] = old_video
     window = AiSettingsWindow(AiSettingsClient(connection), session_id="session:slot0")
+    assert window.wait_for_idle()
     panel, service, _cfg = _panel(tmp_path)
     dispatched = []
     real_lane = harness_lane.lane_for
@@ -49,6 +50,7 @@ def test_no_wire_video_for_any_model_declaration(tmp_path, monkeypatch, protocol
         assert window.findChild(QWidget, "ai-settings-input-video") is None
         assert window.findChild(QLabel, "ai-settings-video-note") is None
         window._persist_document()          # 写一次：这一页不许往文档里塞视频声明
+        assert window.wait_for_idle()
         expected_protocol = "openai_chat" if protocol == "unknown-protocol" else protocol
         assert connection.models_document["connections"][0]["protocol"] == expected_protocol
         assert _facts(connection.models_document, "exact-model-a")["inputVideo"] == old_video

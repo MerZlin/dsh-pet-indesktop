@@ -18,9 +18,10 @@ setPlainText() 恢复的是普通文本，clear() 和整段替换由 Qt 同时�
 留在上一行，不算紧邻）。粘贴（Ctrl+V 带修饰键）、展开/收起这些本模块自己的文档改写、纯
 光标移动都不会误触发，所以粘贴刚创建的标签不会立刻弹开。判据不取 `contentsChange`：
 输入法上屏时 Qt 会把改动报成整段替换（实测一次上屏报 `position=0, removed=2, added=7`），
-插入与标签的相对位置从信号里读不出来，而派发前的光标位置一直是对的。展开推迟到下一轮
-事件循环，不在输入法的派发里改文档；那一拍按折叠身份重新定位（位置可能已漂），用户光标
-按长度差映射回原处。
+插入与标签的相对位置从信号里读不出来，而派发前的光标位置一直是对的。按键输入在同一
+次派发里展开（光标按长度差映射回原处）：宿主在 textChanged 里重算行高，若推迟到下一轮
+事件循环，宿主的重排请求会再晚一拍才结算。输入法上屏仍推迟到下一轮事件循环，不在输入法
+的派发里改文档；那一拍按折叠身份重新定位（位置可能已漂）。
 
 投影只有一份实现，走 `_runs` 的字符格式区间，**不移动光标**：光标落点会让 Qt 重排整段
 并逐个重问内联对象尺寸。输入框逐键要读四遍全文（候选面板一次 + 发送键/行高/命令候选
@@ -175,6 +176,27 @@ def _full_range(doc: QTextDocument) -> tuple[int, int]:
     return 0, doc.characterCount() - 1
 
 
+def plain_cursor_position(edit: PasteFoldTextEdit, position: int | None = None) -> int:
+    """文档光标（Qt UTF-16）→ 完整正文（`toPlainText()`）里的 UTF-16 光标位置。
+
+    折叠对象在文档里只占 1 个 UTF-16 位置，在完整正文里占它那段原文；草稿存的是
+    完整正文，光标必须换到同一套坐标里（直接用文档位置会让恢复后的落点漂到标签处）。
+    与 `_project` 共用同一条投影实现，不另写一套折叠算法。
+    """
+    document = edit.document()
+    if position is None:
+        position = edit.textCursor().position()
+    try:
+        offset = int(position)
+    except (TypeError, ValueError):
+        offset = 0
+    offset = max(0, min(offset, document.characterCount() - 1))
+    projected = _project(document, 0, offset)
+    if projected is None:
+        return offset
+    return len(projected.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
 def _line_breaks(text: str) -> str:
     return text.replace("\u2029", "\n").replace("\u2028", "\n")
 
@@ -240,6 +262,10 @@ class PasteFoldTextEdit(QPlainTextEdit):
 
     def text(self) -> str:
         return self.toPlainText()
+
+    def plain_cursor_position(self, position: int | None = None) -> int:
+        """光标在完整正文（`toPlainText()`）里的 UTF-16 位置，见模块级同名函数。"""
+        return plain_cursor_position(self, position)
 
     def toPlainText(self) -> str:  # noqa: N802
         """发送和草稿读完整正文。"""
@@ -348,7 +374,7 @@ class PasteFoldTextEdit(QPlainTextEdit):
                 return found[1].ident
         return None
 
-    def _guard_fold_edge(self, dispatch, event) -> None:
+    def _guard_fold_edge(self, dispatch, event, *, defer: bool = False) -> None:
         """一次用户输入：落点在标签旁边、且这一下真的往那段里插进了字，就展开那段折叠。
 
         判据取的是**派发之前的光标位置**，不用 `contentsChange`：输入法上屏时 Qt 会把
@@ -367,8 +393,11 @@ class PasteFoldTextEdit(QPlainTextEdit):
             return
         if document.findBlock(self.textCursor().position()).blockNumber() != line:
             return
-        # 推迟一拍：输入法可能正拿着这次插入的组合态，不在它的派发里改文档。
-        QTimer.singleShot(0, self, lambda: self._auto_expand(ident))
+        if defer:
+            # 输入法可能正拿着这次插入的组合态：推迟一拍，不在它的派发里改文档。
+            QTimer.singleShot(0, self, lambda: self._auto_expand(ident))
+        else:
+            self._auto_expand(ident)
 
     def _auto_expand(self, ident: int) -> None:
         # 那一拍重按身份定位：期间用户可能又敲了字，位置早就漂了。
@@ -467,7 +496,7 @@ class PasteFoldTextEdit(QPlainTextEdit):
 
     def inputMethodEvent(self, event) -> None:  # noqa: N802
         # 预编辑与上屏都走这里，那正是"标签边上混排"的真实来源。
-        self._guard_fold_edge(super().inputMethodEvent, event)
+        self._guard_fold_edge(super().inputMethodEvent, event, defer=True)
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         point = event.pos()

@@ -7,7 +7,7 @@
 
 **五种形态**（`state()` 的取值）：`pending` 细圆环 / `running` 圆环 + 中心点 /
 `done` 实心 + 对勾 / `failed` 实心 + 叉 / `stopped` 实心 + 短横。颜色只取 `theme`：
-待办是最浅一档灰、停止是次级灰，**完成是成功绿、进行中是主色**（两支色相，
+待办与停止共用次级灰，**完成是成功绿、进行中是主色**（两支色相，
 2026-11-25 状态色批起二者不再同色），失败才是失败色——"没做完"不是"出错了"。
 
 **为什么自绘**：`✓ ✕ ● ○ ■ ▸ ▾` 这些字符在 offscreen 字体里会画成豆腐块（
@@ -21,10 +21,11 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from . import theme
+from .status_words import status_word
 
 #: 状态图形的五个形态。语义只有这些，颜色与形状一一对应（见 `_GLYPH_COLORS`）。
 STATE_PENDING = "pending"
@@ -33,9 +34,7 @@ STATE_DONE = "done"
 STATE_FAILED = "failed"
 STATE_STOPPED = "stopped"
 
-#: 系统要求减少动画时，进行中节点停在的那个相位（0.5 = 环 alpha≈100、半径≈4.8：
-#: "实心偏亮"的可辨识姿势，不是 0 那一帧的近不可见）。定义在这一层是因为**画它的人**
-#: 是 `StatusGlyph`；`cards.StepBar` 只是这个值的消费者。
+#: 减少动画时由 StepBar 停在半径 4.8 的静态相位，保留完整的环。
 STATIC_PULSE = 0.5
 
 #: 结果名 → 图形形态的别名表（各页自己的词表映射到这里：任务记录用 done/stopped/failed，
@@ -50,11 +49,11 @@ STATUS_GLYPH_STATES = {
 
 #: 状态 → 一个词（可访问名与 tooltip 用**词**，不用图形：读屏软件读不出三角形）。
 STATE_WORDS = {
-    STATE_PENDING: "待办",
-    STATE_RUNNING: "进行中",
-    STATE_DONE: "完成",
-    STATE_FAILED: "失败",
-    STATE_STOPPED: "已停止",
+    STATE_PENDING: status_word("pending"),
+    STATE_RUNNING: status_word("running"),
+    STATE_DONE: status_word("done"),
+    STATE_FAILED: status_word("failed"),
+    STATE_STOPPED: status_word("stopped"),
 }
 
 #: 状态 → 图形色。完成与进行中是**两支不同的色相**：完成取成功绿（`theme.SUCCESS`）、
@@ -64,7 +63,7 @@ STATE_WORDS = {
 #: 「停下」用 `INK_3`（与次级正文一档）而不是最浅的 `INK_4`：它是**发生过的事**（跑到一半
 #: 被停下），不是"还没轮到"；红色只留给真正的失败。
 _GLYPH_COLORS = {
-    STATE_PENDING: theme.INK_4,
+    STATE_PENDING: theme.INK_3,
     STATE_RUNNING: theme.INLINE_ACTIVE,
     STATE_DONE: theme.SUCCESS,
     STATE_FAILED: theme.INLINE_FAILURE,
@@ -84,9 +83,9 @@ class StatusGlyph(QWidget):
 
     * `pending` 细圆环（次级灰）；
     * `running` 圆环 + 实心中心点（主色 = 正在进行）；
-    * `done` 实心圆 + 白色对勾（**成功绿**，与进行中不同色相）；
-    * `failed` 实心圆 + 白色叉（失败色）；
-    * `stopped` 实心圆 + 白色短横（次级灰）。
+    * `done` 实心圆 + 反色对勾（**成功绿**，与进行中不同色相）；
+    * `failed` 实心圆 + 反色叉（失败色）；
+    * `stopped` 实心圆 + 反色短横（次级灰）。
 
     为什么自绘：`▸ ✓ ●` 这些字符在 offscreen 字体里画成豆腐块，而且它们在不同字号下的
     基线不一致，夹在 14px 中文行里会忽高忽低。自绘还顺手解决了"圆形要真的圆"。
@@ -100,6 +99,7 @@ class StatusGlyph(QWidget):
         #: 进行中那枚环的相位（0..1，`StepBar` 的脉冲推它；静态姿势 = STATIC_PULSE）
         self._pulse = STATIC_PULSE
         self.setObjectName("assistant-activity-status")
+        self.setProperty("glyphState", self._state)
         self.setFixedSize(self.SIZE, self.SIZE)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAccessibleName(state_word(self._state))
@@ -113,6 +113,10 @@ class StatusGlyph(QWidget):
         if state == self._state:
             return
         self._state = state
+        self.setProperty("glyphState", state)
+        if self.testAttribute(Qt.WidgetAttribute.WA_WState_Polished):
+            self.style().unpolish(self)
+            self.style().polish(self)
         self.setAccessibleName(state_word(state))
         self.update()
 
@@ -127,9 +131,18 @@ class StatusGlyph(QWidget):
         if self._state == STATE_RUNNING:
             self.update()
 
+    def _ink(self, role: QPalette.ColorRole, fallback: str) -> QColor:
+        # 局部 QSS 已经由 Qt 解析（包括 rgba），独立使用时仍有出厂色。
+        palette = self.palette()
+        if palette.isBrushSet(palette.currentColorGroup(), role):
+            return palette.color(role)
+        return QColor(fallback)
+
+    def _shape_color(self) -> QColor:
+        return self._ink(QPalette.ColorRole.WindowText, _GLYPH_COLORS.get(self._state, theme.INK_3))
+
     def color(self) -> str:
-        """这个状态用的图形色（用例读它，不读像素）。"""
-        return _GLYPH_COLORS.get(self._state, theme.INK_4)
+        return self._shape_color().name().upper()
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
         return QSize(self.SIZE, self.SIZE)
@@ -144,14 +157,12 @@ class StatusGlyph(QWidget):
         left = (self.width() - size) / 2.0 + 1.0
         top = (self.height() - size) / 2.0 + 1.0
         box = QRectF(left, top, size - 2.0, size - 2.0)
-        color = QColor(self.color())
+        color = self._shape_color()
         state = self._state
         if state in (STATE_PENDING, STATE_RUNNING):
             if state == STATE_RUNNING:
-                # 进行中：环随相位缩放并淡出（静态姿势那一帧也仍然亮、仍然是环）
-                ring = QColor(color)
-                ring.setAlpha(int(90 + 110 * (1.0 - self._pulse)))
-                painter.setPen(QPen(ring, 1.4))
+                # 相位只改半径，整个周期都保留环与中心点的对比度。
+                painter.setPen(QPen(color, 1.6))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 radius = size / 2.0 - 1.6 - 1.2 * (1.0 - self._pulse)
                 painter.drawEllipse(box.center(), radius, radius)
@@ -168,7 +179,7 @@ class StatusGlyph(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(color)
         painter.drawEllipse(box)
-        ink = QPen(QColor(theme.FIELD))
+        ink = QPen(self._ink(QPalette.ColorRole.HighlightedText, theme.FIELD))
         ink.setWidthF(1.5)
         ink.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(ink)

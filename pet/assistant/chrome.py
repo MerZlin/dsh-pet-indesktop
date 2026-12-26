@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
@@ -37,7 +38,7 @@ from . import theme
 log = logging.getLogger(__name__)
 
 #: 侧栏会话条目的行高。
-RAIL_ROW_HEIGHT = 34
+RAIL_ROW_HEIGHT = theme.SESSION_ROW_HEIGHT
 
 #: 会话条目右侧相对时间的数据角色（`QListWidgetItem.setData`）。
 TIME_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -61,13 +62,12 @@ ACTION_MENU = "menu"
 ACTION_DELETE = "delete"
 ACTION_RUNNING = "running"
 
-#: 行内操作按钮的边长、间距、离行右缘的留白（悬停/选中时才出现）。
-RAIL_ACTION_SIZE = 20
+#: 行内操作按钮的边长、间距、离行右缘的留白（命中框不小于 24px）。
+RAIL_ACTION_SIZE = 24
 RAIL_ACTION_GAP = 2
-RAIL_ACTION_INSET = 4
-#: 标题左侧内缩与右侧让位后的间隙（与旧版单行标题的留白同值）。
-RAIL_TITLE_INSET = 12.0
-RAIL_TITLE_GAP = 6.0
+RAIL_ACTION_INSET = theme.SPACE_4
+RAIL_TITLE_INSET = theme.SPACE_8
+RAIL_TITLE_GAP = theme.SPACE_4
 
 #: 侧栏视图上「鼠标停在第几行」的属性名：委托画按钮与面板判命中用**同一处**真值，
 #: 否则会出现"画了按钮却点不动"或反过来的错位。
@@ -121,6 +121,8 @@ def fit_header_title(panel) -> None:
     if shown != label.text():
         label.setText(shown)
     label.setToolTip("" if shown == full else full)
+    if label.accessibleName() != full:
+        label.setAccessibleName(full)
 
 
 def apply_model_gate(panel) -> bool:
@@ -188,24 +190,45 @@ def rail_row_actions(row_rect, *, busy: bool = False) -> list[tuple[str, QRectF]
     return actions
 
 
-def rail_actions_shown(*, selected: bool = False, hovered: bool = False) -> bool:
-    """行内两枚按钮**该不该出现 / 该不该可点**（W66-B2，2026-11-18 台账 §B ②）。
+def rail_actions_shown(*, selected: bool = False, hovered: bool = False,
+                       focused: bool = False) -> bool:
+    """行内「删除」槽**该不该露出 / 该不该可点**（绘制、命中与文字预算共用）。
 
-    改前是 `selected or hovered`：不悬停就看不见 `×`/`···`，于是"会话能删"这件事在屏上
-    根本不存在（d33 评审当时按"会变噪音"否掉了，用户随后改了口径：**常显**）。判据因此
-    回到 `True`。
-
-    两个入参**保留**：委托的 `paint` 与面板的 `_press_rail_action` 必须读**同一个**判定，
-    上一版那类缺陷（画了却点不动 / 要点才画）就是两处各判一次；这一处签名把"曾经参与
-    判断的两个事实"写在调用点上，将来要再收窄也只改这一行。
+    常态只露出一枚「更多」；选中、悬停或键盘焦点落在这行时才露出删除键。运行中的
+    行在同一个槽位换成活动标记（`ACTION_RUNNING`），状态常显。面板的
+    `_press_rail_action` 与委托的 `paint`、标题宽度都从这里取判据，不各判一份。
     """
-    return True
+    return bool(selected or hovered or focused)
+
+
+def rail_action_slots(*, busy: bool = False, selected: bool = False,
+                      hovered: bool = False, focused: bool = False) -> tuple[str, ...]:
+    """更多常显，第二槽只在显示删除键或运行标记时占宽。"""
+    if busy:
+        return (ACTION_MENU, ACTION_RUNNING)
+    return (ACTION_MENU, ACTION_DELETE) if rail_actions_shown(
+        selected=selected, hovered=hovered, focused=focused) else (ACTION_MENU,)
+
+
+def rail_visible_actions(row_rect, *, busy: bool = False, selected: bool = False,
+                         hovered: bool = False, focused: bool = False) -> list[tuple[str, QRectF]]:
+    """`rail_row_actions` 中此刻真的画在屏上、真的可命中的那一组。"""
+    slots = rail_action_slots(busy=busy, selected=selected, hovered=hovered,
+                              focused=focused)
+    return [(kind, box) for kind, box in rail_row_actions(row_rect, busy=busy)
+            if kind in slots]
+
+
+def rail_action_reserve(action_count: int) -> float:
+    """标题右侧要为 `action_count` 枚动作槽留出的宽度（绘制与标题预算同一把尺）。"""
+    count = max(1, int(action_count))
+    return (RAIL_ACTION_INSET + RAIL_ACTION_SIZE * count
+            + RAIL_ACTION_GAP * max(0, count - 1) + RAIL_TITLE_GAP)
 
 
 def rail_row_tip(item) -> str:
     """会话行的悬停提示：**完整标题 + 相对时间**（W66-B2 之后那一格不再画时间）。
 
-    为什么要有它：`×`/`···` 常显之后，右侧那一格被两枚按钮占满，相对时间没有地方画。
     时间仍是用户关心的事实（"这条是刚才那条吗"），所以它搬进悬停提示，连同**未省略**
     的完整标题——行宽 200px 时标题本来就会被省略号收口。读的是同一个 `TIME_ROLE`，
     没有第二份"这条会话什么时候更新过"的真值。
@@ -215,6 +238,62 @@ def rail_row_tip(item) -> str:
     title = str(item.data(Qt.ItemDataRole.DisplayRole) or "")
     stamp = str(item.data(TIME_ROLE) or "")
     return f"{title} · {stamp}" if stamp else title
+
+
+def _common_prefix(first: str, second: str) -> int:
+    limit = min(len(first), len(second))
+    index = 0
+    while index < limit and first[index] == second[index]:
+        index += 1
+    return index
+
+
+def rail_distinguishing_title(text, peers, width: int, metrics) -> str:
+    """同前缀行优先露出能区分彼此的末段（窄侧栏下仍能分辨）。
+
+    单行默认仍按右侧省略；当右省略会与同列表里的另一条撞成同一串时，改用左侧
+    省略（保留不同结尾）；仍撞时退到最长公共前缀之后的差异段。宽到放得下的
+    完整标题原样返回，原文仍由 Qt 的 DisplayRole/提示/可访问名称保留。
+    """
+    value = str(text or "")
+    others = [str(peer or "") for peer in (peers or ())
+              if str(peer or "") and str(peer or "") != value]
+    width = max(0, int(width))
+    if not value or width <= 0:
+        return ""
+    if metrics.horizontalAdvance(value) <= width:
+        return value
+    right = metrics.elidedText(value, Qt.TextElideMode.ElideRight, width)
+    if not others:
+        return right
+    shared = max((_common_prefix(value, peer) for peer in others), default=0)
+    left = metrics.elidedText(value, Qt.TextElideMode.ElideLeft, width)
+    if shared >= 6 and left not in {metrics.elidedText(peer, Qt.TextElideMode.ElideLeft, width)
+                                    for peer in others}:
+        # 同前缀成组出现时优先露出能区分的末段（即使右省略恰好还没撞串）。
+        return left
+    if right not in {metrics.elidedText(peer, Qt.TextElideMode.ElideRight, width)
+                     for peer in others}:
+        return right
+    if left not in {metrics.elidedText(peer, Qt.TextElideMode.ElideLeft, width)
+                    for peer in others}:
+        return left
+    if 0 < shared < len(value):
+        tail = value[shared:].lstrip() or value[shared:]
+        candidate = "…" + tail
+        if metrics.horizontalAdvance(candidate) <= width:
+            return candidate
+        return metrics.elidedText(candidate, Qt.TextElideMode.ElideRight, width)
+    return right
+
+
+def rail_item_accessible_text(item) -> str:
+    """会话行完整的可访问读法：完整标题 + 相对时间（与提示同一份事实）。"""
+    if item is None:
+        return ""
+    title = str(item.data(Qt.ItemDataRole.DisplayRole) or "")
+    stamp = str(item.data(TIME_ROLE) or "")
+    return f"{title}，{stamp}" if stamp else title
 
 
 def rail_hover_row(view) -> int:
@@ -249,11 +328,143 @@ class RailRenameEdit(QLineEdit):
 #: 软件图标缓存：键是目标边长。三处头像共用同一份 QPixmap，不重复解码。
 _ICON_CACHE: dict[int, QPixmap] = {}
 
+_RGB_FUNC = re.compile(
+    r"^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})"
+    r"(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)$")
+READABLE_FALLBACKS = ("INK", "INK_2", "INK_3")
+MUTED_FALLBACKS = ("INK_3", "INK_2", "INK")
+DANGER_FALLBACKS = ("FAIL_TEXT", "DANGER", "INK")
 
-def _rgba(value: str, alpha: int) -> QColor:
-    color = QColor(value)
-    color.setAlpha(max(0, min(255, int(alpha))))
+
+def _parse_color(value) -> QColor:
+    if isinstance(value, QColor):
+        return QColor(value)
+    text = str(value or "").strip()
+    if not text:
+        return QColor()
+    color = QColor(text)
+    if color.isValid():
+        return color
+    match = _RGB_FUNC.fullmatch(text)
+    if match is None:
+        return QColor()
+    channels = [max(0, min(255, int(match.group(index)))) for index in (1, 2, 3)]
+    raw_alpha = match.group(4)
+    alpha = 255 if raw_alpha is None else max(0, min(255, round(float(raw_alpha) * 255)))
+    return QColor(*channels, alpha)
+
+
+def _with_alpha(color: QColor, alpha: int) -> QColor:
+    result = QColor(color)
+    result.setAlpha(max(0, min(255, int(alpha))))
+    return result
+
+
+def theme_tokens(config=None) -> dict[str, str]:
+    """当前生效的颜色令牌（出厂 TOKENS + 用户 theme.json 覆盖）。
+
+    自绘零件不能直接读 `theme.INK_MUTED` 这类亮色常量：用户主题热替换后常量不会变。
+    这里直接复用 `theme.stylesheet_values` 的生效值，不另存文件签名快照——QSS 与自绘
+    因此在任何时刻、包括同签名等长色值替换之后，都取到同一版令牌。
+    """
+    try:
+        return dict(theme.stylesheet_values(config))
+    except Exception:  # noqa: BLE001 - 读值失败时退回出厂值，自绘不因此不画
+        return dict(theme.TOKENS)
+
+
+def widget_config(widget):
+    """沿控件父链找宿主 `config`（独立控件构造时也能跟随面板配置热替换）。"""
+    current = widget
+    while current is not None:
+        config = getattr(current, "config", None)
+        if config is not None:
+            return config
+        current = current.parentWidget() if hasattr(current, "parentWidget") else None
+    return None
+
+
+def token_colour(name: str, tokens: dict[str, str] | None = None, config=None) -> QColor:
+    values = tokens if tokens is not None else theme_tokens(config)
+    color = _parse_color(values.get(name, theme.TOKENS.get(name, "")))
+    if not color.isValid():
+        color = _parse_color(theme.TOKENS.get(name, ""))
     return color
+
+
+def token_hex(name: str, tokens: dict[str, str] | None = None, config=None) -> str:
+    return token_colour(name, tokens, config).name().upper()
+
+
+def stop_icon_ink(
+    tokens: dict[str, str] | None = None,
+    *,
+    config=None,
+    failed: bool = False,
+) -> str:
+    """停止图标的墨色：静息中性（INK_MUTED），只有真失败才用危险色。"""
+    values = tokens if tokens is not None else theme_tokens(config)
+    surface = token_colour("SURFACE", values)
+    if failed:
+        return readable_hex(
+            "FAIL", surface, tokens=values, minimum=4.5, fallbacks=DANGER_FALLBACKS)
+    return readable_hex(
+        "INK_MUTED", surface, tokens=values, minimum=4.5, fallbacks=MUTED_FALLBACKS)
+
+
+def blend_colour(over: QColor, under: QColor) -> QColor:
+    """把带透明度的前景叠到底色上，得到屏上的合成色。"""
+    if over.alpha() >= 255:
+        return QColor(over)
+    ratio = over.alphaF()
+    red = round(over.red() * ratio + under.red() * (1.0 - ratio))
+    green = round(over.green() * ratio + under.green() * (1.0 - ratio))
+    blue = round(over.blue() * ratio + under.blue() * (1.0 - ratio))
+    return QColor(red, green, blue, under.alpha())
+
+
+def contrast_ratio(first: QColor, second: QColor) -> float:
+    if first.alpha() < 255:
+        first = blend_colour(first, second)
+    return theme.contrast_ratio(first.name(), second.name())
+
+
+def readable_colour(
+    preferred: str,
+    background: QColor,
+    *,
+    tokens: dict[str, str] | None = None,
+    config=None,
+    minimum: float = 4.5,
+    fallbacks: tuple[str, ...] = READABLE_FALLBACKS,
+) -> QColor:
+    """选一个在给定底色上达到对比度门槛的现有语义令牌（首选不合线才换后备）。"""
+    values = tokens if tokens is not None else theme_tokens(config)
+    if background.alpha() < 255:
+        under = token_colour("SURFACE", values)
+        background = blend_colour(background, under)
+    candidate = token_colour(preferred, values)
+    if contrast_ratio(candidate, background) >= minimum:
+        return candidate
+    for name in fallbacks:
+        candidate = token_colour(name, values)
+        if contrast_ratio(candidate, background) >= minimum:
+            return candidate
+    return token_colour(preferred, values)
+
+
+def readable_hex(
+    preferred: str,
+    background: QColor,
+    *,
+    tokens: dict[str, str] | None = None,
+    config=None,
+    minimum: float = 4.5,
+    fallbacks: tuple[str, ...] = READABLE_FALLBACKS,
+) -> str:
+    return readable_colour(
+        preferred, background, tokens=tokens, config=config,
+        minimum=minimum, fallbacks=fallbacks).name().upper()
 
 
 def format_relative_time(value, *, now: datetime | None = None) -> str:
@@ -388,6 +599,7 @@ class PetAvatar(QWidget):
         self.setFixedSize(self._size, self._size)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._halo = bool(halo)
+        self._config = config
         self._circle = QPainterPath()
         self._circle.addEllipse(QRectF(0.0, 0.0, float(self._size), float(self._size)))
         if source is None:
@@ -443,21 +655,22 @@ class PetAvatar(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(0.0, 0.0, float(self._size), float(self._size))
+        tokens = theme_tokens(self._config or widget_config(self))
+        primary = token_colour("PRIMARY", tokens)
         if self._halo:
-            ring = QColor(theme.PRIMARY)
-            ring.setAlpha(40)
+            ring = _with_alpha(primary, 40)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(ring)
             painter.drawEllipse(rect.adjusted(-5.0, -5.0, 5.0, 5.0))
         if self._pixmap.isNull():
-            painter.setPen(QPen(_rgba(theme.PRIMARY, 70), 1.0))
-            painter.setBrush(QColor(theme.PRIMARY_SOFT))
+            painter.setPen(QPen(_with_alpha(primary, 70), 1.0))
+            painter.setBrush(token_colour("PRIMARY_SOFT", tokens))
             painter.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5))
         else:
             painter.setClipPath(self._circle)
             painter.drawPixmap(0, 0, self._pixmap)
             painter.setClipping(False)
-            painter.setPen(QPen(QColor(theme.CARD_BORDER), 1.0))
+            painter.setPen(QPen(token_colour("CARD_BORDER", tokens), 1.0))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5))
         painter.end()
@@ -481,7 +694,7 @@ class Chevron(QWidget):
         size: int = 16,
         parent: QWidget | None = None,
         *,
-        color: str = theme.INK_MUTED,
+        color: str | None = None,
         weight: float = 1.4,
         angle: int = 0,
         stem: bool = True,
@@ -490,13 +703,13 @@ class Chevron(QWidget):
         self.setObjectName("assistant-chevron")
         self.setFixedSize(int(size), int(size))
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self._color = QColor(color)
+        self._color = QColor(color) if color else None
         self._weight = float(weight)
         self._angle = int(angle) % 360
         self._stem = bool(stem)
 
-    def set_color(self, color: str) -> None:
-        self._color = QColor(color)
+    def set_color(self, color: str | None) -> None:
+        self._color = QColor(color) if color else None
         self.update()
 
     def angle(self) -> int:
@@ -522,7 +735,11 @@ class Chevron(QWidget):
             painter.translate(self.width() / 2.0, self.height() / 2.0)
             painter.rotate(self._angle)
             painter.translate(-self.width() / 2.0, -self.height() / 2.0)
-        pen = QPen(self._color, self._weight)
+        color = self._color
+        if color is None:
+            tokens = theme_tokens(widget_config(self))
+            color = token_colour("INK_MUTED", tokens)
+        pen = QPen(color, self._weight)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
@@ -572,40 +789,55 @@ class StatusDot(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setProperty("kind", "idle")
         self._kind = "idle"
-        self._color = QColor(theme.INK_MUTED)
+        self._accent: str | None = None
 
     def kind(self) -> str:
         return self._kind
 
-    def set_kind(self, kind: str, *, accent: str = theme.PRIMARY) -> None:
+    def set_kind(self, kind: str, *, accent: str | None = None) -> None:
         value = str(kind or "idle")
         self._kind = value
-        self._color = {
-            "idle": QColor(theme.INK_MUTED),
-            "busy": QColor(accent),
-            "failed": QColor(theme.FAIL),
-            "stopped": QColor(theme.INK_MUTED),
-            # 「没人判过」（W9-UX §3.10）：**中性灰**的空心环——事情有交付，但没有判据
-            # 把它合上。既不是失败（叉）、也不是完成（实心点）。
-            "inconclusive": QColor(theme.INK_MUTED),
-        }.get(value, QColor(theme.INK_MUTED))
+        self._accent = accent
         self.setProperty("kind", value)
         self.update()
+
+    def color(self) -> str:
+        return self._colour().name().upper()
+
+    def _colour(self) -> QColor:
+        tokens = theme_tokens(widget_config(self))
+        surface = token_colour("SURFACE", tokens)
+        if self._kind == "busy":
+            if self._accent:
+                return QColor(self._accent)
+            return readable_colour(
+                "PRIMARY", surface, tokens=tokens, minimum=3.0,
+                fallbacks=("PRIMARY_DEEP", "INK"))
+        if self._kind == "failed":
+            return readable_colour(
+                "FAIL", surface, tokens=tokens, minimum=3.0,
+                fallbacks=DANGER_FALLBACKS)
+        # 「没人判过」（W9-UX §3.10）：**中性灰**的空心环——事情有交付，但没有判据
+        # 把它合上。既不是失败（叉）、也不是完成（实心点）。
+        return readable_colour(
+            "INK_MUTED", surface, tokens=tokens, minimum=3.0,
+            fallbacks=MUTED_FALLBACKS)
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         size = float(self.SIZE)
         full = QRectF(0.0, 0.0, size, size)
+        color = self._colour()
         if self._kind in ("busy", "inconclusive"):
             # 空心环：还没合上（描边圆，不填充）
-            pen = QPen(self._color, 1.6)
+            pen = QPen(color, 1.6)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(full.adjusted(0.9, 0.9, -0.9, -0.9))
         elif self._kind == "failed":
             # 叉：两条圆头斜线
-            pen = QPen(self._color, 1.6)
+            pen = QPen(color, 1.6)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -615,41 +847,35 @@ class StatusDot(QWidget):
         elif self._kind == "stopped":
             # 方杠：一道闸门（横着的圆角短杠），与实心点、环、叉都不撞形
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(self._color)
+            painter.setBrush(color)
             painter.drawRoundedRect(
                 QRectF(size * 0.04, size * 0.30, size * 0.92, size * 0.40), 0.9, 0.9)
         else:
             # 完成 / 常态：实心点
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(self._color)
+            painter.setBrush(color)
             painter.drawEllipse(full)
         painter.end()
 
 
 class RailItemDelegate(QStyledItemDelegate):
-    """侧栏会话条目：选中/悬停 = 浅主蓝底，右侧**常驻**两枚行内操作按钮。
+    """侧栏会话条目：选中/悬停 = 浅主蓝底，右侧按可见动作留位。
 
     浅色侧栏里 QSS 的 `::item` 仍画不出"圆角 + 行内按钮"，所以这一格交给委托自绘；
     列表本身还是普通 `QListWidget`（选中语义、键盘导航、`currentRowChanged` 照旧）。
 
     三条纪律：
 
-    1. **按钮常显**（W66-B2，2026-11-18 台账 §B ②：改前是"只在悬停或选中时出现"，
-       于是 ×/··· 在屏上根本不存在，用户不知道会话能删）；代价是那一格不再画相对
-       时间——时间与完整标题改由行的悬停提示交代（见 `panel._add_session_item`）；
+    1. 更多常显，删除按需露出；时间与完整标题由行的悬停提示交代；
     2. 画与点共用 `rail_row_actions()` 与 `rail_actions_shown()`：按钮矩形与"该不该
        出现"各只有一份来源，不会出现"画了却点不动"或反过来；
     3. 在跑的那一行用活动标记代替删除键（`BUSY_ROLE`），转角由面板的定时器推进
        （`set_spin_angle`），本类不自带计时器。
     """
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, config=None) -> None:
         super().__init__(parent)
-        self._text = QColor(theme.INK_MUTED)
-        self._text_on = QColor(theme.PRIMARY_DEEP)
-        self._group = QColor(theme.INK_MUTED)
-        self._selected_bg = QColor(theme.PRIMARY_SOFT)
-        self._hover_bg = _rgba(theme.PRIMARY, 18)
+        self._config = config
         self._spin = 0
         self._action_icons: dict[tuple[str, str], QIcon] = {}
 
@@ -693,17 +919,32 @@ class RailItemDelegate(QStyledItemDelegate):
         font.setWeight(QFont.Weight.DemiBold)
         return font
 
-    def title_rect(self, row_rect, *, actions_visible: bool, time_width: float = 0.0) -> QRectF:
-        """标题的可画区域：左侧固定内缩，右侧让给相对时间或行内按钮。"""
+    def title_rect(self, row_rect, *, actions_visible: bool = True, time_width: float = 0.0,
+                   action_count: int | None = None) -> QRectF:
+        """标题的可画区域：左侧固定内缩，右侧让给实际显示的按钮槽或相对时间。"""
         rect = QRectF(row_rect)
-        if actions_visible:
-            reserve = (
-                RAIL_ACTION_INSET + RAIL_ACTION_SIZE * 2 + RAIL_ACTION_GAP + RAIL_TITLE_GAP
-            )
+        if action_count is not None:
+            reserve = rail_action_reserve(action_count)
+        elif actions_visible:
+            reserve = rail_action_reserve(2)
         else:
             reserve = 10.0 + time_width + RAIL_TITLE_GAP
         width = max(0.0, rect.width() - RAIL_TITLE_INSET - reserve)
         return QRectF(rect.left() + RAIL_TITLE_INSET, rect.top(), width, rect.height())
+
+    def row_action_slots(self, view, row: int) -> tuple[str, ...]:
+        """这一行此刻该显示的动作槽（与绘制、命中共用 `rail_action_slots`）。"""
+        if view is None:
+            return (ACTION_MENU,)
+        item = view.item(row)
+        if item is None or item.data(GROUP_ROLE):
+            return ()
+        busy = bool(item.data(BUSY_ROLE))
+        is_current = row == view.currentRow()
+        hovered = row == rail_hover_row(view)
+        focused = bool(view.hasFocus() and is_current)
+        return rail_action_slots(busy=busy, selected=is_current, hovered=hovered,
+                                 focused=focused)
 
     def elided_title(
         self,
@@ -711,15 +952,53 @@ class RailItemDelegate(QStyledItemDelegate):
         row_rect,
         base_font: QFont,
         *,
-        actions_visible: bool,
+        actions_visible: bool = True,
         time_width: float = 0.0,
+        action_count: int | None = None,
+        peers=(),
     ) -> str:
-        """标题按可画区域省略（超宽 → 省略号，绝不横向溢出侧轨）。"""
+        """标题按可画区域省略；给了同列表标题时，同前缀行改露可区分的末段。"""
         area = self.title_rect(
-            row_rect, actions_visible=actions_visible, time_width=time_width)
+            row_rect, actions_visible=actions_visible, time_width=time_width,
+            action_count=action_count)
         metrics = QFontMetrics(self.title_font(base_font))
+        width = max(0, int(area.width()))
+        if peers:
+            return rail_distinguishing_title(text, peers, width, metrics)
         return metrics.elidedText(
-            str(text or ""), Qt.TextElideMode.ElideRight, max(0, int(area.width())))
+            str(text or ""), Qt.TextElideMode.ElideRight, width)
+
+    def row_title_text(self, view, row: int, *, actions_visible: bool | None = None) -> str:
+        """这一行在屏上实际画出的标题（委托 paint / 测试 / 截图共用同一处）。"""
+        if view is None:
+            return ""
+        item = view.item(row)
+        if item is None:
+            return ""
+        if item.data(GROUP_ROLE):
+            return str(item.data(GROUP_ROLE) or "")
+        rect = view.visualItemRect(item)
+        area = self.title_rect(rect, action_count=len(self.row_action_slots(view, row)))
+        peers = self._peer_titles(view, row)
+        metrics = QFontMetrics(self.title_font(view.font()))
+        return rail_distinguishing_title(
+            item.data(Qt.ItemDataRole.DisplayRole), peers,
+            max(0, int(area.width())), metrics)
+
+    @staticmethod
+    def _peer_titles(view, row: int) -> list[str]:
+        model = view.model() if view is not None else None
+        if model is None:
+            return []
+        titles: list[str] = []
+        for index in range(model.rowCount()):
+            model_index = model.index(index, 0)
+            if model_index.data(GROUP_ROLE):
+                continue
+            if index == row:
+                continue
+            titles.append(str(model_index.data(Qt.ItemDataRole.DisplayRole) or ""))
+        return titles
 
     # ---- 画 ---------------------------------------------------------------
     def paint(self, painter: QPainter, option, index) -> None:  # noqa: N802 - Qt API
@@ -730,43 +1009,87 @@ class RailItemDelegate(QStyledItemDelegate):
             return
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        tokens = theme_tokens(self._config or widget_config(self.parent()))
+        canvas = token_colour("CANVAS", tokens)
+        primary = token_colour("PRIMARY", tokens)
+        surface = token_colour("SURFACE", tokens)
+        selected_bg = blend_colour(token_colour("PRIMARY_SOFT", tokens), canvas)
+        hover_bg = _with_alpha(primary, 18)
+        pressed_bg = _with_alpha(primary, 30)
+        row_text = readable_colour(
+            "INK_MUTED", canvas, tokens=tokens, minimum=4.5,
+            fallbacks=MUTED_FALLBACKS)
+        selected_text = readable_colour(
+            "PRIMARY_DEEP", selected_bg, tokens=tokens, minimum=4.5,
+            fallbacks=READABLE_FALLBACKS)
         rect = QRectF(option.rect).adjusted(0.0, 2.0, 0.0, -2.0)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = index.row() == rail_hover_row(self.parent())
-        if selected or hovered:
+        pressed = bool(option.state & QStyle.StateFlag.State_Sunken)
+        action_ink = readable_colour(
+            "PRIMARY_DEEP" if selected else "INK_MUTED", surface, tokens=tokens,
+            minimum=4.5, fallbacks=READABLE_FALLBACKS)
+        if selected or hovered or pressed:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(self._selected_bg if selected else self._hover_bg)
+            if selected:
+                painter.setBrush(token_colour("PRIMARY_SOFT", tokens))
+            elif pressed:
+                painter.setBrush(pressed_bg)
+            else:
+                painter.setBrush(hover_bg)
             radius = self.highlight_radius()
             painter.drawRoundedRect(rect, radius, radius)
+        if bool(option.state & QStyle.StateFlag.State_HasFocus):
+            # 键盘焦点单独用主色描边（qss 的 list focus 只做 outline:none），
+            # 与选中浅底、悬停弱底都可区分。
+            painter.setPen(QPen(primary, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            radius = self.highlight_radius()
+            painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
 
         busy = bool(index.data(BUSY_ROLE))
-        actions_visible = rail_actions_shown(selected=selected, hovered=hovered)
-        ink = theme.PRIMARY_DEEP if selected else theme.INK_MUTED
-        if actions_visible:
-            self._paint_actions(painter, rect, busy=busy, color=ink)
+        view = self.parent()
+        is_current = bool(view is not None and index.row() == view.currentRow())
+        focused = bool(option.state & QStyle.StateFlag.State_HasFocus) or bool(
+            view is not None and view.hasFocus() and is_current)
+        revealed = bool(selected or hovered or is_current or focused)
+        slots = rail_action_slots(
+            busy=busy, selected=bool(selected or is_current), hovered=hovered,
+            focused=focused)
+        self._paint_actions(
+            painter, rect, busy=busy, slots=slots, color=action_ink.name().upper(),
+            border=token_colour("BORDER", tokens), surface=surface, revealed=revealed)
 
-        painter.setPen(self._text_on if selected else self._text)
+        painter.setPen(selected_text if selected else row_text)
         font = self.title_font(option.font)
         painter.setFont(font)
-        area = self.title_rect(rect, actions_visible=actions_visible)
-        text = self.elided_title(
-            index.data(Qt.ItemDataRole.DisplayRole), rect, option.font,
-            actions_visible=actions_visible)
+        area = self.title_rect(rect, action_count=len(slots))
+        peers = self._peer_titles(self.parent(), index.row())
+        metrics = QFontMetrics(font)
+        text = rail_distinguishing_title(
+            index.data(Qt.ItemDataRole.DisplayRole), peers,
+            max(0, int(area.width())), metrics)
         painter.drawText(
             area, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
         painter.restore()
 
-    def _paint_actions(self, painter: QPainter, rect: QRectF, *, busy: bool, color: str) -> None:
-        for kind, box in rail_row_actions(rect, busy=busy):
+    def _paint_actions(self, painter: QPainter, rect: QRectF, *, busy: bool, slots,
+                       color: str, border: QColor, surface: QColor,
+                       revealed: bool = False) -> None:
+        visible = [(kind, box) for kind, box in rail_row_actions(rect, busy=busy)
+                   if kind in slots]
+        boxed = revealed or busy
+        for kind, box in visible:
             if kind == ACTION_RUNNING:
                 # 活动标记是**状态**不是按钮：不画底、不描边，免得看起来能点
                 self._paint_running(painter, box, QColor(color))
                 continue
-            # 可点的两个是按钮：圆角 + 1px 描边 + SURFACE 底（与面板其它字段同一套语言）
-            painter.setPen(QPen(QColor(theme.BORDER), 1.0))
-            painter.setBrush(QColor(theme.SURFACE))
-            radius = self.action_radius()
-            painter.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+            if kind == ACTION_DELETE or boxed:
+                # 可点的两个是按钮：圆角 + 1px 描边 + SURFACE 底（与面板其它字段同一套语言）
+                painter.setPen(QPen(border, 1.0))
+                painter.setBrush(surface)
+                radius = self.action_radius()
+                painter.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
             self._paint_icon(painter, box, "remove" if kind == ACTION_DELETE else "more", color)
 
     def _paint_icon(self, painter: QPainter, box: QRectF, name: str, color: str) -> None:
@@ -787,7 +1110,12 @@ class RailItemDelegate(QStyledItemDelegate):
         """组头：一行 12/600 的 `INK_MUTED` 小字（与会话标题 13/500 分得开）。"""
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(QPen(self._group))
+        tokens = theme_tokens(self._config or widget_config(self.parent()))
+        canvas = token_colour("CANVAS", tokens)
+        group_text = readable_colour(
+            "INK_MUTED", canvas, tokens=tokens, minimum=4.5,
+            fallbacks=MUTED_FALLBACKS)
+        painter.setPen(QPen(group_text))
         painter.setFont(self.group_font(base_font))
         painter.drawText(
             QRectF(rect.left() + RAIL_TITLE_INSET, rect.top(),
@@ -840,7 +1168,12 @@ class ResizeGrip(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        pen = QPen(_rgba(theme.INK_MUTED, 150), 1.0)
+        tokens = theme_tokens(widget_config(self))
+        surface = token_colour("SURFACE", tokens)
+        ink = readable_colour(
+            "INK_MUTED", surface, tokens=tokens, minimum=3.0,
+            fallbacks=MUTED_FALLBACKS)
+        pen = QPen(_with_alpha(ink, 150), 1.0)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
         span = float(self.SIZE)

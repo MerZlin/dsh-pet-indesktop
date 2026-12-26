@@ -8,8 +8,11 @@
 
 根因不是管道名算错，而是**连上之后什么都不问**：
 
-* `pipe_name_for(profile_id)` 只哈希 profile，**与 root 无关**——"同一个 profile、
-  另一个 root"的实例与"我要的那个"在传输层看来一模一样；
+* 修前的 `pipe_name_for(profile_id)` 只哈希 profile，**与 root 无关**——"同一个
+  profile、另一个 root"的实例与"我要的那个"在传输层看来一模一样；现在端点名已按
+  (profile, root) 派生，这一层仍把"连上之后核对身份"保留为第二道闸。本版
+  Python/Rust 同步升级，**不提供旧 pipe 名 legacy alias**：旧客户端连新服务会得到
+  端点不存在的明确失败，避免不同 root 抢占同一旧名；
 * `hello` 只回来 `profileId`。`profileId` 相同就当作"就是我"，于是调用方把
   `--root A` 的意图交给一条其实通向 B 的连接，还给租约写上 `root=A`。
 
@@ -205,16 +208,31 @@ class ConnectionExpectation:
 
 
 def read_declared_flag(args: Any, flag: str) -> str | None:
-    """从一段 argv 里读 `--flag value` / `--flag=value` 的值（取不到返回 None）。
+    """从最终 argv 里读 `--flag value` / `--flag=value` 的**最后一个有效声明**。
 
     这段 argv 就是**要交给子进程的那一份**启动声明，所以它是期望的唯一来源：另开
     一处"顺带记一下"的数字，迟早与真正传下去的那一份分叉（H0-F04 的形态）。
+
+    读取规则与子进程自己的解析同源同序（`crates/pet-harness/src/clap_lite.rs`）：
+
+    * 两种写法等价；重复出现时后者覆盖前者（子进程收进 `BTreeMap`，last-wins），
+      所以这里返回**最后一次**声明，而不是第一次；
+    * `--flag` 后面的 token 以 `--` 开头时不算它的值（子进程把它当另一个 flag），
+      这一次出现不构成声明，也不抹掉更早的值；
+    * 空值（`--flag=`）不算一次声明——产品从不发送空身份。
     """
     items = [str(item) for item in (args or ())]
     prefix = f"{flag}="
-    for index, item in enumerate(items):
-        if item == flag:
-            return items[index + 1] if index + 1 < len(items) else None
+    declared: str | None = None
+    index = 0
+    while index < len(items):
+        item = items[index]
         if item.startswith(prefix):
-            return item[len(prefix):] or None
-    return None
+            declared = item[len(prefix):] or declared
+        elif item == flag:
+            following = items[index + 1] if index + 1 < len(items) else None
+            if following and not following.startswith("--"):
+                declared = following
+                index += 1
+        index += 1
+    return declared

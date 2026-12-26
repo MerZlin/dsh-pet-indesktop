@@ -303,6 +303,89 @@ def test_the_worker_declaration_names_a_command_and_local_ocr_only(tmp_path):
         )
 
 
+def _path_finder_answer(monkeypatch, answer):
+    """把 `PathFinder.find_spec` 钉成固定答案（部署事实的替身）。"""
+    import importlib.machinery
+
+    def find_spec(fullname, path=None, target=None):
+        if fullname != "PySide6":
+            return None
+        return answer
+
+    monkeypatch.setattr(importlib.machinery.PathFinder, "find_spec", staticmethod(find_spec))
+
+
+def test_the_deployment_answer_is_yes_when_the_package_is_on_the_import_path(monkeypatch):
+    """宿主声明问的是「这套部署有没有 Qt」，而不是「本进程加载了没有」。
+
+    两个分支都钉住：找得到 PySide6 ⇒ 可部署；找不到 ⇒ 不可部署。判据只许查部署事实
+    （文件层 / 冻结模块表），**不许** import，也不许借 `sys.meta_path` 的钩子去问——
+    headless 的守卫把后者记成一次导入尝试（`tests/test_agent_headless.py`）。
+    """
+    import sys
+    from importlib.machinery import ModuleSpec
+
+    monkeypatch.delitem(sys.modules, "PySide6", raising=False)
+    _path_finder_answer(
+        monkeypatch,
+        ModuleSpec("PySide6", loader=None, origin="/deploy/site-packages/PySide6/__init__.py"),
+    )
+
+    assert document_worker.qt_deployable() is True
+    described = document_worker.host_capabilities()
+    assert described["textLayer"] is True, described
+    assert described["render"] is True, described
+    assert "PySide6" not in sys.modules, "查部署事实不该把 PySide6 加载进来"
+
+
+def test_the_deployment_answer_is_no_when_the_package_is_absent(monkeypatch):
+    """没有 PySide6 的部署仍然如实不声明渲染面（否则就是替一个坏安装打广告）。"""
+    import sys
+
+    monkeypatch.delitem(sys.modules, "PySide6", raising=False)
+    _path_finder_answer(monkeypatch, None)
+
+    assert document_worker.qt_deployable() is False
+    described = document_worker.host_capabilities()
+    assert described["textLayer"] is False, described
+    assert described["render"] is False, described
+    assert described["ocr"] is False, described
+
+
+def test_a_namespace_leftover_is_not_a_deployed_package(monkeypatch):
+    """一个没有 `origin` 的 spec（`--add-data` 留下的空目录）不算装了 PySide6。"""
+    import sys
+    from importlib.machinery import ModuleSpec
+
+    monkeypatch.delitem(sys.modules, "PySide6", raising=False)
+    _path_finder_answer(monkeypatch, ModuleSpec("PySide6", loader=None))
+
+    assert document_worker.qt_deployable() is False
+
+
+def test_a_frozen_bundle_asks_its_module_table_instead_of_the_disk(monkeypatch):
+    """冻结件里 `.py` 在 PYZ 归档里，磁盘上查不到：改查冻结模块表（同一条判据）。"""
+    import sys
+
+    from pet import module_manifest
+
+    monkeypatch.delitem(sys.modules, "PySide6", raising=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    _path_finder_answer(monkeypatch, None)  # 磁盘上查不到才是冻结件的常态
+    asked: list[str] = []
+
+    def module_present(name: str) -> bool:
+        asked.append(name)
+        return name == "PySide6"
+
+    monkeypatch.setattr(module_manifest, "module_present", module_present)
+
+    assert document_worker.qt_deployable() is True
+    assert asked == ["PySide6"], asked
+
+
+
+
 def test_a_transport_frame_is_the_one_the_rust_side_reads():
     """一行一条 JSON（stdout 只放答复），诊断走 stderr，坏请求一次就收工。"""
     lines = document_worker.iter_replies(["", "not json", '{"version": 1}'])

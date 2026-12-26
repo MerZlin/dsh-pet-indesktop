@@ -1,25 +1,16 @@
 # -*- coding: utf-8 -*-
-"""助手任务记录（S6-6）：只读展示 `character="assistant"` 的条目。
+"""助手任务记录：Harness 当前谱系；引擎关闭时沿用严格归属的旧审计。
 
-数据源是既有审计文件 + 助手会话目录，走 `agent_timeline.load_day(character_id=...)`——
-S1 已经把"按 character 过滤行"做进那个读取层，所以这里**没有第二套过滤逻辑**；
-逐行归属口径用 `strict_ownership=True`（终审 A）：没有 `character` 的老行属于角色
-历史，助手不许继承（默认口径"匿名行属于所有人"会让这里显示别人的工具记录）。
-
-三条纪律（设计稿 §7.5）：
-
-1. **只读**：不写任何文件，不发网络；打开时读一次，之后手动刷新；
-2. **只认自己**：角色的任务一行都不许出现（两侧都验），空态安静（不报错、不装忙）；
-3. **如实**：失败/被拒行照原样显示原因码，不美化、不合并成"部分成功"。
+活动任务仍来自面板的在途快照。两种历史源都只读，并复用同一套日期组头与行池。
 
 排版（视觉第二版）：编辑式的清单——**按日期分组**（组头是一枚小字日期），每条是
 「小字时间 + 标题 + 工具 · 结果」的三段行，行与行之间一条发丝线，没有卡片盒子。
 结果用"✓ / ×"加文字（不是只靠颜色）。空态是「一句标题 + 一句说明」两层。
 
-间距与槽位（UI 打磨二轮，2026-10-31）：行高 44（与 QSS 的 `min-height` 同值）/
-节距 56 / 跨天组间距 16，节距与组间距落在 8-4 栅格上；日期组头与行内文字共用同一条
-左轴（`DAY_HEADER_INDENT`）；`⋯` 的槽位**常占**（`retainSizeWhenHidden`），所以悬停
-或聚焦某一行时耗时列一个像素都不动。
+间距与槽位：行高 48（与 QSS 的 `min-height` 同值）/ 节距 52（`LIST_GAP` 4）/
+跨天组间距 12，节距与组间距落在 4 栅格上；日期组头与行首状态图形共用同一条左轴
+（`DAY_HEADER_INDENT`）；`⋯` 的槽位**常占**（`retainSizeWhenHidden`），耗时列定宽
+（`DURATION_COLUMN_WIDTH`）且始终占位，所以悬停、聚焦或缺失读数时三列都不动。
 """
 
 from __future__ import annotations
@@ -43,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from ..chat.agent_timeline import load_day
 from . import human_error, jobs_ui
+from .task_records_ui import TaskRecordsUi
 from . import theme
 from .status_glyph import STATUS_GLYPH_STATES, StatusGlyph
 from .chrome import tinted_icon
@@ -64,7 +56,7 @@ MAX_ROWS = 60
 _WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 # ------------------------------------------------ 行/节距/槽位（4-8 栅格）
-#: 行高：**有效值的所有者是 QSS**（`QFrame#assistantTaskLogRow { min-height: 48px }`，
+#: 行高：**有效值的所有者是 QSS**（`QFrame#assistantTaskLogRow { min-height: 56px }`，
 #: 它在 polish 时覆盖 `setMinimumHeight`）。这个令牌必须与它同值，否则就是在撒谎。
 #:
 #: 2026-11-21 设置批：44 → **48**，与设置行同一档（`theme.SETTINGS_ROW_MIN_H`）——
@@ -76,14 +68,18 @@ TASK_ROW_HEIGHT = theme.SETTINGS_ROW_MIN_H
 TASK_ROW_PAD_X = 12
 #: 行内上下内边距：内容在 48 里居中所需的余量（48 − 33 = 15 → 7 + 8）。
 TASK_ROW_PAD_Y = 7
-#: 行与行之间（body 布局的 spacing）
-LIST_GAP = 8
+#: 行与行之间（body 布局的 spacing）：高密度清单，行间只留 4px
+LIST_GAP = 4
 #: 跨天时日期组头之前的额外留白：必须比 `LIST_GAP` 大，否则分不出组
-DAY_GAP = 16
+DAY_GAP = 12
 #: 日期组头的文字缩进 = 行内文字的左缘（组头今天比所有文字左伸 12px，读起来像孤字）
 DAY_HEADER_INDENT = TASK_ROW_PAD_X
 #: 时间列宽（右对齐的一列数字）
-TIME_COLUMN_WIDTH = 44
+TIME_COLUMN_WIDTH = 48
+#: 耗时列宽（右对齐、定宽）：不同行的耗时写法不同，固定列宽让摘要列右缘也对齐
+DURATION_COLUMN_WIDTH = 84
+#: 会话选择条与下面的历史区之间的间距
+SELECTOR_GAP = 12
 #: `⋯` 的槽位宽（= 按钮边长）。按钮靠 `retainSizeWhenHidden` **常占一格**：
 #: 悬停/焦点时它出现，耗时列因此一个像素都不动（改前实测跳 32px）。
 MENU_SLOT = theme.TAG_HEIGHT
@@ -142,11 +138,15 @@ TOOL_LABELS = {
     "fs_list": "列目录",
     "fs_read": "读文件",
     "fs_find": "查找文件",
+    "fs_glob": "查找文件",
+    "fs_search": "检索内容",
     "fs_grep": "检索内容",
     "fs_read_many": "批量读文件",
     # K4C：文档读 / 定点改表格与幻灯片 / 生成 PDF
     "fs_document": "读文档",
+    "doc_read": "读文档",
     "fs_office_edit": "改文档",
+    "doc_replace": "改文档",
     "fs_pdf_create": "生成 PDF",
     "fs_mkdir": "新建目录",
     "fs_copy": "复制",
@@ -158,6 +158,7 @@ TOOL_LABELS = {
     "fs_undo": "撤销改动",
     "fs_move": "移动文件",
     "exec_shell": "执行命令",
+    "exec_run": "执行命令",
     "exec": "执行命令",
     "web_search": "联网搜索",
     "web_fetch": "读网页",
@@ -172,7 +173,7 @@ TOOL_LABELS = {
     "screen_look": "看屏幕",
 }
 
-#: 结果码 → 用户看得懂的一句话。未知码原样保留（不猜、不改写事实）。
+#: 结果码 → 用户看得懂的一句话。未知码统一提示并由复制摘要保留原始原因。
 CODE_LABELS = {
     # 用户主动拒绝不是故障：文案与颜色都按"已按你的意思停住"处理
     "exec_denied_by_user": "已拒绝",
@@ -190,17 +191,25 @@ CODE_LABELS = {
 
 
 def tool_label(name: str) -> str:
-    """工具名 → 用户动作；认不出的原样显示（不隐藏"它到底调了什么"）。"""
+    """工具名 → 用户动作；认不出的原样显示（不隐藏"它到底调了什么"）。
+
+    Harness 线上的工具名是点号写法（`fs.read` / `fs.write` / `exec.run`），旧审计是
+    下划线写法（`fs_read` / `exec_shell`）。两种写法归到同一张动作表，屏上不再出现
+    原始工具名。
+    """
     key = str(name or "").strip()
-    return TOOL_LABELS.get(key, key or "未知工具")
+    label = TOOL_LABELS.get(key)
+    if label is None and "." in key:
+        label = TOOL_LABELS.get(key.replace(".", "_"))
+    return label or key or "未知工具"
 
 
 def code_label(code: str) -> str:
-    """结果码 → 人话；未知码原样显示。"""
+    """结果码 → 人话；未知码用固定提示，原文仍留在复制摘要中。"""
     key = str(code or "").strip()
     if not key:
         return "没成功"
-    return CODE_LABELS.get(key, key)
+    return CODE_LABELS.get(key, "结果原因暂不可识别")
 
 
 #: 结果的三种记号（**记号 + 文字**，不只靠颜色；§3 任务记录）。
@@ -212,6 +221,10 @@ OUTCOME_FAILED = "failed"
 
 #: K7：没有耗时读数时的三个字（与 `pet/assistant/usage.py` 同一句人话）。
 DURATION_MISSING_TEXT = "未提供"
+#: 行内可见的缺失耗时写法：把「耗时」这个主语带上，独立成一句「耗时未提供」。
+DURATION_MISSING_LABEL = f"耗时{DURATION_MISSING_TEXT}"
+#: 历史区标题；与运行区（`JobsStrip.HEAD_PREFIX`）各占一个标题。
+HISTORY_HEAD_PREFIX = "历史记录"
 #: 一秒以内的读数**不上屏**（`38ms` 这种毫秒数是开发者读数，用户读不出差别）；
 #: 它只在悬停里说一句「不到 1 秒」，主面上一处 `ms` 都不留。
 DURATION_UNDER_SECOND_TEXT = "不到 1 秒"
@@ -237,17 +250,25 @@ def format_duration(ms, *, provided: bool = True) -> str:
     return f"{value / 1000.0:.1f} 秒"
 
 
-def _steps_text(task) -> str:
+def _steps_text(task, *, missing_label: str = DURATION_MISSING_TEXT) -> str:
     """「工具 + 它这一步的耗时」逐条列出（一秒以内的那一步只留动作名）。"""
     tools = list(getattr(task, "tools", ()) or ())
+    pending = getattr(task, "unmatched_results", 0)
     if not tools:
+        if pending or getattr(task, "omitted_operation_events", 0):
+            return "已记录工具操作，暂无可展开的步骤"
+        if getattr(task, "truncated_turn", False):
+            return "已读范围内未见工具操作"
         return "没调用工具"
     parts = []
     for tool in tools:
-        duration = format_duration(
-            tool.duration_ms, provided=bool(getattr(tool, "duration_provided", True)))
+        provided = bool(getattr(tool, "duration_provided", True))
+        duration = (format_duration(tool.duration_ms, provided=True)
+                    if provided else missing_label)
         label = tool_label(tool.name)
         parts.append(f"{label} {duration}" if duration else label)
+    if pending:
+        parts.append("另有工具结果尚未配对")
     return "、".join(parts)
 
 
@@ -313,6 +334,8 @@ def total_note(task) -> str:
 
 def _outcome(task) -> tuple[str, str]:
     """(图形形态, 文字)：完成 / 失败 / **你拒绝了**（用户主动拒绝不是故障，形状也不同）。"""
+    if hasattr(task, "outcome_text"):
+        return task.outcome_kind, task.outcome_text
     failed = [tool for tool in task.tools if not tool.ok]
     if not failed:
         return OUTCOME_DONE, "完成"
@@ -372,6 +395,13 @@ def _set_style_prop(widget, name: str, value, *, repolish: bool = True) -> None:
     style.polish(widget)
 
 
+def _glyph_state(state: str) -> str:
+    """结果形态 → 自绘状态图形；未核验（neutral）不是待办/成功/失败，用中性停下形。"""
+    if state == "neutral":
+        return "stopped"
+    return STATUS_GLYPH_STATES.get(state, "pending")
+
+
 class _TaskRow(QFrame):
     """一条任务一行：**时间（右对齐、等宽）+ 标题 + 工具 · 结果**，发丝线分隔。
 
@@ -420,6 +450,7 @@ class _TaskRow(QFrame):
         self._detail_label = None
         self._duration_label = None
         self._menu_button = None
+        self._navigate = None
         self.setMinimumHeight(TASK_ROW_HEIGHT)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         # 行本身必须 Tab 得到：`⋯` 平时是藏着的，藏着的控件进不了 Tab 链，
@@ -467,7 +498,7 @@ class _TaskRow(QFrame):
             layout.setSpacing(ROW_INNER_GAP)
 
             # 行首状态图形：结果由**形状**表达（勾 / 短横 / 叉），不是字体里的记号
-            self._state_glyph = StatusGlyph(self._state, self)
+            self._state_glyph = StatusGlyph(_glyph_state(self._state), self)
             layout.addWidget(self._state_glyph, 0, Qt.AlignmentFlag.AlignTop)
 
             self._time_label = QLabel("", self)
@@ -482,6 +513,7 @@ class _TaskRow(QFrame):
             copy.setContentsMargins(0, 0, 0, 0)
             copy.setSpacing(2)
             self._title_label = QLabel("", self)
+            self._title_label.setTextFormat(Qt.TextFormat.PlainText)
             self._title_label.setObjectName("assistantTaskLogTitle")
             self._title_label.setWordWrap(True)
             copy.addWidget(self._title_label)
@@ -500,6 +532,7 @@ class _TaskRow(QFrame):
             self._duration_label = QLabel("", self)
             self._duration_label.setObjectName("assistantTaskLogDuration")
             self._duration_label.setFont(_time_font())
+            self._duration_label.setFixedWidth(DURATION_COLUMN_WIDTH)
             self._duration_label.setAlignment(
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
             layout.addWidget(self._duration_label, 0, Qt.AlignmentFlag.AlignTop)
@@ -604,36 +637,44 @@ class _TaskRow(QFrame):
         self._text = _task_line(task)
         self._hovered = False
         self._menu_open = False
-        self._key = (task.started, str(task.title or "").strip())
-        failed = [tool for tool in task.tools if not tool.ok]
-        denied = [tool for tool in task.tools if not tool.ok
-                  and str(tool.code or "") in _DENIED_CODES]
-        # 全部失败都是"用户自己拒绝"时，不用红字（那不是故障）
-        deny_all = bool(failed) and len(denied) == len(failed)
+        turn_id = getattr(task, "turn_id", "")
+        self._key = (task.session_id, turn_id) if turn_id else (task.started, str(task.title or "").strip())
         state, outcome = _outcome(task)
+        failed = state == OUTCOME_FAILED
+        deny_all = state == OUTCOME_DENIED
         self._state = state
         has_tools = bool(getattr(task, "tools", ()))
         provided = bool(getattr(task, "total_provided", True))
         duration_complete = bool(getattr(task, "total_complete", provided))
-        duration_note = total_note(task) or (
-            "这一步没有耗时记录" if not provided else DURATION_UNDER_SECOND_TEXT)
         if not has_tools:
             duration_note = ""
-        elif not duration_complete:
+        elif not provided:
+            duration_note = f"{DURATION_MISSING_LABEL}：这一步没有耗时记录"
+        else:
+            duration_note = total_note(task) or DURATION_UNDER_SECOND_TEXT
+        if has_tools and not duration_complete and (provided or not turn_id):
             duration_note += "（部分步骤没有耗时记录，合计是已知部分的下界）"
+        raw_duration = (format_total_duration(task.total_ms, provided=provided,
+                                              complete=duration_complete)
+                        if has_tools else "")
+        duration_display = (DURATION_MISSING_LABEL
+                            if raw_duration == DURATION_MISSING_TEXT else raw_duration)
         self._values = {
             "time": task.started.astimezone().strftime("%H:%M"),
             "title": str(task.title or "").strip() or "（无标题任务）",
-            "detail": f"{_steps_text(task)} · {outcome}",
+            "detail": f"{_steps_text(task, missing_label=DURATION_MISSING_LABEL)} · {outcome}",
+            "outcome_accessible": outcome if turn_id else (
+                "完成" if state == OUTCOME_DONE else "你拒绝了" if deny_all else "失败"),
             "ok": not failed,
             "denied": deny_all,
-            "duration": (format_total_duration(task.total_ms, provided=provided,
-                                               complete=duration_complete)
-                         if has_tools else ""),
+            "duration": raw_duration,
+            "duration_display": duration_display,
             "duration_missing": has_tools and not provided,
             "duration_partial": not duration_complete,
             "duration_tip": duration_note,
         }
+        self.setAccessibleName(
+            f"{self._values['title']}，{self._values['outcome_accessible']}，{self._values['time']}")
         if self._built:
             self._apply_values()
             return
@@ -659,19 +700,19 @@ class _TaskRow(QFrame):
         _set_style_prop(self._detail_label, "ok", values["ok"], repolish=repolish)
         _set_style_prop(self._detail_label, "denied", values["denied"],
                         repolish=repolish)
-        self._duration_label.setText(values["duration"])
+        self._duration_label.setText(values.get("duration_display", values["duration"]))
         _set_style_prop(self._duration_label, "missing", values["duration_missing"],
                         repolish=repolish)
         # 合计不完整（有步骤没有有效耗时）时给一个明确的悬停说明，别让 ``≥`` 靠猜
         _set_style_prop(self._duration_label, "partial", values["duration_partial"],
                         repolish=repolish)
         self._duration_label.setToolTip(values["duration_tip"])
-        self._duration_label.setVisible(bool(values["duration"]))
+        # 耗时列**始终占位**（哪怕没有读数）：隐藏它会让摘要列在行与行之间变宽，
+        # 三列对齐就散了。空串仍占 DURATION_COLUMN_WIDTH。
+        self._duration_label.setVisible(True)
         if self._state_glyph is not None:
-            self._state_glyph.set_state(STATUS_GLYPH_STATES.get(self._state, self._state))
-            self._state_glyph.setAccessibleName(
-                "完成" if self._state == OUTCOME_DONE else
-                "你拒绝了" if self._state == OUTCOME_DENIED else "失败")
+            self._state_glyph.set_state(_glyph_state(self._state))
+            self._state_glyph.setAccessibleName(values["outcome_accessible"])
         self._sync_menu_visibility()
 
     # ---- 悬停 / 焦点 / 菜单 -----------------------------------------------
@@ -694,16 +735,51 @@ class _TaskRow(QFrame):
         super().focusOutEvent(event)
         self._sync_menu_visibility()
 
+    def set_navigation(self, callback) -> None:
+        self._navigate = callback
+
+    def _move_focus_by(self, key) -> bool:
+        if self._navigate is None:
+            return False
+        return bool(self._navigate(self, key))
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        key = event.key()
+        blocked = event.modifiers() & (
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier)
+        if not blocked and key in (Qt.Key.Key_Up, Qt.Key.Key_Down,
+                                   Qt.Key.Key_Home, Qt.Key.Key_End):
+            if self._move_focus_by(key):
+                event.accept()
+                return
+        if not blocked and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter,
+                                   Qt.Key.Key_Space):
+            self._show_menu()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def eventFilter(self, obj, event):  # noqa: N802 - Qt API
         """`⋯` 自己的焦点进出（Tab 到它、再从它走开）也要重算显隐。
 
         行的 `focusOutEvent` 只在**行本身**失焦时来；焦点从行移到按钮、再从按钮移到
         下一行，这两步行都收不到事件——不收的话按钮会一直留着（一页 60 行就是一串
-        常显的 `⋯`）。
+        常显的 `⋯`）。按钮上的上下键/Home/End 也沿用行的行间移动。
         """
-        if obj is self._menu_button and event.type() in (
-                QEvent.Type.FocusIn, QEvent.Type.FocusOut):
-            self._sync_menu_visibility()
+        if obj is self._menu_button:
+            if event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+                self._sync_menu_visibility()
+            elif event.type() == QEvent.Type.KeyPress:
+                key = event.key()
+                blocked = event.modifiers() & (
+                    Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+                    | Qt.KeyboardModifier.MetaModifier)
+                if not blocked and key in (Qt.Key.Key_Up, Qt.Key.Key_Down,
+                                           Qt.Key.Key_Home, Qt.Key.Key_End):
+                    if self._move_focus_by(key):
+                        event.accept()
+                        return True
         return super().eventFilter(obj, event)
 
     def set_hovered(self, hovered: bool) -> None:
@@ -750,26 +826,54 @@ class _TaskRow(QFrame):
         menu = QMenu(parent or self)
         menu.setObjectName("assistantTaskLogMenuPopup")
         action = menu.addAction(tinted_icon(menu, "copy", theme.INK, 14), "复制摘要")
-        action.triggered.connect(lambda _checked=False: self.copy_summary())
+        # 打开时把这唯一一项设为当前项：键盘直接按 Enter 就能复制（QMenu 默认无当前项，
+        # 只按 Enter 会什么都不发生）。
+        menu.setActiveAction(action)
+        text = self._text
+        action.triggered.connect(lambda _checked=False: self._copy_text(text))
         return menu
 
-    def copy_summary(self) -> bool:
+    def _copy_text(self, text: str) -> bool:
         clipboard = QGuiApplication.clipboard()
         if clipboard is None:
             return False
-        clipboard.setText(self._text)
+        clipboard.setText(str(text))
         return True
+
+    def copy_summary(self) -> bool:
+        return self._copy_text(self._text)
+
+    def _restore_menu_focus(self, origin: str, key) -> bool:
+        """菜单关闭后把焦点还给打开它的控件；行已被复用/收起时不抢焦点。"""
+        if self._key != key or not self.isVisible():
+            return False
+        if origin == "row":
+            self.setFocus(Qt.FocusReason.PopupFocusReason)
+            return True
+        if self._menu_button is None:
+            return False
+        # 按钮在失焦时会收起；先让行拿到焦点把按钮露出来，再把焦点交给按钮。
+        self.setFocus(Qt.FocusReason.PopupFocusReason)
+        self._sync_menu_visibility()
+        if self._menu_button.isVisible():
+            self._menu_button.setFocus(Qt.FocusReason.PopupFocusReason)
+            return True
+        return self.hasFocus()
 
     def _show_menu(self) -> None:
         menu = self.build_menu(self.window())
         # `exec()` 是模态事件循环：焦点会跑到菜单上。这期间把"菜单开着"当成显示理由，
         # 否则按钮会在菜单打开的那一瞬间藏起来，菜单关掉之后焦点回不到它。
+        focused = QApplication.focusWidget()
+        origin = "row" if focused is self or self.focus_role(focused) == "row" else "menu"
+        key = self._key
         self._menu_open = True
         try:
             menu.exec(self.menu_button.mapToGlobal(QPoint(0, self.menu_button.height())))
         finally:
             self._menu_open = False
             menu.deleteLater()
+            self._restore_menu_focus(origin, key)
             self._sync_menu_visibility()
 
     def row_text(self) -> str:
@@ -792,13 +896,13 @@ class TaskLogDrawer(QFrame):
     （`stop_job`，那边是既有的 `stop_message`），本页不碰注册表、不碰执行器：
 
     - 没有活动任务时整块**完全隐藏**（不是空占位），页面与从前逐像素一致；
-    - 终态之后由面板推一份新快照过来，这一块随之消失，历史那一半按既有的
-      `refresh()` 重读（`load_day`）；
-    - 本类不建定时器、不起线程：变化是**推**过来的。
+    - 终态之后由面板推一份新快照过来，历史通过 `refresh()` 重读；
+    - Harness 分支后台单飞；旧引擎仍同步读当日审计。
     """
 
     def __init__(self, config, parent=None, *, jobs_provider=None,
-                 stop_job=None, unconfirmed_provider=None, resolve_job=None) -> None:
+                 stop_job=None, unconfirmed_provider=None, resolve_job=None,
+                 records_provider=None, records_mode=None) -> None:
         super().__init__(parent)
         self.config = config
         self.setObjectName("assistant-task-log")
@@ -821,7 +925,10 @@ class TaskLogDrawer(QFrame):
         self._materializing = False
         #: 当前按顺序摆在列表里的控件（上一轮的序列，用来判断要不要重排）
         self._slots: list[QWidget] = []
+        self.nav_summary = None
         self._build()
+        self._records = (TaskRecordsUi(self, records_provider, records_mode or (lambda: "harness"))
+                         if records_provider is not None else None)
         self.refresh_jobs()
 
     # ------------------------------------------------------------ 构建
@@ -864,6 +971,9 @@ class TaskLogDrawer(QFrame):
         head.addWidget(self.refresh_btn, 0, Qt.AlignmentFlag.AlignTop)
         root.addLayout(head)
         root.addSpacing(16)
+        self._session_selector_slot = root.count()
+        root.addSpacing(SELECTOR_GAP)
+        self._nav_right_margin = ROW_TRAILING_BAND + SETTINGS_SCROLL_SLOT
 
         # ---- 活动任务区（没有活动任务时整块隐藏，一个像素都不占）--------------
         self.job_strip = jobs_ui.JobsStrip(self, stop=self._stop_job)
@@ -875,6 +985,13 @@ class TaskLogDrawer(QFrame):
         self.unconfirmed_strip = jobs_ui.UnconfirmedStrip(self)
         self.unconfirmed_strip.resolve_requested.connect(self._on_resolve_job)
         root.addWidget(self.unconfirmed_strip)
+
+        # 历史区标题：与上面的运行区 / 待核对区各自成段，不在同一块里混说。
+        self.history_head = QLabel(HISTORY_HEAD_PREFIX, self)
+        self.history_head.setObjectName("assistantTaskLogDate")
+        self.history_head.setFont(theme.sans_font(theme.AUX_PX, QFont.Weight.DemiBold))
+        self.history_head.setAccessibleName(HISTORY_HEAD_PREFIX)
+        root.addWidget(self.history_head)
 
         # ---- 空态：一句标题 + 一句说明（两层字号，不是两行一模一样的灰字）------
         # 标题用面板本体空态那枚 objectName（`assistant-empty-title`，QSS 给的是 `INK`），
@@ -936,22 +1053,29 @@ class TaskLogDrawer(QFrame):
         #: 只有用户点「看全部记录」（`show_all_records`）或从「任务记录」正门进来
         #: （面板的 `open_task_log` 先调 `clear_focus`）才清掉。刷新**不**清筛选。
         self._focus = ""
-        self.error_label = QLabel("", self)
+        self.error_bar = QWidget(self)
+        self.error_bar.setObjectName("assistantTaskLogErrorBar")
+        error_layout = QHBoxLayout(self.error_bar)
+        error_layout.setContentsMargins(0, 4, 0, 0)
+        error_layout.setSpacing(12)
+        self.error_label = QLabel("", self.error_bar)
         self.error_label.setObjectName("assistantTaskLogError")
         self.error_label.setWordWrap(True)
         self.error_label.hide()
         # 「重试」跟着错误一起出现（2026-11-23）：读不到记录时，这一页原本只给一句话，用户
         # 只能离开再进来。按钮走同一条只读入口，不新增数据源。
-        self.error_retry = QPushButton(RETRY_TEXT, self)
+        self.error_retry = QPushButton(RETRY_TEXT, self.error_bar)
         self.error_retry.setObjectName("assistantTaskLogRetry")
         # 与页头那枚「刷新」同一套药丸外观：这一页不许出现第二颗原生控件。
         self.error_retry.setProperty("variant", "pill")
         self.error_retry.setAutoDefault(False)
         self.error_retry.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.error_retry.clicked.connect(lambda: self.refresh())
+        self.error_retry.clicked.connect(self._retry_read)
         self.error_retry.hide()
-        root.addWidget(self.error_label)
-        root.addWidget(self.error_retry, 0, Qt.AlignmentFlag.AlignLeft)
+        error_layout.addWidget(self.error_label, 1, Qt.AlignmentFlag.AlignTop)
+        error_layout.addWidget(self.error_retry, 0, Qt.AlignmentFlag.AlignTop)
+        self.error_bar.hide()
+        root.addWidget(self.error_bar)
 
         #: 页尾的**松弛位**：这一页的"多余的竖直空间"必须有且只有一个主人。
         #: 没有它的时候（活动任务区在、历史列表与空态都收起），`QBoxLayout` 会把剩下
@@ -973,6 +1097,30 @@ class TaskLogDrawer(QFrame):
         layout.setStretch(self._slack_index, 0 if has_slack_owner else 1)
 
     # ------------------------------------------------------------ 读取
+    def refresh_harness_records(self) -> None:
+        if self.isVisible() and self._records is not None:
+            self._records.schedule_changed()
+
+    def _retry_read(self) -> None:
+        """错误旁的「重试」：更早一页读失败时续读那一页，其余情况重读整页。"""
+        if self._records is not None and self._records.retry_after_error():
+            return
+        self.refresh()
+
+    def set_error(self, text: str, detail: str = "") -> None:
+        """显示页内错误行与重试按钮（空态盒让位给错误）。"""
+        self.error_label.setText(str(text))
+        self.error_label.setToolTip(str(detail or ""))
+        self.error_label.show()
+        self.error_retry.show()
+        self.error_bar.show()
+
+    def clear_error(self) -> None:
+        self.error_label.hide()
+        self.error_label.setToolTip("")
+        self.error_retry.hide()
+        self.error_bar.hide()
+
     def refresh(self, *, now: datetime | None = None) -> None:
         """读一次当天（+ 最近）的助手任务；任何异常都如实显示，不静默。
 
@@ -980,6 +1128,9 @@ class TaskLogDrawer(QFrame):
         分开两次刷新只会让人看到"上面还在跑、下面已经结束"这种自相矛盾的画面。
         """
         self.refresh_jobs()
+        if self._records is not None and self._records.sync_mode():
+            self._records.refresh()
+            return
         try:
             day = load_day(
                 self.config.dir,
@@ -1000,17 +1151,13 @@ class TaskLogDrawer(QFrame):
             log.warning("任务记录读取失败", exc_info=True)
             self._tasks = ()
             self._clear_rows()
-            said = human_error.text(exc, hint="点「重试」重新读一次")
-            self.error_label.setText(f"任务记录读取失败：{said}")
-            self.error_label.setToolTip(human_error.detail(exc))
-            self.error_label.show()
-            self.error_retry.show()
+            self.set_error(
+                "没能读取任务记录；没有可保留的记录；点「重试」重新读取任务记录。",
+                human_error.detail(exc),
+            )
             self._empty_box.hide()
             return
-        self.error_label.hide()
-        # 读回来了就把上一次的原文一起撤掉（藏在悬停里的那行也不该留着旧话）
-        self.error_label.setToolTip("")
-        self.error_retry.hide()
+        self.clear_error()
         self._tasks = tuple(day.tasks)
         # 当日任务之外，`tasks_truncated` 也要如实说
         if self._focus:
@@ -1100,6 +1247,8 @@ class TaskLogDrawer(QFrame):
         if not sid:
             return False
         self._focus = sid
+        if self._records is not None:
+            self._records.selected = ""
         self.refresh()
         return True
 
@@ -1110,6 +1259,8 @@ class TaskLogDrawer(QFrame):
 
     def clear_focus(self) -> None:
         self._focus = ""
+        if self._records is not None:
+            self._records.reset()
         self.subtitle.setText(_SUBTITLE)
         self._render_rows()
 
@@ -1119,10 +1270,13 @@ class TaskLogDrawer(QFrame):
 
     def focus_empty(self) -> bool:
         """焦点态下这一条会话**一条记录都没有**（此时屏上是"没有找到这一轮记录"）。"""
-        return self.focus_active() and not self._matching_tasks()
+        return (self.focus_active() and not self._matching_tasks()
+                and not (self._records is not None and self._records.events_read))
 
     def _matching_tasks(self) -> list:
         """只按 `session_id` 过滤（**不**退回其它会话）——筛选与空态共用的唯一判据。"""
+        if self._records is not None and self._records.current_mode is not None:
+            return list(self._tasks)
         tasks = sorted(self._tasks, key=lambda task: task.started, reverse=True)
         focus = str(getattr(self, "_focus", "") or "")
         if not focus:
@@ -1131,7 +1285,8 @@ class TaskLogDrawer(QFrame):
                 if str(getattr(task, "session_id", "") or "") == focus]
 
     def _visible_tasks(self) -> list:
-        return self._matching_tasks()[:MAX_ROWS]
+        tasks = self._matching_tasks()
+        return tasks if self._records is not None and self._records.current_mode is not None else tasks[:MAX_ROWS]
 
     def _sync_focus_copy(self) -> None:
         """焦点态的**文案与出口**：空态标题/说明换成人话，并露出「看全部记录」。
@@ -1141,9 +1296,22 @@ class TaskLogDrawer(QFrame):
         """
         focused = self.focus_active()
         self.show_all_btn.setVisible(focused)
-        if focused and not self._matching_tasks():
+        if self.is_loading():
+            self.empty_title.setText("正在读取任务记录…")
+            self.empty_label.setText("")
+        elif self._records is not None and not self._tasks and (
+                self._records.events_read
+                or (self._records.page is not None and self._records.page.before is not None)):
+            self.empty_title.setText("已读取会话事件，这里没有可展示的任务")
+            more = self._records.page is not None and self._records.page.before is not None
+            self.empty_label.setText(
+                "可继续读取更早的消息，寻找其中的任务记录。" if more
+                else "已到最早保留的消息。")
+        elif focused and not self._matching_tasks():
             self.empty_title.setText(FOCUS_EMPTY_TITLE)
-            self.empty_label.setText(FOCUS_EMPTY_HINT)
+            self.empty_label.setText(
+                "这条会话没有可读记录。可选择其它会话。"
+                if self._records is not None and self._records.current_mode is not None else FOCUS_EMPTY_HINT)
         else:
             self.empty_title.setText(EMPTY_TITLE)
             self.empty_label.setText(EMPTY_HINT)
@@ -1154,7 +1322,11 @@ class TaskLogDrawer(QFrame):
         "这一条会话没有记录"**单独成立**：它是一句结论，不因为上面还有活动任务就消失
         （那会让用户在一张只列着活动任务的页面上以为自己看到的是这一轮的记录）。
         """
+        if self._records is not None and not self.error_label.isHidden():
+            return False
         visible = self._visible_tasks() if tasks is None else tasks
+        if not visible and self._records is not None and self._records.events_read:
+            return True
         return self.focus_empty() or (not visible and not self.jobs_visible())
 
     def _clear_rows(self) -> None:
@@ -1173,10 +1345,18 @@ class TaskLogDrawer(QFrame):
                 widget.hide()
         self._restore_focus(anchor)
 
+    def _sync_history_head(self) -> None:
+        """历史区标题：有记录时带上条数，空时只留标题（不写 0 条占位）。"""
+        count = self.task_count()
+        text = f"{HISTORY_HEAD_PREFIX} · {count} 条任务" if count else HISTORY_HEAD_PREFIX
+        if self.history_head.text() != text:
+            self.history_head.setText(text)
+
     def _render_rows(self, *, now: datetime | None = None) -> None:
         # 统一时间倒序：最新的一条在最上面（跨天也不会出现"今天的在上面、昨天的插在
         # 中间"这种按批次顺序的排列），日期组头跟着分组走。
         tasks = self._visible_tasks()
+        self._sync_history_head()
         self._sync_focus_copy()
         # 空态的判据是"这一页真的什么都没有"：有活动任务时由上面那一块占着，不写空话；
         # "这一条会话没有记录"是例外，它自己就是一句要说出来的话。
@@ -1316,6 +1496,17 @@ class TaskLogDrawer(QFrame):
                 layout.setEnabled(True)
         return built
 
+    def capture_focus_anchor(self) -> tuple | None:
+        """外部刷新前记下焦点所在任务与角色（供异步结果回来后恢复）。"""
+        return self._focus_anchor()
+
+    def restore_focus_anchor(self, anchor: tuple | None) -> bool:
+        """结果回来后把焦点交还给同一条任务；那条任务不在这一页返回 False、不抢焦点。"""
+        if anchor is None:
+            return False
+        key, role = anchor
+        return self._focus_task(key, role, fallback=False)
+
     def _focus_anchor(self) -> tuple | None:
         """焦点此刻落在哪一条任务上：``(任务键, 角色)``；不在行里就是 None。"""
         focused = QApplication.focusWidget()
@@ -1327,6 +1518,28 @@ class TaskLogDrawer(QFrame):
                 if role:
                     return (widget.task_key(), role)
         return None
+
+    def _focus_task(self, key, role: str, *, fallback: bool) -> bool:
+        rows = [widget for widget in self._slots if isinstance(widget, _TaskRow)]
+        focused = QApplication.focusWidget()
+        for row in rows:
+            if row.focus_role(focused) and row.task_key() == key:
+                return True
+        target = next((row for row in rows if row.task_key() == key), None)
+        if target is None and fallback:
+            target = rows[0] if rows else None
+        if target is None:
+            if fallback:
+                self.refresh_btn.setFocus(Qt.FocusReason.OtherFocusReason)
+            return False
+        # 先把内容建出来再给焦点：免得"给焦点 → focusInEvent 建内容 → 建的过程把这行
+        # 藏了一下 → 焦点又跑了"这一串
+        target.materialize()
+        target.setFocus(Qt.FocusReason.OtherFocusReason)
+        if role == "menu" and target.menu_button.isVisible():
+            # 原来焦点在 `⋯` 上：交还给 `⋯`（行拿到焦点之后它才重新露出来）
+            target.menu_button.setFocus(Qt.FocusReason.OtherFocusReason)
+        return True
 
     def _restore_focus(self, anchor: tuple | None) -> None:
         """重排/收起之后把焦点交还给**同一条任务**（换位置就跟着换）。
@@ -1343,24 +1556,39 @@ class TaskLogDrawer(QFrame):
         if anchor is None:
             return
         key, role = anchor
-        rows = [widget for widget in self._slots if isinstance(widget, _TaskRow)]
-        focused = QApplication.focusWidget()
-        for row in rows:
-            if row.focus_role(focused) and row.task_key() == key:
-                return
-        target = next((row for row in rows if row.task_key() == key), None)
-        if target is None:
-            target = rows[0] if rows else None
-        if target is None:
-            self.refresh_btn.setFocus(Qt.FocusReason.OtherFocusReason)
-            return
-        # 先把内容建出来再给焦点：免得"给焦点 → focusInEvent 建内容 → 建的过程把这行
-        # 藏了一下 → 焦点又跑了"这一串
+        self._focus_task(key, role, fallback=True)
+
+    def _move_row_focus(self, row, key) -> bool:
+        """方向键在可见行之间移动焦点（上下 / Home / End，不绕回）。"""
+        rows = self.row_widgets()
+        if row not in rows:
+            return False
+        index = rows.index(row)
+        if key == Qt.Key.Key_Up:
+            target_index = max(0, index - 1)
+        elif key == Qt.Key.Key_Down:
+            target_index = min(len(rows) - 1, index + 1)
+        elif key == Qt.Key.Key_Home:
+            target_index = 0
+        elif key == Qt.Key.Key_End:
+            target_index = len(rows) - 1
+        else:
+            return False
+        target = rows[target_index]
         target.materialize()
-        target.setFocus(Qt.FocusReason.OtherFocusReason)
-        if role == "menu" and target.menu_button.isVisible():
-            # 原来焦点在 `⋯` 上：交还给 `⋯`（行拿到焦点之后它才重新露出来）
-            target.menu_button.setFocus(Qt.FocusReason.OtherFocusReason)
+        target.setFocus(Qt.FocusReason.TabFocusReason)
+        self.scroll.ensureWidgetVisible(target, 0, LIST_GAP)
+        return True
+
+    def engine_applied(self):
+        if self._records is None:
+            return
+        self._records.reset()
+        self._focus = ""
+        if self.isVisible():
+            self.refresh()
+        else:
+            self._records.sync_mode()
 
     # ------------------------------------------------------------ 首帧 / 滚动
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -1370,7 +1598,20 @@ class TaskLogDrawer(QFrame):
         谁在视口里；所以进页后再补一遍——这就是"第一次真正可见时才建"的那一下。
         """
         super().showEvent(event)
+        if self._records is not None:
+            self._records.resume()
         self.materialize_visible()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self._records is not None:
+            self._records.pause()
+        super().hideEvent(event)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().changeEvent(event)
+        records = getattr(self, "_records", None)
+        if event.type() == QEvent.Type.StyleChange and records is not None:
+            records.refresh_theme()
 
     def eventFilter(self, obj, event):  # noqa: N802 - Qt API
         """视口尺寸变了（窗口拉大/拉小）也要把新露出来的行建出来。"""
@@ -1389,6 +1630,7 @@ class TaskLogDrawer(QFrame):
             self._row_pool.append(_TaskRow())
         row = self._row_pool[index]
         row.bind(task)
+        row.set_navigation(self._move_row_focus)
         return row
 
     def _take_header(self, index: int, text: str) -> QLabel:
@@ -1453,7 +1695,15 @@ class TaskLogDrawer(QFrame):
         self._sticky.raise_()
 
     # ------------------------------------------------------------ 查询（测试/面板用）
+    def is_loading(self) -> bool:
+        return self._records is not None and self._records.is_loading()
+
+    def harness_rows(self) -> tuple:
+        return self._records.all_rows() if self._records is not None and self._records.current_mode is not None else ()
+
     def task_count(self) -> int:
+        if self._records is not None and self._records.current_mode is not None:
+            return len(self._records.order)
         return len(self._tasks)
 
     def labels(self) -> list[str]:

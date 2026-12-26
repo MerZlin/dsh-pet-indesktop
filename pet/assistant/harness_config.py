@@ -29,6 +29,7 @@ Qt-free：`pet.assistant.mode_chip` 与 `pet.assistant.ai_settings_client` 都�
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -94,30 +95,81 @@ class ModeWrite:
         return ACTIVATION_COPY.get(self.activation, self.activation or "")
 
 
+def client_usable(client: Any) -> bool:
+    """底层 client 现在是否仍能服务 RPC（关闭中/已失败/不可用都算否）。"""
+    if client is None or not callable(getattr(client, "call", None)):
+        return False
+    try:
+        if getattr(client, "failure", None) is not None:
+            return False
+        closed = getattr(client, "_closed", None)
+        if callable(getattr(closed, "is_set", None)) and closed.is_set():
+            return False
+        if bool(getattr(client, "closed", False)):
+            return False
+        usable = getattr(client, "connection_usable", True)
+        if callable(usable):
+            usable = usable()
+        return bool(usable)
+    except Exception:  # noqa: BLE001 - 读不出来的可用性一律按不可用
+        return False
+
+
 class HarnessConfigLink:
     """一个面板/一枚模式位对配置服务的那一条连接。
 
     `connect` 是"怎么拿到一条 `HarnessClient`"（面板那条已经开好的连接、或懒建的那一个）。
     它可能抛任何异常——那些都归成 :class:`ConfigLinkDown`，并由调用方决定如实降级。
+    `current_client`（可选）只读地报告当前真实 connection generation 正在用的 client；
+    它不新建连接：缓存已失效或换代时由 `refresh()` 丢弃旧缓存，下次调用再走 `connect`。
+    连接被关闭路径接管（assistant/lane 已摘空，`current_client` 返回 `None`）时，只要缓存
+    client 仍被租约保活就继续复用，不擅自换新连接。
     """
 
-    def __init__(self, connect: Callable[[], Any], *, session_id: str | None = None):
+    def __init__(self, connect: Callable[[], Any], *, session_id: str | None = None,
+                 current_client: Callable[[], Any] | None = None):
         self._connect = connect
         self._session_id = session_id
+        self._current_client = current_client
         self._client: Any = None
+        self._lock = threading.RLock()
 
     # ------------------------------------------------------------------ 连接
-    def client(self):
-        if self._client is not None:
-            return self._client
+    def _stale(self, client: Any) -> bool:
+        if not client_usable(client):
+            return True
+        if self._current_client is None:
+            return False
         try:
-            client = self._connect()
-        except Exception as exc:  # noqa: BLE001 - 拿不到连接就是拿不到，统一成一种失败
-            raise ConfigLinkDown(f"{type(exc).__name__}: {exc}") from exc
-        if client is None or not callable(getattr(client, "call", None)):
-            raise ConfigLinkDown("执行引擎未连接")
-        self._client = client
-        return client
+            current = self._current_client()
+        except Exception:  # noqa: BLE001 - 读不到当前代次就保留仍可用的缓存
+            return False
+        if current is None:
+            # assistant 已被关闭路径摘走：缓存若仍由持有租约保活就继续用。
+            return False
+        return current is not client
+
+    def refresh(self) -> None:
+        """按真实 client/连接代次同步缓存：只丢弃失效/过期引用，**不**新建连接。"""
+        with self._lock:
+            client = self._client
+            if client is not None and self._stale(client):
+                self._client = None
+
+    def client(self):
+        with self._lock:
+            client = self._client
+            if client is not None and not self._stale(client):
+                return client
+            self._client = None
+            try:
+                resolved = self._connect()
+            except Exception as exc:  # noqa: BLE001 - 拿不到连接就是拿不到，统一成一种失败
+                raise ConfigLinkDown(f"{type(exc).__name__}: {exc}") from exc
+            if not client_usable(resolved):
+                raise ConfigLinkDown("执行引擎未连接")
+            self._client = resolved
+            return resolved
 
     def available(self) -> bool:
         try:
@@ -128,7 +180,8 @@ class HarnessConfigLink:
 
     def close(self) -> None:
         """忘掉这条引用（**不**关连接：连接归建它的人所有）。"""
-        self._client = None
+        with self._lock:
+            self._client = None
 
     # ------------------------------------------------------------------ 调用
     def call(self, method: str, params: Mapping[str, Any] | None = None) -> Any:
@@ -136,6 +189,10 @@ class HarnessConfigLink:
         try:
             return client.call(method, dict(params or {}))
         except Exception as exc:  # noqa: BLE001 - 连接级失败一律归成"拿不到"
+            if not client_usable(client):
+                with self._lock:
+                    if self._client is client:
+                        self._client = None
             if _is_method_not_found(exc):
                 raise ConfigLinkDown("当前执行引擎不提供设置") from exc
             raise ConfigLinkDown(f"{type(exc).__name__}: {exc}") from exc
@@ -569,7 +626,17 @@ def mirror_launch_keys(config, tier: str, approval: str) -> bool:
                 config.restore_without_intent(key, value, intent)
             return False
     else:
-        # 简化 config 路径：仅设置并保存，不保证回滚
+        # 简化 config 路径：没有写意图接口，但仍尽量把内存键回滚到旧值，
+        # 避免 save 失败后 current_mode 把没落盘的新档当成已生效。
+        previous = []
+        for key, _ in keys_to_set:
+            existed = True
+            try:
+                if hasattr(config, "__contains__"):
+                    existed = key in config
+                previous.append((key, config.get(key), existed))
+            except Exception:
+                previous.append((key, None, False))
         try:
             for key, value in keys_to_set:
                 config.set(key, value)
@@ -580,6 +647,18 @@ def mirror_launch_keys(config, tier: str, approval: str) -> bool:
                 return True
             raise OSError("保存配置返回 False")
         except Exception:
+            for key, value, existed in previous:
+                try:
+                    if existed:
+                        config.set(key, value)
+                    else:
+                        pop = getattr(config, "pop", None)
+                        if callable(pop):
+                            pop(key, None)
+                        else:
+                            config.set(key, value)
+                except Exception:
+                    pass
             return False
 
 
@@ -595,6 +674,7 @@ def execution_launch_facts(config) -> tuple[str, str]:
 __all__ = [
     "ACTIVATION_COPY",
     "ConfigLinkDown",
+    "client_usable",
     "HarnessConfigLink",
     "ModeWrite",
     "NAMESPACE_EXECUTION",

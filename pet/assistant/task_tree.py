@@ -29,10 +29,15 @@ Python: `tests/test_assistant_task_tree.py`）；改一处必须同时改另一�
 
 from __future__ import annotations
 
+from .status_words import status_word
+
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping
+
+if TYPE_CHECKING:
+    from ..harness_client.client import TaskUsage
 
 SPAWN_TOOL = "task.spawn"
 READ_TOOL = "task.read"
@@ -86,18 +91,18 @@ VISIBLE_UNREPORTED = "unreported"
 #: 那句"产物等它收尾后才存在"），这里若仍写「已收口」，同一页上就会有两个词描述同一件事。
 #: 机器词（`settled` / `committed` …）一个都不动——那是服务端契约里的字段值。
 STATUS_TEXT = {
-    "spawned": "已派出",
-    "running": "进行中",
-    "queued": "排队中",
-    "settled": "已收尾",
-    "committed": "已交付",
-    "conflict": "结果冲突",
-    "failed": "失败",
-    "cancelled": "已取消",
-    "unknown": "结果未知",
-    "unreported": "未回报",
-    "refused": "没能派出",
-    "unreadable": "读不懂这一行",
+    "spawned": status_word("spawned"),
+    "running": status_word("running"),
+    "queued": status_word("queued"),
+    "settled": status_word("settled"),
+    "committed": status_word("committed"),
+    "conflict": status_word("conflict"),
+    "failed": status_word("failed"),
+    "cancelled": status_word("cancelled"),
+    "unknown": status_word("unknown"),
+    "unreported": status_word("unreported"),
+    "refused": status_word("refused"),
+    "unreadable": "结果原因暂不可识别",
 }
 
 #: `task.cancel` 的**受理原因**（与 Rust `ChildCancelOutcome.reason` 同一套词）。
@@ -134,7 +139,7 @@ class CancelOutcome:
         if self.reason == CANCEL_UNKNOWN_TASK:
             return "没能取消：服务端不认识这个子任务（可能已经随上一个会话消失）"
         if self.reason == CANCEL_ALREADY_SETTLED:
-            phase = STATUS_TEXT.get(self.phase, self.phase or "已收尾")
+            phase = STATUS_TEXT.get(self.phase, self.phase or "已完成")
             return f"没有取消：这个子任务已经收尾了（{phase}）"
         if not self.accepted:
             return f"没能取消：{self.note or self.reason or '服务端没有受理'}"
@@ -224,6 +229,11 @@ class ChildRow:
     #: `note` 是读/停那次调用的原话，这里是它自己的进度，互不覆盖。
     progress_note: str = ""
     progress_at: int = 0
+    #: 服务端在 spawn 时记下的后台授权（`detached`）。父回合正常结束之后还活着的 child，
+    #: 只有它能把"后台继续"和"没人回报"分开：前者照旧显示真实阶段，后者才是「未回报」。
+    #: 摘要文本里没有这个事实，所以只从 `task.list` / `task.read` 的结构化行来。
+    detached: bool = False
+    usage: TaskUsage | None = None
 
     @property
     def status_text(self) -> str:
@@ -267,6 +277,10 @@ class ChildRow:
     def line_text(self) -> str:
         """列表里那一行的正文（状态 + 额度 + 最近一句）。"""
         head = self.status_text
+        if self.detached and (self.is_live or self.is_queued):
+            # 父回合已经结束而它还在跑/排队，是**用户开过鱼群**留下的后台活：行上直说，
+            # 否则同一行"进行中"在一棵父回合已收尾的树里读起来像幽灵。
+            head = f"{head}（后台）"
         if self.task_id:
             head = f"{head} · {self.task_id}"
         budget = self.budget_text
@@ -336,7 +350,9 @@ def fold(rows, *, parent_terminal: bool = False) -> tuple:
 
     `rows` 是投影的工具行（`harness_projection.ToolRow` 或同形状的 dict），**按时间
     顺序**。`parent_terminal` 是父回合此刻是否已到终态：父结束了还没回报的 child 一律
-    标成 `unreported`，而不是继续挂着"进行中"——那是这次改动要收掉的假忙。
+    标成 `unreported`，而不是继续挂着"进行中"——那是这次改动要收掉的假忙。摘要里没有
+    `detached` 这个事实，所以摘要折出来的行**不猜**后台：那条例外只作用于结构化行
+    （`reconcile`），摘要行延续旧的"未回报"。
 
     只认 `task.*` 四行；别的工具行一个字都不看（这不是一个通用时间线折叠）。
 
@@ -505,6 +521,8 @@ def reconcile(rows, previous=(), *, parent_terminal: bool = False) -> tuple:
       或这个进程已经不持有它）；
     * 父回合已经结束、结构化行还说它活着，而我们**没听过**它的结局 ⇒ 那是"未回报"；
       已经知道结局（交付/失败/取消）就保留结局，**不拿 unreported 覆盖已知完成**；
+      唯一的例外是 `detached` 行：那是用户开过鱼群授权的后台活，父回合正常结束既不等它
+      也不取消它，所以它的 `running`/`queued` 是真事实，照旧显示（行上写「后台」）；
     * 顺序按服务端给的顺序，没提到的接在后面，公共视图的"第几次派出"因此稳定。
 
     「最近一步」与「原话」是两个槽：`progress_note` 是 child 自己报的进度（`lastProgress`），
@@ -545,13 +563,15 @@ def reconcile(rows, previous=(), *, parent_terminal: bool = False) -> tuple:
             progress_note = progress_note or prev.progress_note
             progress_at = progress_at or prev.progress_at
         role_id, role_name, role_kind, model_id = _role_snapshot(info, prev)
+        detached = bool(_field(info, "detached"))
         if parent_terminal and status in LIVE_PHASES:
-            # 父回合结束了、服务端还说它活着：这一行没人回报过结局。除非我们**已经**知道
-            # 它的结局——那就照旧的写，别把"已交付"改口成"未回报"。
+            # 父回合结束了、服务端还说它活着：一个 detached child 是**被授权的后台活**
+            # （正常结束既不等它也不取消它），它的 running 是真事实，不是"没人回报"。
+            # 其余的行才是没人回报的结局。已经知道结局的照旧写，不改口成"未回报"。
             if prev is not None and prev.status not in LIVE_PHASES and not prev.is_unreported:
                 status = prev.status
                 revision = prev.result_revision or revision
-            else:
+            elif not detached:
                 status = "unreported"
         reserved = _field(info, "reserved_requests")
         out.append(ChildRow(
@@ -577,6 +597,8 @@ def reconcile(rows, previous=(), *, parent_terminal: bool = False) -> tuple:
             model_id=model_id,
             progress_note=progress_note,
             progress_at=progress_at,
+            detached=detached or (prev.detached if prev is not None else False),
+            usage=_field(info, "usage") or None,
         ))
         if prev is None:
             order += 1
@@ -586,7 +608,7 @@ def reconcile(rows, previous=(), *, parent_terminal: bool = False) -> tuple:
         if task_id in seen:
             continue
         status = prev.status
-        if parent_terminal and status in LIVE_PHASES:
+        if parent_terminal and status in LIVE_PHASES and not prev.detached:
             status = "unreported"
         out.append(ChildRow(
             task_id=prev.task_id,
@@ -608,6 +630,8 @@ def reconcile(rows, previous=(), *, parent_terminal: bool = False) -> tuple:
             model_id=prev.model_id,
             progress_note=prev.progress_note,
             progress_at=prev.progress_at,
+            detached=prev.detached,
+            usage=prev.usage,
         ))
     out.sort(key=lambda row: row.order)
     return tuple(out)
@@ -662,6 +686,8 @@ def supplement(rows, previous=(), structured=(), *, parent_terminal: bool = Fals
             model_id=model_id,
             progress_note=prior.progress_note or getattr(row, "progress_note", ""),
             progress_at=prior.progress_at or getattr(row, "progress_at", 0),
+            detached=prior.detached or getattr(row, "detached", False),
+            usage=prior.usage,
         ))
 
     for row in previous or ():
@@ -726,7 +752,7 @@ def tree_line(rows, *, parent_terminal: bool = False) -> str:
     settled = sum(1 for row in rows if not row.is_live and not row.is_queued
                   and not row.is_unreported and row.status != "refused")
     if settled:
-        parts.append(f"{settled} 已收尾")
+        parts.append(f"{settled} 已完成")
     return " · ".join(parts)
 
 

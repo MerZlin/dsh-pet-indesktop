@@ -10,7 +10,7 @@
 
 1. 运行中 / 完成态走**同一条路**（都调 `turn.recall`，产品不自己拼 cancel + fork）；
 2. `not_quiescent` / `anchor_unrecoverable` **不伪成功**，输入区一个字都不动；
-3. 原文按锚点的 `contentDigest` 用 `blob.read` 取回；附件按原回合账核对，核不上的保留
+3. 原话按 `userTextRef` 读取，旧内联事件另测兼容；附件按原回合账核对，核不上的保留
    文字并逐项说明；剪贴板附件不物理删除；
 4. 新分支成为当前分支（登记表），旧分支留在 store 里可审计；**旧分支的迟到视图不进新分支**；
 5. 重复点击单飞（不双 fork）；跨会话/错身份不归回当前输入；
@@ -181,10 +181,24 @@ def _panel(tmp_path, *, client, session_id="sess-one", engine=True):
     )
     lane = SimpleNamespace(
         panel=panel, _assistant=assistant if engine else None,
-        harness_session_id=lambda: session_id,
+        harness_session_id=lambda: session_id, turn=None,
     )
+    # 真实 HarnessLane 一定有 turn 槽与 _selected_branch 方法；替身绑同一个实现，
+    # 不在这里复制/放宽迟到帧判据。
+    from pet.assistant.harness_lane import HarnessLane
+
+    lane._selected_branch = lambda owner: HarnessLane._selected_branch(lane, owner)
     panel._harness_lane = lane
     return panel, lane, written, config
+
+
+PRODUCT_ID = 'f' * 32
+ANCHOR = ('p', 'b', 'sess-one', 'branch:default', 'turn:t1')
+
+
+def _confirm_empty(config):
+    ledger = store_mod.AttachmentLedger(config, 'sess-one')
+    assert ledger.bind_harness(PRODUCT_ID, ANCHOR, confirmed_empty=True)
 
 
 def _intent_events(turn_id="turn:t1"):
@@ -201,6 +215,7 @@ def test_a_finished_turn_is_taken_back_through_turn_recall_and_refilled(tmp_path
     recall_mod.reset_in_flight()
     client = _FakeRecorder(events=_intent_events(), blob="发错的这一句")
     panel, _lane, written, config = _panel(tmp_path, client=client)
+    _confirm_empty(config)
 
     outcome = recall_mod.recall_message(panel, turn_id="turn:t1")
 
@@ -230,16 +245,47 @@ def test_the_anchor_without_a_blob_falls_back_to_the_record_itself(tmp_path):
     assert written["text"] == "发错的这一句"
 
 
-def test_a_blob_that_cannot_be_read_keeps_the_record_text_and_says_so(tmp_path):
-    recall_mod.reset_in_flight()
-    client = _FakeRecorder(events=_intent_events(), blob=None)
-    panel, _lane, written, _config = _panel(tmp_path, client=client)
+@pytest.mark.parametrize('blob', [None, ''])
+def test_f02_a_failed_blob_never_substitutes_a_possibly_truncated_preview(tmp_path, blob):
+    client = _FakeRecorder(events=_intent_events(), blob=blob)
+    panel, _lane, written, config = _panel(tmp_path, client=client)
 
     outcome = recall_mod.recall_message(panel, turn_id="turn:t1")
 
-    assert outcome.ok is True
-    assert outcome.text == "发错的这一句", "读不到 blob 就用记录里的正文，不能空着"
-    assert any("原文没能读回来" in fact for fact in outcome.facts) or outcome.text
+    assert outcome.status == recall_mod.STATUS_FAILED and '原文' in outcome.reason
+    assert written['text'] is None and written['stashed'] == 0
+    assert not recall_mod.current_branch(config, 'sess-one')
+
+
+@pytest.mark.parametrize('preview', ['请求里的历史和附件摘录', ''])
+def test_c05_missing_original_ref_uses_bound_ledger_words(tmp_path, preview):
+    doc = tmp_path / 'a.txt'
+    doc.write_text('sample', encoding='utf-8')
+    event = _event('user_intent', 'turn:t1', 2, event_id='event:intent1', payload={
+        'contentRef': {'digest': 'request', 'preview': preview}})
+    client = _FakeRecorder(events=[event], blob='请求里的历史和附件摘录')
+    panel, _, written, config = _panel(tmp_path, client=client)
+    ledger = store_mod.AttachmentLedger(config, 'sess-one')
+    assert ledger.record(turn_id=PRODUCT_ID, text='hello', display_text='hello\n\n附件：a.txt',
+                         paths=[doc]).accepted
+    assert ledger.bind_harness(PRODUCT_ID, ANCHOR)
+    outcome = recall_mod.recall_message(panel, turn_id='turn:t1')
+    assert outcome.text == written['text'] == 'hello' and outcome.attachments == (doc,)
+    assert not any(call[0] == 'blob.read' for call in client.calls)
+
+
+def test_c05_unreadable_original_never_falls_back_to_request(tmp_path):
+    event = _event('user_intent', 'turn:t1', 2, event_id='event:intent1', payload={
+        'userTextVersion': 1, 'userTextRef': {'digest': 'original'},
+        'contentRef': {'digest': 'request'}, 'preview': '请求里的历史和附件摘录'})
+    client = _FakeRecorder(events=[event], blob=None)
+    panel, _, written, config = _panel(tmp_path, client=client)
+    _confirm_empty(config)
+    outcome = recall_mod.recall_message(panel, turn_id='turn:t1')
+    assert outcome.status == recall_mod.STATUS_FAILED and not outcome.text
+    assert written['text'] is None and written['stashed'] == 0
+    assert [call for call in client.calls if call[0] == 'blob.read'] == [('blob.read', 'original')]
+    assert any(kind == 'problem' and '原文' in msg for kind, msg in written['notices'])
 
 
 def test_a_missing_anchor_is_refused_before_any_recall_request(tmp_path):
@@ -298,15 +344,13 @@ def test_the_original_turns_attachments_come_back_and_unverifiable_ones_are_item
     doc.write_text("第三季度预算：先砍一半。", encoding="utf-8")
     changed = tmp_path / "预算.txt"
     changed.write_text("改过之前", encoding="utf-8")
-    vault = tmp_path / "cfg"
-    config_ledger = store_mod.AttachmentLedger.__new__(store_mod.AttachmentLedger)  # 只为类型
-
     client = _FakeRecorder(events=_intent_events(), blob="看看这两份")
     panel, _lane, written, config = _panel(tmp_path, client=client)
     ledger = store_mod.AttachmentLedger(config, "sess-one")
-    ledger.record(turn_id="turn:t1", text="看看这两份",
+    ledger.record(turn_id=PRODUCT_ID, text="看看这两份",
                   display_text="看看这两份\n\n附件：会议记录.txt、预算.txt",
                   paths=[doc, changed])
+    assert ledger.bind_harness(PRODUCT_ID, ANCHOR)
     changed.write_text("改过之后", encoding="utf-8")     # 内容变了：不许静默挂回
 
     outcome = recall_mod.recall_message(panel, turn_id="turn:t1")
@@ -318,7 +362,6 @@ def test_the_original_turns_attachments_come_back_and_unverifiable_ones_are_item
     assert "变" in outcome.missing[0], outcome.missing[0]
     assert any(kind == "problem" for kind, _m in written["notices"]), "缺失必须持续可见"
     assert doc.is_file(), "归还附件不许删原文件"
-    assert vault  # 只是让 tmp_path 里的目录变量有用（无断言）
 
 
 def test_a_clipboard_attachment_is_not_deleted_by_the_recall(tmp_path):
@@ -330,9 +373,10 @@ def test_a_clipboard_attachment_is_not_deleted_by_the_recall(tmp_path):
     pasted.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
     client = _FakeRecorder(events=_intent_events(), blob="这张图里是什么")
     panel, _lane, written, config = _panel(tmp_path, client=client)
-    store_mod.AttachmentLedger(config, "sess-one").record(
-        turn_id="turn:t1", text="这张图里是什么",
-        display_text="这张图里是什么\n\n附件：" + pasted.name, paths=[pasted])
+    ledger = store_mod.AttachmentLedger(config, "sess-one")
+    ledger.record(turn_id=PRODUCT_ID, text="这张图里是什么",
+                  display_text="这张图里是什么\n\n附件：" + pasted.name, paths=[pasted])
+    assert ledger.bind_harness(PRODUCT_ID, ANCHOR)
     try:
         outcome = recall_mod.recall_message(panel, turn_id="turn:t1")
         assert outcome.ok is True
@@ -343,10 +387,24 @@ def test_a_clipboard_attachment_is_not_deleted_by_the_recall(tmp_path):
         pasted.unlink(missing_ok=True)
 
 
-def test_a_turn_without_an_attachment_record_keeps_the_text_quietly(tmp_path):
+def test_a_foreign_anchor_never_matches_the_wire_id_as_a_product_key(tmp_path):
+    client = _FakeRecorder(events=_intent_events(), blob="只有文字")
+    panel, _lane, written, config = _panel(tmp_path, client=client)
+    doc = tmp_path / 'foreign.txt'
+    doc.write_text('other', encoding='utf-8')
+    ledger = store_mod.AttachmentLedger(config, 'sess-one')
+    assert ledger.record(turn_id='turn:t1', text='只有文字', display_text='只有文字', paths=[doc]).accepted
+    assert ledger.bind_harness('turn:t1', ('p', 'b', 'sess-one', 'branch:other', 'turn:t1'))
+    outcome = recall_mod.recall_message(panel, turn_id='turn:t1')
+    assert outcome.ok and not outcome.attachments and outcome.missing
+    assert any(kind == 'problem' and outcome.missing[0] in msg for kind, msg in written['notices'])
+
+
+def test_a_confirmed_empty_turn_keeps_the_text_quietly(tmp_path):
     recall_mod.reset_in_flight()
     client = _FakeRecorder(events=_intent_events(), blob="只有文字")
-    panel, _lane, written, _config = _panel(tmp_path, client=client)
+    panel, _lane, written, config = _panel(tmp_path, client=client)
+    _confirm_empty(config)
 
     outcome = recall_mod.recall_message(panel, turn_id="turn:t1")
 
@@ -538,7 +596,12 @@ def test_the_cursor_comes_from_the_draft_when_that_same_text_was_saved(tmp_path)
     text = "第一行\n第二行"
     client = _FakeRecorder(events=_intent_events(), blob=text)
     panel, _lane, written, config = _panel(tmp_path, client=client)
-    draft_mod.DraftStore(config, "sess-one").write(text, cursor_pos=3, refs=[])
+    from pet.assistant.turn_queue import ComposerOwner
+
+    owner = ComposerOwner('sess-one', 'branch:default')
+    assert draft_mod.DraftStore(config, owner.draft_key, owner_session_id=owner.session_id,
+                                branch_id=owner.branch_id).write(text, cursor_pos=3).saved
+    assert draft_mod.DraftStore(config, 'sess-one').write(text, cursor_pos=1).saved
 
     outcome = recall_mod.recall_message(panel, turn_id="turn:t1")
 
@@ -547,23 +610,97 @@ def test_the_cursor_comes_from_the_draft_when_that_same_text_was_saved(tmp_path)
 
 
 def test_the_branch_registry_is_bounded_and_atomic(tmp_path):
-    """登记表：写进去读得回来；坏文件按"没有记录"处理，不让撤回跟着崩。"""
+    """登记表：缺失时正常创建；坏文件读成"没有记录"、拒绝覆盖并原样保留。"""
     from pet.config import Config
 
     config = Config(base=tmp_path)
+    path = Path(recall_mod._branches_path(config))
+    assert not path.exists()
     assert recall_mod.current_branch(config, "sess-one") == ""
     assert recall_mod.remember_branch(config, "sess-one", "branch:recall-abc") is True
     assert recall_mod.current_branch(config, "sess-one") == "branch:recall-abc"
-    path = Path(recall_mod._branches_path(config))
     assert path.is_file()
-    path.write_text("{不是 JSON", encoding="utf-8")
-    recall_mod.reset_memory()   # 模拟重启：内存没有，只能看盘
-    assert recall_mod.current_branch(config, "sess-one") == "", "坏文件不许让撤回崩掉"
-    assert recall_mod.remember_branch(config, "sess-one", "branch:recall-xyz") is True
     # 键是归一后的线上会话 id（session_token）：产品 id 与线上 id 命中同一条。
     key = recall_mod._branch_key("sess-one")
     stored = json.loads(path.read_text(encoding="utf-8"))
-    assert stored[key]["branchId"] == "branch:recall-xyz"
+    assert stored[key]["branchId"] == "branch:recall-abc"
+
+    path.write_text("{不是 JSON", encoding="utf-8")
+    recall_mod.reset_memory()   # 模拟重启：内存没有，只能看盘
+    with pytest.raises(recall_mod.BranchRegistryError):
+        recall_mod.current_branch(config, "sess-one")
+    assert recall_mod.remember_branch(config, "sess-one", "branch:recall-xyz") is False
+    assert path.read_text(encoding="utf-8") == "{不是 JSON", "坏登记表必须原样保留"
+    assert recall_mod.current_branch(config, "sess-one") == "branch:recall-xyz", (
+        "盘上拒写时，本进程仍先记住新分支（不回到旧分支）")
+    assert recall_mod.branch_record_state(config, "sess-one") == "memory_only"
+
+
+def test_a_healthy_branch_registry_updates_only_the_target_session(tmp_path):
+    from pet.config import Config
+
+    config = Config(base=tmp_path)
+    recall_mod.reset_memory()
+    assert recall_mod.remember_branch(config, "session:a", "branch:a1") is True
+    assert recall_mod.remember_branch(config, "session:b", "branch:b1") is True
+    assert recall_mod.remember_branch(config, "session:a", "branch:a2") is True
+    stored = json.loads(Path(recall_mod._branches_path(config)).read_text(encoding="utf-8"))
+    assert stored[recall_mod._branch_key("session:a")]["branchId"] == "branch:a2"
+    assert stored[recall_mod._branch_key("session:b")]["branchId"] == "branch:b1"
+    recall_mod.reset_memory()
+    assert recall_mod.current_branch(config, "session:a") == "branch:a2"
+    assert recall_mod.current_branch(config, "session:b") == "branch:b1"
+
+
+@pytest.mark.parametrize("corrupt_text", [
+    "{broken",
+    "[]",
+    json.dumps({"session:other": {"branchId": "branch:ok"},
+                "session:bad": {"branchId": "not-a-branch"}}),
+])
+def test_a_corrupt_branch_registry_refuses_writes_and_keeps_the_file(tmp_path,
+                                                                     corrupt_text):
+    """损坏/形状不对的登记表不许当空表：拒写、保留原文件、不丢其他会话。"""
+    from pet.config import Config
+
+    config = Config(base=tmp_path)
+    path = Path(recall_mod._branches_path(config))
+    recall_mod.reset_memory()
+    assert recall_mod.remember_branch(config, "session:other", "branch:other") is True
+    path.write_text(corrupt_text, encoding="utf-8")
+    recall_mod.reset_memory()   # 模拟重启之后才撤回另一条会话
+
+    assert recall_mod.remember_branch(config, "session:new", "branch:new") is False
+    assert path.read_text(encoding="utf-8") == corrupt_text, "损坏表被覆盖了"
+    assert recall_mod.flush_pending(config) == 0
+    assert path.read_text(encoding="utf-8") == corrupt_text
+    assert recall_mod.current_branch(config, "session:new") == "branch:new"
+    assert recall_mod.branch_record_state(config, "session:new") == "memory_only"
+
+
+@pytest.mark.parametrize('branch', ['branch:main', 'branch:fork'])
+def test_corrupt_branch_requires_authority(tmp_path, branch):
+    from dataclasses import replace
+    from pet.assistant import harness_session as session_mod
+    from pet.config import Config
+
+    recall_mod.reset_memory()
+    assistant = session_mod.HarnessAssistant.__new__(session_mod.HarnessAssistant)
+    config = assistant.config = Config(base=tmp_path)
+    assistant.profile_id, assistant.backend_id = 'profile:test', 'backend:test'
+    sid = 'session:corrupt'
+    identity = assistant.identity(sid)
+    assert recall_mod.branch_record_state(config, sid) == 'absent'
+    path = recall_mod._branches_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{')
+    assert recall_mod.branch_record_state(config, sid) == 'corrupt'
+    with pytest.raises(ValueError, match='分支'):
+        assistant.identity(sid)
+    assistant._adopt_accepted_head(replace(identity, branch_id=branch))
+    assert assistant.identity(sid).branch_id == branch
+    assert path.read_bytes() == b'{'
+    recall_mod.reset_memory()
 
 
 def test_the_identity_follows_the_remembered_branch(tmp_path):
@@ -751,6 +888,7 @@ def test_the_normal_path_still_reports_full_success(tmp_path):
     recall_mod.reset_memory()
     client = _FakeRecorder(events=_intent_events(), blob="发错的这一句")
     panel, _lane, written, config = _panel(tmp_path, client=client)
+    _confirm_empty(config)
 
     outcome = recall_mod.recall_message(panel, turn_id="turn:t1")
 
@@ -758,3 +896,197 @@ def test_the_normal_path_still_reports_full_success(tmp_path):
     assert outcome.reason == ""
     assert recall_mod.branch_record_state(config, "sess-one") == "saved"
     assert [kind for kind, _m in written["notices"]] == ["flash"], written["notices"]
+
+
+# ================================================================ 8. worker 期间切换会话（A → B）
+def _switching_panel(tmp_path, client, *, start="sess-A", other="sess-B"):
+    panel, lane, written, config = _panel(tmp_path, client=client, session_id=start)
+    state = {"session": start}
+    panel._current_session_id = lambda: state["session"]
+    return panel, lane, written, config, state, other
+
+
+def _switch_after_worker(monkeypatch, state, other):
+    real = recall_mod._run_off_gui
+
+    def run(work):
+        value = real(work)
+        state["session"] = other
+        return value
+
+    monkeypatch.setattr(recall_mod, "_run_off_gui", run)
+
+
+def _target_owner():
+    from pet.assistant.turn_queue import ComposerOwner
+
+    return ComposerOwner("sess-A", "branch:recall-abc")
+
+
+def _shown_notices(written) -> str:
+    return "\n".join(message for _kind, message in written["notices"])
+
+
+@pytest.mark.parametrize("failure", ["corrupt", "unwritable"])
+def test_switched_session_branch_record_failure_is_never_reported_as_recorded(
+        tmp_path, monkeypatch, failure):
+    """A→B 时分支记录没落盘：不许报 OK / “新分支已记录”，要如实说未保存。"""
+    recall_mod.reset_in_flight()
+    recall_mod.reset_memory()
+    client = _FakeRecorder(events=_intent_events(), blob="发错的这一句")
+    panel, _lane, written, config, state, other = _switching_panel(tmp_path, client)
+    panel.set_input_text("B 里没发出去的话")
+    written["stashed"] = 0
+    if failure == "corrupt":
+        path = Path(recall_mod._branches_path(config))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{broken", encoding="utf-8")
+    else:
+        _fail_writes(monkeypatch)
+    _switch_after_worker(monkeypatch, state, other)
+
+    outcome = recall_mod.recall_message(panel, turn_id="turn:t1")
+
+    assert outcome.ok is False
+    assert outcome.status == recall_mod.STATUS_RESTORED_UNSAVED, outcome.status
+    assert outcome.restored is True, "服务端 fork 事实不许被掩盖"
+    assert outcome.branch_record == "memory_only", outcome.branch_record
+    assert "分支记录没保存" in outcome.reason, outcome.reason
+    shown = _shown_notices(written)
+    assert "分支记录没保存" in shown, shown
+    assert "新分支已记录" not in shown, shown
+    assert "没有覆盖当前输入" in shown, shown
+    assert any("服务端" in fact for fact in outcome.facts), outcome.facts
+    assert written["text"] == "B 里没发出去的话", "当前 B 输入被改动了"
+    assert written["stashed"] == 0, "切换后不许把 B 的输入当成本次撤回目标去写草稿"
+    from pet.assistant import composer_draft
+
+    draft = composer_draft.store_for_owner(panel, _target_owner()).read()
+    assert draft.ok and draft.draft.text == "发错的这一句", draft
+    assert recall_mod.current_branch(config, "sess-A") == "branch:recall-abc"
+
+
+def test_switched_session_draft_failure_never_promises_visible_draft(
+        tmp_path, monkeypatch):
+    """A→B 时目标草稿写盘失败：不许报 OK，也不许承诺“回到原会话可见草稿”。"""
+    from pet.assistant import composer_draft
+    from pet.assistant.draft_store import DraftWrite
+
+    recall_mod.reset_in_flight()
+    recall_mod.reset_memory()
+    client = _FakeRecorder(events=_intent_events(), blob="发错的这一句")
+    panel, _lane, written, config, state, other = _switching_panel(tmp_path, client)
+    panel.set_input_text("B 里没发出去的话")
+    written["stashed"] = 0
+
+    class _FailingStore:
+        def read(self):
+            return SimpleNamespace(ok=False, state=draft_mod.READ_MISSING, draft=None)
+
+        def write(self, *_args, **_kwargs):
+            return DraftWrite(False, "draft_write_failed", "助手目录不可写")
+
+    monkeypatch.setattr(composer_draft, "store_for_owner",
+                        lambda _panel, _owner: _FailingStore())
+    _switch_after_worker(monkeypatch, state, other)
+
+    outcome = recall_mod.recall_message(panel, turn_id="turn:t1")
+
+    assert outcome.ok is False, "草稿写失败不许报完全成功"
+    assert outcome.status == recall_mod.STATUS_RESTORED_UNSAVED, outcome.status
+    assert outcome.restored is True, "服务端 fork 事实不许被掩盖"
+    assert outcome.branch_record == "saved", outcome.branch_record
+    assert "草稿" in outcome.reason and "没保存" in outcome.reason, outcome.reason
+    assert any("服务端" in fact for fact in outcome.facts), outcome.facts
+    shown = _shown_notices(written)
+    assert "没有覆盖当前输入" in shown, shown
+    assert "草稿没保存" in shown, shown
+    assert "回到原会话可见草稿" not in shown, shown
+    assert "新分支已记录" in shown, shown
+    assert written["text"] == "B 里没发出去的话", "当前 B 输入被改动了"
+    assert written["stashed"] == 0
+    assert recall_mod.branch_record_state(config, "sess-A") == "saved"
+
+
+def test_switched_session_both_failures_state_fork_and_keep_current_input(
+        tmp_path, monkeypatch):
+    """分支记录与草稿都失败：两件事都说清，fork 事实保留，当前 B 输入不覆盖。"""
+    from pet.assistant import composer_draft
+    from pet.assistant.draft_store import DraftWrite
+
+    recall_mod.reset_in_flight()
+    recall_mod.reset_memory()
+    client = _FakeRecorder(events=_intent_events(), blob="发错的这一句")
+    panel, _lane, written, _config, state, other = _switching_panel(tmp_path, client)
+    panel.set_input_text("B 里没发出去的话")
+    written["stashed"] = 0
+    _fail_writes(monkeypatch)
+
+    class _FailingStore:
+        def read(self):
+            return SimpleNamespace(ok=False, state=draft_mod.READ_MISSING, draft=None)
+
+        def write(self, *_args, **_kwargs):
+            return DraftWrite(False, "draft_write_failed", "助手目录不可写")
+
+    monkeypatch.setattr(composer_draft, "store_for_owner",
+                        lambda _panel, _owner: _FailingStore())
+    _switch_after_worker(monkeypatch, state, other)
+
+    outcome = recall_mod.recall_message(panel, turn_id="turn:t1")
+
+    assert outcome.status == recall_mod.STATUS_RESTORED_UNSAVED
+    assert outcome.restored is True
+    assert "分支记录" in outcome.reason and "草稿" in outcome.reason, outcome.reason
+    shown = _shown_notices(written)
+    assert "分支记录" in shown and "草稿" in shown, shown
+    assert "新分支已记录" not in shown, shown
+    assert "回到原会话可见草稿" not in shown, shown
+    assert "没有覆盖当前输入" in shown, shown
+    assert "服务端" in shown, shown
+    assert written["text"] == "B 里没发出去的话" and written["stashed"] == 0
+
+
+def test_switched_session_success_still_reports_target_draft_when_healthy(tmp_path,
+                                                                         monkeypatch):
+    """正常 A→B：分支已落盘且目标草稿已写入，才说“回到原会话可见草稿”。"""
+    recall_mod.reset_in_flight()
+    recall_mod.reset_memory()
+    client = _FakeRecorder(events=_intent_events(), blob="发错的这一句")
+    panel, _lane, written, config, state, other = _switching_panel(tmp_path, client)
+    panel.set_input_text("B 里没发出去的话")
+    written["stashed"] = 0
+    _switch_after_worker(monkeypatch, state, other)
+
+    outcome = recall_mod.recall_message(panel, turn_id="turn:t1")
+
+    assert outcome.ok is True and outcome.branch_record == "saved"
+    shown = _shown_notices(written)
+    assert "新分支已记录" in shown, shown
+    assert "没有覆盖当前输入" in shown, shown
+    assert "回到原会话可见草稿" in shown, shown
+    assert written["text"] == "B 里没发出去的话" and written["stashed"] == 0
+    from pet.assistant import composer_draft
+
+    draft = composer_draft.store_for_owner(panel, _target_owner()).read()
+    assert draft.ok and draft.draft.text == "发错的这一句"
+    assert recall_mod.branch_record_state(config, "sess-A") == "saved"
+
+
+def test_unswitched_draft_failure_is_not_reported_as_full_success(tmp_path):
+    """非切换会话同样检查目标草稿落盘：写失败不许报 OK。"""
+    recall_mod.reset_in_flight()
+    recall_mod.reset_memory()
+    client = _FakeRecorder(events=_intent_events(), blob="发错的这一句")
+    panel, _lane, written, config = _panel(tmp_path, client=client)
+    panel._stash_draft = lambda: False
+
+    outcome = recall_mod.recall_message(panel, turn_id="turn:t1")
+
+    assert outcome.ok is False
+    assert outcome.status == recall_mod.STATUS_RESTORED_UNSAVED, outcome.status
+    assert outcome.branch_record == "saved"
+    assert "草稿" in outcome.reason and "没保存" in outcome.reason, outcome.reason
+    shown = _shown_notices(written)
+    assert "草稿没保存" in shown, shown
+    assert recall_mod.branch_record_state(config, "sess-one") == "saved"

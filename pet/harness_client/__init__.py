@@ -34,10 +34,12 @@ from .client import (
     AttachResult,
     CancelResult,
     TaskCancelResult,
+    TaskResumeResult,
     FetchResult,
     HarnessClient,
     HelloResult,
     SubmitResult,
+    USAGE_QUERY_MAX_ROWS,
     UsageReport,
 )
 from .errors import (
@@ -66,6 +68,7 @@ from .identity import (
     is_namespaced_id,
     payload_digest,
 )
+from .side_question import SideQuestionCancelResult, SideQuestionResult
 from .locate import locate_pet_harness
 from .projection import (
     ApprovalRequest,
@@ -145,6 +148,8 @@ __all__ = [
     "RpcCode",
     "SequenceGapNotice",
     "ServerNotice",
+    "SideQuestionCancelResult",
+    "SideQuestionResult",
     "SessionIdentity",
     "SessionProjection",
     "StdioTransport",
@@ -152,6 +157,8 @@ __all__ = [
     "Submission",
     "SubmitResult",
     "TaskCancelResult",
+    "TaskResumeResult",
+    "USAGE_QUERY_MAX_ROWS",
     "UsageReport",
     "TerminalWait",
     "Transport",

@@ -11,6 +11,8 @@ AIGC:
 
 # dsh-pet 开发交接文档（DEV-HANDOVER）
 
+> **先读 [`CURRENT.md`](CURRENT.md) 获取当前状态。** 本文件保留开发流程与历史工程细节；下方的分支、提交、行数和测试数字属于各自记录时点，不作为当前指纹或发布状态。
+
 > 面向对象：接手本项目（含「语音报时」定制功能）的开发者。
 > 目标：通读本文即可完成本地运行、改配置、加功能、跑测试、重新打包的全流程，不踩已知的坑。
 > 基线：分支 `feat/voice-chime`，最新提交 `d3815b1 feat: 新增语音报时功能（voice_chime）`（上游基线 `20118c8 Merge pull request #114 from klxxya/fix/collision-perf`）。

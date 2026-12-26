@@ -100,7 +100,7 @@ def test_a_fresh_config_is_optimistic_because_nothing_was_refused_yet(tmp_path):
     """**没有证据时不许指认用户"没配"**：旧流程写在默认条目名下的钥匙读不出来会冤枉人。"""
     config = Config(base=tmp_path)
     assert asst_cards.chat_ready(config) is True
-    assert asst_cards.empty_intents(config) == ()
+    assert len(asst_cards.empty_intents(config)) >= 2
     assert asst_cards.empty_hint(config)
 
 
@@ -193,6 +193,9 @@ def test_the_failure_body_lines_up_with_the_title_text(host):
     """失败块的正文（原始错误）与标题**文字**同列，不再左出 22px。"""
     bubble = _bubble(host, reason="provider 返回 401：unauthorized")
     try:
+        bubble.detail_toggle.click()
+        _pump()
+        assert bubble.details_expanded() is True
         title_x = bubble.runtime_text.mapTo(
             bubble.surface, bubble.runtime_text.rect().topLeft()).x()
         body_x = bubble.detail_label.mapTo(
@@ -264,6 +267,28 @@ def test_the_stopped_card_keeps_its_own_wording(host):
     try:
         assert bubble._retry_short.text() == "接着做"
         assert bubble._retry_short.toolTip() == ""
+    finally:
+        bubble.hide()
+        bubble.deleteLater()
+
+
+def test_a_user_row_in_a_terminal_state_never_looks_for_the_retry_action(host):
+    """非助手那一格也会被推进终态（steer_cancel 实测：终态打到了插话气泡上）。
+
+    那一格没有运行态行，重试也不归它：状态投影只许画它自己有的东西。修前这里在
+    `_sync_action_row` 里无条件取 `_retry_short`，于是终态一落就抛
+    `AttributeError`——失败卡没画出来，整轮还卡在"正在写回答"。
+    """
+    bubble = asst_cards.AssistantBubble(asst_cards.ROLE_USER, "插一句", host)
+    host._layout.addWidget(bubble)
+    bubble.show()
+    bubble.apply_available_width(720)
+    bubble.set_state(asst_cards.STATE_FAILED)
+    bubble.apply_available_width(600)      # 同一条投影的第二个入口
+    _pump()
+    try:
+        assert bubble.state() == asst_cards.STATE_FAILED
+        assert bubble.retry_button is None, "用户那一格没有重试入口"
     finally:
         bubble.hide()
         bubble.deleteLater()

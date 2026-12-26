@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
-"""助手的消息格、步骤时间线、建议行与空态（第四版：图标原生灰蓝）。
+"""助手的消息格、渐进工具证据与建议行（印象工作台）。
 
-用户第四轮明确否掉了"工作单后台感"：水线、每轮状态签、卡头用时、三行交付语和
-三张营销式意图卡都不再属于这套界面。这一版改成：
+工作单后台感不属于这套界面：水线、每轮状态签、卡头用时、三行交付语和
+营销式意图卡都不承担工作阅读。这一版的构图是：
 
-- 消息：用户灰蓝底白字右对齐；助手是**无边框正文**，头像 28 在左，内容在右；
-- 顶部只留一条轻量操作行（步骤摘要 + ⋯），不再重复角色名、状态和用时；
-- 工具步骤保留原有的数据与折叠能力，视觉收成一条安静的内联轨迹；
+- 用户目标是整行任务简报；助手保持无边框正文，宽屏回合身份进入独立锚点栏；
+- 工具步骤保留原有的数据、身份与折叠能力，作为回答之后的连续证据轨；
+- 真实产物进入独立的交付收束，打开动作复用既有产物出口；
+- 窄窗把回合头折回正文上方，工具、结果、停止与命令的键盘方向不变；
 - 失败：淡红底块 + FAIL_TEXT 原因 + 重试/复制详情 + 可展开技术详情；
-- 空态：桌宠图标 + 标题 + 一行说明，**不摆建议卡片阵**（Kimi Code 参考 §3.5；
-  2026-11-24 用户点名）——唯一留下来的一行是"先连上一个模型"，因为它是此刻唯一
-  真能做的事。
+- 空态由 `empty_workbench` 负责：小型静态叠色印记、真实工作入口与命令键盘提示；
+  模型未就绪时只保留通往模型设置的真实入口。
 
 能复用的叶子照旧复用：Markdown 渲染（`pet/chat/markdown_view`）、思考折叠
 （`activity_view.ThinkingPanel`，自带凭据闸）、执行卡（`exec_card`）；授权面只有
@@ -43,10 +43,13 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
+    QGraphicsOpacityEffect,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMenu,
     QPushButton,
+    QSizePolicy,
     QTextEdit,
     QToolButton,
     QVBoxLayout,
@@ -57,18 +60,20 @@ from ..chat import agent_progress
 from ..chat.activity_view import STREAM_TEXT_INTERVAL_MS, ThinkingPanel
 from ..chat.markdown_view import markdown_to_html
 from . import artifacts as artifacts_mod
+from . import conversation_visual
 from . import harness_projection as projection_mod
-from . import harness_session as session_mod
 from . import namespace as namespace_mod
 from . import terminal_report
 from . import motion as motion_mod
 from . import theme
-from .background_view import InlineDetails, InlineLog, InlineText
+from .background_view import InlineDetails, InlineLog
 from .chrome import Chevron, PetAvatar, tinted_icon
 from . import state_row as state_row_mod
 from . import status_glyph as glyph_mod
 from . import ui_prefs
+from .source_text import SourceTextEdit
 from .status_glyph import StatusGlyph
+from .turn_header import TurnHeader
 
 #: B2：「被用户停止」这件事在**面板与消息格**上各只有一句话，定义在
 #: `pet.assistant.terminal_report`（一份词表，两处渲染；R0 §4 I-1 的收敛点）。
@@ -78,12 +83,11 @@ from .status_glyph import StatusGlyph
 STOPPED_CONCLUSION = terminal_report.STOPPED_CONCLUSION
 STOPPED_STEP = terminal_report.STOPPED_STEP
 
-#: 折叠时展示的步骤行窗口的**出厂档**（越早的工具进度越没用，留最近的）。可调三档住在
-#: `ui_prefs`（紧凑 / 标准 / 宽松 = 4 / 8 / 14）。名字是 `DEFAULT_` 而不是 `MAX_`：
-#: 它不是任何东西的上界（三档里真正最大的是宽松档 14），只是"没传 `step_lines` 时用哪一档"。
-#: 行数字面量只在 `ui_prefs.STEP_DENSITY_LINES` 一处，改档位不会漂。
-#: 要"当前配置留几行"请调 `ui_prefs.step_density_lines(config)`。
-DEFAULT_STEP_LINES = ui_prefs.STEP_DENSITY_LINES[ui_prefs.STEP_DENSITY_DEFAULT]
+#: 折叠时展示的步骤行窗口。**产品固定值**（`ui_prefs.STEP_LINES`，2026-11-30 起不再由
+#: 用户调）：几行的工具进度是过程噪音，越早的步骤越没用——只留最近那几行。
+#: 名字是 `DEFAULT_` 而不是 `MAX_`：它不是任何上界，只是 `StepBar` 没收到 `step_lines`
+#: 时用的那一档（构造函数那个形参留着，卡片以外的调用方仍可显式给宽）。
+DEFAULT_STEP_LINES = ui_prefs.STEP_LINES
 #: 一张卡按页读回来的完整输出上限（B19）：读多少存多少，但不许把整份结果无界搬进
 #: 界面（那等于给 UI 造了第二份事实库）。
 OUTPUT_TAIL_MAX = 64 * 1024
@@ -119,6 +123,10 @@ MESSAGE_PAD_X = 14
 QUOTE_PAD_LEFT = MESSAGE_PAD_X
 QUOTE_PAD_RIGHT = MESSAGE_PAD_X
 QUOTE_PAD_Y = 10
+#: 气泡内默认节奏，以及「步骤摘要紧贴结果」时的短缝（像素）。
+BUBBLE_LAYOUT_SPACING = 7
+BUBBLE_TIGHT_SPACING = 2
+STEP_SUMMARY_PAD_X = 10
 
 #: 执行快照里「已提交、还没开始跑」的那一档（= `agent_exec.coordinator.PENDING_CONFIRM`）。
 #: 面板是**展示层**，不 import 执行层（那层由装配层注入），所以这里只镜像那一个字符串；
@@ -187,15 +195,21 @@ EMPTY_HINT = "整理文件、读资料、操作电脑、定提醒，说一句就
 CAP_TOOLS = "tools"
 CAP_WRITE = "write"
 CAP_EXEC = "exec"
-#: 一组**示例行**：空态本身不再摆它们（§3.5），但 `SuggestionRow` 还在用（模型没连上
-#: 时那一行就是它），所以"点建议只填不发""标题不被箭头挤掉"这类行为用例仍然需要一组
-#: 真数据注入（`apply_capabilities(intents=…)`）。放在这里而不是测试里：它是这套组件
-#: 的一份可读样例，且与 `_HINT_PARTS` 用的是同一批能力位名字。
-EMPTY_INTENTS = (
-    ("收拾下载文件夹", "截图和文档分好类", "file", frozenset({CAP_TOOLS, CAP_WRITE})),
-    ("读一份资料", "提炼要点与结论", "web", frozenset({CAP_TOOLS})),
-    ("定个提醒", "到点提醒你", "todo", frozenset({CAP_TOOLS})),
+#: 空态的一组**真实工作入口**（第四位是它**要求的能力位**，`turn.capability_facts`
+#: 的字段名）。前两条是 Agent 工作；能力不足时用后两条不依赖工具的精简内容工作补位，
+#: 首屏最多摆 `EMPTY_INTENT_LIMIT` 条，保持克制。
+EMPTY_AGENT_INTENTS = (
+    ("检查项目并修复失败测试", "先跑测试，再定位并修掉失败", "file",
+     frozenset({CAP_TOOLS, CAP_WRITE, CAP_EXEC})),
+    ("让几个子任务并行评审", "分头审查，再汇总结论", "spawn", frozenset({CAP_TOOLS})),
 )
+EMPTY_FALLBACK_INTENTS = (
+    ("整理这段文字", "提炼重点，改成清晰版本", "file", frozenset()),
+    ("解释一段代码", "说明逻辑、风险与修改建议", "web", frozenset()),
+)
+#: 组件样例全集：`SuggestionRow` 的行为用例注入它验证"点建议只填不发"等。
+EMPTY_INTENTS = EMPTY_AGENT_INTENTS + EMPTY_FALLBACK_INTENTS
+EMPTY_INTENT_LIMIT = 2
 #: **一行模型都没有**时唯一的那一条：它的点击落点是**设置页**（不是填输入框）。
 #: 为什么只剩它：2026-11-24 用户点名「空态不要建议卡片阵」（Kimi Code 参考 §3.5 是
 #: logo + 标题 + 一行说明 + 输入框）——三张意图卡与"聊两句"兜底随之下线。而模型没
@@ -210,53 +224,43 @@ EMPTY_INTENT_CONNECT_MODEL = ("先连上一个模型", "填一次就能用", "se
 #: （P1-3，第二轮专项复审：执行中发送键留着，它是"插一句话进这一轮"的入口，可输入框
 #: 还写着「交给肥鱼做点什么？」——用户以为这是新的一轮）。文案只在这里写一份，面板只读。
 COMPOSER_IDLE_HINT = "交给肥鱼做点什么？"
-#: W9-UX §4：忙时的出厂动作是**排队**（回合结束后自动发出）。措辞必须说清"这句话去哪"，
-#: 以及插话怎么按——只说"补充一句"会让用户以为它会立刻改变正在跑的这一轮。
+COMPOSER_EMPTY_HINT = "输入任务，或 / 调用命令"
+#: 忙时的动作是**排队**（回合结束后自动发出；A5 之后没有第二档）。措辞必须说清"这句话
+#: 去哪"——只说"补充一句"会让用户以为它会立刻改变正在跑的这一轮。
 #: 2026-11-25：只留排队这一件事。Ctrl+Enter 那句本来就在发送键的 tooltip 里（`panel.py` 忙时那条），一个格子里塞两个机制会让"我现在按下去会发生什么"变成猜的。
 COMPOSER_BUSY_HINT = "排队：这一轮结束后自动发出"
-#: 用户把忙时那一档改成**立即插话**之后的那句（`ui_prefs.busy_send_steers`）。两句都必须在
-#: 这里写一份：写在面板里就会出现"设置页说插话、输入框还写排队"——而这两句回答的正是同一
-#: 个问题（我这句会去哪）。"插进这一轮"不说"马上看到"：Harness 的补充是**在模型下一次
-#: 请求前**注入的，回答已经开始时它会作为答完后的一个后续回合处理（`panel._offer_steering`
-#: 的悬停说明写的就是这一条）。
-COMPOSER_BUSY_STEER_HINT = "插话：这一句插进正在跑的这一轮"
 #: P1-3 缺口 2：等回答那一档。这一轮还在跑（所以不是空闲），但此刻敲下的字是**那一问的
 #: 答案**（`panel._answer_ask` 交给工具），不是排队等下一轮——两件事同时成立，说哪一件
 #: 决定用户去向：说"排队"他就去点卡，甚至以为这一轮卡住了。
 COMPOSER_ASKING_HINT = "直接回答：打字就是答案，也可以点卡上的选项"
 
 
-def composer_hint(busy: bool, *, asking: bool = False, steers: bool = False) -> str:
-    """输入区此刻该显示的提示语（等回答 / 执行中两档 / 空闲）。
+def composer_hint(busy: bool, *, asking: bool = False) -> str:
+    """输入区此刻该显示的提示语（等回答 / 执行中 / 空闲）。
 
     等回答排在最前：它压过忙时那句（见 `COMPOSER_ASKING_HINT`），但只是**同一个分档**
     多一档，不是第二套输入状态机——档之间没有转移规则，谁在场谁说话。
 
-    `steers` 是用户选的忙时那一档（`ui_prefs.busy_send_steers`）：忙时的两句话回答的是
-    同一个问题（"我这句会去哪"），所以只有一句话在屏上，选哪档就写哪句。
+    忙时只有一句（2026-11-30 A5）：Enter 恒排队。「插话」那句话随档位翻的反向版本
+    已随那一档一起删除——两种忙时行为现在各有自己的按键，一句话说一件事。
     """
     if asking:
         return COMPOSER_ASKING_HINT
     if not busy:
         return COMPOSER_IDLE_HINT
-    return COMPOSER_BUSY_STEER_HINT if steers else COMPOSER_BUSY_HINT
+    return COMPOSER_BUSY_HINT
 
 
-#: 发送键的悬停说明（忙时两档）。放在这里而不是面板里，理由与上面那两句相同：它读的是
-#: 同一个判据，写第二处就会和占位符互相打脸。两种档位都把**两条路**（Enter 与 Ctrl+Enter）
-#: 说出来——`Ctrl+Enter` 走的是与 Enter **相反**的那一档（`queue_strip` 接线），所以档位一
-#: 翻，它做的事也跟着翻，文案必须跟着翻。
+#: 发送键的悬停说明。放在这里而不是面板里，理由与上面那两句相同：它读的是同一个判据，
+#: 写第二处就会和占位符互相打脸。忙时把**两条路**（Enter 与 Ctrl+Enter）都说出来：
+#: `Ctrl+Enter` 恒插话（`queue_strip` 接线），Enter 恒排队，两个键说两件事。
 COMPOSER_SEND_TIP = "发送（Enter）"
 COMPOSER_QUEUE_TIP = "排队：这一轮结束后自动发出（Enter）· 插话（Ctrl+Enter）"
-COMPOSER_STEER_TIP = "插话：这一句插进正在跑的这一轮（Enter）· 排队（Ctrl+Enter）"
 
 
-def composer_send_tooltip(busy: bool, config) -> str:
+def composer_send_tooltip(busy: bool) -> str:
     """发送键这一刻的悬停说明（与占位符同一刻由 :func:`sync_composer_hint` 写一次）。"""
-    if not busy:
-        return COMPOSER_SEND_TIP
-    return (COMPOSER_STEER_TIP if ui_prefs.busy_send_steers(config)
-            else COMPOSER_QUEUE_TIP)
+    return COMPOSER_QUEUE_TIP if busy else COMPOSER_SEND_TIP
 
 
 def show_command_precheck(panel, parsed, reason: str) -> None:
@@ -278,32 +282,32 @@ def show_command_precheck(panel, parsed, reason: str) -> None:
 def sync_composer_hint(panel, busy: bool) -> None:
     """按这一刻的态把输入区的两句话一起写一次（占位符 + 发送键悬停）。
 
-    两句话**必须成对**写：它们说的是同一件事（忙时 Enter 走哪一档），只写一句就会出现
-    "设置说插话、发送键还承诺 Enter 排队"。修前悬停只在 `_set_busy()` 里写，于是设置页
-    保存后（配置热更新走 `panel._on_settings_saved` → `refresh_status` → 这里）占位符当场
-    变了、悬停还停在上一档——用户悬停一下就读到相反的操作说明。
+    两句话**必须成对**写：它们说的是同一件事（忙时 Enter 排队、Ctrl+Enter 插话），只写
+    一句就会出现"占位符说排队、发送键还承诺 Enter 插话"。修前悬停只在 `_set_busy()` 里
+    写，于是别的路径改了忙态就只更新一句——用户悬停一下就读到相反的操作说明。
 
     调用点都是"态真的变了"的时刻：输入区自身变化（`panel._sync_send_enabled`）、状态行
     被改写（`panel._set_state`）、问题卡被摘下（`panel._drop_ask_card`）、队列条重画
     （`queue_strip._sync_queue_strip`，提示里那句带排队条数）。等回答这件事只体现在
-    `panel.ask_pending()` 上、忙时那一档只体现在 `ui_prefs` 上，而它们变化时那几个调用点
-    恰好都会经过，所以不新开一条信号、也不建一套输入状态机。
+    `panel.ask_pending()` 上，而它变化时那几个调用点恰好都会经过，所以不新开一条信号、
+    也不建一套输入状态机。
 
     "没连上模型"那句归 `chrome.apply_model_gate`：它把整格改写成"发不出去"的样子，这里
     不许拿常态那几句盖回去（判据是它留下的 `modelMissing` 属性，属性在就一个字都不动）。
     悬停说明不属于那句改写（它说的是"这一键发出去会怎么走"，模型没连上也一样），所以它
     写在早退之前。
     """
-    config = getattr(panel, "config", None)
     button = getattr(panel, "send_button", None)
     if button is not None:
-        button.setToolTip(composer_send_tooltip(busy, config))
+        button.setToolTip(composer_send_tooltip(busy))
     editor = getattr(panel, "input", None)
     if editor is None or editor.property("modelMissing"):
         return
-    editor.setPlaceholderText(composer_hint(
-        busy, asking=bool(panel.ask_pending()),
-        steers=ui_prefs.busy_send_steers(config)))
+    hint = composer_hint(busy, asking=bool(panel.ask_pending()))
+    empty = getattr(panel, 'empty_state', None)
+    if hint == COMPOSER_IDLE_HINT and empty is not None and empty.isVisible():
+        hint = COMPOSER_EMPTY_HINT
+    editor.setPlaceholderText(hint)
 
 
 def open_model_settings(widget) -> None:
@@ -441,22 +445,21 @@ def chat_ready(config) -> bool:
 
 
 def empty_intents(config) -> tuple:
-    """空态里**该摆的那几行**（3/4 元组，第四位是它要求的能力位）。
+    """空态里少量真实入口（第四位是所需能力位）。
 
-    Kimi Code 参考 §3.5：空态是 logo + 标题 + 一行说明 + 输入框，**没有建议卡片阵**。
-    所以这里只有两种答案：模型没连上时给 :data:`EMPTY_INTENT_CONNECT_MODEL`（点它去
-    设置页，是此刻唯一能做的事）；连上了就**一个都不给**（空 tuple）——"说一句就好"
-    已经由 `empty_hint` 那一行说明说了，再摆三条建议就是在替用户想他要干什么。
-
-    判据是**第二级**（`chat_ready`）：缺密钥与缺模型名一样，此刻任何一条建议都做不成，
-    而"先连上一个模型"正是通往那一格设置的入口。第一级（`model_configured`）留在别处
-    回答"能不能选模型"——那一个问题不该被这一屏的回答绑死。
-
-    本函数**只读配置**：不联网、不探测 provider、不读凭据、不落盘——空态是开窗第一屏。
+    模型未就绪时只给设置入口；就绪后提供文字、代码等立即可做的工作，文件与提醒
+    仍由展示层按实际能力过滤。入口只填输入框，不替用户发送。判据与说明行共用
+    `chat_ready`，只读配置，不联网、不探测 provider、不读凭据。
     """
     if not chat_ready(config):
         return (EMPTY_INTENT_CONNECT_MODEL,)
-    return ()
+    from . import turn as turn_mod
+
+    facts = turn_mod.capability_facts(config)
+    rows = [row for row in EMPTY_AGENT_INTENTS if facts.allows(row[3])]
+    if len(rows) < EMPTY_INTENT_LIMIT:
+        rows.extend(row for row in EMPTY_FALLBACK_INTENTS if facts.allows(row[3]))
+    return tuple(rows[:EMPTY_INTENT_LIMIT])
 
 
 def empty_hint(config) -> str:
@@ -804,39 +807,98 @@ def tool_card(cell) -> dict | None:
     正文就是让每一行都在念机读串。图片被缩放/重编码后再发的那句人话来自投影的
     `step_detail`（副本、没送进模型、尺寸没量过各一句），机器字段另由 `:media:` 带出。
     """
-    operation_id = str(_cell_get(cell, "operation_id", "") or "")
-    if not operation_id:
+    as_dict = getattr(cell, "as_dict", None)
+    projection = dict(as_dict() if callable(as_dict) else cell or {})
+    operation_id = str(_cell_get(projection, "operation_id", "") or "")
+    turn_id = str(_cell_get(projection, "turn_id", "") or "")
+    if not operation_id or not turn_id:
         return None
-    state = str(_cell_get(cell, "state", "") or "")
-    outcome = str(_cell_get(cell, "outcome", "") or "")
-    base = str(_cell_get(cell, "text", "") or _cell_get(cell, "step_line", "") or "").strip()
+    state = str(_cell_get(projection, "state", "") or "")
+    outcome = str(_cell_get(projection, "outcome", "") or "")
+    base = str(_cell_get(projection, "text", "") or _cell_get(projection, "step_line", "") or "").strip()
     if not base:
-        base = str(_cell_get(cell, "label", "") or "").strip() or "调用工具"
-    clause = str(_cell_get(cell, "step_detail", "") or "").strip()
+        base = str(_cell_get(projection, "label", "") or "").strip() or "调用工具"
+    clause = str(_cell_get(projection, "step_detail", "") or "").strip()
     return {
         "operation_id": operation_id,
-        "turn_id": str(_cell_get(cell, "turn_id", "") or ""),
+        "turn_id": turn_id,
         "text": f"{base} · {clause}" if clause else base,
         "line": base,
-        "detail": str(_cell_get(cell, "detail", "") or ""),
+        "detail": str(_cell_get(projection, "detail", "") or ""),
         "kind": tool_step_kind(state, outcome),
         "state": state,
         "outcome": outcome,
-        "tool_name": str(_cell_get(cell, "tool_name", "") or ""),
-        "summary": str(_cell_get(cell, "summary", "") or ""),
-        "error_class": str(_cell_get(cell, "error_class", "") or ""),
-        "exit_code": _cell_get(cell, "exit_code", None),
+        "tool_name": str(_cell_get(projection, "tool_name", "") or ""),
+        "summary": str(_cell_get(projection, "summary", "") or ""),
+        "error_class": str(_cell_get(projection, "error_class", "") or ""),
+        "exit_code": _cell_get(projection, "exit_code", None),
         # 还在跑（W9-UX §3.3）：行内秒表只对**这一档**起表，出结果就钉住。
         "running": tool_step_kind(state, outcome) == STEP_RUNNING,
         # 受作用域保护的完整结果引用（B19）：展开时按它分页读，不复制正文进新事实库。
-        "output_ref": dict(_cell_get(cell, "output_ref", {}) or {}),
+        "output_ref": dict(_cell_get(projection, "output_ref", {}) or {}),
         # 图片事实（N03）：机器字段 + 一句摘要，卡片不再只剩一句拼好的 detail 文本。
-        "media": _media_cells(cell),
-        "media_text": str(_cell_get(cell, "media_text", "") or ""),
+        "media": _media_cells(projection),
+        "media_text": str(_cell_get(projection, "media_text", "") or ""),
         # 产物（W58）：投影算好的那一栏，这里只拿过来。空 tuple = 这次没有产物，
         # 那一行就不给"打开"入口（没有死按钮）。
-        "artifacts": artifacts_mod.facts_from_cell(cell),
+        "artifacts": artifacts_mod.facts_from_cell(projection),
+        "projection": projection,
     }
+
+
+class _StepToggle(QPushButton):
+    """整行响应，箭头紧跟可见文字，目标中间省略。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setObjectName("assistant-steps-toggle")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(ACTION_ROW_HEIGHT)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAutoDefault(False)
+        self.setFlat(True)
+        self.arrow = Chevron(12, self, color=theme.INLINE_MUTED, angle=90, stem=False)
+        self.arrow.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._action = self._suffix = ""
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(0, ACTION_ROW_HEIGHT)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        width = self.fontMetrics().horizontalAdvance(self._action + self._suffix)
+        return QSize(width + ACTION_ROW_HEIGHT, ACTION_ROW_HEIGHT)
+
+    def describe(self, action, count, collapsed):
+        self._action = action if collapsed else "工具证据"
+        self._suffix = (" · " if self._action else "") + count + ("" if collapsed else " · 收起")
+        self.setAccessibleName("展开工具步骤" if collapsed else "收起工具步骤")
+        self.setAccessibleDescription(action + self._suffix)
+        self.setToolTip(f"<qt>{escape(action + self._suffix)}</qt>")
+        self.arrow.set_angle(90 if collapsed else 270)
+        self._fit()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        fm = self.fontMetrics()
+        gap = 6
+        edge = self.width() - self.arrow.width() - MESSAGE_PAD_X
+        room = edge - gap
+        suffix = self._suffix
+        if fm.horizontalAdvance(self._action + suffix) > room:
+            suffix = suffix.replace(' · ', ' ')
+            if fm.horizontalAdvance(self._action[:2] + '…' + suffix) > room:
+                suffix = suffix.replace(' ', '')
+        budget = max(0, room - fm.horizontalAdvance(suffix))
+        clipped = fm.horizontalAdvance(self._action) > budget
+        mode = Qt.TextElideMode.ElideRight if budget < fm.horizontalAdvance('读取文件…') else Qt.TextElideMode.ElideMiddle
+        action = fm.elidedText(self._action, mode, budget)
+        text = action + suffix
+        self.setText(text.replace('&', '&&'))
+        x = edge if clipped else fm.horizontalAdvance(text) + gap
+        self.arrow.move(x, (self.height() - self.arrow.height()) // 2)
 
 
 class StepBar(QWidget):
@@ -856,26 +918,28 @@ class StepBar(QWidget):
        折叠与合并只发生在显示层。
     4. **摘要常显、详情默认折叠、toggle 双向可用**（F10）。运行中把每一行都摊在屏上
        又把 toggle 藏起来，等于给了"默认展开"却不给收起入口；现在默认只露
-       「N 步 ›」（还在跑时写「N 步 · 进行中 ›」），点一下就摊开，再点一下收回。
+       首个可辨动作、目标和步数，运行时附「进行中」，点一下在摘要下展开。
 
     工具行有**身份**：`upsert_tool()` 按 `(turnId, operationId)` 原地推进同一张卡
     （F09）。字符串去重做不到这件事——同一次调用的"开始"和"结果"是两句话，两次真调用
     却可能拼出同一句话。
 
     **折叠态是记住的**（`expansion_preference`）：用户点一下的那一档会落进配置，下一轮
-    重建的卡片直接按那一档起步。这一条与思考面板（`AssistantBubble.thinking_preference`）
-    **成对**存在——两块折叠区回答的是同一个问题（"这条轨迹现在摊开还是收着"），只记一个
-    不记另一个就是"一个记得一个不记得"，用户会当 bug 报。
+    重建的卡片直接按那一档起步。工具步骤和思考正文是不同类型的内容，因此各自维护折叠规则。
     """
 
     #: 用户亲手展开/收起（**只**在用户点击时发一次；`collapse()` / `reveal()` 这类程序
-    #: 自己的收放不发）。与 `AssistantBubble.thinking_preference` 同一条口径。
+    #: 自己的收放不发）。
     expansion_preference = Signal(bool)
 
-    def __init__(self, parent=None, *, clock=None, step_lines=None, expanded=False) -> None:
+    def __init__(self, parent=None, *, clock=None, step_lines=None, expanded=False,
+                 action_receipt=False) -> None:
         super().__init__(parent)
         self.setObjectName("assistant-steps")
-        #: 折叠时留几行（`ui_prefs.step_density_lines` 按用户选的那一档给；不传 = 出厂档）。
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._action_receipt = action_receipt
+        expanded = expanded or action_receipt
+        #: 折叠时留几行（`ui_prefs.STEP_LINES` 的产品固定值；调用方仍可显式给 `step_lines`）。
         #: 它是**展示窗口**，不是事实：调用次数由 `_cards` 这份事实算（见 `tool_call_count`）。
         self._step_lines = max(1, int(step_lines or DEFAULT_STEP_LINES))
         #: 一行一个条目：`text` 是**原文**（落盘/复制详情读它），`key` 是工具调用身份
@@ -919,33 +983,20 @@ class StepBar(QWidget):
         self._rows_host = QWidget(self)
         self._rows_host.setObjectName("assistant-steps-rows")
         self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setContentsMargins(STEP_SUMMARY_PAD_X, 4, STEP_SUMMARY_PAD_X, 4)
         self._layout.setSpacing(2)
         self._rows_layout = QVBoxLayout(self._rows_host)
         self._rows_layout.setContentsMargins(0, 0, 0, 0)
         # 行与行紧贴：竖线的连续性靠"每行一块"，留出行距就等于在线上开缺口
         self._rows_layout.setSpacing(0)
-        self._layout.addWidget(self._rows_host)
-        self.toggle = QPushButton("", self)
-        self.toggle.setObjectName("assistant-steps-toggle")
-        self.toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.toggle.setAutoDefault(False)
-        self.toggle.setFlat(True)
-        self.toggle.setFixedHeight(ACTION_ROW_HEIGHT)
-        self.toggle.setAccessibleName("展开工具步骤")
+        self.toggle = _StepToggle(self)
         self.toggle.clicked.connect(self._on_toggle)
-        self.toggle_arrow = Chevron(12, self.toggle, color=theme.INLINE_MUTED,
-                                    angle=90, stem=False)
-        toggle_layout = QHBoxLayout(self.toggle)
-        # 左缘吃到工具行那一格（`STEP_TEXT_INDENT` = 20 槽 + 8 间隙）：改前这里是 0，
-        # 于是「3 步 · 收起」从卡片左缘起排、而下面每一行文字从 28 起——同一块里两道台阶
-        # （二轮复审实测差 27px）。折角仍落在卡片右轴（`MESSAGE_PAD_X`），与行尾状态图形
-        # 同一条线：两个边都用同一批常量，不是第二处手写的数字。
-        toggle_layout.setContentsMargins(STEP_TEXT_INDENT, 0, MESSAGE_PAD_X, 0)
-        toggle_layout.addStretch(1)
-        toggle_layout.addWidget(self.toggle_arrow)
+        self.toggle_arrow = self.toggle.arrow
         self.toggle.hide()
         self._layout.addWidget(self.toggle)
+        self._layout.addWidget(self._rows_host)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._elapsed_labels = {}
         # 进行中节点的脉冲：只在真的有"进行中"时走（600ms 一跳，代价可忽略）
         self._pulse = 0.0
         self._pulse_dir = 1.0
@@ -976,6 +1027,8 @@ class StepBar(QWidget):
         播报行（没有身份的老路径）按合并后的步数数。**不是**显示行数——一次调用的
         "开始"与"结果"是两行，两次调用也可能只有一行。
         """
+        if self._action_receipt:
+            return 0
         legacy = len([step for step in self._steps if not step.get("structured")])
         return len(self._cards) + legacy
 
@@ -1047,11 +1100,20 @@ class StepBar(QWidget):
         if card is None:
             return
         key = (card["turn_id"], card["operation_id"])
-        known = key in self._cards
+        previous = self._cards.get(key)
+        previous_projection = previous.get("projection") if previous else None
+        projection_changed = previous_projection != card["projection"]
+        previous_reader = self._readers.get(key)
+        reader_availability_changed = bool(previous_reader) != bool(read_output)
+        self._readers[key] = read_output
+        if previous == card and not reader_availability_changed:
+            return
+        known = previous is not None
         self._cards[key] = card
-        self._sync_row_timer(key, card)
-        if read_output is not None:
-            self._readers[key] = read_output
+        if previous is None or previous.get("running") != card["running"]:
+            self._sync_row_timer(key, card)
+        if not projection_changed and not reader_availability_changed:
+            return
         for entry in self._entries:
             if entry["key"] == key:
                 entry["text"] = card["text"]
@@ -1111,16 +1173,13 @@ class StepBar(QWidget):
         只重画有运行中行的那些文本节点（不重建整块）：用户可能正展开着某一行读明细，
         重建会把展开状态与滚动位置一起掀翻。
         """
-        changed = False
-        for key, timer in self._row_timers.items():
-            card = self._cards.get(key) or {}
-            if timer[1] is not None or not card.get("running"):
-                continue
-            if self.row_elapsed_text(key):
-                changed = True
-                break
-        if changed:
-            self._rebuild()
+        if self._finalized:
+            return
+        for key, label in self._elapsed_labels.items():
+            elapsed = self.row_elapsed_text(key)
+            if elapsed != label.text():
+                label.setText(elapsed)
+                label.setVisible(bool(elapsed))
 
     def _display_text_for_key(self, key) -> str:
         """`_display_text` 的行版：正文 + （运行中或已钉住的）耗时。"""
@@ -1158,6 +1217,9 @@ class StepBar(QWidget):
         for entry in self._entries:
             text = entry["text"]
             key = entry.get("key")
+            if self._action_receipt:
+                steps.append({"kind": STEP_NOTE, "glyph": "", "text": text})
+                continue
             if key is not None:
                 card = self._cards.get(key) or {}
                 steps.append({
@@ -1287,16 +1349,19 @@ class StepBar(QWidget):
         return self._collapsed
 
     def summary_text(self) -> str:
-        """终态/折叠时那一句摘要；**还在跑**的时候要把这件事一起说出来。
-
-        「3 步 ›」在折叠状态下是用户唯一的进度信息，所以运行中写作
-        「3 步 · 进行中 ›」——把"还在跑"和详情一起收走，用户就只能猜。
-        计数来自 :meth:`tool_call_count`（真实调用身份），不是显示行数。
-        """
+        """摘要的计数与状态段。可见按钮和读屏描述另在开头加上首个动作。"""
         count = self.tool_call_count()
         running = any(self._display_kind(step) == STEP_RUNNING for step in self._steps)
         suffix = " · 进行中" if running and not self._finalized else ""
         return f"{count} 步{suffix} ›"
+
+    def activity_text(self) -> str:
+        """回合头使用的工作摘要；事实仍来自这一份步骤与调用计数。"""
+        if not self._entries:
+            return ""
+        action = self._first_action()
+        summary = self.summary_text().removesuffix(" ›")
+        return f"{action} · {summary}" if action else summary
 
     def holds_open(self) -> bool:
         """这一步块此刻是不是被"等用户授权"拽着（系统不许收）。"""
@@ -1387,6 +1452,10 @@ class StepBar(QWidget):
     def _apply_fold_state(self) -> None:
         """把"折叠/展开"这一件事落到控件上（唯一落点，别处只改 `_collapsed`）。"""
         visible = not self._collapsed
+        if self.property("expanded") is not visible:
+            self.setProperty("expanded", visible)
+            self.style().unpolish(self)
+            self.style().polish(self)
         self._rows_host.setVisible(visible)
         for row in self._rows:
             row.setVisible(visible)
@@ -1397,19 +1466,34 @@ class StepBar(QWidget):
         过去：折叠时显示「N 步 ›」，展开时把 toggle 藏起来 ⇒ 一旦摊开就没有收起入口
         （运行中默认就是摊开的）。现在两个方向都用同一个按钮，文案与可访问名跟着方向走。
         """
-        if not self._entries:
+        if not self._entries or self._action_receipt:
             self.toggle.hide()
             return
-        summary = self.summary_text()
-        if self._collapsed:
-            self.toggle.setText(summary.removesuffix(" ›"))
-            self.toggle.setAccessibleName("展开工具步骤")
-        else:
-            self.toggle.setText(summary.removesuffix(" ›") + " · 收起")
-            self.toggle.setAccessibleName("收起工具步骤")
-        self.toggle_arrow.set_angle(90 if self._collapsed else 270)
-        self.toggle.setAccessibleDescription(summary)
+        self.toggle.describe(self._first_action(), self.summary_text().removesuffix(" ›"), self._collapsed)
         self.toggle.show()
+
+    def _first_action(self) -> str:
+        # 结构化卡按首次到达排序，不能因最近四行窗口滚动而改写起点。
+        for card in self._cards.values():
+            action = card['line']
+            if action == '调用工具':
+                name = card['tool_name']
+                action = projection_mod.TOOL_LABELS.get(name, name)
+                target = card['projection'].get('target')
+                if action and isinstance(target, str) and target.strip():
+                    action += ' ' + target
+            if action:
+                return ' '.join(action.split())
+        for step in self._steps:
+            if step.get('structured'):
+                continue
+            if step.get('token'):
+                name, target = step['token']
+                return f'{projection_mod.TOOL_LABELS.get(name, name)} {target}'.strip()
+            text = step_display_text(self._display_text(step))
+            if text and text not in {'调用工具', '进行中', '已完成'}:
+                return ' '.join(text.split())
+        return ''
 
     def _on_toggle(self, *_args) -> None:
         """用户亲手点的那一下：先记意图，再照做（意图位永远赢）。"""
@@ -1440,15 +1524,20 @@ class StepBar(QWidget):
             row.setParent(None)
             row.deleteLater()
         self._rows = []
+        self._elapsed_labels.clear()
         for step in self._steps:
             kind = self._display_kind(step)
             row = QWidget(self._rows_host)
             row.setObjectName("assistant-step-row")
             row.setProperty("kind", kind)
+            row.setProperty("evidenceRail", True)
+            row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             header = QWidget(row)
-            header.setFixedHeight(ACTION_ROW_HEIGHT)
+            # 折叠时父布局尚未分配几何。给单行初值，展开后仍由换行内容决定高度。
+            header.setMinimumHeight(ACTION_ROW_HEIGHT)
+            header.resize(header.width(), ACTION_ROW_HEIGHT)
             outer = QVBoxLayout(row)
-            outer.setContentsMargins(0, 0, 0, 0)
+            outer.setContentsMargins(theme.EVIDENCE_RAIL_INSET, 0, 0, 0)
             outer.setSpacing(0)
             outer.addWidget(header)
             row_layout = QHBoxLayout(header)
@@ -1492,14 +1581,20 @@ class StepBar(QWidget):
             else:
                 row_layout.addSpacing(STEP_ICON_SLOT)
             row_layout.addSpacing(STEP_LEAD_GAP)
-            text = InlineText(row) if row_key is not None else QLabel(row)
+            text = QLabel(header)
+            text.setMinimumWidth(0)
+            text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             text.setText(row_text or self._display_text(step))
             text.setObjectName("assistant-step-text")
+            text.setStyleSheet("padding: 0;")
             # 名称与参数**同色**（QSS 里 `assistant-step-text` 那一条 = muted）：不再按
             # `kind` 分色。旧做法让成功那行变墨色、失败那行变红——一屏工具行于是有四种
             # 文字色，读起来像告警面板；状态由行尾那一枚图形说。
-            text.setWordWrap(False)
+            text.setWordWrap(True)
             text.setTextFormat(Qt.TextFormat.PlainText)
+            if row_key is not None and self._cards[row_key]["tool_name"].startswith(
+                    ("exec.", "fs.", "test")):
+                text.setFont(theme.mono_font())
             text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             detail = self._step_detail(step)
             key = step.get("key")
@@ -1512,6 +1607,10 @@ class StepBar(QWidget):
                 text.setToolTip(detail)
                 text.setAccessibleDescription(detail)
             row_layout.addWidget(text, 1)
+            if self._action_receipt:
+                self._rows_layout.addWidget(row)
+                self._rows.append(row)
+                continue
             # 行尾那一格：耗时、动作（读完整输出 / 打开产物 / 撤销）与状态图形都装进同一个
             # 容器，状态图形排在**最后**——它右侧贴住卡片右轴，动作只往左长。改前动作排在
             # 状态图形右边，"有输出"的行图形左移 24px、"有产物"的行再左移一段，同一列状态
@@ -1524,9 +1623,12 @@ class StepBar(QWidget):
             tail_layout.setContentsMargins(0, 0, MESSAGE_PAD_X, 0)
             tail_layout.setSpacing(STEP_GLYPH_GAP)
             tail_layout.addStretch(1)
-            if key is not None and (elapsed := self.row_elapsed_text(key)):
+            if key in self._row_timers:
+                elapsed = self.row_elapsed_text(key)
                 elapsed_label = QLabel(elapsed, tail)
                 elapsed_label.setObjectName("assistant-inline-meta")
+                elapsed_label.setVisible(bool(elapsed))
+                self._elapsed_labels[key] = elapsed_label
                 tail_layout.addWidget(elapsed_label)
             # 行尾那一枚 14px 状态图形：失败是红叉、**被取消/停下是灰短横**（faint，
             # 不是 danger——"被取消"不是"出错"）、在跑是脉冲环、其余是细圆环。
@@ -1554,7 +1656,10 @@ class StepBar(QWidget):
                 more.setFixedHeight(ACTION_ROW_HEIGHT)
                 more.setCursor(Qt.CursorShape.PointingHandCursor)
                 more.setAutoRaise(True)
-                more.setAccessibleName("读取这一步的完整输出")
+                more.setMinimumWidth(ACTION_ROW_HEIGHT)
+                more.setCheckable(True)
+                more.setChecked(opened)
+                more.setAccessibleName("收起这一步的输出" if opened else "展开这一步的输出")
                 output = InlineDetails(row)
                 log = InlineLog(output)
                 output.body.addWidget(log)
@@ -1565,10 +1670,12 @@ class StepBar(QWidget):
                 # Kimi Code 的渐进披露：先看三行结果，完整原文继续分页读取，
                 # 不让一次工具输出把整段对话撑成日志墙。
                 lines = raw.splitlines()
-                preview = lines[:3]
+                log.set_lines(lines)
+                log.setFixedHeight(min(len(lines), 3) * 18 + 2)
+                log.setTabChangesFocus(True)
+                log.setAccessibleName('步骤输出')
                 if len(lines) > 3:
-                    preview.append(f"… 还有 {len(lines) - 3} 行")
-                log.set_lines(preview)
+                    output.label('assistant-inline-meta').setText(f'还有 {len(lines) - 3} 行，滚动查看')
                 if reader:
                     # 详情负责展开/收起；继续负责后段分页，不能把第二次点击变成停止阅读。
                     next_page = QToolButton(output)
@@ -1619,9 +1726,9 @@ class StepBar(QWidget):
                 self.reveal_tool_output(key)
             else:
                 box.show()
-        arrow = button.findChild(Chevron)
-        if arrow is not None:
-            arrow.set_angle(270 if key in self._open_outputs else 90)
+        opened = key in self._open_outputs
+        button.setAccessibleName("收起这一步的输出" if opened else "展开这一步的输出")
+        button.findChild(Chevron).set_angle(270 if opened else 90)
 
     def _artifact_facts(self, key):
         """这一行的产物清单（空 tuple = 没有产物，就不给入口）。"""
@@ -1695,7 +1802,7 @@ class CodeBlock(QFrame):
        不会裁掉最后一行。
 
     语言标签来自 `_split_fences` **同一次**解析给出的围栏标记（`set_code(..., lang=)`），
-    复制按钮复制的就是 `code()`——字节相等。
+    `code()` 保留旧的显示口径；复制按钮和选区读文本框保存的围栏原文。
     """
 
     #: 复制成功后按钮文案回落的时长（一次性 `singleShot`，不是常驻 timer）
@@ -1733,7 +1840,7 @@ class CodeBlock(QFrame):
         header_layout.addWidget(self.copy_button, 0)
         layout.addWidget(self.header)
 
-        self.view = QTextEdit(self)
+        self.view = SourceTextEdit(self)
         self.view.setObjectName("assistant-code-text")
         self.view.setReadOnly(True)
         self.view.setFrameShape(QFrame.Shape.NoFrame)
@@ -1765,13 +1872,24 @@ class CodeBlock(QFrame):
         return self._language
 
     def set_code(self, text: str, lang: str = "") -> None:
-        self._code = str(text or "").rstrip("\n")
+        source = str(text or "")
+        previous = self._code
+        self._code = "\n".join(source.splitlines()).rstrip()
         self._language = str(lang or "").strip()[:24]
-        if self.view.toPlainText() != self._code:
-            self.view.setPlainText(self._code)
+        cursor = self.view.textCursor()
+        anchor, position = cursor.anchor(), cursor.position()
+        scroll = self.view.horizontalScrollBar()
+        left = scroll.value()
+        if self.view.set_source(source, display=self._code):
             # 只有真的重写过文档才需要重套块格式（`setPlainText` 会把它清掉）；
             # 文本没变时再 merge 一遍等于每个 delta 把整份文档重排一次，白烧。
             self._apply_line_height()
+            if self._code.startswith(previous):
+                if anchor != position:
+                    cursor.setPosition(anchor)
+                    cursor.setPosition(position, QTextCursor.MoveMode.KeepAnchor)
+                    self.view.setTextCursor(cursor)
+                scroll.setValue(left)
         self._sync_language()
         self._fit()
 
@@ -1845,10 +1963,10 @@ class CodeBlock(QFrame):
 
     # ---- 复制 ------------------------------------------------------------
     def copy_code(self) -> str:
-        """复制**代码原文**（`code()`），字节相等；成功只在原按钮上改一句话。"""
-        text = self.code()
+        """提交围栏原文，不从显示文档读回；成功只在原按钮上改一句话。"""
+        text = self.view.source
         clipboard = QGuiApplication.clipboard()
-        if clipboard is not None and text:
+        if clipboard is not None:
             clipboard.setText(text)
         self.copy_button.setText("已复制")
         QTimer.singleShot(self.COPY_FEEDBACK_MS, self._restore_copy_label)
@@ -1900,17 +2018,17 @@ def _split_fences(text: str) -> list[tuple[str, str, str]]:
 
     每段是 `(kind, body, lang)`：`lang` 是围栏上标的语言（没有就是空串）。语言标记在
     **这一次解析**里就取出来，渲染时不再扫第二遍——否则同一次渲染会有两份答案。
-    文本段的 `lang` 恒为空串。
+    文本段的 `lang` 恒为空串；代码段的 `body` 保留围栏之间的原文，包括行结束符。
 
-    流式过程中围栏可能还没闭合：未闭合的部分先按代码段显示（闭合后结构再变一次）。
+    流式围栏有了正文就先显示，不等待闭合；已闭合的空围栏也保留复制入口。
     """
     segments: list[tuple[str, list[str], str]] = []
     buffer: list[str] = []
     code: list[str] = []
     lang = ""
     in_code = False
-    for line in str(text or "").splitlines():
-        match = _FENCE.match(line)
+    for line in str(text or "").splitlines(keepends=True):
+        match = _FENCE.fullmatch(line)
         if match:
             if in_code:
                 segments.append(("code", code, lang))
@@ -1925,28 +2043,27 @@ def _split_fences(text: str) -> list[tuple[str, str, str]]:
                 lang = (match.group(1) or "").strip()
             continue
         (code if in_code else buffer).append(line)
-    if in_code:
+    if in_code and code:
         segments.append(("code", code, lang))
     elif buffer:
         segments.append(("text", buffer, ""))
     out: list[tuple[str, str, str]] = []
     for kind, lines, segment_lang in segments:
-        body = "\n".join(lines)
-        if not body.strip():
-            continue
-        out.append((kind, body.rstrip() if kind == "code" else body, segment_lang))
+        body = "".join(lines)
+        if kind == "text":
+            body = "\n".join(body.splitlines())
+            if not body.strip():
+                continue
+        out.append((kind, body, segment_lang))
     return out
 
 
 class AssistantBubble(QWidget):
-    """助手面板里的一格消息：用户**右对齐软气泡**，助手左对齐无卡。
+    """A full-row user goal or an assistant response with progressive evidence.
 
-    用户：`PRIMARY_SOFT` 浅底 + 四角 12px 的软气泡，右对齐贴内容轴右缘；正文墨色、
-    没有"你"这个可见标签（归属写在 accessibleName 上），宽度上限 = 内容列。
-    助手：28px 桌宠头像在正文左侧（间隙 12）；内容无边框、无每轮工作单白卡；
-    上限 = 内容列 − 头像 − 间隙。顶部只有一条轻量操作行（步骤摘要 + ⋯）；消息内依次是：
-    结论/细节（仅失败 / 未判定）→ 技术详情 → 重试/撤回这一轮/复制 → 思考折叠 →
-    步骤时间线 → 正文 → 执行卡。
+    Wide assistant turns place the existing identity header in a separate anchor gutter;
+    narrow turns restore it above the prose. Tool facts stay inline, and DeliveryLedger
+    appears only for artifacts already supplied by tool projection.
     """
 
     #: 用户点了「重试」：面板据此把上一条用户消息重发一遍（不新增网络层）
@@ -1956,9 +2073,6 @@ class AssistantBubble(QWidget):
     #: 回合上，而卡可以是历史里的任何一格——空参数的信号只能撤"最新那一轮"，
     #: 点旧卡却撤了新轮就是把 A 的结果套到 B 上。
     rewind_requested = Signal(str)
-    #: 用户亲手展开/收起思考（**只**在用户点击时发一次；程序自己的收起不发）。
-    #: Harness 引擎拿它把偏好记进配置：下一轮重建投影时思考仍是用户选的那一档。
-    thinking_preference = Signal(bool)
     #: 用户亲手展开/收起**工具步骤**（与上一条严格成对）。为什么两处都记：两个折叠区是
     #: 同一类东西（"这条轨迹现在摊开还是收着"），只记一个不记另一个，用户看到的就是
     #: "思考记得住、步骤记不住"——这会被当 bug 报（而且它确实是）。读侧在这里（下一张卡
@@ -1990,13 +2104,9 @@ class AssistantBubble(QWidget):
         #: 从什么时候开始看（重开的卡）。空串 = 这一格不该有用时（用户那侧）。
         self._elapsed_basis = "turn" if role == ROLE_ASSISTANT else ""
         self._elapsed_s: float | None = None
-        #: 思考面板的"用户意图"位（A3）：用户亲手展开过它，`settle_thinking()` 就不许
-        #: 再把它折回去。`_thinking_guard` 用来把**程序自己**的展开/收起与用户点击分开。
-        #: **开局按记住的那一档起步**（`harness_session.reasoning_preference`，与步骤那条
-        #: `ui_prefs.steps_expanded` 同一形态）：偏好是"摊开"的卡片，收口那一下要留在
-        #: 用户选的那一档，而不是回到系统默认的收起——修前这里写死 `False`，于是偏好
-        #: 明明读回来是 `True`，新卡的思考收口后按钮仍未勾选（"一个记得一个不记得"）。
-        self._thinking_user_opened = bool(session_mod.reasoning_preference(self._config))
+        #: 思考面板的"用户意图"位：用户在这条消息上展开过它，`settle_thinking()` 就不许
+        #: 再把它折回去。每条消息单独记录，构造时均默认收起。
+        self._thinking_user_opened = False
         self._thinking_guard = False
         self.setObjectName("assistant-row")
         self.setProperty("role", self.role)
@@ -2015,34 +2125,44 @@ class AssistantBubble(QWidget):
         self._natural = 0
         self.surface.setMaximumWidth(self._max_width)
 
-        # 头像在**正文左侧**：助手不再是每轮一张工作单卡；用户那侧没有头像。
-        # 用户那一格**右对齐**（软气泡，2026-11-01 结构回接）：弹性放在它左边。
+        # A full-row goal brief anchors each turn; the assistant keeps a plain reading axis.
         self.avatar = None
+        self.turn_anchor = None
         if self.role == ROLE_USER:
-            self.surface.setAccessibleName("你刚才说的话")
-            self._row.addStretch(1)
-            self._row.addWidget(self.surface, 0, Qt.AlignmentFlag.AlignTop)
+            self.surface.setAccessibleName("你的目标")
+            self._row.addWidget(self.surface, 1, Qt.AlignmentFlag.AlignTop)
         else:
             self.avatar = PetAvatar(
                 AVATAR_MESSAGE, self, pet_window=pet_window, config=config)
-            self._row.addWidget(self.avatar, 0, Qt.AlignmentFlag.AlignTop)
+            self.turn_anchor = conversation_visual.make_turn_anchor(self)
+            self._row.addWidget(self.turn_anchor, 0, Qt.AlignmentFlag.AlignTop)
             self._row.addWidget(self.surface, 1, Qt.AlignmentFlag.AlignTop)
 
         self._layout = QVBoxLayout(self.surface)
         #: 用户那一格的撤回入口（R3；运行中「停止并编辑」/ 结束「编辑后重发」）。
         #: **只有用户格有**，逻辑全在 `recall_action`，这里只是把手（见下面 USER 分支）。
         self.recall_action = None
+        self.user_brief_label = None
+        self.user_brief_layout = None
         if self.role == ROLE_USER:
             self._layout.setContentsMargins(
                 QUOTE_PAD_LEFT, QUOTE_PAD_Y, QUOTE_PAD_RIGHT, QUOTE_PAD_Y)
+            self.user_brief_label = QLabel("目标", self.surface)
+            self.user_brief_label.setObjectName("assistant-user-brief")
+            self.user_brief_layout = QHBoxLayout()
+            self.user_brief_layout.setContentsMargins(0, 0, 0, 0)
+            self.user_brief_layout.setSpacing(12)
+            self.user_brief_layout.addWidget(
+                self.user_brief_label, 0, Qt.AlignmentFlag.AlignTop)
             from . import recall_action as recall_action_mod
 
             self.recall_action = recall_action_mod.attach(self)
         else:
             self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(7)
+        self._layout.setSpacing(BUBBLE_LAYOUT_SPACING)
 
         self.role_label = None
+        self.turn_header = None
         self.state_tag = None
         self.elapsed_label = None
         #: 运行中刷新用时的定时器（只有助手这一侧有；用户那侧永远是 None）
@@ -2051,16 +2171,19 @@ class AssistantBubble(QWidget):
         self.menu_button = None
         self.thinking = None
         self.steps = None
+        self.delivery = None
         self.conclusion_label = None
         self.detail_label = None
         self.copy_button = None
         #: 回答之后的动作行（复制 / 失败时重试）；显隐由 `_sync_action_row` 算
         self.action_row = None
         self.rewind_button = None
-        self._rewind_host = None
         #: 卡上「撤回这一轮」指向的回合 id（空串 = 没有入口）。
         self._rewind_turn = ""
         if self.role == ROLE_ASSISTANT:
+            self.turn_header = TurnHeader(self.avatar, self.surface)
+            self.role_label = self.turn_header.role_label
+            self._layout.addWidget(self.turn_header)
             self.runtime_row = QWidget(self.surface)
             self.runtime_row.setObjectName("assistant-runtime-row")
             self.runtime_row.setFixedHeight(ACTION_ROW_HEIGHT)
@@ -2172,24 +2295,26 @@ class AssistantBubble(QWidget):
                 "QToolButton#thinking-toggle:hover { color: %s; }"
                 % (theme.AUX_PX, theme.INK_MUTED, theme.PRIMARY))
             self.thinking.body.setStyleSheet(
-                "QLabel#thinking-body { font-size: %dpx; padding: 1px 0 1px 10px;"
-                " margin: 1px 0 4px 14px; color: %s; }"
-                % (theme.AUX_PX, theme.INK_MUTED))
+                "QLabel#thinking-body { font-size: 12px; padding: 2px 8px 2px 12px;"
+                " margin: 2px 0 6px; border-left: 2px solid %s; color: %s; }"
+                % (theme.LINE_STRONG, theme.INK_MUTED))
             # A3：记下**用户亲手**展开/收起思考面板这件事。`ThinkingPanel` 里没有任何
             # "这是谁改的"信息（`finish()` 也会 setChecked），所以程序自己的那几次改写
             # 走 `_thinking_guard`，只有守卫关着时到达的 toggled 才算用户意图。
+            self._thinking_guard = True
+            self.thinking.toggle.setChecked(False)
+            self.thinking.body.hide()
+            self._thinking_guard = False
             self.thinking.toggle.toggled.connect(self._on_thinking_toggled)
 
-            # 步骤时间线排在正文**前面**：先看它做了什么，再看结论。
-            # 两个参数都是用户选的那一档（`ui_prefs`，界面偏好不是会话事实）：
-            # `step_lines` = 折叠时留几行（紧凑 / 标准 / 宽松），`expanded` = 上一轮
-            # 亲手摊开过没有。出厂档 = 8 行 + 收起，与引入这两档之前逐像素一致。
+            # 工作步骤作为回答后的渐进披露；无正文时仍立即显示当前动作。
+            # `expanded` = 上一轮亲手摊开过没有（界面偏好）；**留几行不是偏好**：
+            # `DEFAULT_STEP_LINES`（= `ui_prefs.STEP_LINES`，固定 4 行）是唯一判据，
+            # 卡片不再读配置（2026-11-30 设置瘦身：档位与设置行一起删掉）。
             self.steps = StepBar(
                 self.surface, clock=self._clock,
-                step_lines=ui_prefs.step_density_lines(self._config),
                 expanded=ui_prefs.steps_expanded(self._config))
             self.steps.expansion_preference.connect(self.steps_preference.emit)
-            self._layout.addWidget(self.steps)
             self._elapsed_timer = QTimer(self)
             self._elapsed_timer.setInterval(ELAPSED_TICK_MS)
             self._elapsed_timer.timeout.connect(self.tick_elapsed)
@@ -2206,11 +2331,19 @@ class AssistantBubble(QWidget):
         # 在「技术详情」和「复制/重试」之间变成一段没有意义的空白（第二轮 UI 复审 P1-5）。
         # 正文一到，`_render_body` 按段内容自己把它显出来。
         self.body.hide()
-        self._layout.addLayout(self._body_box)
+        if self.user_brief_layout is not None:
+            self.user_brief_layout.addLayout(self._body_box, 1)
+            self._layout.addLayout(self.user_brief_layout)
+        else:
+            self._layout.addLayout(self._body_box)
+        if self.steps is not None:
+            self._layout.addWidget(self.steps)
+            self.delivery = conversation_visual.DeliveryLedger(self.surface)
+            self._layout.addWidget(self.delivery)
         self._body_widgets: list[QWidget] = [self.body]
         self._segment_kinds: list[str] = ["text"]
 
-        # 正文后的收尾行只承载悬停/聚焦时的复制；失败轮的重试由顶部运行态行承载。
+        # 正文后的收尾行保留固定高度；复制按钮仅在悬停/聚焦时显现，失败轮重试由顶部状态行承载。
         # `retry_button` 保留为既有公共读法，但指向同一个控件，不再创建第二枚按钮。
         self.action_row = QWidget(self.surface)
         self.action_row.setObjectName("assistant-turn-actions")
@@ -2232,7 +2365,10 @@ class AssistantBubble(QWidget):
         if self.retry_button is not None:
             self.retry_button.setProperty("tone", "primary")
             self.retry_button.setAccessibleName("重试这一轮")
-        self.copy_button.setVisible(False)
+        self._copy_opacity = QGraphicsOpacityEffect(self.copy_button)
+        self._copy_opacity.setOpacity(0.0)
+        self.copy_button.setGraphicsEffect(self._copy_opacity)
+        self.copy_button.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         action_buttons.addWidget(self.copy_button, 0)
         action_buttons.addStretch(1)
         if self.recall_action is not None:
@@ -2240,10 +2376,11 @@ class AssistantBubble(QWidget):
             self.recall_action.attach_to(action_buttons)
         # 动作行按"最新一轮 / hover / 焦点"算显隐，所以这里先收起来等第一次同步
         self._hovered = False
-        self.action_row.hide()
-        self.copy_button.setVisible(False)
-        self._layout.addWidget(self.action_row)
-        self.copy_button.setVisible(False)
+        self.action_row.show()
+        if self.user_brief_layout is not None:
+            self.user_brief_layout.addWidget(self.action_row, 0, Qt.AlignmentFlag.AlignTop)
+        else:
+            self._layout.addWidget(self.action_row)
 
         if self.steps is not None:
             self.rewind_button = QPushButton("撤销", self.steps)
@@ -2323,6 +2460,8 @@ class AssistantBubble(QWidget):
         """把攒下的增量重排上屏；`coalesce` 从这一拍开窗，否则停表（收口）。"""
         self._stream_pending = False
         self._render_body()
+        if self.role == ROLE_ASSISTANT and not self.runtime_row.isHidden():
+            self._sync_elapsed()
         self._refresh_width_floor()
         if coalesce:
             self._stream_timer.start()
@@ -2355,20 +2494,32 @@ class AssistantBubble(QWidget):
         """正文里的代码块（自审/测试读）。"""
         return [widget for widget in self._body_widgets if isinstance(widget, CodeBlock)]
 
+    def _pause_for_selection(self) -> None:
+        panel = self.window()
+        if hasattr(panel, '_stick_to_bottom'):
+            panel._stick_to_bottom = False
+
     def _render_body(self) -> None:
         segments = self._segments()
         kinds = [kind for kind, _body, _lang in segments]
         if kinds != self._segment_kinds or not self._body_paired_with(segments):
             self._rebuild_body(segments)
-            return
-        # 结构没变（绝大多数流式增量走这里）：只更新各自的内容
         for widget, (kind, body, lang) in zip(self._body_widgets, segments):
             if isinstance(widget, CodeBlock):
                 widget.set_code(body, lang)
-            else:
-                widget.setText(self._render(body))
-                # 空正文段不上屏（复审 P1-5）：正文被清空/还没到时它不该占一行
-                widget.setVisible(bool(body.strip()))
+                continue
+            text = self._render(body)
+            selected = widget.selectedText()
+            if selected:
+                self._pause_for_selection()
+            if text != widget.text():
+                start = widget.selectionStart()
+                widget.setText(text)
+                if selected:
+                    widget.setSelection(start, len(selected.encode('utf-16-le')) // 2)
+                    if widget.selectedText() != selected:
+                        widget.setSelection(0, 0)
+            widget.setVisible(bool(body.strip()))
 
     def _body_paired_with(self, segments: list[tuple[str, str, str]]) -> bool:
         """`_body_widgets` 是否仍与 `segments` 逐格对应（长度 + 每格段类型）。
@@ -2383,27 +2534,31 @@ class AssistantBubble(QWidget):
             for widget, (kind, _body, _lang) in zip(self._body_widgets, segments))
 
     def _rebuild_body(self, segments: list[tuple[str, str, str]]) -> None:
-        self._body_box.removeWidget(self.body)
-        for widget in self._body_widgets:
-            if widget is self.body:
-                continue
+        # 流式追加新段时保留前缀，尤其是代码块自己的横向滚动和选区。
+        keep = 0
+        for widget, (kind, _, _) in zip(self._body_widgets, segments):
+            if isinstance(widget, CodeBlock) != (kind == 'code'):
+                break
+            keep += 1
+        for widget in self._body_widgets[keep:]:
             self._body_box.removeWidget(widget)
-            widget.setParent(None)
-            widget.deleteLater()
-        self._body_widgets = []
-        text_used = False
-        for index, (kind, body, lang) in enumerate(segments):
-            if kind == "code":
-                widget: QWidget = CodeBlock(self.surface)
-                widget.set_code(body, lang)
+            if widget is not self.body:
+                widget.setParent(None)
+                widget.deleteLater()
+        del self._body_widgets[keep:]
+        text_used = self.body in self._body_widgets
+        if not text_used:
+            self._body_box.removeWidget(self.body)
+        for kind, _, _ in segments[keep:]:
+            if kind == 'code':
+                widget = CodeBlock(self.surface)
+                widget.view.selectionChanged.connect(self._code_selection_changed)
             elif not text_used:
                 widget = self.body
                 text_used = True
-                widget.setText(self._render(body))
             else:
                 widget = self._make_text_label()
-                widget.setText(self._render(body))
-            self._body_box.insertWidget(index, widget)
+            self._body_box.addWidget(widget)
             self._body_widgets.append(widget)
         # `self.body` 在没配上文本段时只是**隐藏占位**（字号/度量还读它）：它没有对应的
         # segment，所以只能留在配对表外面，否则整条正文会错位一格（纯代码开头的流式回答
@@ -2412,12 +2567,11 @@ class AssistantBubble(QWidget):
             self.body.setText("")
             self._body_box.insertWidget(0, self.body)
             self.body.hide()
-        # 文本段的显隐跟着内容走（复审 P1-5）：空的那一段不占高度，也不占行间距。
-        for widget, (kind, body, _lang) in zip(self._body_widgets, segments):
-            if kind != "code":
-                widget.setVisible(bool(body.strip()))
         self._segment_kinds = [kind for kind, _body, _lang in segments]
-        self._sync_elapsed()
+
+    def _code_selection_changed(self):
+        if self.sender().textCursor().hasSelection():
+            self._pause_for_selection()
 
     # ---- 轻量操作行：⋯ 菜单 ---------------------------------------------
     def elapsed_seconds(self) -> float | None:
@@ -2627,7 +2781,7 @@ class AssistantBubble(QWidget):
             self._set_runtime_text(self._conclusion)
             self.runtime_text.setToolTip(self._conclusion)
             self.runtime_text.setStyleSheet(
-                f"color: {theme.FAIL_TEXT}; font-size: 12px;")
+                f"color: {theme.FAIL_TEXT}; font-size: 13px;")
         self.conclusion_label.setText(self._conclusion)
         self.conclusion_label.setVisible(bool(self._conclusion))
         self.file_fact_label.setText(self._file_fact)
@@ -2727,25 +2881,22 @@ class AssistantBubble(QWidget):
         self.apply_available_width(available or self.natural_width())
 
     def apply_available_width(self, available: int) -> None:
-        """按消息区的可用宽度夹一遍：上限取 `min(角色上限, 可用宽度 − 头像列)`。
+        """按消息区的可用宽度夹一遍：上限取 `min(角色上限, 可用宽度)`。
 
         **内容宽度在这里重算**：`QLabel` 的字体来自 QSS，构造那一刻还没 polish，
         `QFontMetrics` 拿到的是应用默认字号——用那份量出来的宽度偏小，一句短消息会
-        被折成两行。助手头像在正文左侧，所以可用宽度还要扣掉头像与间距。
+        被折成两行。宽屏先给回合锚点让出固定栏，窄屏把同一栏还给正文。
         """
         self._available_width = max(int(available), 0)
+        conversation_visual.sync_turn_composition(self, self._available_width)
         self._natural = self.natural_width()
         cap = self._max_width
-        reserve = (AVATAR_MESSAGE + self._row.spacing()) if self.avatar is not None else 0
         if self._available_width:
-            cap = min(cap, max(BUBBLE_MIN_WIDTH, self._available_width - reserve))
-        self.surface.setMaximumWidth(cap)
-        floor = max(BUBBLE_MIN_WIDTH, min(self._natural, cap))
-        self.surface.setMinimumWidth(cap if self.avatar is not None else floor)
-        if self.avatar is not None:
-            # 外格最多就是头像 + 间隙 + 正文上限；否则 Qt 把剩余像素摊进内部间隙，
-            # 头像会偏离内容轴（实测 940 档偏 2px）。
-            self.setMaximumWidth(cap + reserve)
+            cap = min(cap, max(BUBBLE_MIN_WIDTH, self._available_width))
+        content_cap = max(BUBBLE_MIN_WIDTH, cap - conversation_visual.turn_anchor_allowance(self))
+        self.surface.setMaximumWidth(content_cap)
+        self.surface.setMinimumWidth(content_cap if self.avatar is not None else cap)
+        self.setMaximumWidth(cap)
         # 面板每追加一格消息、每次改宽度都会对**每一格**走一遍这里（`_sync_bubble_widths`），
         # 所以"我还是不是最新一轮"就在这条既有入口上重算：新一格进来时，上一格的复制行
         # 要自己收起来，不需要面板加钩子。
@@ -2796,6 +2947,7 @@ class AssistantBubble(QWidget):
         if self.steps is None:
             return
         self.steps.upsert_tool(cell, read_output=read_output)
+        conversation_visual.sync_delivery(self)
         self._sync_head_visibility()
         self._sync_elapsed()
         self._refresh_width_floor()
@@ -2887,10 +3039,16 @@ class AssistantBubble(QWidget):
     def _sync_head_visibility(self) -> None:
         if self.avatar is None:
             return
-        active_row = not self.runtime_row.isHidden() or not self.steps.isHidden()
-        spacing = max(1, QFontMetrics(self.body.font()).lineSpacing())
-        inset = 0 if active_row else max(0, (AVATAR_MESSAGE - spacing) // 2)
-        self._layout.setContentsMargins(0, inset, 0, 0)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        activity = self.steps.activity_text()
+        self.turn_header.set_activity(activity if not self.body.text() else "")
+        self.turn_header.setToolTip(activity)
+        # 步骤摘要与结果之间只留一条呼吸缝：短回复不再被两层 24px 行拉开。
+        spacing = BUBBLE_TIGHT_SPACING if not self.steps.isHidden() else BUBBLE_LAYOUT_SPACING
+        if self._layout.spacing() != spacing:
+            self._layout.setSpacing(spacing)
+        if self._conclusion_box.spacing() != spacing:
+            self._conclusion_box.setSpacing(spacing)
         # 正文的左边距是这条上边距的**横向同名项**：运行态行在屏上时，它的标题被那枚
         # 状态图形挤到 22px 处，正文让开同一列才与标题文字同列；那一行不在屏上
         # （成功态 / 空闲）缩进回到 0——不让正文挂在一段根本不存在的缩进下面。
@@ -2903,8 +3061,8 @@ class AssistantBubble(QWidget):
     def _sync_failure_echo(self) -> None:
         """失败短原因只由运行态行展示；旧结论行不再按步骤显隐另画一次。
 
-        结论这份**数据**照旧留着（`conclusion()` / 复制 / 落盘都要它），原始错误也仍由
-        `detail_label` 默认展开。停下的那一轮不适用：它不是失败终态。
+        结论这份**数据**照旧留着（`conclusion()` / 复制 / 落盘都要它），原始错误留在默认折叠的
+        `detail_label` 中。停下的那一轮不适用：它不是失败终态。
         """
         if self.conclusion_label is None:
             return
@@ -2921,8 +3079,8 @@ class AssistantBubble(QWidget):
         if hovered == self._hovered:
             return
         self._hovered = hovered
-        if not hovered and self.copy_button is not None:
-            self.copy_button.setVisible(False)
+        if self.copy_button is not None:
+            self._sync_copy_affordance()
         self._sync_head_visibility()
         self._sync_action_row()
 
@@ -2982,6 +3140,20 @@ class AssistantBubble(QWidget):
                 return False
         return True
 
+    def _sync_copy_affordance(self) -> None:
+        if self.copy_button is None:
+            return
+        has_copy_text = bool(self.copy_target().strip())
+        self.copy_button.setVisible(has_copy_text)
+        interactive = ((self._hovered or self._focus_inside())
+                       and self._state != STATE_STREAMING
+                       and bool(self.copy_target().strip()))
+        self._copy_opacity.setOpacity(1.0 if interactive else 0.0)
+        self.copy_button.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, not interactive)
+        self.copy_button.setFocusPolicy(
+            Qt.FocusPolicy.StrongFocus if interactive else Qt.FocusPolicy.NoFocus)
+
     def _sync_action_row(self) -> None:
         """复制只在 hover / 键盘焦点进入时出现；失败重试不在这行重复出现。
 
@@ -2992,18 +3164,12 @@ class AssistantBubble(QWidget):
             self.recall_action.sync()
         if self.action_row is None:
             return
-        streaming = self._state == STATE_STREAMING
-        focused = self._focus_inside()
-        if self.copy_button is not None and not (self._hovered or focused):
-            self.copy_button.setVisible(False)
-        self.action_row.setVisible(not streaming and (self._hovered or focused))
+        self.action_row.setVisible(True)
         if self.copy_button is not None:
-            # 没有可复制的内容（空回答 + 没有结论/详情）时不留一枚空按钮
-            if streaming or not (self._hovered or focused) or not self.copy_target().strip():
-                self.copy_button.setVisible(False)
-            else:
-                self.copy_button.setVisible(True)
-        if self._state == STATE_FAILED:
+            self._sync_copy_affordance()
+        if self.role == ROLE_ASSISTANT and self._state == STATE_FAILED:
+            # 运行态行与「重试」只长在助手那一格（构造时只给 ROLE_ASSISTANT 建）：用户格
+            # 也会被推进终态（插话气泡一度就是这一轮的收口对象），这里不许去取它没有的控件。
             self._retry_short.setVisible(True)
             self.runtime_row.setVisible(True)
 
@@ -3031,7 +3197,6 @@ class AssistantBubble(QWidget):
         if self._thinking_guard:
             return
         self._thinking_user_opened = bool(checked)
-        self.thinking_preference.emit(bool(checked))
 
     def settle_thinking(self) -> None:
         """正文开始流式 / 本轮结束：思考收成一行摘要；**用户展开过就保持展开**。
@@ -3077,7 +3242,8 @@ class AssistantBubble(QWidget):
     def fail(self, reason: str) -> None:
         """失败/被拒：运行态行给短原因与一枚动作，原始错误默认展开且一字不改。
 
-        已有步骤保持可见；短原因由 `failure_headline` 分类，未判定走 :meth:`inconclusive`。
+        已有步骤保持可见；短原因由 `failure_headline` 分类，未判定走 :meth:`inconclusive`，
+        措辞已经在表里的中性档走 :meth:`conclude`。
         所有可见控件都由 `_conclude_failed` 统一收口，这里不再重写第二遍。
 
         凭据/权限那一档（401/403）是**唯一**会改动作名的一档：再试一次仍是同一个拒绝，
@@ -3096,16 +3262,37 @@ class AssistantBubble(QWidget):
 
         为什么不能复用 :meth:`fail`：`failure_headline` 会把长句压成"这一轮没做成"，
         于是同一格气泡里节点说失败、状态行说"无法判定"，两个相邻的元素给出相反的判断
-        （C3 评审 P3）。四值仍封闭（没有第五个终态、没有新 outcome），只改措辞与归属。
+        （C3 评审 P3）。产品四值仍封闭（这一档的 outcome 仍是 `failed`，没有新 outcome），
+        只改措辞与归属；Harness 的第五终态 `delivered_unverified` 是**另一档**
+        （`delivered_without_criteria`），它的结论行留空、不走这里。
 
         ``state`` 是终态那句短结论（状态行同款），节点用它；``headline`` 是结论行那句
         人话。**结论行只写一次**：过去 `fail` 写一次、面板再写一次，前一句被覆盖。
+
+        与 :meth:`conclude` 只差节点那一行的前缀（「未判定：」）——收口仍是同一处实现。
         """
         line = str(headline or "").strip()
         short = str(state or "").strip() or line
-        # 这一档不是凭据被拒（没人判过 ≠ 密钥坏了）：动作回到「重试」，也不留证据。
+        self.conclude(line, detail, step_line=f"未判定：{short}")
+
+    def conclude(self, headline: str, detail: str = "", *, step_line: str = "") -> None:
+        """把**已经定好的一句话**摆上结论行（`terminal_report` 的措辞；本方法零判据）。
+
+        为什么不复用 :meth:`fail`：`fail` 把原因交给 `failure_headline` 按关键词归类，
+        没有关键词的短原因一律压成「这一轮没做成」。「已按现有资料回答 · 同一调用重复
+        出现」这一族（轮数/时间/形状/花费/并发上限）因此被说成了失败——用户在通知里读到
+        一句话，重开会话在气泡上读到另一句假话。档由 `terminal_report.is_failure_code`
+        一处判（真失败仍走 :meth:`fail`），这里只负责把调用方给的那一句摆上去，所以
+        结论行与配色档不可能各说一套。
+
+        视觉与 :meth:`fail` 完全一致（`_conclude_failed` 同一处收口）：节点符号、重试
+        入口、步骤条、文件事实都由那一个出口决定，本方法只换掉**措辞的来源**。
+        ``step_line`` 是节点/读屏那一行（缺省与结论行同一句）。
+        """
+        line = str(headline or "").strip()
+        # 这一档不是凭据被拒（已有的措辞 ≠ 密钥坏了）：动作回到「重试」，也不留证据。
         self._fix_key_needed = False
-        self._conclude_failed(f"未判定：{short}", line, detail)
+        self._conclude_failed(str(step_line or "").strip() or line, line, detail)
 
     def _conclude_failed(self, step_line: str, conclusion: str, detail: str) -> None:
         """:meth:`fail` / :meth:`inconclusive` 共用的收口（节点文字由调用方给）。"""
@@ -3120,8 +3307,6 @@ class AssistantBubble(QWidget):
         self.runtime_row.setAccessibleDescription(step_line)
         # 符号由运行态行绘制；结论数据保持原文，复制/落盘不携带装饰性前缀。
         self.set_conclusion(conclusion, detail, file_fact(prior))
-        if detail and self.detail_label.isHidden():
-            self._on_detail_toggle()
         if self.steps is not None:
             # 定状态但**不折**：残留的"正在…"降级成记录（不假装还在跑），行留在屏上。
             self.steps.finalize()
@@ -3147,8 +3332,8 @@ class AssistantBubble(QWidget):
         self._retry_short.setVisible(True)
         self.runtime_symbol.set_state(glyph_mod.STATE_FAILED)
         self._set_runtime_text(conclusion)
-        self.detail_label.setVisible(bool(detail))
-        self.detail_toggle.hide()
+        self.detail_label.hide()
+        self.detail_toggle.setVisible(bool(detail))
 
     def _move_steps_above_conclusion(self) -> None:
         """把步骤条排到"角色行"之后、"结论行"之前（只在失败态调用）。"""
@@ -3294,8 +3479,16 @@ def failure_headline(reason: str) -> str:
     """把技术原因翻成**一句人话结论**（技术细节另行折叠，不做改写）。
 
     只做**有把握**的归类：命中已知的服务端/凭据/网络关键词才说清是哪一类，
-    其它一律"这一轮没做成"。"文件有没有被动过"不在这句里——它由 :func:`file_fact`
+    其它一律"这一轮没做成。"。"文件有没有被动过"不在这句里——它由 :func:`file_fact`
     单独判断、单独成行。
+
+    **适用范围（本函数的边界，别放宽）**：只服务**没有措辞表项**的原因——传输层原文
+    （`:meth:`AssistantBubble.fail` 那一路）、落盘正文里的原因行；以及真失败那一档
+    （`terminal_report.is_failure_code` 已经判过它是失败）的措辞。它**不判档**：档由
+    `terminal_report.kind_for` 一处决定，判完是中性档的原因码走
+    `terminal_report.conclusion_for` + :meth:`AssistantBubble.conclude`，一个字都不许
+    经过这里——否则「已按现有资料回答 · 同一调用重复出现」会被这里的兜底句压成
+    「这一轮没做成」（这一族文案正是被这条关键词链误伤的）。
     """
     text = str(reason or "")
     lowered = text.lower()
@@ -3389,9 +3582,7 @@ def _workbench_html(text: str) -> str:
     return head + sep + _PARA_TAG.sub(retune_para, body)
 
 
-#: 建议行的横向内距、装饰图标的边长与图标与文字之间的间隙（4px 栅格上的一组）：
-#: 空态要把"建议的文字"嵌到标题/说明那条轴上，靠的就是这三个数（见
-#: `AssistantEmptyState.SUGGESTION_GUTTER`）。
+#: 建议行的横向内距、矢量图标边长与图文间隙。
 SUGGESTION_PAD_X = 10
 SUGGESTION_ICON_SIZE = 18
 SUGGESTION_ICON_GAP = 9
@@ -3424,9 +3615,10 @@ class SuggestionRow(QPushButton):
         self._title = str(title)
         self._detail = str(detail)
 
-        layout = QHBoxLayout(self)
+        layout = QGridLayout(self)
         layout.setContentsMargins(SUGGESTION_PAD_X, 4, SUGGESTION_PAD_X, 4)
-        layout.setSpacing(SUGGESTION_ICON_GAP)
+        layout.setHorizontalSpacing(SUGGESTION_ICON_GAP)
+        layout.setVerticalSpacing(2)
         self.icon_block = QLabel(self)
         self.icon_block.setObjectName("assistant-suggestion-icon")
         self.icon_block.setFixedSize(SUGGESTION_ICON_SIZE, SUGGESTION_ICON_SIZE)
@@ -3435,27 +3627,52 @@ class SuggestionRow(QPushButton):
             tinted_icon(self.icon_block, icon, theme.PRIMARY, 16).pixmap(QSize(16, 16)))
         self.title_label = QLabel(self._title, self)
         self.title_label.setObjectName("assistant-suggestion-title")
+        self.title_label.setFont(theme.sans_font(14, QFont.Weight.Medium))
         # 标题与说明都**允许换行**（ops5.5 评审 P1-8）：中文长句在窄窗/小屏上必须自己
         # 折行并把行撑高，而不是被裁成半句（桌面 UI 口径：折行文案按字体度量定高，
         # 不写死文本高度）。行高见下面的 `heightForWidth`。
         self.title_label.setWordWrap(True)
+        title_advance = QFontMetrics(self.title_label.font()).horizontalAdvance(self._title)
+        self.title_label.setMinimumWidth(title_advance + 2 if title_advance <= 180 else 0)
         self.title_label.setToolTip(self._title)
         self.detail_label = QLabel(self._detail, self)
         self.detail_label.setObjectName("assistant-suggestion-detail")
+        self.detail_label.setFont(theme.sans_font(theme.AUX_PX))
         self.detail_label.setWordWrap(True)
+        detail_advance = QFontMetrics(self.detail_label.font()).horizontalAdvance(self._detail)
+        self.detail_label.setMinimumWidth(detail_advance + 2 if detail_advance <= 260 else 0)
         self.detail_label.setToolTip(self._detail)
         # 尾部：一枚 12px 带杆箭头（"进这一条"），不是每条重复一遍的「试试」。
         self.chevron = Chevron(12, self, color=theme.INK_MUTED, angle=0, stem=True)
         self.chevron.setObjectName("assistant-suggestion-chevron")
-        layout.addWidget(self.icon_block, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.title_label, 0)
-        layout.addWidget(self.detail_label, 0)
-        layout.addWidget(self.chevron, 0, Qt.AlignmentFlag.AlignVCenter)
-        # 弹性放在**尾部标签之后**：它跟上说明文字的尾巴，不再被 stretch 推到离文字
-        # 280px 的右边（评审实测：说明 214px 处结束，箭头在 498px）。
-        layout.addStretch(1)
+        self._compact = None
+        self.set_compact(False)
         for child in (self.icon_block, self.title_label, self.detail_label, self.chevron):
             child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def set_compact(self, compact: bool) -> None:
+        compact = bool(compact)
+        if compact == self._compact:
+            return
+        self._compact = compact
+        layout = self.layout()
+        for child in (self.icon_block, self.title_label, self.detail_label, self.chevron):
+            layout.removeWidget(child)
+        for column in range(5):
+            layout.setColumnStretch(column, 0)
+        if compact:
+            layout.addWidget(self.icon_block, 0, 0, Qt.AlignmentFlag.AlignTop)
+            layout.addWidget(self.title_label, 0, 1)
+            layout.addWidget(self.chevron, 0, 2, Qt.AlignmentFlag.AlignVCenter)
+            layout.addWidget(self.detail_label, 1, 1)
+            layout.setColumnStretch(1, 1)
+            layout.setColumnStretch(3, 1)
+        else:
+            layout.addWidget(self.icon_block, 0, 0, Qt.AlignmentFlag.AlignVCenter)
+            layout.addWidget(self.title_label, 0, 1)
+            layout.addWidget(self.detail_label, 0, 2)
+            layout.addWidget(self.chevron, 0, 3, Qt.AlignmentFlag.AlignVCenter)
+            layout.setColumnStretch(4, 1)
 
     def title(self) -> str:
         return self._title
@@ -3502,257 +3719,11 @@ class SuggestionRow(QPushButton):
 
 
 SUGGESTION_ROW_HEIGHT = 32
-SUGGESTION_COLUMN_WIDTH = 520
-#: 头像与文字列之间的间隙（欢迎块里那一条，也是建议行让位那一栏的算法输入）。
-EMPTY_HERO_GAP = 16
-#: 建议行让给"头像那一栏"的宽度：文字轴（64 头像 + 16 间隙）减去行自己的 10 + 18 + 9。
-SUGGESTION_GUTTER = (theme.AVATAR_HERO + EMPTY_HERO_GAP
-                     - (SUGGESTION_PAD_X + SUGGESTION_ICON_SIZE + SUGGESTION_ICON_GAP))
-EMPTY_CONTENT_PADDING = 96
-#: 欢迎块上下的内距：**同一条**。改前上是 92、下是 48，两段弹性再怎么等分也会把整块
-#: 压低 (92 − 48) / 2 = 22px（实测块中心 392、视口中心 370）。居中本来就由两段弹性负责，
-#: 内距只需要一致——它不该偷偷再参与一次"光学修正"。
-EMPTY_BLOCK_PAD_Y = EMPTY_CONTENT_PADDING // 2
 
-
-class AssistantEmptyState(QWidget):
-    """空态：桌宠图标 + 标题 + **一行说明**（Kimi Code 参考 §3.5）。
-
-    这是日常入口，不是产品官网：没有三张并排卡片、没有建议卡片阵，也没有大段宣传
-    文案（2026-11-24 用户点名撤掉三条意图卡）。唯一还会出现的一行是「先连上一个
-    模型」——模型没连上时它是此刻唯一能做的事，点它去设置页（`_open_settings_page`）。
-    其余情况下 `SuggestionRow` 一条都不摆；它仍然被点击时**只填输入框、不自动发送**
-    （`suggestion_picked` 交给面板处理）。
-    2026-11-21 静态视觉批：欢迎块作为**整体**在内容列里水平居中（块内仍左对齐）。
-    2026-11-25 居中复核：居中的对象从"块的矩形"换成**看得见的那一列**——块宽按文字列
-    量（`_sync_natural_width`），上下内距取同一个值（`EMPTY_BLOCK_PAD_Y`），否则一条长
-    建议就能把块撑宽、把文字推到列中心左边。
-    """
-
-    suggestion_picked = Signal(str)
-
-    def __init__(self, parent=None, *, intents=None, pet_window=None,
-                 config=None) -> None:
-        super().__init__(parent)
-        self.setObjectName("assistant-empty")
-        self._config = config
-        self._rows_key = None
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(theme.CONTENT_AXIS, EMPTY_BLOCK_PAD_Y,
-                                 theme.CONTENT_AXIS, EMPTY_BLOCK_PAD_Y)
-        outer.setSpacing(0)
-
-        holder = QWidget(self)
-        holder.setObjectName("assistant-empty-column")
-        # 块宽由**文字列**决定（见 `_sync_natural_width`），这里只封顶到建议列上限；
-        # 写死一个 520 会让"块的矩形"比"看得见的文字"宽，居中就居中错了对象。
-        holder.setMaximumWidth(SUGGESTION_COLUMN_WIDTH)
-        column = QVBoxLayout(holder)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(0)
-
-        hero = QHBoxLayout()
-        hero.setContentsMargins(0, 0, 0, 0)
-        hero.setSpacing(EMPTY_HERO_GAP)
-        self.avatar = PetAvatar(
-            theme.AVATAR_HERO, holder, pet_window=pet_window, config=config, halo=False)
-        hero.addWidget(self.avatar, 0, Qt.AlignmentFlag.AlignTop)
-
-        titles = QVBoxLayout()
-        titles.setContentsMargins(0, 0, 0, 0)
-        titles.setSpacing(8)
-        self.title = QLabel(EMPTY_TITLE, holder)
-        self.title.setObjectName("assistant-empty-title")
-        self.title.setFont(theme.sans_font(theme.H1_PX, QFont.Weight.DemiBold))
-        titles.addWidget(self.title)
-        self.hint = QLabel(EMPTY_HINT, holder)
-        self.hint.setObjectName("assistant-empty-hint")
-        self.hint.setWordWrap(True)
-        titles.addWidget(self.hint)
-        titles.addStretch(1)
-        hero.addLayout(titles, 1)
-        column.addLayout(hero)
-
-        self._holder = holder
-        #: 建议行可用的列宽（`_sync_natural_width` 每次按真实字体重算）：行被夹在这个宽度
-        #: 里折行，块因此不会因为某一条建议的长文案而比文字列更宽。
-        self._row_column = SUGGESTION_COLUMN_WIDTH - SUGGESTION_GUTTER
-        self.suggestions: list[SuggestionRow] = []
-        self._suggestions_layout = QVBoxLayout()
-        # 建议行的**文字**落在标题与说明那条轴上（2026-11-22 设计 §3）：头像占 64、
-        # 与文字之间 16，所以文字轴离块左缘 80；行自己还有 10 的内距与 18+9 的图标格，
-        # 让出这一段之后 `title` 与空态标题逐像素同列，装饰图标留在这一栏的右端。
-        # 改前建议从块左缘起排，一块空态上出现 638 / 648 / 675 / 718 四条竖轴。
-        # 那 24px 的段落间距放在**这一段的上边距**里（而不是 `column.addSpacing`）：
-        # 一条建议都没有时（§3.5 的常态），它连 24px 空位都不该留下。
-        self._suggestions_layout.setContentsMargins(SUGGESTION_GUTTER, 0, 0, 0)
-        self._suggestions_layout.setSpacing(8)
-        column.addLayout(self._suggestions_layout)
-
-        # 垂直居中：上下两段弹性 + **上下同一条内距**（`EMPTY_BLOCK_PAD_Y`）——内距不一致
-        # 时弹性再等分也居中不了，整块会被那一笔"光学修正"压低 22px。
-        # 水平也居中：块夹在左右两段弹性之间；块的宽度先按**文字列**量出来
-        # （`_sync_block_width`），所以居中的是看得见的头像与文字，不是一块比文字宽的框。
-        outer.addStretch(1)
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(0)
-        row.addStretch(1)
-        row.addWidget(holder, 0)
-        row.addStretch(1)
-        outer.addLayout(row)
-        outer.addStretch(1)
-        self.apply_capabilities(config, intents=intents)
-
-    def apply_capabilities(self, config=None, *, intents=None) -> None:
-        """按配置里的**真实能力**重建（零到一行）建议行与那一行说明（幂等）。
-
-        什么时候调：构造时、以及配置变了之后（面板的 `refresh_status`）。建议行是
-        按能力**重建**而不是显隐切换——列表里只留真正做得到的，`suggestion_texts()`
-        与屏上看到的永远是同一份。
-
-        零请求：判定只读 `chat_ready`（能选模型 ∧ 这条凭据没被拒过）与 `chat_agent_*`
-        三个键（`turn.capability_facts`，说明行用它裁剪承诺），不联网、不探 provider、
-        **不读钥匙串**（那条判据的证据只来自"哪一轮被 401/403 拒过"，见 `_AUTH_REFUSED`）、
-        不碰磁盘。Kimi Code 参考 §3.5：空态不摆建议卡片阵，所以发得出去时这里**一条都
-        没有**；发不出去（缺模型名 / 缺密钥）时只留一行「先连上一个模型」，
-        点它去设置页（`_open_settings_page`）。
-        """
-        source = config if config is not None else self._config
-        if intents is not None:
-            rows = tuple(intents)
-            hint = None
-        elif source is not None:
-            rows = empty_intents(source)
-            hint = empty_hint(source)
-        else:
-            # 没有配置面就不知道连没连上模型：这一档只给那句不承诺任何能力的中性说明，
-            # 不摆行（猜一个"能做什么"就是替用户下断言）。
-            rows = ()
-            hint = EMPTY_HINT
-        if hint is not None:
-            if self.hint.text() != hint:
-                self.hint.setText(hint)
-            # 空串 = 此刻没有任何"说一句就好"能兑现（见 `empty_hint`）：那一行藏起来，
-            # 不留一条空行把标题顶到视觉中心之外。
-            self.hint.setVisible(bool(hint))
-        key = tuple((row[0], row[1], row[2]) for row in rows)
-        if key == self._rows_key:
-            return
-        self._rows_key = key
-        # 有行才留 24px 的段落间距；没有行时说明就是块的最后一行（不占看不见的空白）。
-        self._suggestions_layout.setContentsMargins(
-            SUGGESTION_GUTTER, 24 if key else 0, 0, 0)
-        while self._suggestions_layout.count():
-            item = self._suggestions_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-        self.suggestions = []
-        for title, detail, icon in key:
-            row = SuggestionRow(title, detail, icon, self._holder)
-            if title == EMPTY_INTENT_CONNECT_MODEL[0]:
-                # 这一行的落点是**设置页**，不是输入框：只有它不产生 `suggestion_picked`
-                row.clicked.connect(lambda _checked=False: self._open_settings_page())
-            else:
-                row.clicked.connect(
-                    lambda _checked=False, value=title: self.suggestion_picked.emit(value))
-            self._suggestions_layout.addWidget(row)
-            self.suggestions.append(row)
-        self._sync_natural_width()
-        self._sync_row_heights()
-        self._sync_vertical_rhythm()
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
-        super().resizeEvent(event)
-        self._sync_natural_width()
-        self._sync_row_heights()
-        self._sync_vertical_rhythm()
-
-    def _sync_natural_width(self) -> None:
-        """欢迎块的**自然宽度**：按真实字体量标题与说明，取较宽的那一行 + 头像 + 间隙。
-
-        2026-11-21：改前 holder 的 sizeHint 只有 320，那句 24 字的说明被挤成两行。宽度
-        **不写死数字**（字族与字号都会变）：量出两行的 advance 再封顶
-        `SUGGESTION_COLUMN_WIDTH`；窄窗放不下时按可用宽折行（`resizeEvent` 再算一次，
-        所以窗口变窄不会把块顶出内容列）。
-
-        这里同时是**横向居中唯一的宽度来源**：块的宽度就是"头像 + 间隙 + 文字列"，建议行
-        再被夹在这个列内（`_row_column`）。改前建议行能按自己的首选宽度把块撑大 60px，
-        头像与文字却仍贴在块左边 ⇒ 看得见的那一列比列中心偏左（实测 30px）——居中了一块
-        比内容宽的矩形，等于没居中。
-        """
-        holder = getattr(self, "_holder", None)
-        if holder is None:
-            return
-        title_w = QFontMetrics(self.title.font()).horizontalAdvance(self.title.text() or "")
-        hint_w = 0
-        if not self.hint.isHidden():
-            hint_w = QFontMetrics(self.hint.font()).horizontalAdvance(self.hint.text() or "")
-        want = theme.AVATAR_HERO + EMPTY_HERO_GAP + max(title_w, hint_w) + 4
-        want = min(SUGGESTION_COLUMN_WIDTH, want)
-        outer = self.layout()
-        if outer is not None and self.width() > 0:
-            margins = outer.contentsMargins()
-            available = self.width() - margins.left() - margins.right()
-            if available > 0:
-                want = min(want, available)
-        holder.setMinimumWidth(int(want))
-        self._row_column = max(1, int(want) - SUGGESTION_GUTTER)
-        for row in self.suggestions:
-            row.setMaximumWidth(self._row_column)
-
-    def _sync_vertical_rhythm(self) -> None:
-        """垂直居中是姿势，不是通行证：块底离空态底边至少 `EMPTY_CONTENT_PADDING`。
-
-        常态是上下两段弹性等分（块在正中）；空间不够时把差额从上面那段挪到下面那段——
-        块整体上抬、顶部留白变大，而不是让它贴上输入框。2026-11-21 空态恢复 64px 角色
-        头像后块高 200px，860×580 那档居中后块底在 333px，而上限是 422−96=326px：差 7px
-        就破了这条线（`tests/test_assistant_empty_state_padding.py`）。
-        """
-        layout = self.layout()
-        if layout is None or layout.count() < 3:
-            return
-        margins = layout.contentsMargins()
-        free = (self.height() - margins.top() - margins.bottom()
-                - self._holder.sizeHint().height())
-        if free <= 0:
-            return
-        spare = free // 2
-        shortfall = EMPTY_CONTENT_PADDING - (margins.bottom() + spare)
-        if shortfall <= 0:
-            layout.setStretch(0, 1)
-            layout.setStretch(2, 1)
-            return
-        above = max(1, spare - shortfall)
-        layout.setStretch(0, above)
-        layout.setStretch(2, max(1, free - above))
-
-    def _sync_row_heights(self) -> None:
-        """建议行的高度按**当前列宽**的字体度量重算（折行就变高）。
-
-        为什么落在这一层：`QBoxLayout` 分配子控件高度时读的是 `sizeHint()`，而折行之后
-        的高度只对**给定宽度**成立。所以由"知道宽度"的控件把量出来的高度写回行上
-        （`SuggestionRow.heightForWidth` 走 `totalHeightForWidth`，读的是真实字体度量），
-        行自己不再写死 38 —— 旧实现固定 38，长文案折行后的第二行被直接裁掉。
-
-        宽度取 `_row_column`（`_sync_natural_width` 算出的那一栏），不是空态的整宽：
-        行被夹进文字列之后，折行宽度变了，还按整宽去量高度就会少算一行。
-        """
-        if not self.suggestions:
-            return
-        width = max(1, int(getattr(self, "_row_column", 0) or 1))
-        for row in self.suggestions:
-            height = row.heightForWidth(width)
-            if row.minimumHeight() != height:
-                row.setFixedHeight(height)
-
-    def _open_settings_page(self) -> None:
-        """空态那一行的落点：打开设置页并落到「模型与连接」那一类（实现只有一份）。"""
-        open_model_settings(self)
-
-    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API
-        return QSize(260, 230)
-
-    def suggestion_texts(self) -> list[str]:
-        return [row.title() for row in self.suggestions]
+from .empty_workbench import (
+    EMPTY_CONTENT_PADDING as EMPTY_CONTENT_PADDING,
+    EMPTY_SIGIL_HEIGHT as EMPTY_SIGIL_HEIGHT,
+    EMPTY_SIGIL_WIDTH as EMPTY_SIGIL_WIDTH,
+    SUGGESTION_COLUMN_WIDTH as SUGGESTION_COLUMN_WIDTH,
+    AssistantEmptyState as AssistantEmptyState,
+)

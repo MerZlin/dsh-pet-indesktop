@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint  # noqa: E402
 from PySide6.QtGui import QFontMetrics  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QBoxLayout  # noqa: E402
 
 from pet.assistant import cards as asst_cards  # noqa: E402
 from pet.assistant import panel as asst_panel  # noqa: E402
@@ -40,7 +40,7 @@ def test_the_welcome_block_is_centered_in_both_viewports(tmp_path):
             viewport = panel.empty_page.viewport()
             center = holder.mapTo(viewport, holder.rect().center()).y()
             assert abs(center - viewport.rect().center().y()) <= 24, (width, height, center)
-            assert empty.layout().contentsMargins().bottom() == 48
+            assert empty.layout().contentsMargins().bottom() == 28
         finally:
             panel.close()
             panel.deleteLater()
@@ -60,11 +60,55 @@ def test_the_welcome_block_is_not_clipped_at_either_viewport(tmp_path):
             assert panel.empty_page.verticalScrollBar().maximum() == 0, (
                 f"{width}×{height}：空态被夹成滚动了")
             holder_bottom = holder.mapTo(empty, QPoint(0, holder.height())).y()
-            assert holder_bottom <= empty.height() - 96, (width, height, holder_bottom)
+            assert holder_bottom <= empty.height() - margins.bottom(), (width, height, holder_bottom)
         finally:
             panel.close()
             panel.deleteLater()
             _pump_deferred()
+
+
+def test_wide_empty_state_uses_a_work_row_and_narrow_stacks(tmp_path):
+    panel = _panel_at(tmp_path, 1440, 900)
+    try:
+        empty = panel.empty_state
+        assert empty._work_row.direction() == QBoxLayout.Direction.LeftToRight
+        first_suggestion = empty.suggestions[0]
+        assert empty.title.mapTo(empty, QPoint()).x() < first_suggestion.mapTo(empty, QPoint()).x()
+        assert "Tab" in panel.input.toolTip()
+        for row in empty.suggestions:
+            title = row.title_label.rect().translated(row.title_label.mapTo(row, QPoint()))
+            assert row.detail_label.isHidden() and row.toolTip() == row.detail()
+            assert row.rect().contains(title)
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+    panel = _panel_at(tmp_path, 940, 680)
+    try:
+        assert panel.empty_state._work_row.direction() == QBoxLayout.Direction.LeftToRight
+        for row in panel.empty_state.suggestions:
+            title = row.title_label.rect().translated(row.title_label.mapTo(row, QPoint()))
+            assert row.detail_label.isHidden() and row.toolTip() == row.detail()
+            assert row.rect().contains(title)
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+    panel = _panel_at(tmp_path, 860, 580)
+    try:
+        empty = panel.empty_state
+        assert empty._work_row.direction() == QBoxLayout.Direction.TopToBottom
+        margins = empty.layout().contentsMargins()
+        left = empty._holder.mapTo(empty, QPoint()).x()
+        right = left + empty._holder.width()
+        assert left >= margins.left()
+        assert right <= empty.width() - margins.right()
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
 
 
 def test_the_hint_reads_on_one_line_at_the_wide_tiers(tmp_path):
@@ -82,8 +126,7 @@ def test_the_hint_reads_on_one_line_at_the_wide_tiers(tmp_path):
             metrics = QFontMetrics(empty.hint.font())
             need = metrics.boundingRect(empty.hint.text()).width()
             assert holder.width() >= need, (width, holder.width(), need)
-            assert empty.hint.height() <= metrics.lineSpacing() + 8, (
-                width, empty.hint.height(), metrics.lineSpacing(), "说明被折行了")
+            assert empty.hint.isHidden()
             assert holder.width() <= asst_cards.SUGGESTION_COLUMN_WIDTH
             # 仍然居中
             margins = empty.layout().contentsMargins()

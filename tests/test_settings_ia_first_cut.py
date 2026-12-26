@@ -147,6 +147,16 @@ def _search_until(dialog, query: str, key: str, *, limit: int = 12):
 
 
 # --------------------------------------------------------------------------- V1 文案
+def test_retired_turn_limit_is_not_exposed_in_assistant_settings():
+    from pet.assistant.ai_settings_client import LEGACY_KEYS
+    from pet.features import get
+
+    key = "assistant_harness_timeout"
+    assert key not in LEGACY_KEYS
+    assert key not in get("assistant").config_keys
+    assert key in get("assistant").legacy_config_keys
+
+
 def test_v1_forbidden_jargon_is_gone_from_the_production_files():
     """7 处禁词在生产文件里一处不留（纯文本 grep 口径，注释也算）。"""
     offenders = []
@@ -354,15 +364,13 @@ def test_v2_general_domain_keeps_only_autostart_on_the_first_screen(tmp_path, mo
         window_group = sections[1]
         window_rows = [row.objectName() for row in window_group.rows]
         assert "settingRow_on_top" in window_rows, "置顶仍在主组"
-        # 4.5 小项：跨屏的缩进二级行（跨屏后的大小）紧跟父开关，试验子项仍排最后
-        assert window_rows[-2] == "settingRow_cross_screen_size_mode", (
-            "跨屏尺寸策略必须紧跟父开关（二级行）")
-        assert window_rows[-1] == "settingRow_mixed_cross_screen", (
-            "「混合缩放跨屏（试验）」排在跨屏的二级行之后（三端都有行）")
-        assert window_rows[-3] == "settingRow_cross_screen", (
+        # 4.5 小项：跨屏的缩进二级行（跨屏后的大小）紧跟父开关，父开关之前是光标穿透
+        assert window_rows[-1] == "settingRow_cross_screen_size_mode", (
+            "跨屏尺寸策略必须紧跟父开关（二级行），且它是跨屏组里的最后一行")
+        assert window_rows[-2] == "settingRow_cross_screen", (
             "「允许桌宠跨屏」是全局窗口偏好、三端都有行，排在它的子项之前")
         if any(row == "settingRow_cursor_hidden_passthrough" for row in window_rows):
-            assert window_rows[-4] == "settingRow_cursor_hidden_passthrough", (
+            assert window_rows[-3] == "settingRow_cursor_hidden_passthrough", (
                 "光标穿透要在「窗口与系统」里（Windows 专属行，非 Windows 无此行）")
 
         capture = next((s for s in sections if _section_title(s) == "直播捕获（高级）"), None)

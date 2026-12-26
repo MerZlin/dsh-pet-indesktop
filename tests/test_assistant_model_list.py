@@ -21,12 +21,14 @@
 
 from __future__ import annotations
 
+import copy
 import os
+import threading
 import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEventLoop, Qt  # noqa: E402
+from PySide6.QtCore import QEventLoop, QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QAbstractButton, QApplication  # noqa: E402
 
@@ -122,6 +124,7 @@ def pump_until(predicate, timeout: float = 5.0) -> bool:
 def build(document: dict, *, probe=None) -> tuple[AiSettingsWindow, CatalogConnection]:
     connection = CatalogConnection(document)
     window = AiSettingsWindow(AiSettingsClient(connection), probe=probe)
+    assert window.wait_for_idle(), "initial config load did not settle"
     return window, connection
 
 
@@ -158,6 +161,7 @@ def test_two_connections_list_each_own_models_and_mark_exactly_one_in_use():
         assert all(row.default_button is not None for row in window.model_list.rows)
         # 点一次「设为默认」：徽标跟着搬家，且仍然只有一个
         row_of(window, "claude-b").default_button.click()
+        assert window.wait_for_idle()
         app.processEvents()
         assert window.model_list.in_use == "claude-b"
         assert [row.badge is not None for row in window.model_list.rows] == [False, True]
@@ -173,15 +177,19 @@ def test_the_in_use_row_offers_no_delete_and_says_why():
     try:
         row = row_of(window, "ds-a")
         assert row.delete_button is None
-        assert settings_copy.MODEL_MODELS_CANNOT_DELETE in row.meta_label.text()
-        # 次行前半段还是那份事实摘要：上下文 64k · 能看图
+        # 不可删除原因移到悬停/读屏非主阅读位置，次行只留上下文与正向能力
+        assert settings_copy.MODEL_MODELS_CANNOT_DELETE not in row.meta_label.text()
+        assert settings_copy.MODEL_MODELS_CANNOT_DELETE in row.toolTip()
+        assert settings_copy.MODEL_MODELS_CANNOT_DELETE in row.badge.toolTip()
         meta = row.meta_label.text()
         assert settings_copy.MODEL_MODELS_CONTEXT.format(n="64") in meta
         assert settings_copy.MODEL_MODELS_CAP_IMAGE[0] in meta
-        # 非在用行反过来：有删除按钮，次行不提"不能删"
+        assert settings_copy.MODEL_MODELS_CAP_IMAGE[1] not in meta
+        # 非在用行反过来：有删除按钮，次行与 tooltip 不提"不能删"
         other = row_of(window, "ds-b")
         assert other.delete_button is not None
         assert settings_copy.MODEL_MODELS_CANNOT_DELETE not in other.meta_label.text()
+        assert settings_copy.MODEL_MODELS_CANNOT_DELETE not in other.toolTip()
         # 未声明的能力**不出现**（这一页不猜能力）
         assert settings_copy.MODEL_MODELS_CAP_TOOL[0] not in other.meta_label.text()
         assert settings_copy.MODEL_MODELS_CAP_TOOL[1] not in other.meta_label.text()
@@ -206,6 +214,7 @@ def test_deleting_a_row_writes_it_out_right_away():
         assert connection.patches() == [], "摆确认条不许写盘"
 
         window.model_list.confirm_button.click()
+        assert window.wait_for_idle()
         app.processEvents()
         assert window.model_list.confirm.isHidden()
         assert window.model_list.models() == ["ds-a"]
@@ -265,6 +274,7 @@ def test_an_empty_catalog_says_one_line_and_typing_a_model_lands_in_the_document
         assert window.model_list.add_edit.isVisibleTo(window)
         window.model_list.add_edit.setText("brand-new")
         window.model_list.add_edit.returnPressed.emit()
+        assert window.wait_for_idle()
         app.processEvents()
         assert window.model_list.models() == ["brand-new"]
         assert window.model_list.empty_label.isHidden()
@@ -288,6 +298,7 @@ def test_discovery_only_adds_and_never_overwrites_saved_facts():
     try:
         before = window.model_list.models()
         window.merge_discovered_models(["ds-a", "ds-b", "ds-c"])
+        assert window.wait_for_idle()
         after = window.model_list.models()
         assert after == ["ds-a", "ds-b", "ds-c"]
         assert set(before) < set(after)
@@ -313,7 +324,7 @@ def test_the_page_discovers_once_on_entry_without_requiring_a_model_name():
 
     def probe(target):
         calls.append(dict(target))
-        return ProbeResult(True, "list_only", "连上了，模型列表已更新（还没真发过一次提问）。",
+        return ProbeResult(True, "list_only", "已连接，尚未测试对话。",
                            ["only-model"])
 
     window, connection = build(empty_connection(), probe=probe)
@@ -340,8 +351,7 @@ def test_the_page_discovers_once_on_entry_without_requiring_a_model_name():
         window.model_list.fetch_button.click()
         assert pump_until(lambda: len(calls) == 2)
         # 这个假探测的 kind 是 `list_only`：句子 = 三态 + 那句"只验了列表和鉴权"
-        list_only_text = (f"{probe_copy.PROBE_NO_NEW} · "
-                          f"{probe_copy.PROBE_FAILURES['list_only']}")
+        list_only_text = f"{probe_copy.PROBE_NO_NEW}，尚未测试对话。"
         assert pump_until(lambda: window.status.text() == list_only_text)
         assert window.unsaved_mark.isHidden()
         assert len(connection.patches()) == written, "远端没有新增时不该写盘"
@@ -400,7 +410,7 @@ def test_every_probe_kind_has_its_own_human_sentence():
     assert probe_copy.text_for("unsupported_protocol") == "这一版不支持这种连接方式。"
     assert probe_copy.text_for("model_unavailable", code="404") == (
         "列表通了，但这个名字不能用（404）：检查模型名和权限。")
-    assert probe_copy.text_for("list_only") == "连上了，模型列表已更新（还没真发过一次提问）。"
+    assert probe_copy.text_for("list_only") == "已连接，尚未测试对话。"
     # 未知 kind：既不是裸类目名，也不是编出来的专业句子
     unknown = probe_copy.text_for("some_future_kind")
     assert unknown == probe_copy.PROBE_UNKNOWN
@@ -424,7 +434,7 @@ def test_every_probe_kind_has_its_own_human_sentence():
     # 改前它不看 kind，同步成功就回一句"都在列表里了"，再配上警告色——文案与颜色说的
     # 是两件事。现在句尾说清"还没真发过一次提问"，与 `tone_for` 的 warn 一致。
     only = probe_copy.fetch_text(ProbeResult(True, "list_only", ""), added=0, returned=3)
-    assert only == ("远端模型都在列表里了 · 连上了，模型列表已更新（还没真发过一次提问）。"), only
+    assert only == "远端模型都在列表里了，尚未测试对话。", only
     assert probe_copy.tone_for("list_only") == "warn"
     assert probe_copy.tone_for("model_ok") == "ok"
 
@@ -490,6 +500,7 @@ def test_a_cas_conflict_offers_the_rebase_button_and_retries_with_a_fresh_identi
         window.model_list.add_button.click()
         window.model_list.add_edit.setText("mine-model")
         window.model_list.add_edit.returnPressed.emit()
+        assert window.wait_for_idle()
         app.processEvents()
         assert not window.rebase_button.isHidden(), "冲突之后必须给出「以我的为准再存」"
         assert "别人的修改已经生效" in window.status.text()
@@ -499,6 +510,7 @@ def test_a_cas_conflict_offers_the_rebase_button_and_retries_with_a_fresh_identi
         # 「以我的为准再存」：基线挪到胜出的 revision，并换一个新的 mutationId
         connection.call = original_call
         window.rebase_button.click()
+        assert window.wait_for_idle()
         app.processEvents()
         assert window.rebase_button.isHidden()
         patches = connection.patches()
@@ -522,28 +534,39 @@ def test_two_quick_changes_are_written_one_after_the_other_and_land_on_the_last_
     try:
         depths: list[int] = []
         depth = {"now": 0}
+        lock = threading.Lock()
+        arrived = threading.Event()
+        release = threading.Event()
         original_call = connection.call
         injected: list[int] = []
 
         def reentrant(method, params=None):
             if method != "config.patch":
                 return original_call(method, params)
-            depth["now"] += 1
-            depths.append(depth["now"])
+            with lock:
+                depth["now"] += 1
+                depths.append(depth["now"])
             try:
                 if not injected:
                     injected.append(1)
-                    # 这一笔还没回来，用户又改了一次（重入到 `_persist_document`）
-                    window.base_url_edit.setText("https://second.example/v1")
-                    window.base_url_edit.editingFinished.emit()
+                    # 这一笔还没回来，用户又改了一次（真正的后台在途状态）
+                    arrived.set()
+                    release.wait(5)
                 return original_call(method, params)
             finally:
-                depth["now"] -= 1
+                with lock:
+                    depth["now"] -= 1
 
         connection.call = reentrant
         window.base_url_edit.setText("https://first.example/v1")
         window.base_url_edit.editingFinished.emit()
-        app.processEvents()
+        assert pump_until(arrived.is_set), "first patch never reached the test gate"
+        window.base_url_edit.setText("https://second.example/v1")
+        window.base_url_edit.editingFinished.emit()
+        release.set()
+        assert pump_until(lambda: len(connection.patches()) == 2
+                          and "已保存" in window.status.text())
+        assert window.wait_for_idle()
 
         patches = connection.patches()
         assert len(patches) == 2, [p["patch"]["connections"][0]["baseUrl"] for p in patches]
@@ -622,59 +645,559 @@ def test_hiding_the_protocol_row_gives_the_connection_group_height_back():
         teardown(window)
 
 
-def test_the_status_line_gives_the_pinned_footer_height_back():
-    """状态行收起来之后，钉底页脚条的高必须回到基准（它下面是滚动区，多高一截就少一截）。
-
-    缺陷现场（940×680 实测）：`_SettingsStatus.setText` 里那句 `setVisible(False)` 之后，
-    页脚条停在"带状态行"的 81 上（基准 61），要再跑 3 轮 `processEvents`
-    （`[(40, 81), (40, 81), (40, 81), (20, 61)]`）才收回去；那 20px 是页脚条里的死白，
-    同时滚动区少了 20px。
-    """
+def test_the_status_line_grows_the_scrolling_page_not_the_action_footer():
+    """钉住的反馈条不挤页脚也不随滚动区消失；页脚只跟密钥/重试/冲突动作显隐。"""
     window, _connection = _shown_window(two_connections())
     try:
         bar = window.model_footer
-        base = bar.height()
-        window.status.setText("已保存", tone="ok")
-        app.processEvents()
-        assert window.status.isVisible()
-        shown = bar.height()
-        assert shown > base, ("状态行在的时候页脚条应当更高", base, shown)
+        scroll_bar = window.model_scroll.verticalScrollBar()
+        assert window.feedback_bar.isAncestorOf(window.status)
+        assert not bar.isAncestorOf(window.status)
+        assert not window.model_scroll.isAncestorOf(window.status)
+        assert window.detail_header.isVisibleTo(window)
+        footer_height = bar.height()
+        viewport = window.model_scroll.viewport()
+        win_rect = window.rect()
+
+        for text, tone in (("已保存", "ok"), ("没有保存：读不到连接", "error"),
+                           ("注意核对窗口", "warn")):
+            window.status.setText(text, tone=tone)
+            for pos in (0, scroll_bar.maximum()):
+                scroll_bar.setValue(pos)
+                app.processEvents()
+                assert window.status.isVisible()
+                sr = window.status.rect().translated(window.status.mapTo(window, QPoint()))
+                assert win_rect.contains(sr), (text, pos, sr)
+                assert bar.height() == footer_height
+
         window.status.setText("", tone="")
         app.processEvents()
         assert not window.status.isVisible()
-        assert bar.height() == base, (
-            "状态行收起来之后页脚条高必须精确回到基准，不许留着那一截空白"
-            f"（基准 {base}，实测 {bar.height()}）")
-
-        window.status.setText("没有保存：读不到连接", tone="error")
-        app.processEvents()
-        assert bar.height() > base
-        window.status.setText("", tone="")
-        app.processEvents()
-        assert bar.height() == base, (base, bar.height())
+        assert bar.height() == footer_height and bar.isHidden()
     finally:
         teardown(window)
 
 
-def test_the_unsaved_mark_gives_the_pinned_footer_height_back():
-    """页脚那条待写标记：出现/收起之后页脚条高必须回到基准（同一处口径）。
-
-    2026-11-25：这条标记只说**密钥**（文档改动是即时写盘的），所以它的显隐由密钥框驱动。
-    """
+def test_the_unsaved_mark_controls_the_action_footer_visibility():
+    """页脚只在有待写密钥等动作时占位；空动作时不遮住正文。"""
     window, _connection = _shown_window(two_connections())
     try:
         bar = window.model_footer
         assert not window.unsaved_mark.isVisible()
-        base = bar.height()
+        assert bar.isHidden()
         window.api_key_edit.setText("sk-pending")
         app.processEvents()
         assert window.unsaved_mark.isVisible()
         assert window.unsaved_mark.text() == settings_copy.MODEL_KEY_UNSAVED
-        assert bar.height() > base, (base, bar.height())
+        assert bar.isVisible() and bar.height() > 0
         window.api_key_edit.clear()
         app.processEvents()
         assert not window.unsaved_mark.isVisible()
-        assert bar.height() == base, (
-            f"待写标记收起来之后页脚条高必须回到基准（基准 {base}，实测 {bar.height()}）")
+        assert bar.isHidden()
+    finally:
+        teardown(window)
+
+
+# ---------------------------------------------------------------- 9. facts-only 合并落盘（F-05）
+def _provider_window_probe(calls, model_id="ds-b", value=131072):
+    """远端 id 已全在本地，只回报一条已有模型的窗口事实。"""
+    def probe(target):
+        calls.append(dict(target))
+        return ProbeResult(True, "list_only", "", ["ds-a", "ds-b"], facts=[
+            {"id": model_id, "facts": {"contextWindow": {"value": value,
+                                                         "source": "provider"}}}])
+    return probe
+
+
+def _draft_facts(window, model_id):
+    for row in window._document().get("connections", [{}])[0].get("models") or []:
+        if row.get("id") == model_id:
+            return row.get("facts") or {}
+    return {}
+
+
+def test_discovery_persists_existing_model_facts_even_with_no_new_ids():
+    """远端没有新 id、只有已有模型 facts 变化：`added=0` 也必须走同一套 CAS 写盘。"""
+    window, connection = build(two_connections())
+    try:
+        added = window.merge_discovered_models(
+            ["ds-a", "ds-b"],
+            facts=[{"id": "ds-b", "facts": {"contextWindow": {"value": 131072,
+                                                              "source": "provider"}}}])
+        assert added == 0, "远端清单都在本地，新增数仍是 0"
+        assert window.wait_for_idle()
+        patches = connection.patches()
+        assert len(patches) == 1, "facts-only 变化必须串行 CAS 落盘"
+        rows = {row["id"]: row for row in
+                (patches[-1]["patch"].get("connections") or [{}])[0].get("models") or []}
+        assert rows["ds-b"]["facts"]["contextWindow"] == {
+            "value": 131072, "source": "provider"}
+        assert rows["ds-a"]["facts"]["contextWindow"] == 64000, "用户显式值不动"
+    finally:
+        teardown(window)
+
+
+def test_probe_reports_facts_update_and_then_no_change_without_writing_again():
+    """facts-only 探测给准确回执；远端再无变化时不写盘、报「都在列表里了」。"""
+    calls: list[dict] = []
+    window, connection = build(two_connections(), probe=_provider_window_probe(calls))
+    try:
+        window.model_list.fetch_button.click()
+        updated = f"{probe_copy.PROBE_UPDATED.format(n=1)}，尚未测试对话。"
+        assert pump_until(lambda: window.status.text() == updated
+                          and window.model_list.fetch_button.isEnabled())
+        assert len(calls) == 1 and len(connection.patches()) == 1
+        assert _draft_facts(window, "ds-b")["contextWindow"] == {
+            "value": 131072, "source": "provider"}
+
+        no_new = f"{probe_copy.PROBE_NO_NEW}，尚未测试对话。"
+        window.model_list.fetch_button.click()
+        assert pump_until(lambda: window.status.text() == no_new
+                          and window.model_list.fetch_button.isEnabled())
+        assert len(calls) == 2, "一次点击只探测一次，不重复提问"
+        assert len(connection.patches()) == 1, "无变化不再写盘"
+    finally:
+        teardown(window)
+
+
+def test_probe_with_no_fact_change_does_not_write_or_claim_an_update():
+    """远端 facts 与文档一致：不写盘、不报「已更新」。"""
+    document = two_connections()
+    document["connections"][0]["models"][1]["facts"] = {
+        "contextWindow": {"value": 131072, "source": "provider"}}
+    calls: list[dict] = []
+    window, connection = build(document, probe=_provider_window_probe(calls))
+    try:
+        window.model_list.fetch_button.click()
+        expected = f"{probe_copy.PROBE_NO_NEW}，尚未测试对话。"
+        assert pump_until(lambda: window.status.text() == expected
+                          and window.model_list.fetch_button.isEnabled())
+        assert len(calls) == 1
+        assert connection.patches() == []
+    finally:
+        teardown(window)
+
+
+def test_probe_facts_conflict_keeps_merged_input_and_read_receipt():
+    """facts-only 写入冲突：草稿保留，状态说失败+读取回执，不报「已更新」，不重复探测。"""
+    calls: list[dict] = []
+    window, connection = build(two_connections())
+    original = connection.call
+    attempts: list[dict] = []
+
+    def conflict(method, params=None):
+        if method == "config.patch":
+            attempts.append(dict(params or {}))
+            return {"kind": "config.patch.conflict", "namespace": params["namespace"],
+                    "currentRevision": 8, "currentDocument": connection.document,
+                    "draft": params["patch"], "differences": []}
+        return original(method, params)
+
+    connection.call = conflict
+    window._probe = _provider_window_probe(calls)
+    try:
+        window.model_list.fetch_button.click()
+        assert pump_until(lambda: not window.rebase_button.isHidden()
+                          and window.model_list.fetch_button.isEnabled())
+        assert len(calls) == 1, "冲突后不自动重复探测"
+        assert len(attempts) == 1
+        text = window.status.text()
+        assert "没被写进去" in text
+        assert "尚未测试提问" in text
+        assert "已更新" not in text
+        assert _draft_facts(window, "ds-b")["contextWindow"] == {
+            "value": 131072, "source": "provider"}, "冲突时草稿保留合并后的事实"
+        assert connection.document["connections"][0]["models"][1]["facts"] == {}
+        connection.call = original
+        window.rebase_button.click()
+        assert window.wait_for_idle()
+        assert connection.patches()[-1]["expectedRevision"] == 8
+        assert connection.document["connections"][0]["models"][1]["facts"]["contextWindow"] == {
+            "value": 131072, "source": "provider"}
+    finally:
+        teardown(window)
+
+
+def test_probe_facts_write_failure_keeps_input_and_does_not_report_success():
+    """facts-only 写入失败：草稿保留，状态说没保存+读取回执，不报「已更新」，不重复探测。"""
+    calls: list[dict] = []
+    window, connection = build(two_connections())
+    original = connection.call
+    attempts: list[dict] = []
+
+    def offline(method, params=None):
+        if method == "config.patch":
+            attempts.append(dict(params or {}))
+            raise ConnectionError("offline")
+        return original(method, params)
+
+    connection.call = offline
+    window._probe = _provider_window_probe(calls)
+    try:
+        window.model_list.fetch_button.click()
+        assert pump_until(lambda: "没有保存" in window.status.text()
+                          and window.model_list.fetch_button.isEnabled())
+        assert len(calls) == 1, "写失败后不自动重复探测"
+        assert len(attempts) == 2, "客户端按同一 mutationId 重试一次"
+        assert attempts[0]["mutationId"] == attempts[1]["mutationId"]
+        text = window.status.text()
+        assert "没有保存" in text
+        assert "尚未测试提问" in text
+        assert "已更新" not in text
+        assert _draft_facts(window, "ds-b")["contextWindow"] == {
+            "value": 131072, "source": "provider"}, "写失败时草稿保留合并后的事实"
+        assert connection.document["connections"][0]["models"][1]["facts"] == {}
+        assert window.rebase_button.isHidden()
+    finally:
+        teardown(window)
+
+
+def test_fetch_text_distinguishes_new_models_from_fact_updates():
+    """回执三态之外再分：新增、只更新既有模型参数、新增+更新。"""
+    result = ProbeResult(True, "model_ok", "")
+    assert probe_copy.fetch_text(result, added=2, returned=5) == "已更新：新增 2 个模型"
+    assert probe_copy.fetch_text(result, added=0, returned=5, updated=1) == (
+        "已更新：更新了 1 个模型的参数")
+    assert probe_copy.fetch_text(result, added=1, returned=5, updated=2) == (
+        "已更新：新增 1 个模型，更新 2 个模型的参数")
+    assert probe_copy.fetch_text(result, added=0, returned=5, updated=0) == (
+        "远端模型都在列表里了")
+
+
+def test_probe_retries_the_drifted_facts_write_after_a_failure_with_accurate_receipt():
+    """写失败留下的草稿差异在下一次探测时按串行 CAS 重写，并按落盘基线给回执。"""
+    calls: list[dict] = []
+    window, connection = build(two_connections())
+    original = connection.call
+
+    def offline(method, params=None):
+        if method == "config.patch":
+            raise ConnectionError("offline")
+        return original(method, params)
+
+    connection.call = offline
+    window._probe = _provider_window_probe(calls)
+    try:
+        window.model_list.fetch_button.click()
+        assert pump_until(lambda: "没有保存" in window.status.text()
+                          and window.model_list.fetch_button.isEnabled())
+        assert _draft_facts(window, "ds-b")["contextWindow"] == {
+            "value": 131072, "source": "provider"}
+        connection.call = original
+        window.model_list.fetch_button.click()
+        updated = f"{probe_copy.PROBE_UPDATED.format(n=1)}，尚未测试对话。"
+        assert pump_until(lambda: window.status.text() == updated
+                          and window.model_list.fetch_button.isEnabled())
+        assert len(calls) == 2
+        assert len(connection.patches()) == 1
+        assert connection.document["connections"][0]["models"][1]["facts"]["contextWindow"] == {
+            "value": 131072, "source": "provider"}
+    finally:
+        teardown(window)
+
+
+
+# ---------------------------------------------------------------- 10. P0-4 能力入口可见性 / 编辑目标 / 生效事实
+def _rect_in(widget, root):
+    return widget.rect().translated(widget.mapTo(root, QPoint()))
+
+
+def test_capabilities_group_is_named_visible_and_on_first_screen_without_folding():
+    """首屏是供应商列表与模型列表；点模型行「高级配置」后能力组标题与三态完整滚进视口。"""
+    window, _ = build(two_connections())
+    try:
+        window.setWindowFlags(Qt.WindowType.Widget)
+        window.tabs.tabBar().hide()
+        window.setProperty("settingsEmbedded", True)
+        window.resize(720, 560)
+        window.show()
+        app.processEvents()
+
+        group = window.capabilities_group
+        assert group.title_text == "当前模型能力与上下文"
+        assert window._models_group.disclosure is None, "模型列表组不再背无名折叠箭头"
+        assert group.disclosure is None
+        title_label = group.title_label
+        assert title_label.isVisibleTo(window)
+        for _ in range(4):
+            app.processEvents()
+        viewport = window.model_scroll.viewport()
+        assert window.model_scroll.verticalScrollBar().value() == 0
+        assert viewport.rect().intersects(_rect_in(window.model_list, viewport))
+        assert window._facts_row.isVisibleTo(window)
+        for key in ("imageInput", "toolCalling", "thinking"):
+            combo = window.model_facts.tristate_combos[key]
+            assert combo.isVisibleTo(window), key
+
+        window.resize(560, 620)
+        for _ in range(4):
+            app.processEvents()
+        edit_btn = row_of(window, "ds-b").edit_button
+        assert edit_btn.isVisibleTo(window)
+        edit_btn.click()
+        for _ in range(6):
+            app.processEvents()
+        assert viewport.rect().intersects(_rect_in(title_label, viewport)), (
+            _rect_in(title_label, viewport), viewport.rect())
+        for key in ("imageInput", "toolCalling", "thinking"):
+            rect = _rect_in(window.model_facts.tristate_combos[key], viewport)
+            assert viewport.rect().intersects(rect), (key, rect, viewport.rect())
+    finally:
+        teardown(window)
+
+
+def test_edit_model_b_decouples_from_default_and_never_triggers_cas():
+    """点模型 B 的「编辑能力」只换编辑目标，不动 `assistantModelRef`、不发 `config.patch`。"""
+    window, connection = build(two_connections())
+    try:
+        a_row, b_row = row_of(window, "ds-a"), row_of(window, "ds-b")
+        assert window.edit_model_id == "ds-a"
+        assert a_row.edit_button.isChecked() and bool(a_row.property("editTarget"))
+        assert not b_row.edit_button.isChecked()
+
+        ref_before = copy.deepcopy(window._document().get("assistantModelRef"))
+        patches_before = len(connection.patches())
+        b_row.edit_button.click()
+        app.processEvents()
+        assert window.wait_for_idle()
+
+        assert window.edit_model_id == "ds-b"
+        assert window.model_facts._model == "ds-b"
+        assert window.model_list.in_use == "ds-a", "切换编辑目标不许改在用模型"
+        assert b_row.edit_button.isChecked() and bool(b_row.property("editTarget"))
+        assert not a_row.edit_button.isChecked() and not bool(a_row.property("editTarget"))
+        assert window._document().get("assistantModelRef") == ref_before
+        assert len(connection.patches()) == patches_before, "切编辑目标触发了 CAS 写盘"
+
+        assert window.select_edit_model("ds-a") is True
+        assert window.edit_model_id == "ds-a"
+        assert window._document().get("assistantModelRef") == ref_before
+        assert len(connection.patches()) == patches_before
+    finally:
+        teardown(window)
+
+
+def test_editor_echoes_effective_facts_with_sources_same_as_list_rows():
+    """列表行显示目录/接口合并后的「能看图」，编辑器三态与窗口必须回显同一值并标来源。"""
+    from pet.assistant import model_caps
+
+    document = {
+        "connections": [{
+            "connectionId": "conn:one", "protocol": "openai_chat",
+            "baseUrl": "https://api.deepseek.com/v1",
+            "models": [
+                {"id": "deepseek-flash", "facts": {
+                    "toolCalling": {"state": "unsupported", "source": "provider"},
+                }},
+                {"id": "deepseek-v4-pro", "facts": {}},
+            ],
+        }],
+        "assistantModelRef": {"connectionId": "conn:one", "modelId": "deepseek-flash",
+                              "protocol": "openai_chat"},
+    }
+    window, _ = build(document)
+    try:
+        editor = window.model_facts
+        a_row = row_of(window, "deepseek-flash")
+        assert "能看图" in a_row.meta_label.text(), a_row.meta_label.text()
+        assert editor.tristate_value(model_caps.IMAGE_KEY) is True
+        assert editor.tristate_combos[model_caps.IMAGE_KEY].currentData() is True
+        assert editor.tristate_value(model_caps.TOOL_KEY) is False, "provider 事实应压过目录 True"
+        assert editor.tristate_combos[model_caps.TOOL_KEY].currentData() is False
+        assert editor.window_fact()[0] == 1048576
+        assert "内置目录" in window.facts_source_label.text()
+        assert "接口告诉的" in window.facts_source_label.text()
+        assert "deepseek-flash" in window.facts_target_label.text()
+
+        editor.set_tristate(model_caps.IMAGE_KEY, False)
+        app.processEvents()
+        assert editor.tristate_value(model_caps.IMAGE_KEY) is False
+        assert "你自己填的" in window.facts_source_label.text()
+    finally:
+        teardown(window)
+
+
+def test_switching_edit_target_keeps_unsaved_drafts_and_save_reload_do_not_cross():
+    """A/B 各有一份未落盘草稿时来回切换不丢；提交 B 只写 B，保存与重读后仍停在 B。"""
+    window, connection = build(two_connections())
+    try:
+        editor = window.model_facts
+        row_of(window, "ds-b").edit_button.click()
+        app.processEvents()
+        assert window.edit_model_id == "ds-b"
+        assert editor.set_tristate("thinking", False) is True
+        assert window._facts_pending is True
+
+        row_of(window, "ds-a").edit_button.click()
+        app.processEvents()
+        assert window.edit_model_id == "ds-a"
+        assert editor.set_tristate("toolCalling", False) is True
+
+        row_of(window, "ds-b").edit_button.click()
+        app.processEvents()
+        assert window.edit_model_id == "ds-b"
+        assert editor.tristate_value("thinking") is False, "切走再切回丢了 B 未提交草稿"
+        assert editor.tristate_combos["thinking"].currentData() is False
+        assert editor.edits[("conn:one", "ds-a")]["toolCalling"]["state"] == "unsupported", (
+            "A 的未提交草稿也应按 (连接, 模型) 留在草稿存储里")
+        patches_before_commit = len(connection.patches())
+
+        window._on_facts_commit()
+        assert window.wait_for_idle()
+        assert len(connection.patches()) == patches_before_commit + 1
+        saved_a = _draft_facts(window, "ds-a")
+        saved_b = _draft_facts(window, "ds-b")
+        assert saved_b["thinking"] == {"state": "unsupported", "source": "user"}
+        assert saved_a.get("thinking") is None, "B 的 thinking 声明串到了 A 上"
+        assert window._document()["assistantModelRef"]["modelId"] == "ds-a"
+        assert window.edit_model_id == "ds-b", "保存回执后编辑目标跳回了在用模型"
+
+        window.reload()
+        assert window.wait_for_idle()
+        app.processEvents()
+        assert window.edit_model_id == "ds-b"
+        assert editor._model == "ds-b"
+        assert window.model_list.edit_model == "ds-b"
+        assert editor.tristate_value("thinking") is False
+        assert window._document()["assistantModelRef"]["modelId"] == "ds-a"
+    finally:
+        teardown(window)
+
+
+def test_edit_buttons_reach_by_tab_and_keyboard_in_row_order():
+    """每行都有可聚焦的「编辑能力」按钮，键盘激活只切目标不改默认。"""
+    window, connection = build(two_connections())
+    try:
+        window.resize(900, 620)
+        window.show()
+        app.processEvents()
+        row_b = row_of(window, "ds-b")
+        assert row_b.edit_button in window.findChildren(type(row_b.edit_button))
+        window.model_list.focus_row("ds-b", "edit")
+        app.processEvents()
+        assert app.focusWidget() is row_b.edit_button
+        ref_before = copy.deepcopy(window._document()["assistantModelRef"])
+        patches_before = len(connection.patches())
+        QTest.keyClick(row_b.edit_button, Qt.Key.Key_Return)
+        app.processEvents()
+        assert window.edit_model_id == "ds-b"
+        assert window._document()["assistantModelRef"] == ref_before
+        assert len(connection.patches()) == patches_before
+    finally:
+        teardown(window)
+
+
+# ---------------------------------------------------------------- 11. 保存回执结清编辑器草稿（clear_commits）
+def test_saved_clear_window_draft_does_not_replay_and_delete_fetched_window():
+    """清除窗口覆盖保存成功后，旧 `_CLEARED` 不能留着；后续获取模型补的 provider 窗口不被它删掉。"""
+    from pet.assistant import model_caps
+
+    doc = two_connections()
+    doc["connections"][0]["models"][1]["facts"]["contextWindow"] = {
+        "value": 200_000, "source": "user"}
+    window, connection = build(doc)
+    try:
+        assert window.select_edit_model("ds-b") is True
+        window.model_facts.window_clear_button.click()
+        assert window.wait_for_idle()
+        saved_b = _draft_facts(window, "ds-b")
+        assert "contextWindow" not in saved_b
+
+        remaining = window.model_facts.edits.get(("conn:one", "ds-b"), {})
+        assert "contextWindow" not in remaining, "已提交的清除草稿没有结清，还会重放 _CLEARED"
+
+        window.merge_discovered_models(
+            ["ds-b"],
+            facts=[{"id": "ds-b", "facts": {
+                "contextWindow": {"value": 131_072, "source": model_caps.SOURCE_PROVIDER}}}],
+        )
+        assert window.wait_for_idle()
+        merged_b = _draft_facts(window, "ds-b")
+        assert model_caps.limit_value(merged_b, model_caps.CONTEXT_WINDOW_KEY) == 131_072, merged_b
+        assert model_caps.source_of(merged_b, model_caps.CONTEXT_WINDOW_KEY) == model_caps.SOURCE_PROVIDER
+    finally:
+        teardown(window)
+
+
+def test_clear_commits_on_receipt_clears_committed_but_keeps_draft_made_during_save():
+    """回执到达时：已写进 committed document 的旧草稿清掉，保存途中新改的草稿原样留着。"""
+    doc = two_connections()
+
+    class GatedConnection(CatalogConnection):
+        def __init__(self, document):
+            super().__init__(document)
+            self.gate = threading.Event()
+            self.entered = threading.Event()
+            self.block_next = False
+
+        def call(self, method, params=None):
+            if method == "config.patch" and self.block_next:
+                self.entered.set()
+                self.gate.wait(timeout=10)
+            return super().call(method, params)
+
+    connection = GatedConnection(doc)
+    window = AiSettingsWindow(AiSettingsClient(connection))
+    assert window.wait_for_idle()
+    try:
+        editor = window.model_facts
+        assert window.select_edit_model("ds-b") is True
+        editor.set_tristate("imageInput", True)
+        connection.block_next = True
+        window._on_facts_commit()
+        assert pump_until(lambda: connection.entered.is_set(), timeout=5.0), "后台写入没有进入 config.patch"
+
+        # 写入还在后台挂着时，用户又改了一格 toolCalling（尚未提交）。
+        editor.set_tristate("toolCalling", False)
+        connection.block_next = False
+        connection.gate.set()
+        assert window.wait_for_idle()
+        app.processEvents()
+
+        draft = editor.edits.get(("conn:one", "ds-b"), {})
+        assert "imageInput" not in draft, "已经提交的 imageInput 草稿仍留在账本里"
+        assert draft.get("toolCalling", {}).get("state") == "unsupported", "保存途中的新草稿被误清"
+        assert editor.tristate_value("toolCalling") is False
+        assert editor.tristate_value("imageInput") is True
+        saved_b = _draft_facts(window, "ds-b")
+        assert model_caps_state(saved_b, "imageInput") is True
+        assert saved_b.get("toolCalling") is None, "保存途中的新草稿被提前写进服务端"
+    finally:
+        connection.gate.set()
+        window.wait_for_idle()
+        teardown(window)
+
+
+def model_caps_state(facts, key):
+    from pet.assistant import model_caps
+    return model_caps.state_of(facts, key)
+
+
+def test_round2_facts_source_label_groups_sources_without_repeating_unknown():
+    document = {
+        "connections": [{
+            "connectionId": "conn:grp", "protocol": "openai_chat",
+            "baseUrl": "https://api.example.com/v1",
+            "models": [
+                {"id": "m-blank", "facts": {}},
+                {"id": "m-mix", "facts": {
+                    "toolCalling": {"state": "supported", "source": "provider"},
+                    "imageInput": {"state": "supported", "source": "catalog"},
+                }},
+            ],
+        }],
+        "assistantModelRef": {"connectionId": "conn:grp", "modelId": "m-blank",
+                              "protocol": "openai_chat"},
+    }
+    window, _ = build(document)
+    try:
+        blank_text = window.facts_source_label.text()
+        assert blank_text.count("未说明") <= 1, blank_text
+        assert window.facts_source_label.toolTip(), "分组简写后完整逐项来源放进 tooltip"
+        assert window.select_edit_model("m-mix") is True
+        app.processEvents()
+        mix_text = window.facts_source_label.text()
+        assert mix_text.count("接口告诉的") <= 1 and mix_text.count("内置目录") <= 1, mix_text
+        assert "工具" in mix_text and "图片" in mix_text, mix_text
     finally:
         teardown(window)

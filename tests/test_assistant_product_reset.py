@@ -307,6 +307,8 @@ def test_permission_has_one_top_bar_home_and_the_composer_has_no_duplicate(panel
     app.processEvents()
     assert panel.mode_menu().isVisible()
     panel.mode_menu().buttons()["read-only"].click()
+    assert panel.wait_for_mode(30.0), panel.mode_notice()
+    assert panel.mode_outcome() is True, panel.mode_notice()
     app.processEvents()
     assert badge.text() == "只读"
     assert Config(base=panel.config.dir.parent).get(
@@ -342,6 +344,32 @@ def test_workspace_menu_is_one_editable_field_plus_one_browse(panel):
     assert received == ["D:/a-new-workspace"]
 
 
+def test_workspace_browse_parents_dialog_to_window_and_closes_menu(monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QFileDialog
+    from pet.assistant.workspace_menu import WorkspaceMenu
+
+    host = QWidget()
+    menu = WorkspaceMenu(host)
+    menu.show()
+    picked = tmp_path / "picked-workspace"
+    picked.mkdir()
+    seen = {}
+    heard = []
+    menu.save_requested.connect(heard.append)
+
+    def fake(parent, caption, directory, options):
+        seen["parent"] = parent
+        seen["menu_visible"] = menu.isVisible()
+        return str(picked)
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", staticmethod(fake))
+    menu._browse()
+    assert seen["parent"] is host.window()
+    assert seen["menu_visible"] is False
+    assert [Path(item).name for item in heard] == ["picked-workspace"]
+    host.close()
+
+
 def test_attachment_and_send_share_a_vertical_centerline(panel):
     attach_center = panel.attach_button.geometry().center().y()
     send_center = panel.send_button.geometry().center().y()
@@ -355,7 +383,7 @@ def test_settings_are_grouped_by_user_goals_not_engine_parameters(panel):
     # 左列是**用户目标**，不是引擎参数：F1 Task 3 起多了第五类「鱼群」
     # （`settings_host.CATEGORIES`，一页配置偏好，住同一扇设置页里；执行链在 F2/F3）。
     # 顺序 = 用户从上往下读的顺序，不是实现模块的装配顺序。
-    assert host.category_titles() == ["模型", "对话偏好", "记忆", "鱼群", "后台目标", "高级"]
+    assert host.category_titles() == ["模型", "对话偏好", "记忆", "鱼群", "高级"]
     drawer = panel.settings_drawer
     assert "chat_agent_tool_rounds" not in drawer.rows
     assert "chat_agent_fs_roots" not in drawer.rows
@@ -429,6 +457,7 @@ def test_memory_explains_sharing_and_hides_secondary_choices_until_needed(panel)
     panel.settings_host.select("memory")
     app.processEvents()
     memory = panel.settings_host.ai_window().memory_widget
+    assert memory.wait_for_idle(5.0), memory.pending_text()
     assert "普通 AI 对话" in memory.scope_note.text()
     # B5：页首那句换成规格 §1.4/§4.2 的逐字句（`settings_copy.MEMORY_SCOPE_NOTE`），
     # 连写词「角色私事」在那一句里并不存在（是「角色的私事」）；两个关键词仍在，
@@ -450,6 +479,7 @@ def test_memory_hides_internal_scope_ids_and_empty_recycle_bin(panel, monkeypatc
     panel.settings_host.select("memory")
     app.processEvents()
     memory = panel.settings_host.ai_window().memory_widget
+    assert memory.wait_for_idle(5.0), memory.pending_text()
     # B5：作用域在**次行**（`memory-row-meta-<id>`），不再单独占一列
     metas = [row.meta_label.text() for row in memory.rows_list.rows]
     assert any("个人（跨项目）" in text for text in metas), metas
@@ -476,7 +506,8 @@ def test_model_page_does_not_show_an_unusable_default_delete_action(panel):
     row = next(row for row in window.model_list.rows if row.model_id == in_use)
     assert row.delete_button is None and row.default_button is None
     assert row.badge is not None
-    assert "在用模型不能删除" in row.meta_label.text()
+    assert "在用模型不能删除" not in row.meta_label.text()
+    assert "在用模型不能删除" in row.meta_label.toolTip()
 
 
 def test_legacy_engine_permission_uses_the_legacy_authorization_keys(panel):

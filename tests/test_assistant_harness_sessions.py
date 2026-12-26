@@ -13,9 +13,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from pathlib import Path
+from queue import Empty, Queue
 
 import pytest
 
@@ -29,8 +31,15 @@ from pet.assistant import harness_sessions as sessions_mod  # noqa: E402
 from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import session as session_view  # noqa: E402
 from pet.config import Config  # noqa: E402
+from pet.harness_client import QuestionRequest  # noqa: E402
 
 from tests.test_assistant_panel import _FakeService, _pump_deferred  # noqa: E402
+from tests.test_assistant_harness_body_search import (  # noqa: E402,F401
+    _blob,
+    _event,
+    _searcher,
+    store,
+)
 from tests.test_harness_client_support import (  # noqa: E402
     harness_binary,
     isolated,
@@ -65,14 +74,19 @@ def _config(base: Path, *, workspace: Path, script: Path, **extra) -> Config:
     config.set("chat_agent_write_root", str(workspace))
     # 显式 off：脚本回合**有意**没有独立验证 → 不会被判完成（缺省已改为产物档）。
     config.set("assistant_harness_verify", "off")
-    # `test.sleep` 是"把工具撑住一会儿"的探针；B14/F15 之后它不在生产工具集里，要它的人自己说。
-    # 没有这一行，`test.sleep` 那一轮会被当成未知工具立刻否掉，"关窗时回合还在跑"这条前提
-    # 就只是"恰好还没跑完"——判据靠巧合成立，正是本轮要消灭的那类绿。
-    config.set("assistant_harness_args", ["--test-tools"])
     for key, value in extra.items():
         config.set(key, value)
     assert config.save() is True
     return config
+
+
+def _write_question_script(tmp_path: Path) -> Path:
+    return write_script(tmp_path, [
+        {"toolCalls": [{"name": "user.ask", "arguments": {
+            "question": "Continue this turn?", "defaultAnswer": "Continue"}}],
+         "finishReason": "tool_use"},
+        {"text": "The running turn finished", "finishReason": "stop"},
+    ])
 
 
 def _release(panel) -> None:
@@ -172,25 +186,46 @@ def test_a_harness_turn_shows_up_in_the_sidebar_and_opens_read_only(tmp_path):
     assert target.read_text(encoding="utf-8") == "sidebar truth"
 
 
+def _send_to_question(panel):
+    lane = lane_mod.lane_for(panel)
+    assert lane is not None
+    assistant = lane.assistant()
+    assert assistant is not None
+    client = assistant.client()
+    identity = assistant.identity(lane.harness_session_id())
+    requests = Queue()
+
+    def receive(item):
+        if isinstance(item, QuestionRequest) and item.route_identity.key == identity.key:
+            requests.put_nowait(item)
+
+    unsubscribe = client.subscribe(receive)
+    try:
+        panel.set_input_text("问一句再答")
+        panel.send_message()
+        try:
+            request = requests.get(timeout=30)
+        except Empty as error:
+            raise AssertionError(f"未收到本会话的 question.request：{panel.state_text()}") from error
+        assert lane.turn is not None
+        assert request.route_identity.turn_id == lane.turn.harness_turn_id
+        return lane, request
+    finally:
+        unsubscribe()
+
+
 # ---------------------------------------------------------------- 3. 关窗策略
 def test_closing_stops_by_default_and_only_detaches_when_the_user_enabled_it(tmp_path):
     with isolated(tmp_path):
         workspace = tmp_path / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
-        target = workspace / "close.txt"
-        script = write_script(tmp_path, [
-            {"toolCalls": [{"name": "test.sleep", "arguments": {"ms": 2500}}],
-             "finishReason": "tool_use"},
-            {"text": "late answer", "finishReason": "stop"},
-        ])
-        config = _config(tmp_path / "config-root", workspace=workspace, script=script)
+        script = _write_question_script(tmp_path)
+        config = _config(tmp_path / "config-root", workspace=workspace, script=script,
+                         assistant_harness_approval="ask")
         panel = asst_panel.AssistantPanel(config, service=_FakeService())
         kept = None
         try:
-            panel.set_input_text("sleep then answer")
-            panel.send_message()
-            lane = lane_mod.lane_for(panel)
-            assert lane is not None and lane.turn is not None
+            lane, _request = _send_to_question(panel)
             # 默认：关窗不保留（on_close 返回 False → 走既有的"忙时隐藏"，销毁时取消）
             assert lane.keep_running_on_close() is False
             assert lane.on_close() is False
@@ -202,13 +237,10 @@ def test_closing_stops_by_default_and_only_detaches_when_the_user_enabled_it(tmp
 
         # 用户显式开启：关窗只 detach，回合继续跑、服务保留、重开能重接
         keep_config = _config(tmp_path / "config-keep", workspace=workspace, script=script,
-                              assistant_keep_running_on_close=True)
+                              assistant_harness_approval="ask", assistant_keep_running_on_close=True)
         panel = asst_panel.AssistantPanel(keep_config, service=_FakeService())
         try:
-            panel.set_input_text("sleep then answer again")
-            panel.send_message()
-            lane = lane_mod.lane_for(panel)
-            assert lane is not None and lane.turn is not None
+            lane, request = _send_to_question(panel)
             assert lane.keep_running_on_close() is True
             assert lane.on_close() is True
             session_id = lane.harness_session_id()
@@ -220,6 +252,8 @@ def test_closing_stops_by_default_and_only_detaches_when_the_user_enabled_it(tmp
             # 同一条连接还在：重开面板时能读到这条会话
             turns, view, sequence = sessions_mod.transcript(kept, session_id)
             assert sequence >= 1
+            result = kept.client().respond_question(request, "Continue")
+            assert result.resolved and not result.late, result
         finally:
             if kept is not None:
                 kept.close()
@@ -227,6 +261,36 @@ def test_closing_stops_by_default_and_only_detaches_when_the_user_enabled_it(tmp
             lane_mod.close_lane(panel)
             panel.deleteLater()
             _pump_deferred()
+
+@pytest.mark.parametrize("keep", [False, True], ids=["stop", "keep"])
+def test_busy_close_explains_the_selected_strategy_before_confirmation(tmp_path, keep):
+    with isolated(tmp_path):
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        config = _config(tmp_path / "config-root", workspace=workspace,
+                         script=_write_question_script(tmp_path),
+                         assistant_harness_approval="ask", assistant_keep_running_on_close=keep)
+        panel = asst_panel.AssistantPanel(config, service=_FakeService())
+        try:
+            panel.show()
+            lane, request = _send_to_question(panel)
+            assert lane.keep_running_on_close() is keep
+            assert ("继续跑完" in panel.close_button.toolTip()) is keep
+            panel.close_button.click()
+            assert panel.close_confirm.text_label.isVisible(), "应先展示关窗后果再关闭"
+            assert ("继续在后台跑" if keep else "停在这里") in panel.close_confirm.text_label.text()
+            assert lane.turn is not None and panel.isVisible()
+            client = lane.turn.client
+            panel.close_confirm.confirm_button.click()
+            assert not panel.isVisible()
+            if keep:
+                assert client.respond_question(request, "Continue").resolved
+                assert _pump(lambda: not panel._busy, budget=30), panel.state_text()
+            else:
+                assert lane.turn is None, "确认停止后必须收口当前回合"
+        finally:
+            _release(panel)
+
 
 # ---------------------------------------------------------------- 4. 发现与历史（session.list / blob.read）
 def test_sessions_are_discovered_even_after_the_local_index_is_deleted(tmp_path):
@@ -308,6 +372,107 @@ def test_history_user_text_is_restored_verbatim_and_used_as_the_title(tmp_path):
             assert cached and cached[0].title == text, "标题由恢复出来的正文回填"
         finally:
             _release(panel)
+
+
+# ------------------------------------------- 用户原话只有一个出处（`userTextRef`）
+# 一轮提交的 `contentRef` 是**整份请求内容**（Harness 自己的英文段头 + 近期纪要摘录），
+# `userTextRef` 才是用户那句话。读侧只认 `contentRef` 再按中文段头切分时，英文段头的
+# 整份 prompt 就成了「本轮用户正文」：历史气泡显示整段提示词，全文检索把摘要里的旧话
+# 当成这一轮的用户消息再命中一次。
+_FULL_CONTEXT = (
+    "[background material from the application: workspace]\n\n"
+    "【近期纪要：日／周／月】\n"
+    '[{"key":"event:old","text":"写个周报"}]\n\n'
+    "[current request]\n\n补充专属针"
+)
+
+
+class _Blobs:
+    """`client.read_blob_text` 的最小替身；记下读过哪些摘要。"""
+
+    def __init__(self, blobs):
+        self.blobs = dict(blobs)
+        self.read = []
+
+    def read_blob_text(self, digest):
+        self.read.append(digest)
+        return self.blobs[digest]
+
+
+def _user_intent(turn_id, content, original):
+    return _tool_event("user_intent", turn_id, userTextVersion=1,
+                       contentRef={"digest": content},
+                       userTextRef={"digest": original})
+
+
+def test_only_version_one_user_text_refs_are_trusted():
+    """版本不对或结构不合法一律给空串，让调用方退回旧的 `contentRef` 读法。"""
+    from pet.harness_client.history import user_text_ref_digest
+
+    ref = {"digest": "sha256:" + "0" * 64}
+    assert user_text_ref_digest({"userTextVersion": 1, "userTextRef": ref}) == ref["digest"]
+    assert user_text_ref_digest({"userTextVersion": 2, "userTextRef": ref}) == ""
+    assert user_text_ref_digest({"userTextRef": ref}) == ""
+    assert user_text_ref_digest({"userTextVersion": 1, "userTextRef": "nope"}) == ""
+    assert user_text_ref_digest(None) == ""
+
+
+def test_user_text_prefers_the_original_reference_when_the_request_is_a_full_context():
+    """`userTextRef` 才是用户原话：整份 `contentRef` 不许冒充本轮正文。"""
+    reader = _Blobs({
+        "sha256:first": "写个周报",
+        "sha256:ctx": _FULL_CONTEXT,
+        "sha256:orig": "补充专属针",
+    })
+    events = [
+        _user_intent("turn:1", "sha256:first", "sha256:first"),
+        _tool_event("model_message", "turn:1", blocks=[{"kind": "text", "text": "第一轮回复"}]),
+        _user_intent("turn:2", "sha256:ctx", "sha256:orig"),
+        _tool_event("model_message", "turn:2", blocks=[{"kind": "text", "text": "第二轮回复"}]),
+    ]
+    turns = sessions_mod._transcript_turns(reader, events)
+    assert [turn.user_text for turn in turns] == ["写个周报", "补充专属针"]
+    bodies = [text for turn in turns for _, text, _ in turn.body_messages()]
+    assert sum("写个周报" in text for text in bodies) == 1, "旧话只该是第一轮那一次"
+    assert not any("[current request]" in text for text in bodies), "英文段头不许进用户正文"
+    assert "sha256:ctx" not in reader.read, "有 userTextRef 就不该把整份请求读回来"
+
+
+def test_a_missing_original_blob_is_strictly_reported_and_otherwise_falls_back(caplog):
+    """原话读不回来：strict 照常抛；非 strict 警告后退回既有的 `contentRef` 切分。"""
+    from pet.assistant.harness_context import HEAD_REQUEST
+
+    reader = _Blobs({"sha256:ctx": f"整份提示词\n\n{HEAD_REQUEST}\n\n补充第 1 轮"})
+    events = [_user_intent("turn:2", "sha256:ctx", "sha256:gone")]
+    with pytest.raises(KeyError):
+        sessions_mod._transcript_turns(reader, events, strict=True)
+    with caplog.at_level(logging.WARNING, logger="pet.assistant.harness_sessions"):
+        turns = sessions_mod._transcript_turns(reader, events)
+    assert turns[0].user_text == "补充第 1 轮"
+    assert any("原话读回失败" in record.message for record in caplog.records)
+
+
+def test_search_indexes_the_original_user_text_not_the_whole_request(request):
+    """同一份 payload 走检索源：摘要里的旧话不许再成为一条用户命中。"""
+    # 复用 body_search 的同一份 store 夹具；按名取，免得参数名与导入名撞成 ruff F811。
+    cfg, root, db = request.getfixturevalue("store")
+    _, first = _blob(root, "写个周报")
+    _, context = _blob(root, _FULL_CONTEXT)
+    _, original = _blob(root, "补充专属针")
+    _event(db, 1, "user_intent", {"contentRef": first["contentRef"], "userTextVersion": 1,
+                                 "userTextRef": first["contentRef"]}, turn="turn:1")
+    _event(db, 2, "model_message", {"blocks": [{"kind": "text", "text": "第一轮回复"}]},
+           turn="turn:1")
+    _event(db, 3, "user_intent", {"contentRef": context["contentRef"], "userTextVersion": 1,
+                                 "userTextRef": original["contentRef"]}, turn="turn:2")
+    _event(db, 4, "model_message", {"blocks": [{"kind": "text", "text": "第二轮回复"}]},
+           turn="turn:2")
+    db.commit()
+    searcher = _searcher(cfg)
+    assert [(hit.role, hit.message_index) for hit in searcher.search("写个周报").hits] == [
+        ("user", 0)]
+    assert [(hit.role, hit.message_index) for hit in searcher.search("补充专属针").hits] == [
+        ("user", 2)]
 
 
 def test_a_client_with_another_profile_is_refused_not_silently_empty(tmp_path):
@@ -407,3 +572,35 @@ def test_an_unknown_operation_result_never_lands_on_another_row():
     assert rows["fs.read"][2] == "read A", rows
     assert rows["fs.write"][2] == "", "未知 operation 的结果被塞给了 B"
     assert all(row[2] != "not our call" for row in turns[0].tools), turns[0].tools
+
+
+def test_submit_attach_uses_a_bounded_suffix_for_long_histories():
+    assistant = object.__new__(session_mod.HarnessAssistant)
+    assistant._attached = set()
+    assistant._lock = session_mod.threading.RLock()
+    identity = session_mod.SessionIdentity(
+        profile_id="profile:test",
+        backend_id="backend:test",
+        session_id="session:long-history",
+        branch_id="branch:main",
+    )
+
+    class Client:
+        def __init__(self):
+            self.limits = []
+
+        def projection(self, received):
+            return type("Projection", (), {"applied_sequence": 0})()
+
+        def attach(self, *args, **kwargs):
+            raise AssertionError("an unbounded replay overflows before submission starts")
+
+        def attach_recent(self, received, *, limit_events, timeout=None, want_display=True):
+            assert received == identity
+            self.limits.append(limit_events)
+            return 0
+
+    client = Client()
+    assistant._attach_once(client, identity)
+    assistant._attach_once(client, identity)
+    assert client.limits == [1000]

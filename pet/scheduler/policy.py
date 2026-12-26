@@ -56,6 +56,7 @@ __all__ = [
 
 ACTION_NOTIFY = "notify"
 ACTION_TOOL = "tool"
+ACTION_HARNESS_MEMORY = "harness_memory"
 ACTION_EXEC = "exec"
 #: 第四类动作：推进一个**后台目标**（harness 侧 `submit_goal_window`）。
 #:
@@ -224,7 +225,7 @@ def action_row(action) -> str:
         if capability is None:
             return ROW_EXEC
         return ROW_TOOL_READ if capability.readonly else ROW_TOOL_WRITE
-    if cls == ACTION_GOAL:
+    if cls in (ACTION_GOAL, ACTION_HARNESS_MEMORY):
         # 目标推进 = 一个会写文件的回合：A3，不是 A4（A4 是配方执行、每次弹确认）。
         return ROW_TOOL_WRITE
     return ROW_EXEC

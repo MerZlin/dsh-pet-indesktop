@@ -807,7 +807,7 @@ def test_the_ask_options_read_as_rows_not_inputs():
         assert base.get("text-align", "").lower() == "left", base
         # 三个状态都得有（焦点/悬停/不可点不是靠"看起来能点"猜出来的）
         assert table["QPushButton#assistant-ask-option:hover"]["background"].upper() == (
-            "RGBA(61, 81, 146, 0.08)")
+            theme.TOKENS["HOVER"].upper())
         assert table["QPushButton#assistant-ask-option:focus"]["border"].upper().endswith(
             theme.PRIMARY.upper())
         assert table["QPushButton#assistant-ask-option:disabled"]["color"].upper() == (

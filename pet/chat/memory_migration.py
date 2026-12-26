@@ -27,6 +27,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 from typing import Any, Iterable, Mapping, Sequence
 
 from .credential_shapes import credential_kind
@@ -53,6 +54,7 @@ LEGACY_FILENAME = "memory.json"
 NAMESPACE_PREFIX = "chat-memory"
 #: 回执版本。改结构才动它。
 RECEIPT_VERSION = 1
+_connection_import_lock = Lock()
 
 #: 诊断原因（机器码；界面自己翻人话）。
 DIAG_NOT_OBJECT = "entry_not_object"
@@ -128,19 +130,21 @@ def legacy_read_stopped(config_dir: Path | str) -> bool:
     return bool(receipt.get("legacyReadStopped"))
 
 
-def legacy_stopped_for(memory_path: Path | str) -> bool:
-    """从一份 `memory.json` 的路径反推配置目录并判回执。
-
-    `<config_dir>/sessions[-实例]/<角色>/memory.json` ⇒ 上溯两级就是配置目录。
-    找不到回执就是"没迁移过"，不是"迁移失败"。
-    """
+def legacy_config_dir(memory_path: Path | str) -> Path | None:
+    """从 `<config_dir>/sessions[-实例]/<角色>/memory.json` 反推配置目录。"""
     path = Path(memory_path)
-    parents = list(path.parents)
-    candidates = parents[2:4] if len(parents) >= 3 else []
-    for candidate in candidates:
-        if receipt_path(candidate).is_file():
-            return legacy_read_stopped(candidate)
-    return False
+    if path.name != LEGACY_FILENAME or len(path.parents) < 3:
+        return None
+    sessions = path.parents[1]
+    if sessions.name == "sessions" or sessions.name.startswith("sessions-"):
+        return sessions.parent
+    return None
+
+
+def legacy_stopped_for(memory_path: Path | str) -> bool:
+    """没有迁移回执就不声称旧读路径已停止。"""
+    root = legacy_config_dir(memory_path)
+    return root is not None and legacy_read_stopped(root)
 
 
 def _write_json_atomic(path: Path, payload: Any) -> bool:
@@ -414,6 +418,18 @@ def run_import(
     if not report.receipt_written:
         report.problems.append("回执写不出去（旧读路径会继续生效，迁移不算完成）")
     return report
+
+
+def import_on_connect(service: MemoryService, config_dir: Path | str) -> None:
+    """新连接用权威端的导入键重放；迁移故障不能拦住对话连接。"""
+    with _connection_import_lock:
+        try:
+            report = run_import(service, config_dir=config_dir)
+        except (OSError, ValueError, TypeError, OverflowError):
+            log.exception("连接记忆服务后导入旧记忆失败，下次连接可重试: %s", config_dir)
+            return
+    if report.problems:
+        log.warning("旧记忆未完全导入，下次连接可重试: %s", "; ".join(report.problems))
 
 
 # ---------------------------------------------------------------------------

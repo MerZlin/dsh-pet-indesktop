@@ -20,7 +20,6 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 from PySide6.QtCore import Qt  # noqa: E402
@@ -28,22 +27,13 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pet.assistant import harness_rewind as rewind_lane  # noqa: E402
+from tests.assistant_qt_support import wait_for_command_card, wait_for_qt  # noqa: E402
 from tests.test_assistant_panel import _panel, _pump_deferred  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
 HARNESS_SESSION = "session:624262977b9bcb4688aa01be"
 HARNESS_TURN = "turn:60ba6db2a1f14b0e9c3d5a7b-5"
-
-
-def _wait_until(predicate, budget: float = 5.0) -> bool:
-    deadline = time.time() + budget
-    while time.time() < deadline:
-        app.processEvents()
-        if predicate():
-            return True
-        time.sleep(0.005)
-    return predicate()
 
 
 class _Lane:
@@ -93,7 +83,7 @@ def test_undo_restores_a_harness_write_without_asking_the_model(tmp_path):
         sent_before = len(service.sent)
         said = panel.undo_turn()
         assert said.startswith("正在撤回"), said
-        assert _wait_until(lambda: not note.exists()), (
+        assert wait_for_qt(lambda: not note.exists(), 30), (
             "/undo 之后文件必须回到改前状态（原先是新增）")
         # 撤回不发模型请求：一次都没有多出来。
         assert len(service.sent) == sent_before == 0
@@ -118,14 +108,12 @@ def test_the_confirmation_card_comes_before_any_restore(tmp_path):
         panel.set_input_text("/undo")
         panel.send_message()
         _pump_deferred()
-        assert _wait_until(lambda: panel.pending_confirmation_dialog() is not None), (
-            "确认卡没出现：用户会在没点头的情况下被改文件")
+        dialog = wait_for_command_card(panel)
         # 卡还在，文件一个字都没动。
         assert note.read_text(encoding="utf-8") == "clobbered\n"
 
-        dialog = panel.pending_confirmation_dialog()
         QTest.mouseClick(dialog.allow_button, Qt.MouseButton.LeftButton)
-        assert _wait_until(lambda: not note.exists())
+        assert wait_for_qt(lambda: not note.exists(), 30)
         assert len(service.sent) == 0
     finally:
         panel.deleteLater()

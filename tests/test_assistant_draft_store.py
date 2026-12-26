@@ -22,12 +22,15 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from pet.assistant import attachment_ref as ref_mod  # noqa: E402
 from pet.assistant import draft_store as draft_mod  # noqa: E402
 from pet.assistant import session as asst_session  # noqa: E402
 from pet.assistant import turn_journal  # noqa: E402
+from pet.assistant.turn_queue import ComposerOwner  # noqa: E402
 from pet.config import Config  # noqa: E402
 
 
@@ -360,3 +363,276 @@ def test_every_write_failure_reason_is_a_clause_and_never_repeats_the_state_word
             f"原因里自带状态词，面板会再说一遍：{written.reason!r}")
         assert "：" not in written.reason, (
             f"原因是**从句**，拼接冒号归 `terminal_report`：{written.reason!r}")
+
+
+# ------------------------------------------------------------------ Harness 分支草稿归属清理
+def _online(seed: str) -> str:
+    return "session:" + seed * 24
+
+
+def _branch_draft(cfg, owner_session, branch, text):
+    key = ComposerOwner(owner_session, branch).draft_key
+    store = draft_mod.DraftStore(
+        cfg, key, owner_session_id=owner_session, branch_id=branch)
+    written = store.write(text, cursor_pos=len(text))
+    assert written.ok and written.saved, written
+    return key, store
+
+
+def test_a_branch_draft_records_its_owner_and_branch_without_changing_the_file_key(tmp_path):
+    cfg = Config(base=tmp_path / "cfg")
+    owner = _online("a")
+    key, store = _branch_draft(cfg, owner, "branch:main", "A 主分支")
+    assert store.path is not None and store.path.name == f"{key}.json"
+    assert store.read().draft.text == "A 主分支"
+    index = draft_mod.owner_index_path(cfg, owner)
+    assert index is not None and index.is_file()
+    body = json.loads(index.read_text(encoding="utf-8"))
+    assert body["owner_session_id"] == owner
+    assert body["entries"]["branch:main"] == key
+
+
+def test_clearing_one_online_session_removes_all_its_branch_drafts_and_keeps_others(tmp_path):
+    cfg = Config(base=tmp_path / "cfg")
+    a = _online("a")
+    b = _online("b")
+    a_main_key, _ = _branch_draft(cfg, a, "branch:main", "A 主分支")
+    a_fork_key, _ = _branch_draft(cfg, a, "branch:fork-1", "A 分支")
+    b_main_key, _ = _branch_draft(cfg, b, "branch:main", "B 主分支")
+    legacy = draft_mod.DraftStore(cfg, "legacy-local-p")
+    assert legacy.write("旧引擎本地草稿", cursor_pos=3).saved is True
+
+    a_main = draft_mod.draft_path(cfg, a_main_key)
+    a_fork = draft_mod.draft_path(cfg, a_fork_key)
+    b_main = draft_mod.draft_path(cfg, b_main_key)
+    assert a_main.is_file() and a_fork.is_file() and b_main.is_file()
+    assert legacy.path.is_file()
+
+    first = draft_mod.clear_session_drafts(cfg, a)
+    assert first.ok is True and first.removed == 2, first
+    assert set(first.removed_keys) == {a_main_key, a_fork_key}
+    assert first.index_state == draft_mod.READ_OK
+    assert not a_main.exists() and not a_fork.exists()
+    assert b_main.is_file(), "别的线上会话的草稿不许动"
+    assert legacy.path.is_file(), "无法可靠归属到 A/B 的旧本地 P 草稿不许动"
+    assert draft_mod.DraftStore(cfg, b_main_key).read().draft.text == "B 主分支"
+    assert legacy.read().draft.text == "旧引擎本地草稿"
+
+    again = draft_mod.clear_session_drafts(cfg, a)
+    assert again.ok is True and again.removed == 0, again
+    assert again.index_state == draft_mod.READ_MISSING
+    assert b_main.is_file() and legacy.path.is_file()
+
+    second = draft_mod.clear_session_drafts(cfg, b)
+    assert second.ok is True and second.removed == 1, second
+    assert second.removed_keys == (b_main_key,)
+    assert not b_main.exists()
+    assert legacy.path.is_file()
+
+    repeat_b = draft_mod.clear_session_drafts(cfg, b)
+    assert repeat_b.ok is True and repeat_b.removed == 0, repeat_b
+
+
+def test_clearing_without_an_owner_index_never_scans_or_guesses_branch_keys(tmp_path):
+    cfg = Config(base=tmp_path / "cfg")
+    a = _online("a")
+    _a_key, a_store = _branch_draft(cfg, a, "branch:main", "A 主分支")
+    index = draft_mod.owner_index_path(cfg, a)
+    assert index is not None and index.is_file()
+    index.unlink()
+
+    lookalike = draft_mod.DraftStore(cfg, "f" * 64)
+    assert lookalike.write("同目录里另一份哈希草稿", cursor_pos=2).saved is True
+    before = a_store.path.read_bytes()
+
+    result = draft_mod.clear_session_drafts(cfg, a)
+    assert result.ok is True, result
+    assert result.removed == 0
+    assert result.index_state == draft_mod.READ_MISSING
+    assert a_store.path.read_bytes() == before, "没有索引时不许靠扫描文件猜归属并删除"
+    assert lookalike.path.is_file()
+    assert not index.exists()
+
+
+def test_a_corrupt_owner_index_deletes_nothing_and_is_preserved(tmp_path):
+    cfg = Config(base=tmp_path / "cfg")
+    a = _online("a")
+    _a_key, a_store = _branch_draft(cfg, a, "branch:main", "A 主分支")
+    index = draft_mod.owner_index_path(cfg, a)
+    assert index is not None and index.is_file()
+    index.write_text("{ 不是 json", encoding="utf-8")
+
+    result = draft_mod.clear_session_drafts(cfg, a)
+    assert result.ok is False
+    assert result.removed == 0 and result.failed_keys == ()
+    assert result.index_state == draft_mod.READ_CORRUPT
+    assert a_store.path.is_file(), "索引坏了不许当空索引去删任何草稿"
+    assert index.read_text(encoding="utf-8") == "{ 不是 json"
+
+
+def test_an_index_for_another_owner_is_not_trusted(tmp_path):
+    cfg = Config(base=tmp_path / "cfg")
+    a = _online("a")
+    b = _online("b")
+    _a_key, a_store = _branch_draft(cfg, a, "branch:main", "A 主分支")
+    index = draft_mod.owner_index_path(cfg, a)
+    assert index is not None and index.is_file()
+    body = json.loads(index.read_text(encoding="utf-8"))
+    body["owner_session_id"] = b
+    index.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+
+    result = draft_mod.clear_session_drafts(cfg, a)
+    assert result.ok is False
+    assert result.removed == 0
+    assert result.index_state == draft_mod.READ_UNSUPPORTED
+    assert a_store.path.is_file()
+
+
+def _write_owner_index(cfg, owner, entries):
+    index = draft_mod.owner_index_path(cfg, owner)
+    assert index is not None
+    index.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "version": draft_mod.OWNER_INDEX_VERSION,
+        "owner_session_id": owner,
+        "entries": entries,
+    }
+    index.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    return index, index.read_bytes()
+
+
+@pytest.mark.parametrize("bad_case", ["other-owner-key", "legacy-local-key",
+                                      "empty-branch", "mixed-valid-invalid"])
+def test_owner_index_entries_must_match_composer_owner_before_any_delete(tmp_path,
+                                                                        bad_case):
+    cfg = Config(base=tmp_path / bad_case)
+    a = _online("a")
+    b = _online("b")
+    a_key, a_store = _branch_draft(cfg, a, "branch:main", "A 主分支")
+    b_key, b_store = _branch_draft(cfg, b, "branch:main", "B 主分支")
+    legacy = draft_mod.DraftStore(cfg, "legacy-local-p")
+    assert legacy.write("旧引擎本地草稿", cursor_pos=3).saved is True
+
+    if bad_case == "other-owner-key":
+        entries = {"branch:main": b_key}
+        victims = [b_store]
+    elif bad_case == "legacy-local-key":
+        entries = {"branch:main": legacy.session_id}
+        victims = [legacy]
+    elif bad_case == "empty-branch":
+        entries = {"": a_key}
+        victims = [a_store]
+    else:
+        entries = {"branch:main": a_key, "branch:fork-1": b_key}
+        victims = [a_store, b_store]
+    # 索引头完全正确（version + owner_session_id 都对），只有条目本身不可信。
+    index, before = _write_owner_index(cfg, a, entries)
+
+    result = draft_mod.clear_session_drafts(cfg, a)
+
+    assert result.ok is False, result
+    assert result.removed == 0, result
+    assert result.index_state == draft_mod.READ_CORRUPT
+    assert index.read_bytes() == before, "不可信索引必须原样保留作为证据"
+    for store in victims:
+        assert store.path.is_file(), f"{bad_case}：错属/混排条目触发了删除"
+    assert legacy.path.is_file()
+
+
+@pytest.mark.parametrize("damage", ["invalid-json", "unsupported-version",
+                                    "wrong-owner-header", "wrong-entry"])
+def test_a_broken_owner_index_fails_closed_on_write_and_later_clear(tmp_path, damage):
+    cfg = Config(base=tmp_path / damage)
+    a = _online("a")
+    b = _online("b")
+    a_key, a_store = _branch_draft(cfg, a, "branch:main", "A 主分支")
+    b_key, b_store = _branch_draft(cfg, b, "branch:main", "B 主分支")
+    index = draft_mod.owner_index_path(cfg, a)
+    assert index is not None and index.is_file()
+    if damage == "invalid-json":
+        index.write_text("{ 不是 json", encoding="utf-8")
+    elif damage == "unsupported-version":
+        body = json.loads(index.read_text(encoding="utf-8"))
+        body["version"] = 99
+        index.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    elif damage == "wrong-owner-header":
+        body = json.loads(index.read_text(encoding="utf-8"))
+        body["owner_session_id"] = b
+        index.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    else:
+        index.write_text(json.dumps({
+            "version": draft_mod.OWNER_INDEX_VERSION,
+            "owner_session_id": a,
+            "entries": {"branch:main": b_key},
+        }, ensure_ascii=False), encoding="utf-8")
+    broken = index.read_bytes()
+
+    fork_branch = "branch:fork-1"
+    fork_key = ComposerOwner(a, fork_branch).draft_key
+    fork = draft_mod.DraftStore(cfg, fork_key, owner_session_id=a, branch_id=fork_branch)
+    written = fork.write("A 分支正文", cursor_pos=6)
+
+    assert written.ok is True and written.saved is True, "正文本身必须照常保存"
+    assert fork.read().state == draft_mod.READ_OK
+    assert fork.read().draft.text == "A 分支正文"
+    assert written.notes and any("正文" in note and "索引" in note
+                                 for note in written.notes), written.notes
+    assert index.read_bytes() == broken, "坏索引不能被静默重建覆盖"
+
+    result = draft_mod.clear_session_drafts(cfg, a)
+    assert result.ok is False, result
+    assert result.removed == 0
+    assert result.index_state in (draft_mod.READ_CORRUPT, draft_mod.READ_UNSUPPORTED)
+    assert a_store.path.is_file() and fork.path.is_file() and b_store.path.is_file()
+    assert index.read_bytes() == broken
+
+
+def test_a_missing_owner_index_is_created_normally_by_a_branch_write(tmp_path):
+    cfg = Config(base=tmp_path / "cfg")
+    a = _online("a")
+    index = draft_mod.owner_index_path(cfg, a)
+    assert index is not None and not index.exists()
+    key, store = _branch_draft(cfg, a, "branch:main", "A 主分支")
+    assert index.is_file()
+    body = json.loads(index.read_text(encoding="utf-8"))
+    assert body["entries"] == {"branch:main": key}
+    assert store.read().draft.text == "A 主分支"
+
+    result = draft_mod.clear_session_drafts(cfg, a)
+    assert result.ok is True and result.removed == 1
+    assert result.removed_keys == (key,)
+    assert not store.path.exists() and not index.exists()
+
+
+# ------------------------------------------------------------------ UTF-16 坐标（Qt cursor）
+def test_the_cursor_round_trips_in_qt_utf16_code_units(tmp_path):
+    """Qt 的 cursor.position() 是 UTF-16 code units；草稿存取必须用同一把尺子。"""
+    store, _cfg, _sid = _store(tmp_path)
+    for text, cursor in (("甲🐟", 3), ("🐟甲", 3), ("🐟甲", 2), ("中文", 2)):
+        written = store.write(text, cursor_pos=cursor)
+        assert written.ok is True and written.cursor_pos == cursor, (text, cursor)
+        read = store.read()
+        assert read.draft.text == text
+        assert read.draft.cursor_pos == cursor, (text, cursor)
+
+
+def test_a_cursor_inside_a_surrogate_pair_is_clamped_to_a_boundary(tmp_path):
+    store, _cfg, _sid = _store(tmp_path)
+    store.write("甲🐟", cursor_pos=2)  # 🐟 占 UTF-16 的 1..3，2 是代理对中间
+    assert store.read().draft.cursor_pos == 1
+    store.write("甲🐟", cursor_pos=99)
+    assert store.read().draft.cursor_pos == 3
+    store.write("甲🐟", cursor_pos="坏值")
+    assert store.read().draft.cursor_pos == 0
+
+
+def test_a_utf8_truncated_draft_keeps_whole_fish_and_clamps_cursor_in_utf16(tmp_path):
+    store, _cfg, _sid = _store(tmp_path)
+    keep = draft_mod.MAX_DRAFT_TEXT_BYTES // 4
+    body = "🐟" * (keep + 1)
+    written = store.write(body, cursor_pos=2 * len(body))
+    assert written.truncated is True
+    read = store.read()
+    assert read.draft.truncated is True
+    assert read.draft.text == "🐟" * keep
+    assert read.draft.cursor_pos == 2 * keep, "截断后光标应夹到所留正文的 UTF-16 末尾"

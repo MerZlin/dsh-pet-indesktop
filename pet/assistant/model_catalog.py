@@ -19,6 +19,12 @@
    （那是 Task A 的 `ExecSnapshot`，与这里没有写路径）。
 
 目录缺失/读坏也不猜：`state()` 如实说"没有可用目录"，`lookup` 一律返回 ``None``。
+
+**例外（精确 id 的内置适配器 fallback）**：dsh DeepSeek 适配器对未禁用思考的模型内置
+`off/low/high/max`（`packages/llm/llm-deepseek/src/common/model-info.ts:79-96`），而低价
+`/v1/models` 对已确认的三个 v4.1 型号只返回基础 id。因此目录无记录时，:data:`_ADAPTER_MODEL_IDS`
+里的**精确 id** 会走 :func:`_adapter_facts` 的事实 fallback；它不写进 `catalog.json`，不是
+models.dev 记录，也绝不按名称前缀猜。
 """
 from __future__ import annotations
 
@@ -50,6 +56,28 @@ PROVIDER_HOSTS = {
     "api.anthropic.com": "anthropic",
     "generativelanguage.googleapis.com": "google",
 }
+
+#: DeepSeek 内置适配器的**模型侧**思考档位。出处：dsh
+#: `packages/llm/llm-deepseek/src/common/model-info.ts:79-96`——未禁用思考时适配器内置
+#: `off/low/high/max`；模型事实只声明供应商侧档位 `low/high/max`，`none/off` 由既有思考
+#: 开关/档位选择器另行表达。
+_ADAPTER_REASONING_EFFORTS = ("low", "high", "max")
+
+#: 已确认 DeepSeek 型号的**精确 id** 适配器事实 fallback（目录无记录时启用）。
+#: 它们**不是 models.dev 记录**，不写进 `pet/model_catalog/catalog.json`，也不按名称前缀/
+#: 通配推断：
+#: * 三个型号都按 dsh DeepSeek 适配器行为声明 `thinking=true` 与 `reasoningEfforts`；
+#: * `deepseek-v4.1-flash-1214` 另按**用户明确确认**该渠道模型可读图声明 `imageInput=true`；
+#:   其余两个型号的图片能力保持未声明；
+#: * `toolCalling` 没有可核依据，不补；`contextWindow` / `maxOutputTokens` 也不填，留给后续
+#:   用户覆盖与端点/自动元数据链；
+#: * `source` 沿用内置目录事实语义（`catalog`），合并优先级仍是 user > provider > catalog。
+_ADAPTER_MODEL_IDS = frozenset({
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-1017",
+    "deepseek-v4.1-flash-1214",
+})
+_ADAPTER_IMAGE_SUPPORTED = frozenset({"deepseek-v4.1-flash-1214"})
 
 
 def provider_for_preset(name) -> str:
@@ -150,14 +178,7 @@ def lookup(provider, model_id) -> dict | None:
     return _index().get(key)
 
 
-def facts_for(provider, model_id) -> dict:
-    """→ 这一条在**连接文档 facts 形状**下的事实（每条都带 ``source: catalog``）。
-
-    命不中返回空字典：调用方据此去走实时元数据或一次性补全，**不许**自己补一个"常见值"。
-    """
-    row = lookup(provider, model_id)
-    if not row:
-        return {}
+def _facts_from_row(row: dict) -> dict:
     facts: dict = {}
     window = row.get("contextWindow")
     if isinstance(window, int) and window > 0:
@@ -173,7 +194,60 @@ def facts_for(provider, model_id) -> dict:
                     "state": "supported" if value else "unsupported",
                     "source": "catalog",
                 }
+    efforts = row.get("reasoningEfforts")
+    if isinstance(efforts, list) and all(isinstance(item, str) for item in efforts) and efforts:
+        facts["reasoningEfforts"] = {"value": list(efforts), "source": "catalog"}
     return facts
+
+
+def _adapter_facts(model_id) -> dict:
+    """精确 id 的内置 DeepSeek 适配器事实 fallback（目录无记录时）；认不出就空字典。"""
+    wanted = str(model_id or "").strip()
+    if wanted not in _ADAPTER_MODEL_IDS:
+        return {}
+    facts: dict = {
+        "thinking": {"state": "supported", "source": "catalog"},
+        "reasoningEfforts": {"value": list(_ADAPTER_REASONING_EFFORTS), "source": "catalog"},
+    }
+    if wanted in _ADAPTER_IMAGE_SUPPORTED:
+        facts["imageInput"] = {"state": "supported", "source": "catalog"}
+    return facts
+
+
+def adapter_facts_for_id(model_id) -> dict:
+    """已确认 DeepSeek 精确 id 的适配器默认；其它模型和官方目录记录不在这里回退。"""
+    return _adapter_facts(model_id)
+
+
+def facts_for(provider, model_id) -> dict:
+    """→ 这一条在**连接文档 facts 形状**下的事实（每条都带 ``source: catalog``）。
+
+    目录有记录优先返回记录；命不中时仅对已确认的 DeepSeek 精确 id 走内置适配器事实
+    fallback（provider 为 ``deepseek`` 或未识别的空 provider）。其余命不中返回空字典：
+    调用方据此去走实时元数据或一次性补全，**不许**自己补一个"常见值"。
+    """
+    row = lookup(provider, model_id)
+    if row:
+        return _facts_from_row(row)
+    if str(provider or "").strip().casefold() in ("", "deepseek"):
+        return _adapter_facts(model_id)
+    return {}
+
+
+def facts_for_id(model_id) -> dict:
+    """模型的**精确 id** → 目录里那条记录的事实（认不出 provider 的自定义网关用）。
+
+    只做精确 id（或记录里显式写着的别名）匹配；同一 id 命中多条时按 (provider, id)
+    排序取第一条，结果确定。目录里没有这一条时，已确认的 DeepSeek 精确 id 返回内置
+    适配器事实 fallback。绝不按名字前缀推断 provider 或能力。
+    """
+    wanted = str(model_id or "").strip()
+    if not wanted:
+        return {}
+    for (provider, key), row in sorted(_index().items(), key=lambda item: item[0]):
+        if key == wanted:
+            return _facts_from_row(row)
+    return _adapter_facts(wanted)
 
 
 __all__ = [
@@ -185,6 +259,8 @@ __all__ = [
     "STATE_MISSING",
     "STATE_OK",
     "facts_for",
+    "adapter_facts_for_id",
+    "facts_for_id",
     "lookup",
     "provider_for_base_url",
     "provider_for_preset",

@@ -149,7 +149,7 @@ from . import action_sound_wiring
 from .sprite_sound import SpriteSoundPlayer
 from .tick_driver import TickDriver
 from .voice import self_talk as self_talk_voice
-from .window_placement import corridor_bounds
+from .window_placement import clamp_span, corridor_bounds
 
 ENV_TOPOLOGY = overlay_settings_command.ENV_TOPOLOGY
 TOPOLOGY_OVERLAY = overlay_settings_command.TOPOLOGY_OVERLAY
@@ -1089,7 +1089,7 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
                 self._create_host(extra)
         else:
             host = self._create_host(self._initial_screen)
-        # 混合 DPI 跨屏（试验开关、默认关）：全部宿主窗就位后补一次跨屏可站立域与
+        # 混合 DPI 跨屏（4.5 收口起能力恒开）：全部宿主窗就位后补一次跨屏可站立域与
         # 那条一次性说明。首张宿主建出来时别的窗还不存在，只能在这里收口。
         self._settle_mixed_cross_screen()
         # 4.1c 音效：点击 + 碰撞（click_sound 默认包，静默降级）。门/音量/音源都按
@@ -1739,6 +1739,9 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
             return False
         geometry = (self._sprite_geometry(sprite, self._screen_rect(pet_screen))
                     if geometry is None else geometry)
+        if geometry is None:
+            logging.info("overlay: slot-%s 几何自存跳过：可用区无效或身体中心越界", slot)
+            return False
         writes_assignment = pending is not None and bool(geometry)
         if writes_assignment:
             geometry = dict(geometry)
@@ -2874,9 +2877,11 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
         self._look_busy = True
         self._look_bubble("让我看看…", 6000)
         # 主线程解析快照，后台 worker 只做网络/识图（同 window.py 的线程纪律）
+        from .chat.models import resolve_look_provider
         settings = self._config.chat_settings()
         provider = copy.copy(settings.active_config)
-        provider.api_key = self._config.resolve_api_key(provider)
+        if not resolve_look_provider(self._config, provider, self):
+            return
         system_prompt = settings.default_system_prompt
         # 角色展示名按**发起者**的身份取（子宠可以有自己的角色）
         pet_name = self._config.character_display_name(str(
@@ -4895,13 +4900,17 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
         cy = bounds.top() + ry * bounds.height()
         off_x = body.x() - sprite.rect().x()
         off_y = body.y() - sprite.rect().y()
-        return QPointF(cx - bw / 2 - off_x, cy - bh / 2 - off_y)
+        x, y = cx - bw / 2, cy - bh / 2
+        if not getattr(sprite, "probe_active", False) and not bounds.isEmpty():
+            # 复活时先把身体框钳进归属屏，再扣掉画布内偏移。域内坐标原样返回。
+            x = clamp_span(x, bounds.left(), bounds.left() + bounds.width() - 1, bw)
+            y = clamp_span(y, bounds.top(), bounds.top() + bounds.height() - 1, bh)
+        return QPointF(x - off_x, y - off_y)
 
     def _sprite_geometry(self, sprite, bounds: QRect) -> dict | None:
         """sprite 当前几何 → rx/ry/facing/scale（save_position 的共用算式）。
 
-        bounds 非法（未初始化/退化为 0 宽高）返回 None：宁可不落盘，也不写
-        NaN/Inf 比例污染下一次恢复。
+        可用区无效或身体中心已越界时跳过写盘，保留上一次有效位置。
         """
         if bounds.width() <= 0 or bounds.height() <= 0:
             return None
@@ -4909,9 +4918,13 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
                 else sprite.rect())
         cx = body.x() + body.width() / 2.0
         cy = body.y() + body.height() / 2.0
+        rx = (cx - bounds.left()) / bounds.width()
+        ry = (cy - bounds.top()) / bounds.height()
+        if not (0.0 <= rx <= 1.0 and 0.0 <= ry <= 1.0):
+            return None
         geometry = {
-            "rx": (cx - bounds.left()) / bounds.width(),
-            "ry": (cy - bounds.top()) / bounds.height(),
+            "rx": rx,
+            "ry": ry,
             "scale": float(getattr(sprite, "scale", 1.0) or 1.0),
         }
         facing = getattr(sprite, "facing", None)
@@ -6437,12 +6450,23 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
             invalidate()               # 按新 (scale, dpr) 立即重建成品与命中图
         return True
 
-    def _apply_cross_screen_size_mode(self, sprite, screen) -> bool:
-        """跨屏落地前按策略决定要不要改 scale（``keep`` 才动）。"""
+    def _apply_cross_screen_size_mode(self, sprite, screen, *, source=None) -> bool:
+        """跨屏落地前按策略决定要不要改 scale（``keep`` 才动）。
+
+        ``source`` = 跨屏**前**这只所在的那块屏。**不能用 ``sprite.dpr``**：壳在拖拽
+        过程中已经按"这只此刻所在屏"喂过 DPR，过缝之后那个字段就是**新屏**的值，
+        ``旧/新`` 恒为 1，keep 于是静默失效（实机症状：开了「保持大小」跨屏后仍随
+        目标屏缩放）。源屏必须由调用点在换屏之前给出（``old_rect`` 的中心 /
+        移交前的 ``_screen_of_sprite``），这也是本方法接受 ``source`` 的原因。
+        """
         if self._cross_screen_size_mode() != "keep":
             return False                      # follow：与 4.5.0 之前逐位相同
         try:
-            old_dpr = float(getattr(sprite, "dpr", 1.0) or 1.0)
+            if source is None:
+                source = self._screen_of_sprite(sprite)
+            old_dpr = (float(source.devicePixelRatio() or 1.0)
+                       if source is not None
+                       else float(getattr(sprite, "dpr", 1.0) or 1.0))
             new_dpr = float(screen.devicePixelRatio() or 1.0)
         except (AttributeError, TypeError, ValueError):
             return False
@@ -6483,7 +6507,8 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
                     sprite, self._screen_rect(self._screen_of_sprite(sprite) or screen))
             # 跨屏尺寸策略（4.5 小项）：比例已按**换屏前**的身体框取好，这里换算
             # size；交接用的是目标窗（它自己的 DPR），落位随后按同一比例进行。
-            self._apply_cross_screen_size_mode(sprite, screen)
+            self._apply_cross_screen_size_mode(
+                sprite, screen, source=self._screen_of_sprite(sprite))
             moved = self._hand_over_sprite(sprite, target, global_pos)
             if moved and rx is not None:
                 self._place_body_ratio(sprite, rx, ry, self._screen_rect(screen))
@@ -6495,7 +6520,8 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
         if host is None or screen not in {s for s, _rect in host.activity}:
             return False
         if global_pos is not None:
-            self._apply_cross_screen_size_mode(sprite, screen)
+            self._apply_cross_screen_size_mode(
+                sprite, screen, source=self._screen_of_sprite(sprite))
             moved = self._place_sprite_at(sprite, QPointF(global_pos))
         else:
             moved = self._move_sprite_onto_screen(sprite, screen)
@@ -6536,7 +6562,9 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
         if target_screen is not None:
             apply_keep = getattr(self, "_apply_cross_screen_size_mode", None)
             if callable(apply_keep):
-                apply_keep(sprite, target_screen)
+                # 源屏按**旧矩形**取：此刻 sprite 可能已经过缝，`sprite.dpr` 不可信。
+                apply_keep(sprite, target_screen,
+                           source=self._screen_at_global(QPointF(old_rect.center())))
         return self._place_body_ratio(sprite, rx, ry, new_rect)
 
     # 比例取数（``_body_ratio``）与按比例落位（``_place_body_ratio``）在宿主层：

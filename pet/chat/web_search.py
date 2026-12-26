@@ -495,7 +495,14 @@ def _search_engine(engine, query, limit, settings, timeout, verify_ssl, retry_me
         _note_page(parse_meta, engine, page)
         return parse_bing_html(page, limit)
     if engine in ('bocha', 'tavily', 'deepseek'):
-        key = settings.resolve_api_key() if hasattr(settings, 'resolve_api_key') else getattr(settings, 'api_key', '')
+        from .models import resolve_api_key_call
+
+        if hasattr(settings, 'resolve_api_key'):
+            key, problem = resolve_api_key_call(settings.resolve_api_key)
+        else:
+            key, problem = str(getattr(settings, 'api_key', '') or ''), ''
+        if problem:
+            raise WebSearchError(problem)
         if not key:
             raise WebSearchError(f'{ENGINE_LABELS.get(engine, engine)} 未配置 API Key（AI 设置 → 深度思考与联网）')
         if engine == 'deepseek':

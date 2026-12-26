@@ -2,7 +2,8 @@
 """「AI 与助手」窗口里那两页产品面：技能目录页与 MCP 页。
 
 `docs/design/FEIYU-T0-AGENT-DESIGN.md` §15.1 把「AI 与助手」定成**独立的一扇窗、六页**：
-模型与连接、工作区与执行、记忆、技能、MCP、后台目标。本模块交付其中两页，并且**不往
+模型与连接、工作区与执行、记忆、技能、MCP、后台目标（第六页 2026-11-30 已撤，见
+`goal_page.py` 的模块文档；现在是五页）。本模块交付其中两页，并且**不往
 `panel.py` 里塞一行**（那个文件余量 0；它这次一个字节都没动）。
 
 三件事分开放，是因为它们错的方式不同：
@@ -12,7 +13,7 @@
   所以每一条判据都能在没有窗口系统的进程里跑。
 * **本模块只做装配**：把 `config` 变成一个 `SkillsPage` / `McpPage`，把它们包成能被任何
   `QTabWidget` 接住的控件，再接上几个按钮。按钮调的都是两个纯逻辑模块**已有**的接口
-  （`skill_catalog.set_enabled` / `import_skill`、`mcp_settings.upsert` / `remove` /
+  （`skill_catalog.set_enabled` / `import_skill`、`McpSettings.add_servers` / `update_server` / `remove` /
   `set_enabled` / `test_connection`），本模块不判"该不该"，只说"结果是什么"。
 * **入口在哪**：`AiSettingsWindow(extra_pages=...)`——窗口已经有两页，这两页从同一条缝进来。
   产品入口（2026-11-17 W63 起）：六页住在面板 `PAGE_SETTINGS` 的**页内宿主**里
@@ -27,7 +28,7 @@
 
 第二条纪律（2026-11-17，P0 走查）：**每一页都要能用，不只是能看**。技能页四枚动作
 （导入文件 / 导入目录 / 打开技能目录 / 重新扫描）＋每行一枚启停；MCP 页一枚「添加服务器」
-＋每行三枚（启停 / 测试连接 / 删除）。点击之后的结果一律写回页面（状态行或那一行本身），
+＋每行启停、测试连接、编辑、删除，超时无效时可恢复默认。点击之后的结果一律写回页面（状态行或那一行本身），
 失败不吞。
 
 第三条纪律（2026-11-18，用户口径原话「不要额外弹出什么弹窗处理东西，一切都应该在
@@ -161,6 +162,117 @@ def _separator(parent):
     return holder
 
 
+def _capability_qss(widget):
+    """工具管理页的局部样式：只用 `theme` 令牌（按当前配置现取，用户主题覆盖也生效）。
+
+    行与行内动作原本吃平台默认 `QPushButton`/`QWidget` 底色：整行灰底、每行动作四枚方块，
+    在 860 宽的列里把名称挤成两行。这里把行底收回透明（卡片白底连成一片）、行内动作做成
+    与模型列表同一种紧凑文字动作，页首定位改成同级的文字锚点。
+    """
+    from . import chrome, theme
+
+    tokens = chrome.theme_tokens(chrome.widget_config(widget))
+
+    def c(name):
+        return tokens.get(name) or getattr(theme, name, "#000000")
+
+    return (
+        "QScrollArea#assistant-capability-scroll { background: transparent; border: none; }"
+        "QScrollArea#assistant-capability-scroll > QWidget { background: transparent; }"
+        "QWidget#assistant-capability-list { background: transparent; border: none; }"
+        "QWidget#assistant-capability-row { background: transparent; border: none; }"
+        "QWidget#assistant-capability-row QWidget { background: transparent; }"
+        "QWidget#assistant-capability-row QLabel#assistant-capability-row-name {"
+        f" color: {c('INK')}; }}"
+        "QWidget#assistant-capability-row QLabel#assistant-capability-row-meta {"
+        f" color: {c('INK_3')}; }}"
+        "QPushButton[capabilityAction=\"true\"] {"
+        " background: transparent; border: 1px solid transparent;"
+        f" border-radius: {theme.RADIUS_FIELD}px; color: {c('WATER')};"
+        " padding: 0 6px; min-height: 26px; }"
+        "QPushButton[capabilityAction=\"true\"]:hover {"
+        f" background: {c('SURFACE_HOVER')}; }}"
+        "QPushButton[capabilityAction=\"true\"]:pressed {"
+        f" background: {c('SURFACE_SELECTED')}; }}"
+        "QPushButton[capabilityAction=\"true\"]:focus {"
+        f" border: 1px solid {c('WATER')}; padding: 0 5px; }}"
+        "QPushButton[capabilityAction=\"true\"]:disabled {"
+        f" color: {c('INK_3')}; }}"
+        "QPushButton[capabilityAction=\"true\"][capabilityDanger=\"true\"] {"
+        f" color: {c('FAIL_TEXT')}; }}"
+        "QPushButton[capabilityAnchor=\"true\"] {"
+        " background: transparent; border: 1px solid transparent;"
+        f" border-radius: {theme.RADIUS_FIELD}px; color: {c('WATER')};"
+        " padding: 0 10px; min-height: 26px; font-size: 14px; font-weight: 500; }"
+        "QPushButton[capabilityAnchor=\"true\"]:hover {"
+        f" background: {c('SURFACE_HOVER')}; }}"
+        "QPushButton[capabilityAnchor=\"true\"]:pressed {"
+        f" background: {c('SURFACE_SELECTED')}; }}"
+        "QPushButton[capabilityAnchor=\"true\"]:focus {"
+        f" border: 1px solid {c('WATER')}; padding: 0 9px; }}"
+        "QLabel#assistant-capability-status {"
+        f" font-size: {theme.AUX_PX}px; color: {c('INK_3')}; }}"
+        "QLabel#assistant-capability-status[tone=\"fail\"] {"
+        f" color: {c('FAIL_TEXT')}; }}"
+        "QLabel#assistant-capability-status[tone=\"ok\"] {"
+        f" color: {c('INLINE_SUCCESS')}; }}"
+        "QLabel#assistant-capability-status[tone=\"warn\"] {"
+        f" color: {c('INLINE_WARNING')}; }}"
+    )
+
+
+def _apply_capability_style(widget):
+    widget.setStyleSheet(_capability_qss(widget))
+
+
+def _row_button(text, parent, *, danger=False):
+    """行内动作 / 页内次要动作：透明底、文字动作，焦点有 1px 水色描边。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QPushButton
+
+    from . import theme
+
+    button = QPushButton(str(text), parent)
+    button.setProperty("capabilityAction", True)
+    if danger:
+        button.setProperty("capabilityDanger", True)
+    button.setFlat(True)
+    button.setAutoDefault(False)
+    button.setDefault(False)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    button.setMinimumHeight(theme.CONTROL_HEIGHT)
+    return button
+
+
+def _action_gap(parent, width=10):
+    """动作组之间的留白（放进 FlowLayout 里会随按钮一起换行）。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QWidget
+
+    gap = QWidget(parent)
+    gap.setFixedSize(int(width), 1)
+    gap.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    return gap
+
+
+def _set_status_tone(label, tone):
+    label.setProperty("tone", str(tone or ""))
+    style = label.style()
+    style.unpolish(label)
+    style.polish(label)
+
+
+def _verdict_tone(text):
+    """一句测试结果该挂哪种语气：真失败用 fail，部分可用用 warn，通了用 ok。"""
+    value = str(text or "")
+    if any(word in value for word in ("鉴权失败", "地址不通", "超时", "没连上",
+                                      "没有拿到", "没有完成")):
+        return "fail"
+    if "不可用" in value:
+        return "warn"
+    return "ok"
+
+
 class _ListRow:
     """技能 / 外部工具的一行：主行名称 + 次行（来源·版本·状态·说明）+ 右侧动作。
 
@@ -171,9 +283,10 @@ class _ListRow:
     def __init__(self, title, meta, actions, parent=None, *, compact=False):
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QFont
-        from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+        from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
         from . import theme
+        from .readonly_fact import WrappingFact
 
         self.widget = QWidget(parent)
         self.widget.setObjectName("assistant-capability-row")
@@ -185,12 +298,12 @@ class _ListRow:
         copy_layout = QVBoxLayout(copy)
         copy_layout.setContentsMargins(0, 0, 0, 0)
         copy_layout.setSpacing(4)
-        self.title_label = QLabel(str(title), copy)
+        self.title_label = WrappingFact(str(title), copy)
         self.title_label.setObjectName("assistant-capability-row-name")
         self.title_label.setWordWrap(True)
         self.title_label.setFont(theme.sans_font(theme.RAIL_TITLE_PX, QFont.Weight.Medium))
         copy_layout.addWidget(self.title_label)
-        self.meta_label = QLabel("" if compact else str(meta), copy)
+        self.meta_label = WrappingFact("" if compact else str(meta), copy)
         self.meta_label.setObjectName("assistant-capability-row-meta")
         self.meta_label.setWordWrap(True)
         self.meta_label.setFont(theme.sans_font(theme.AUX_PX))
@@ -210,7 +323,36 @@ class _ListRow:
 
 #: 技能 / MCP 列表的最高像素。它在 1440×900 的窗口里必须明显小于设置页视口（755px），
 #: 否则一张卡就把视口塞满；19 个内置技能 × 约 46px 一行 ≈ 874px，正是它越界的来源。
-LIST_MAX_HEIGHT = 420
+LIST_MAX_HEIGHT = 360
+
+
+def _scroll_parent(widget):
+    from PySide6.QtWidgets import QScrollArea
+
+    parent = widget.parentWidget()
+    while parent is not None and not isinstance(parent, QScrollArea):
+        parent = parent.parentWidget()
+    return parent
+
+
+def _reveal_focus(target):
+    from . import theme
+
+    if not target.hasFocus():
+        return
+    area = _scroll_parent(target)
+    while area is not None:
+        # ensureWidgetVisible 对文本框只保证光标可见，键盘走表单时要看见整格。
+        point = target.mapTo(area.widget(), target.rect().center())
+        area.ensureVisible(point.x(), point.y(), 0, target.height() // 2 + theme.SETTINGS_ROW_PAD_Y)
+        area = _scroll_parent(area)
+
+
+def _focus(target):
+    from PySide6.QtCore import QTimer, Qt
+
+    target.setFocus(Qt.FocusReason.TabFocusReason)
+    QTimer.singleShot(0, target, lambda: _reveal_focus(target))
 
 
 class _RowList:
@@ -238,20 +380,48 @@ class _RowList:
         # 视口只有 755px —— 一张卡塞满视口，页内滚动就失去了意义（规格 §2.8 的要害是
         # 「卡片随内容长，页面负责滚」）。所以列表在自己的滚动区里滚，卡片继续随内容长：
         # 内容少时这个区域的 sizeHint 就是内容高度，一点空白都不多。
-        self.scroll = QScrollArea(parent)
+        class BoundedList(QScrollArea):
+            def sizeHint(self):  # noqa: N802
+                hint = super().sizeHint()
+                if self.widget() is not None:
+                    content = self.widget()
+                    height = content.heightForWidth(self.viewport().width())
+                    hint.setHeight(min(self.maximumHeight(), max(height, content.sizeHint().height())))
+                return hint
+
+            def wheelEvent(self, event):  # noqa: N802
+                delta = event.angleDelta().y() or event.pixelDelta().y()
+                bar = self.verticalScrollBar()
+                if ((delta > 0 and bar.value() == bar.minimum()) or
+                        (delta < 0 and bar.value() == bar.maximum())):
+                    outer = _scroll_parent(self)
+                    if outer is not None:
+                        outer.wheelEvent(event)
+                        return
+                super().wheelEvent(event)
+
+        self.scroll = BoundedList(parent)
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.scroll.setObjectName("assistant-capability-scroll")
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setMaximumHeight(LIST_MAX_HEIGHT)
         self.scroll.setWidget(self.widget)
+        self.scroll.verticalScrollBar().rangeChanged.connect(self._range_changed)
+
+    def _range_changed(self):
+        self.scroll.updateGeometry()
+        target = self.widget.focusWidget()
+        if target is not None:
+            _reveal_focus(target)
 
     def clear(self):
         while self._layout.count():
             item = self._layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
-                widget.setParent(None)
+                widget.hide()
                 widget.deleteLater()
         self.rows = []
 
@@ -260,6 +430,7 @@ class _RowList:
             self._layout.addWidget(_separator(self.widget))
         row = _ListRow(title, meta, actions, self.widget, compact=self.compact)
         self._layout.addWidget(row.widget)
+        row.widget.show()
         self.rows.append(row)
         return row
 
@@ -271,7 +442,7 @@ class _RowList:
 class CapabilitiesWidget:
     """「能力与工具」那两页的容器（技能 + 外部工具）。
 
-    B6 起只剩两张卡：`ToolTimingSettings`（单回合最长 / 外部工具超时）已经迁到「高级 ›
+    B6 起只剩两张卡：`ToolTimingSettings`（只剩「外部工具超时」那一行）已经迁到「高级 ›
     执行引擎」（规格 §2.8 第 45 条与 B3），这里再画一遍就是同一份设置的第二个入口。
 
     它自己住在一层 `settings_rows.settings_scroll` 里（与另外四页同一个容器）。为什么：
@@ -282,6 +453,7 @@ class CapabilitiesWidget:
     """
 
     def __init__(self, config, pages):
+        from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QWidget
 
         from . import theme
@@ -293,15 +465,78 @@ class CapabilitiesWidget:
         page_view = QWidget(self.widget)
         self.widget.setWidget(page_view)
         self.page_view = page_view
+        # 局部样式按当前配置取令牌（`chrome.widget_config` 认控件上的 `config`）。
+        page_view.config = config
+        _apply_capability_style(page_view)
         # 页边距与另外四页同一档（`SettingsPage` 那 24）：这一页的"组面"就是两张卡，它们
         # 必须落在页头那条轴上，否则同一屏里页头缩进 24、卡片顶到边上。
         pad = theme.SETTINGS_PAGE_PAD
         layout = column(page_view, margins=(pad, pad, pad, pad))
+        from PySide6.QtWidgets import QHBoxLayout, QPushButton
+
+        skills, tools = (page for _, page in pages)
+
+        def sync_order():
+            back = page_view.window().findChild(QPushButton, "assistant-settings-subpage-back")
+            chain = [back] if back is not None else []
+            chain.extend([links.itemAt(0).widget(), links.itemAt(1).widget(),
+                          skills.import_file_button, skills.import_dir_button,
+                          skills.open_dir_button, skills.rescan_button])
+            for row in skills.list_rows.rows:
+                chain.extend(row.buttons)
+            chain.append(tools.add_button)
+            form = tools.add_form
+            chain.extend([form.mode, form.json_text, form.server_id_edit, form.label_edit,
+                          form.command_edit, form.url_edit, form.save_button, form.cancel_button,
+                          tools.confirm_strip.cancel_button,
+                          tools.confirm_strip.confirm_button])
+            for row in tools.list_rows.rows:
+                chain.extend(row.buttons)
+            for first, second in zip(chain, chain[1:]):
+                if first is not None and second is not None:
+                    QWidget.setTabOrder(first, second)
+
+        skills.rows_changed = sync_order
+        tools.rows_changed = sync_order
+
+        class SectionLink(QPushButton):
+            def showEvent(self, event):  # noqa: N802
+                super().showEvent(event)
+                sync_order()
+
+        links = QHBoxLayout()
+        links.setSpacing(4)
+        layout.addLayout(links)
+        for title, page in pages:
+            is_mcp = title == MCP_TAB_TITLE
+            name = "外部工具（MCP）" if is_mcp else title
+            target = page.add_button if is_mcp else page.import_file_button
+            button = SectionLink(name, page_view)
+            button.setObjectName(
+                "assistant-capability-anchor-mcp" if is_mcp
+                else "assistant-capability-anchor-skills")
+            button.setProperty("capabilityAnchor", True)
+            button.setFlat(True)
+            button.setAutoDefault(False)
+            button.setDefault(False)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setAccessibleDescription(f"定位到{name}，聚焦{target.text()}")
+            button.clicked.connect(lambda checked=False, action=target: self._jump(action))
+            links.addWidget(button)
+        links.addStretch(1)
         for title, page in pages:
             _, content = card(layout, "外部工具" if title == MCP_TAB_TITLE else title)
             page.widget.layout().setContentsMargins(0, 0, 0, 0)
             content.addWidget(page.widget)
         layout.addStretch(1)
+        sync_order()
+
+    def _jump(self, target):
+        from PySide6.QtCore import QPoint
+
+        _focus(target)
+        self.widget.verticalScrollBar().setValue(
+            target.mapTo(self.page_view, QPoint()).y() - self.widget.viewport().height() // 4)
 
 
 def open_directory(path) -> bool:
@@ -366,12 +601,15 @@ class SkillsWidget:
 
         self.page = page
         self.compact = compact
+        self.rows_changed = None
         self.user_root = Path(user_root) if user_root is not None else _user_root_of(page)
         self.opener = opener or open_directory
         self.row_actions: list[dict] = []
         #: 此刻开着的系统选择器（同一时刻只许一张；`None` = 没开）。
         self._picker = None
+        self._picker_trigger = None
         self.widget = QWidget(parent)
+        _apply_capability_style(self.widget)
         layout = QVBoxLayout(self.widget)
 
         # 四颗按钮放不下就换行（W69）：横向 QHBoxLayout 的最小宽 = 四颗按钮之和（实测
@@ -386,17 +624,17 @@ class SkillsWidget:
         self.import_dir_button.setToolTip(
             "挑一个含 SKILL.md 的目录，把里面那一份复制进来"
         )
-        self.open_dir_button = QPushButton("打开技能目录")
+        self.open_dir_button = _row_button("打开技能目录", self.widget)
         self.open_dir_button.setToolTip("在系统文件管理器里打开你自己装的技能目录")
-        self.rescan_button = QPushButton("重新扫描")
+        self.rescan_button = _row_button("重新扫描", self.widget)
         self.rescan_button.setToolTip("把三个来源重新读一遍（重启执行引擎之前它读到的就是这份）")
-        for button in (
-            self.import_file_button,
-            self.import_dir_button,
-            self.open_dir_button,
-            self.rescan_button,
-        ):
-            actions.addWidget(button)
+        # 动作按「导入 / 打开目录 / 重扫」分成三组：组间留一个会随流式布局换行的空隙。
+        actions.addWidget(self.import_file_button)
+        actions.addWidget(self.import_dir_button)
+        actions.addWidget(_action_gap(self.widget))
+        actions.addWidget(self.open_dir_button)
+        actions.addWidget(_action_gap(self.widget))
+        actions.addWidget(self.rescan_button)
         layout.addLayout(actions)
 
         self.import_file_button.clicked.connect(
@@ -430,10 +668,10 @@ class SkillsWidget:
         self.summary = WrappingFact()
         self.summary.setObjectName("ai-settings-skills-summary")
         layout.addWidget(self.summary)
-        self.list_rows = _RowList(self.widget, compact=compact)
-        layout.addWidget(self.list_rows.scroll, 1)
-        # 状态行会写"已导入：{路径}"这类句子：同样按成句的事实换行（W69）。
+        # 状态行放在列表**前面**：导入冲突 / 失败这类回执要落在动作旁边，不能让长列表把它
+        # 顶到屏外（940×680 实测原来整句在可见区以下）。
         self.status_label = WrappingFact()
+        self.status_label.setObjectName("assistant-capability-status")
         layout.addWidget(self.status_label)
         if compact:
             from .inline_surface import InlineConfirmStrip
@@ -443,12 +681,16 @@ class SkillsWidget:
             self._remove_strip.cancelled.connect(self._cancel_remove)
             self._remove_row = None
             layout.addWidget(self._remove_strip)
+        self.list_rows = _RowList(self.widget, compact=compact)
+        layout.addWidget(self.list_rows.scroll, 1)
         self.refresh()
 
     # -- 动作 -------------------------------------------------------------
 
-    def _say(self, text: str) -> None:
+    def _say(self, text: str, tone: str = "") -> None:
         self.status_label.setText(text)
+        self.status_label.setVisible(bool(str(text)))
+        _set_status_tone(self.status_label, tone)
 
     def _skills_root(self) -> Path | None:
         return self.user_root or _user_root_of(self.page)
@@ -472,14 +714,21 @@ class SkillsWidget:
         try:
             target = skill_catalog.user_skill_trash_target(root, row)
         except (OSError, ValueError) as exc:
-            self._say(human_error.text(exc, hint="再点一次删除"))
+            self._say(human_error.text(exc, hint="再点一次删除"), tone="fail")
             return
+        index = next((i for i, item in enumerate(self.row_actions)
+                      if item["row"] is row), None)
         file = QFile(str(target))
         if not file.moveToTrash():
-            self._say(f"没能移到系统回收站：{file.errorString()}")
+            self._say(f"没能移到系统回收站：{file.errorString()}", tone="fail")
             return
         self.refresh()
-        self._say(f"已将「{row.name}」移到系统回收站")
+        target_button = None
+        if index is not None and self.row_actions:
+            target_button = self.row_actions[
+                min(index, len(self.row_actions) - 1)].get("toggle")
+        _focus(target_button or self.import_file_button)
+        self._say(f"已将「{row.name}」移到系统回收站", tone="ok")
 
     def rescan(self) -> None:
         """重新读一遍三个来源（`SkillCatalog.rows()` 每次读都是重扫，没有缓存要清）。"""
@@ -492,7 +741,7 @@ class SkillsWidget:
             return False
         opened = bool(self.opener(root))
         if not opened:
-            self._say(f"没能打开 {root}：文件管理器没有接住这个路径")
+            self._say(f"没能打开 {root}：文件管理器没有接住这个路径", tone="fail")
         return opened
 
     def import_skill(self, source) -> str | None:
@@ -500,14 +749,14 @@ class SkillsWidget:
         root = self._skills_root()
         if root is None:
             reason = "找不到「你自己装的」那个技能目录"
-            self._say(reason)
+            self._say(reason, tone="fail")
             return reason
         path, reason = skill_catalog.import_skill(source, root)
         if path is None:
-            self._say(f"没导入：{reason}")
+            self._say(f"没导入：{reason}", tone="fail")
             return reason
         self.refresh()
-        self._say(f"已导入：{path}")
+        self._say(f"已导入：{path}", tone="ok")
         return None
 
     def picker_for(self, *, pick_directory: bool):
@@ -549,38 +798,59 @@ class SkillsWidget:
             return
         dialog = self.picker_for(pick_directory=pick_directory)
         self._picker = dialog
+        self._picker_trigger = self.import_dir_button if pick_directory else self.import_file_button
         dialog.fileSelected.connect(self._on_picked)
-        dialog.rejected.connect(self._release_picker)
+        dialog.rejected.connect(self._on_picker_rejected)
         dialog.open()
 
     def _release_picker(self) -> None:
         self._picker = None
 
+    def _focus_picker_trigger(self) -> None:
+        trigger = self._picker_trigger
+        self._picker_trigger = None
+        if trigger is not None and trigger.isVisible() and trigger.isEnabled():
+            _focus(trigger)
+
+    def _on_picker_rejected(self) -> None:
+        self._release_picker()
+        self._focus_picker_trigger()
+
     def _on_picked(self, selected: str) -> None:
         self._release_picker()
-        if not selected:
-            return  # 用户取消：什么都不做，也不报"失败"
-        self.import_skill(Path(selected))
+        if selected:
+            self.import_skill(Path(selected))
+        # 系统选择器关掉之后焦点可能落在窗口上：无论导入成功还是冲突，都把焦点还给触发
+        # 那枚按钮（冲突原因已经写在同一屏的动作下方，可以直接再试）。
+        self._focus_picker_trigger()
 
     def toggle(self, row) -> str | None:
         """点一枚启停：调 `skill_catalog` 的接口，失败如实写回页面。"""
         wanted = not row.enabled
         reason = self.page.set_enabled(row.name, wanted)
         if reason:
-            self._say(f"没改成：{reason}")
+            self._say(f"没改成：{reason}", tone="fail")
             return reason
         self.refresh()
-        self._say(f"{row.name} 现在{'启用' if wanted else '停用'}（下一次扫描与模型侧都按这个）")
+        self._say(f"{row.name} 现在{'启用' if wanted else '停用'}（下一次扫描与模型侧都按这个）",
+                  tone="ok")
         return None
 
     # -- 列表 -------------------------------------------------------------
 
     def refresh(self) -> None:
-        from PySide6.QtWidgets import QPushButton
-
+        restore = None
+        for item in self.row_actions:
+            for key, button in item.items():
+                if key != "row" and button.hasFocus():
+                    restore = (str(item["row"].name), key)
+                    break
+            if restore:
+                break
         rows = self.page.visible_rows()
         self.list_rows.clear()
         self.row_actions = []
+        target = None
         for row in rows:
             meta = " · ".join(str(value) for value in (
                 row.source_kind,
@@ -588,7 +858,11 @@ class SkillsWidget:
                 skill_catalog._status_text(row.status),
                 self.page.describe(row),
             ))
-            toggle = QPushButton("停用" if row.enabled else "启用")
+            toggle = _row_button("状态未知" if row.status == "state_unknown"
+                                 else "停用" if row.enabled else "启用", self.list_rows.widget)
+            if row.status == "state_unknown":
+                toggle.setEnabled(False)
+                toggle.setToolTip("读不到启停记录，无法更改")
             if row.status == "unreadable":
                 # 读不出来的那一行，"打开它"没有意义：原因已经写在说明里，按钮置灰。
                 toggle.setEnabled(False)
@@ -596,26 +870,38 @@ class SkillsWidget:
             toggle.clicked.connect(lambda _checked=False, item=row: self.toggle(item))
             actions = {"row": row, "toggle": toggle}
             if self.compact and row.source_kind == "user":
-                remove = QPushButton("删除")
+                remove = _row_button("删除", self.list_rows.widget, danger=True)
                 remove.clicked.connect(lambda _checked=False, item=row: self._prepare_remove(item))
                 actions["delete"] = remove
             self.list_rows.add_row(
                 row.name, meta,
                 [button for key, button in actions.items() if key != "row"])
             self.row_actions.append(actions)
-        summary = ("" if rows else "没有已安装的技能") if self.compact else self._summary_text()
+            if restore and restore[0] == str(row.name) and restore[1] in actions:
+                target = actions[restore[1]]
+        summary = self._summary_text(rows)
         # 这一句里可能要引用路径（"看过的位置是…"）：折行时它是硬折的，所以全文再进
         # tooltip 一次——悬停能完整读一遍，不必靠拖窗口去凑那一行的宽度。
         self.summary.setText(summary)
         self.summary.setToolTip(summary)
+        self.summary.setVisible(bool(summary))
+        if self.rows_changed is not None:
+            self.rows_changed()
+        if target is not None:
+            _focus(target)
+        elif restore is not None and self.import_file_button.isVisible():
+            _focus(self.import_file_button)
 
-    def _summary_text(self) -> str:
-        """成句的那两份说明（**不含路径**：路径在 `root_facts` 里一行一条）。"""
+    def _summary_text(self, rows) -> str:
         lines: list[str] = []
         problems = self.page.catalog.problems()
         if problems:
             lines.append("；".join(
                 problem.partition("：看过的位置是")[0] for problem in problems))
+        if self.compact:
+            if not rows:
+                lines.append("没有已安装的技能")
+            return "\n".join(lines)
         if self.root_facts:
             lines.append("技能从本机这几个地方扫描（每条路径悬停可看全文）：")
         else:
@@ -629,12 +915,29 @@ class SkillsWidget:
 
 
 class McpWidget:
-    """MCP 页：服务器 / 传输 / 状态 / 版本 / 说明 ＋ 每行三枚动作，顶上「添加服务器」。
+    """MCP 页：服务器 / 传输 / 状态 / 版本 / 说明 ＋ 行内启停、测试、编辑、删除和超时恢复，顶上「添加服务器」。
 
     **加一台服务器与删一台服务器都不再开窗口**（用户口径：一切都在「肥鱼助手」这一页里
     完成）：顶上那枚按钮把页内的表单**展开**在同一页里（再点一次收起），删除的第一步是
     页内的确认条。同一时刻只开一张面——打开表单会收起确认条，反之亦然（`_only_one`）。
+
+    **连接测试不在 GUI 线程上跑**（2026-12-05，审计榜第 1 条：慢服务器把整窗按住 3.08 /
+    4.09 秒，期间 20ms 定时器 0 次触发）。`toggle` / `test_connection` 起的是
+    `offthread.OffThreadCall` 上的一次探测，界面当场写「正在测试…」并把那一行的按钮换成
+    「取消」；结果经排队信号回到 GUI 线程才落行。一次操作只连**一遍**：worker 结果带着
+    发起时的声明键与代次回来，`McpPage.observe()` 只给此刻仍是同一份声明的结果记账，
+    `refresh()` 只重放（见 `McpPage.rows_without_probing`）。落定之后状态行必须
+    换掉那句「正在测试…」——按了哪一行就点名哪一行，进页 / 启停 / 增删触发的整体探测则
+    写上这一次各台的结局（2026-12-14：整体探测原来一个字都不改，屏幕上一直挂着"还在测"）。
     """
+
+    #: 探测在路上时，状态行与那一行次行上说的一句话。
+    PROBING_TEXT = "正在测试…（可以取消）"
+    #: 用户按了「取消」：这句话说的是"界面不再等这一次结果"，不是"连接没发生"。
+    CANCELLED_TEXT = "已取消测试：这一次的结果不再等它，服务器那边会自己收场"
+    TEST_BUTTON = "测试连接"
+    CANCEL_BUTTON = "取消"
+    CANCEL_TIP = "不再等这一次连接测试（界面立刻可用，结果回来也不再改这一行）"
 
     def __init__(self, page, parent=None, *, compact=False):
         from PySide6.QtWidgets import (
@@ -644,15 +947,24 @@ class McpWidget:
             QWidget,
         )
 
+        from . import offthread
         from .inline_surface import InlineConfirmStrip
         from .readonly_fact import WrappingFact
 
         self.page = page
         self.compact = compact
+        self.rows_changed = None
         self.row_actions: list[dict] = []
         self.test_texts: dict[str, str] = {}
         self.pending_delete: str | None = None
+        #: 这一次探测是"哪一行按的"（空 = 进页/启停触发的整体探测）：回来时状态行点名。
+        self._probe_target = ""
+        #: 这一次探测发起时捕获的请求（声明键 + 代次）：结算时据此记账，旧结果不覆盖新声明。
+        self._probe_request: dict | None = None
         self.widget = QWidget(parent)
+        _apply_capability_style(self.widget)
+        self._probe_call = offthread.OffThreadCall(self.widget)
+        self._probe_call.settled.connect(self._on_probe_settled)
         layout = QVBoxLayout(self.widget)
 
         actions = QHBoxLayout()
@@ -665,7 +977,7 @@ class McpWidget:
         self.add_button.clicked.connect(self.toggle_add_form)
 
         # 页内两张面：加服务器的表单与删除确认条。默认都收着，同一时刻只开一张。
-        self.add_form = AddServerForm(self.widget, sink=self.add_servers)
+        self.add_form = AddServerForm(self.widget, sink=self.add_servers, update=self._update)
         self.add_form.form.cancelled.connect(self._on_add_form_cancelled)
         layout.addWidget(self.add_form.form)
         self.confirm_strip = InlineConfirmStrip(self.widget, confirm_text="确认删除")
@@ -676,17 +988,22 @@ class McpWidget:
         # 成句的事实（含失败原因，里面会引用路径）：换行读全，单个超长 token 不许顶宽。
         self.summary = WrappingFact()
         layout.addWidget(self.summary)
-        self.list_rows = _RowList(self.widget, compact=compact)
-        layout.addWidget(self.list_rows.scroll, 1)
-        # 状态行会写"已导入：{路径}"这类句子：同样按成句的事实换行（W69）。
+        # 状态行放在列表前面：测试失败 / 取消 / 回执在长列表之上也看得见。
         self.status_label = WrappingFact()
+        self.status_label.setObjectName("assistant-capability-status")
         layout.addWidget(self.status_label)
+        self.list_rows = _RowList(self.widget)
+        layout.addWidget(self.list_rows.scroll, 1)
         self.refresh()
+        # 进页先连一次（异步）：界面立刻可读，状态随结果补上。
+        self.start_probe()
 
     # -- 动作 -------------------------------------------------------------
 
-    def _say(self, text: str) -> None:
+    def _say(self, text: str, tone: str = "") -> None:
         self.status_label.setText(text)
+        self.status_label.setVisible(bool(str(text)))
+        _set_status_tone(self.status_label, tone)
 
     def _only_one(self, keep: str) -> None:
         """页内**同一时刻只开一张面**（两张同时开着，用户不知道该回到哪一步）。"""
@@ -697,60 +1014,238 @@ class McpWidget:
             self.pending_delete = None
 
     def add_servers(self, records) -> str | None:
-        """把一批记录写进清单（`upsert` 自己校验形状，这里只搬结果）。"""
-        problems: list[str] = []
-        added = 0
-        for record in list(records):
-            reason = self.page.settings.upsert(record)
-            if reason:
-                name = record.get("serverId") if isinstance(record, dict) else ""
-                problems.append(f"{name or '一台服务器'}：{reason}")
-            else:
-                added += 1
+        reason = self.page.settings.add_servers(records)
+        if reason:
+            return reason
         self.refresh()
-        if problems:
-            text = "；".join(problems)
-            self._say(f"没加成：{text}")
-            return text
-        self._say(f"已添加 {added} 台（默认关着，打开「启用」它才会被连）")
+        self._say(f"已添加 {len(records)} 台（默认关着，打开「启用」它才会被连）", tone="ok")
+        self._focus_row(str(records[0]["serverId"]).strip())
         return None
+
+    def _focus_row(self, server_id, action="edit"):
+        for item in self.row_actions:
+            if item["row"]["serverId"] == server_id:
+                _focus(item.get(action, item["edit"]))
+                return
+        _focus(self.add_button)
+
+    def edit_server(self, server_id):
+        record = self.page.settings.server(server_id)
+        if record is None:
+            self._say("找不到这台服务器，请刷新后重试。", tone="fail")
+            return
+        self._only_one("form")
+        self.add_form.open_edit(record)
+
+    def _update(self, original, **changes):
+        reason = self.page.settings.update_server(original, **changes)
+        if reason:
+            self._say(reason, tone="fail")
+            return reason
+        sid = original["serverId"]
+        self.test_texts.pop(sid, None)
+        if original.get("enabled"):
+            self.cancel_probe()
+            self.page.forget_observation()
+        self.refresh()
+        self._say(f"已更新 {sid}", tone="ok")
+        self._focus_row(sid)
+        return None
+
+    def _reset_timeout(self, server_id):
+        record = self.page.settings.server(server_id)
+        if record:
+            self._update(record, reset=True)
 
     def toggle_add_form(self) -> None:
         """顶上那枚按钮：展开/收起页内表单（再点一次 = 收起，等于取消这次输入）。"""
         if self.add_form.form.is_open():
             self.add_form.form.cancel()
             return
-        self._only_one("form")
-        self.add_form.form.open_surface()
-        self.add_form.focus_first()
+        self.open_add_form()
 
     def _on_add_form_cancelled(self) -> None:
-        self._say("没有添加任何服务器")
+        original = self.add_form.original
+        if original:
+            self._say("已取消编辑")
+            self._focus_row(original["serverId"])
+        else:
+            self._say("没有添加任何服务器")
+            _focus(self.add_button)
 
     def open_add_form(self) -> None:
         """把表单展开在页内（`toggle_add_form` 的同一条路；按钮之外没有第二种开法）。"""
         self._only_one("form")
-        self.add_form.form.open_surface()
-        self.add_form.focus_first()
+        self.add_form.open_add()
 
     def toggle(self, row) -> str | None:
         wanted = not bool(row["enabled"])
         reason = self.page.toggle(row["serverId"], wanted)
         if reason:
-            self._say(f"没改成：{reason}")
+            self._say(f"没改成：{reason}", tone="fail")
             return reason
         self.refresh()
-        self._say(f"{row['serverId']} 现在{'启用' if wanted else '停用'}")
+        self._say(f"{row['serverId']} 现在{'启用' if wanted else '停用'}", tone="ok")
+        # 启停改了声明，当前状态就作废了：重新连一次（异步，界面不等它）。
+        self.start_probe(prefix=f"{row['serverId']} 现在{'启用' if wanted else '停用'}")
         return None
 
-    def test_connection(self, server_id: str) -> dict:
-        """连一次：四种结果分开说，并写回这一行（不是"失败"两个字）。"""
-        result = self.page.test_connection(server_id)
-        text = str(result.get("text") or result.get("reason") or "")
-        self.test_texts[server_id] = text
+    # -- 连接测试（工作线程；界面只收结果）--------------------------------
+    def start_probe(self, server_id: str = "", *, prefix: str = "") -> bool:
+        """连一次（在 worker 上）。界面当场变成「正在测试…」，一个字节都不等它。
+
+        返回是否真的起了一次连接：没有启用中的服务器时不连（也没有可连的东西）。
+        `prefix` 是状态行上先说的那半句（"srv 现在启用"这种），后面接当前状态。
+        """
+        request = self.page.begin_probe()
+        if request is None:
+            self._probe_request = None
+            self.page.forget_observation()
+            self.refresh()
+            if server_id:
+                self._say(f"{server_id}：这台现在没有启用，没有可连的东西", tone="warn")
+            return False
+        self._probe_request = request
+        self._probe_target = server_id
+        line = f"{server_id}：{self.PROBING_TEXT}" if server_id else self.PROBING_TEXT
+        self._say(f"{prefix} · {line}" if prefix else line)
+        self._probe_call.start(lambda: self.page.run_probe(request))
         self.refresh()
-        self._say(f"{server_id}：{text}")
-        return result
+        return True
+
+    def cancel_probe(self) -> None:
+        """不再等这一次的结果（界面立刻自由；结果回来也不再改这一页）。"""
+        if not self._probe_call.cancel():
+            return
+        self._probe_request = None
+        self._probe_target = ""
+        self.page.invalidate_probe()
+        self._say(self.CANCELLED_TEXT, tone="warn")
+        self.refresh()
+
+    def wait_for_probe(self, timeout_ms: int = 15_000) -> bool:
+        """等到这一次探测真的落定（GUI 线程泵事件；测试与探针脚本用）。
+
+        生产路径不需要它：结果是排队信号送回来的，事件循环自己会把它们送进 GUI。
+        """
+        from PySide6.QtCore import QEventLoop, QTimer
+
+        if not self._probe_call.is_running():
+            return True
+        loop = QEventLoop()
+        timer = QTimer(self.widget)
+        timer.setSingleShot(True)
+        timer.setInterval(int(timeout_ms))
+        timer.timeout.connect(loop.quit)
+        self._probe_call.settled.connect(loop.quit)
+        try:
+            timer.start()
+            loop.exec()
+        finally:
+            timer.stop()
+            self._probe_call.settled.disconnect(loop.quit)
+        return not self._probe_call.is_running()
+
+    def test_connection(self, server_id: str) -> dict:
+        """连一次：首句就说清结果，并写回这一行（不是"失败"两个字）。
+
+        启用的那一台走**工作线程**（真实握手可能几秒）：立刻返回 `pending`，结果回来时由
+        `_on_probe_settled` 落行。停用 / 不存在的那一台不发探针，答案当场给——与
+        `McpPage.test_connection` 同一句话（那里只有"不发连接"这两条早退路径会被用到）。
+        """
+        record = self.page.settings.server(server_id)
+        if record is None or not record.get("enabled"):
+            result = self.page.test_connection(server_id)
+            text = str(result.get("text") or result.get("reason") or "")
+            if record is not None:
+                self.test_texts[server_id] = text
+            self.refresh()
+            self._say(f"{server_id}：{text}",
+                      tone="ok" if result.get("ok") else "warn")
+            return result
+        self.start_probe(server_id)
+        return {
+            "ok": False,
+            "pending": True,
+            "reason": self.PROBING_TEXT,
+            "verdict": "",
+            "text": self.PROBING_TEXT,
+        }
+
+    def _on_probe_settled(self, result, error, _token) -> None:
+        """一次探测落定（GUI 线程）：先记住结果，再按它重画这一页。
+
+        `target` 为空的是进页 / 启停 / 增删触发的**整体探测**：它同样有结局，状态行不能
+        一直挂着「正在测试…」——那正是"结果已经回来了，界面还在说在测"的那一屏。
+        """
+        target, self._probe_target = self._probe_target, ""
+        request, self._probe_request = self._probe_request or {}, None
+        #: worker 的结果携带着发起时的声明键与代次；对不上就不采用这一次的结局。
+        declaration_key = str(request.get("declarationKey") or "")
+        generation = int(request.get("generation") or 0)
+        if isinstance(result, dict) and "payload" in result:
+            declaration_key = str(result.get("declarationKey") or declaration_key)
+            generation = int(result.get("generation") or generation)
+            payload = result.get("payload") if isinstance(result.get("payload"), dict) else {}
+        else:
+            payload = result if isinstance(result, dict) else {}
+        #: 这一次探测点了名的那些台。不拿 `test_texts` 直接拼：它还留着别的服务器
+        #: （停用 / 已删的）上一次的结局，那些不是这一次说的话。
+        lines: list[str] = []
+        if error:
+            accepted = self.page.observe(
+                error=error, declaration_key=declaration_key, generation=generation)
+            if not accepted:
+                self.refresh()
+                self._say("测试结果已过期：声明已经变了，这一次的结果没有采用", tone="fail")
+                return
+            verdict = mcp_settings.verdict_for(error=error)
+            text = mcp_settings.verdict_text(verdict, error)
+            # 一次探测覆盖所有启用中的服务器：异常（例如握手超时）对每一台都成立，
+            # 都给它们写上这一句，不能让别的行留着上一次的旧结论或泛泛的兜底句。
+            for item in self.page.settings.servers():
+                if item.get("enabled"):
+                    self.test_texts[str(item.get("serverId") or "")] = text
+        else:
+            accepted = self.page.observe(
+                payload, declaration_key=declaration_key, generation=generation)
+            if not accepted:
+                self.refresh()
+                self._say("测试结果已过期：声明已经变了，这一次的结果没有采用", tone="fail")
+                return
+            for state in payload.get("servers") or []:
+                if not isinstance(state, dict):
+                    continue
+                server_id = str(state.get("serverId") or "")
+                if server_id:
+                    self.test_texts[server_id] = mcp_settings.verdict_text_for_state(state)
+                    lines.append(f"{server_id}：{self.test_texts[server_id]}")
+            text = self.test_texts.get(target, "")
+        self.refresh()
+        if error:
+            self._say(f"{target}：{text}" if target else f"测试没有完成：{text}", tone="fail")
+        elif target and text:
+            self._say(f"{target}：{text}", tone=_verdict_tone(text))
+        elif target:
+            self._say(f"{target}：测试结束了，但没有拿到它的状态", tone="fail")
+        else:
+            if len(lines) > 3:
+                shown = "；".join(lines[:3])
+                lines_text = f"{shown}；另有 {len(lines) - 3} 台的结果见各行"
+            else:
+                lines_text = "；".join(lines) or "测试结束了，但没有拿到状态"
+            tone = "ok"
+            for state in payload.get("servers") or []:
+                if not isinstance(state, dict):
+                    continue
+                item_tone = _verdict_tone(self.test_texts.get(
+                    str(state.get("serverId") or ""), ""))
+                if item_tone == "fail":
+                    tone = "fail"
+                    break
+                if item_tone == "warn":
+                    tone = "warn"
+            self._say(lines_text, tone=tone if lines else "")
 
     def delete_server(self, server_id: str) -> bool:
         """删一台的第一步：把**页内确认条**摆出来（这一步一个字节都不动）。
@@ -759,7 +1254,7 @@ class McpWidget:
         点「确认删除」或按 Tab 走完才发生。取消 / Esc / 直接回车都停在原地。
         """
         row = next(
-            (item for item in self.page.visible_rows() if item["serverId"] == server_id),
+            (item for item in self.page.rows_without_probing() if item["serverId"] == server_id),
             None,
         )
         label = row["label"] if row else server_id
@@ -777,11 +1272,13 @@ class McpWidget:
             return False
         reason = self.page.settings.remove(server_id)
         if reason:
-            self._say(f"没删掉：{reason}")
+            self._say(f"没删掉：{reason}", tone="fail")
             return False
         self.test_texts.pop(server_id, None)
         self.refresh()
-        self._say(f"已删除 {server_id}")
+        self._say(f"已删除 {server_id}", tone="ok")
+        self.start_probe(prefix=f"已删除 {server_id}")
+        _focus(self.add_button)
         return True
 
     def _on_delete_cancelled(self) -> None:
@@ -793,58 +1290,90 @@ class McpWidget:
     # -- 列表 -------------------------------------------------------------
 
     def refresh(self) -> None:
-        from PySide6.QtWidgets import QPushButton
-
-        rows = self.page.visible_rows()
+        # **只重放**已经拿到的探测结果：刷新这一页不再连第二次（见类文档）。
+        rows = self.page.rows_without_probing()
+        restore = next(((item['row']['serverId'], action) for item in self.row_actions
+                        for action, button in item.items() if action != 'row' and button.hasFocus()), None)
+        probing = self._probe_call.is_running()
         self.list_rows.clear()
         self.row_actions = []
         for row in rows:
+            probing_here = probing and bool(row["enabled"])
             # 次行只写中文事实：传输字段值（stdio / http）换成它在哪儿跑，`describe()` 那条
             # 完整原文（带原始状态词与字段名）只进悬停提示——它原来也在这行里，于是同一句话
             # 被读了两遍，还带着两个不该上屏的词。
-            facts = [
-                f"{TRANSPORT_TEXT.get(row['transport'], row['transport'])} · {row['target']}",
-                mcp_settings.status_text(row["status"]),
-                row["serverVersion"] or "—",
-            ]
+            transport = TRANSPORT_TEXT.get(row["transport"], row["transport"])
+            facts = [transport, mcp_settings.status_text(row["status"])]
+            if not self.compact:
+                facts.insert(1, row["target"])
+                facts.append(row["serverVersion"] or "—")
             if row["toolCount"]:
                 facts.append(f"{row['toolCount']} 个工具")
+            if probing_here:
+                facts.append(self.PROBING_TEXT)
             note = self.test_texts.get(row["serverId"])
+            # 停用的那一行上留着的是**过去**的测试结果：它不描述现在（现在连都没连），
+            # 所以加上「上次」两个字——同一行里两个状态要分得清谁先谁后。
             if note:
-                facts.append(f"测试：{note}")
+                facts.append(f"{'上次测试' if not row['enabled'] else '测试'}：{note}")
             reason = str(row["reasonText"] or "")
-            # 测试那一句里已经带着原文（"它说的是：HTTP 401"）时就不再重复一遍原文：
-            # 同一行上说两次同一件事，读的人只会以为有两个原因。
-            if reason and reason not in (note or ""):
+            # 测试那一句里已经带着原文（"它说的是：HTTP 401"）时就不再重复一遍原文；
+            # 未知状态且已有测试结论（例如探针抛异常）时兜底 reason 只是「连不上本机
+            # 执行引擎」这类泛泛的话，与结论重复且误导，也不上屏。
+            if reason and reason not in (note or "") and not (note and row["status"] == "unknown"):
                 facts.append(reason)
             meta = " · ".join(str(fact) for fact in facts)
-            toggle = QPushButton("停用" if row["enabled"] else "启用")
-            test = QPushButton("测试连接")
-            remove = QPushButton("删除")
+            toggle = _row_button("停用" if row["enabled"] else "启用", self.list_rows.widget)
+            test = _row_button(self.CANCEL_BUTTON if probing_here else self.TEST_BUTTON,
+                               self.list_rows.widget)
+            test.setEnabled(bool(probing_here or row["enabled"]))
+            if probing_here:
+                test.setToolTip(self.CANCEL_TIP)
+                test.setAccessibleDescription(self.CANCEL_TIP)
+                test.clicked.connect(lambda _checked=False: self.cancel_probe())
+            elif not row["enabled"]:
+                test.setToolTip(mcp_settings.TEST_DISABLED_REASON)
+                test.setAccessibleDescription(mcp_settings.TEST_DISABLED_REASON)
+            remove = _row_button("删除", self.list_rows.widget, danger=True)
             toggle.clicked.connect(lambda _checked=False, item=row: self.toggle(item))
-            test.clicked.connect(
-                lambda _checked=False, item=row: self.test_connection(item["serverId"])
-            )
+            if not probing_here:
+                test.clicked.connect(
+                    lambda _checked=False, item=row: self.test_connection(item["serverId"])
+                )
             remove.clicked.connect(
                 lambda _checked=False, item=row: self.delete_server(item["serverId"])
             )
+            edit = _row_button("编辑", self.list_rows.widget)
+            edit.clicked.connect(lambda checked=False, sid=row["serverId"]: self.edit_server(sid))
+            actions = {"toggle": toggle, "test": test, "edit": edit}
+            if row["timeoutWarning"]:
+                reset = _row_button("回到默认", self.list_rows.widget)
+                reset.clicked.connect(lambda checked=False, sid=row["serverId"]: self._reset_timeout(sid))
+                reset.setAccessibleDescription(row["timeoutWarning"])
+                actions["reset"] = reset
+            actions["delete"] = remove
+            if row["timeoutWarning"]:
+                meta += "\n" + row["timeoutWarning"]
             drawn = self.list_rows.add_row(
-                f"{row['label']}（{row['serverId']}）", meta, [toggle, test, remove])
-            # 悬停提示还带着"上一次测试说了什么"：紧凑布局里次行整条藏起来，提示是那一份
-            # 结果唯一的去处（原来它跟在 `describe()` 后面一起藏进提示）。
-            tip = self.page.describe(row["serverId"])
-            drawn.widget.setToolTip(f"{tip} · 测试：{note}" if note else tip)
-            self.row_actions.append(
-                {"row": row, "toggle": toggle, "test": test, "delete": remove}
-            )
+                f"{row['label']}（{row['serverId']}）", meta, list(actions.values()))
+            tip = self.page.describe(row["serverId"], probe=False)
+            drawn.widget.setToolTip(
+                f"{tip} · {'上次测试' if not row['enabled'] else '测试'}：{note}" if note else tip)
+            self.row_actions.append({"row": row, **actions})
+        if self.rows_changed is not None:
+            self.rows_changed()
+        if restore:
+            self._focus_row(*restore)
         problem = self.page.settings.problems()
-        self.summary.setText(
+        summary = (
             problem
             if problem
             else ("" if rows else "没有已添加的外部工具") if self.compact
             else "MCP 服务器由你自己声明：填一条启动命令或一个网址，它就成了下面的一行；"
             "那一行写着它在哪儿跑、版本和工具数，点「启用」它才会被连。"
         )
+        self.summary.setText(summary)
+        self.summary.setVisible(bool(summary))
 
 
 class AddServerForm:
@@ -876,7 +1405,7 @@ class AddServerForm:
         MODE_URL: "远端服务的网址，传输方式是 http",
     }
 
-    def __init__(self, parent=None, *, sink=None):
+    def __init__(self, parent=None, *, sink=None, update=None):
         from PySide6.QtWidgets import (
             QLineEdit,
             QPlainTextEdit,
@@ -888,6 +1417,8 @@ class AddServerForm:
         from .settings_visual import SettingsCombo, column, field
 
         self.sink = sink
+        self.update = update
+        self.original = None
         self.form = InlineForm(parent, title="添加 MCP 服务器", save_text="保存")
         self.mode = SettingsCombo(self.form)
         for value, text in self._MODE_LABELS:
@@ -896,11 +1427,19 @@ class AddServerForm:
             f"{text}：{self._MODE_TIPS[value]}" for value, text in self._MODE_LABELS))
         self.form.add_row("添加方式", self.mode)
 
-        self.json_text = QPlainTextEdit(self.form)
+        class ConfigInput(QPlainTextEdit):
+            def focusInEvent(self, event):  # noqa: N802
+                super().focusInEvent(event)
+                _reveal_focus(self)
+
+        self.json_text = ConfigInput(self.form)
         self.json_text.setPlaceholderText(
             '{"mcpServers": {"filesystem": {"command": "npx", '
             '"args": ["-y", "@modelcontextprotocol/server-filesystem", "."]}}}'
         )
+        self.mode.setAccessibleName("添加方式")
+        self.json_text.setAccessibleName("服务器配置 JSON")
+        self.json_text.setTabChangesFocus(True)
         self.json_text.setMinimumHeight(96)
         self.form.add_widget(self.json_text, 1)
 
@@ -916,9 +1455,7 @@ class AddServerForm:
         self.label_edit = QLineEdit(self.fields)
         self.label_edit.setPlaceholderText("给自己看的名字，可以留空")
         self.command_edit = QLineEdit(self.fields)
-        self.command_edit.setPlaceholderText("python -m some_server --flag 1")
         self.url_edit = QLineEdit(self.fields)
-        self.url_edit.setPlaceholderText("https://example.com/mcp")
         field(fields_form, "标识", self.server_id_edit)
         field(fields_form, "标签", self.label_edit)
         field(fields_form, "启动命令", self.command_edit)
@@ -968,18 +1505,46 @@ class AddServerForm:
         mode = self.current_mode()
         self.json_text.setVisible(mode == self.MODE_JSON)
         self.fields.setVisible(mode != self.MODE_JSON)
-        self.command_edit.setVisible(mode == self.MODE_COMMAND)
-        self.url_edit.setVisible(mode == self.MODE_URL)
+        self.command_edit.parentWidget().setVisible(mode == self.MODE_COMMAND)
+        self.url_edit.parentWidget().setVisible(mode == self.MODE_URL)
+
+    def open_add(self):
+        self.original = None
+        self._clear()
+        self.form.title_label.setText("添加 MCP 服务器")
+        self.mode.setEnabled(True)
+        self.server_id_edit.setReadOnly(False)
+        self.command_edit.setPlaceholderText("python -m some_server --flag 1")
+        self.url_edit.setPlaceholderText("https://example.com/mcp")
+        self.form.open_surface()
+        self.focus_first()
+
+    def open_edit(self, record):
+        self._clear()
+        self.original = record
+        self.form.title_label.setText("编辑 MCP 服务器")
+        self.server_id_edit.setText(record["serverId"])
+        self.server_id_edit.setReadOnly(True)
+        self.label_edit.setText(record.get("label", ""))
+        transport = record["transport"]
+        self.set_mode(self.MODE_URL if transport["kind"] == "http" else self.MODE_COMMAND)
+        self.mode.setEnabled(False)
+        # 原命令可能含复杂引号，URL 也可能含敏感参数。留空时直接保留原值。
+        hint = f"留空保留原值（{mcp_settings._target_text(transport)}）"
+        self.command_edit.setPlaceholderText(hint)
+        self.url_edit.setPlaceholderText(hint)
+        self.form.open_surface()
+        _focus(self.label_edit)
 
     def is_open(self) -> bool:
         return self.form.is_open()
 
     def focus_first(self) -> None:
         """展开之后焦点落在「添加方式」上：键盘用户接下来 Tab 就行。"""
-        self.mode.setFocus()
+        _focus(self.mode)
 
     def records(self) -> tuple[list[dict], str]:
-        """当前填的东西 → （记录列表, 原因）。形状校验仍交给 `upsert`。"""
+        """当前填的东西 → （记录列表, 原因）。形状校验仍交给 `normalize_record`。"""
         mode = self.current_mode()
         if mode == self.MODE_JSON:
             return mcp_settings.parse_pasted(self.json_text.toPlainText())
@@ -1009,15 +1574,22 @@ class AddServerForm:
 
     def _on_save(self) -> None:
         """保存：形状不对 / 写不进去都把原因留在这一面上，**不收起**。"""
-        records, reason = self.records()
+        if self.original:
+            target = None
+            if self.url_edit.text().strip() or self.command_edit.text().strip():
+                records, reason = self.records()
+                if reason:
+                    self.form.say_problem(f"没保存：{reason}")
+                    return
+                target = records[0]["transport"]
+            reason = self.update(self.original, label=self.label_edit.text().strip(), target=target)
+        else:
+            records, reason = self.records()
+            if not reason and self.sink is not None:
+                reason = self.sink(records)
         if reason:
             self.form.say_problem(f"没保存：{reason}")
             return
-        if self.sink is not None:
-            reason = self.sink(records)
-            if reason:
-                self.form.say_problem(f"没保存：{reason}")
-                return
         self.form.dismiss()
         self._clear()
 

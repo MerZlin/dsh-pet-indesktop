@@ -8,8 +8,8 @@
    "改造后行为按旧契约"的一种，而它不会自己报错。所以这里按源码逐个核对，不靠人记。
 ② **绑定层不缓存**。`current()` 每次问一次工厂：缓存一份"上次能用的服务"就会在
    引擎断开之后继续把写往一条死连接上送；缓存一份记忆内容则是第二份真相。
-③ **拿不到服务 ≠ 记忆出错**。工厂抛异常、或者返回 None，都回到文件模式（与改造前
-   逐位相同），而不是把一次记忆读写变成一次报错。
+③ 工厂抛异常或返回 None 时，`current()` 都返回 None，不让获取连接的异常冒泡。
+   仅未绑定、未迁移的配置根继续使用旧文件；断连行为另见 `test_chat_memory_disconnect.py`。
 """
 from __future__ import annotations
 
@@ -148,5 +148,5 @@ def test_the_engine_session_registers_and_drops_the_binding():
     存在且成对"正是这一批要保证的东西。
     """
     source = _source("pet/assistant/harness_session.py")
-    assert "memory_binding.use_provider(self._memory_service)" in source
-    assert "memory_binding.use_provider(None)" in source
+    assert "memory_binding.use_provider(self._memory_service," in source
+    assert "memory_binding.release_provider(self._memory_service)" in source

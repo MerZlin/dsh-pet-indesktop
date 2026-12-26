@@ -30,23 +30,27 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QObject, Qt, Signal, Slot
 from PySide6.QtWidgets import (
+    QApplication,
     QFormLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from . import theme
+
 #: 确认条 / 表单的对象名（样式与测试都按它找控件，不靠私有属性）。
 CONFIRM_STRIP_NAME = "assistant-inline-confirm"
 FORM_NAME = "assistant-inline-form"
 
-#: 这一族动作按钮的高度：28px（卡内按钮 28/32 的那一档，与决策面同一把尺）。
-DECISION_BUTTON_HEIGHT = 28
+#: 这一族动作按钮的高度：28px（`theme.CONTROL_HEIGHT`，与决策键同一把尺）。
+DECISION_BUTTON_HEIGHT = theme.CONTROL_HEIGHT
 
 
 class InlineSurface(QWidget):
@@ -100,6 +104,42 @@ class InlineSurface(QWidget):
         super().keyPressEvent(event)
 
 
+class InlineFocusReveal(QObject):
+    """活动与决策共用。键盘移入或坞缩小时，只滚动当前控件所在的内层视口。"""
+
+    def __init__(self, dock, scroll=None):
+        super().__init__(dock)
+        QApplication.instance().focusChanged.connect(self._reveal)
+        if scroll is not None:
+            # 换行重排会改动滚动范围，Qt 随后才把旧值夹回新范围。
+            scroll.verticalScrollBar().rangeChanged.connect(
+                self._reveal, Qt.ConnectionType.QueuedConnection)
+
+    @Slot()
+    def _reveal(self):
+        current = QApplication.focusWidget()
+        dock = self.parent()
+        if current is None or not dock.isAncestorOf(current):
+            return
+        ancestor = current.parentWidget()
+        while ancestor is not None and ancestor is not dock:
+            if isinstance(ancestor, QScrollArea):
+                ancestor.ensureWidgetVisible(current, 0, 0)
+                break
+            ancestor = ancestor.parentWidget()
+
+
+def restore_focus(window, target) -> bool:
+    """页面和页内确认共用。异步换页后原控件可能已经销毁或不再可见。"""
+    from shiboken6 import isValid
+
+    if (target is None or not isValid(target) or target.window() is not window
+            or not target.isVisible() or not target.isEnabled()):
+        return False
+    target.setFocus(Qt.FocusReason.OtherFocusReason)
+    return True
+
+
 class InlineConfirmStrip(InlineSurface):
     """页内确认条：一句正文 + 「确认」/「取消」。
 
@@ -113,10 +153,11 @@ class InlineConfirmStrip(InlineSurface):
 
     def __init__(self, parent=None, *, confirm_text: str = "确认") -> None:
         super().__init__(parent)
+        self._return_focus = None
         self.setObjectName(CONFIRM_STRIP_NAME)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+        layout.setSpacing(theme.SPACE_8)
         self.text_label = QLabel("", self)
         self.text_label.setObjectName(f"{CONFIRM_STRIP_NAME}-text")
         self.text_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -129,7 +170,7 @@ class InlineConfirmStrip(InlineSurface):
         layout.addWidget(self.text_label)
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
-        buttons.setSpacing(8)
+        buttons.setSpacing(theme.SPACE_8)
         self.confirm_button = QPushButton(confirm_text, self)
         self.confirm_button.setObjectName(f"{CONFIRM_STRIP_NAME}-yes")
         self.confirm_button.setProperty("decisionAction", True)
@@ -167,9 +208,21 @@ class InlineConfirmStrip(InlineSurface):
             self.text_label.setFixedWidth(int(width))
         if confirm_text is not None:
             self.confirm_button.setText(str(confirm_text))
+        if not self.is_open():
+            self._return_focus = self.window().focusWidget()
         self.open_surface()
         # 焦点在「取消」上：键盘用户第一步就能按回车/Esc 退出，不必先看清两颗按钮。
         self.cancel_button.setFocus()
+
+    def dismiss(self) -> None:
+        self._return_focus = None
+        super().dismiss()
+
+    def cancel(self) -> None:
+        target = self._return_focus
+        self.dismiss()
+        restore_focus(self.window(), target)
+        self.cancelled.emit()
 
     def confirm(self) -> None:
         self.dismiss()
@@ -195,7 +248,7 @@ class InlineForm(InlineSurface):
         self.setObjectName(FORM_NAME)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(theme.SPACE_12)
         self.title_label = QLabel(str(title or ""), self)
         self.title_label.setObjectName(f"{FORM_NAME}-title")
         self.title_label.setWordWrap(True)
@@ -226,7 +279,7 @@ class InlineForm(InlineSurface):
 
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
-        buttons.setSpacing(8)
+        buttons.setSpacing(theme.SPACE_8)
         self.save_button = QPushButton(save_text, self)
         self.save_button.setObjectName(f"{FORM_NAME}-save")
         self.save_button.setProperty("decisionAction", True)

@@ -554,3 +554,57 @@ def test_a_shared_lease_on_our_own_child_process_still_counts_as_ours(tmp_path):
     assert migrate_ui._owns_service_process(foreign) is False
     # 问不出证据时按"不归我"处理（fail-closed）
     assert migrate_ui._owns_service_process(object()) is False
+
+
+# ------------------------------------------------------------------ 9. worker 存活兜底
+def test_a_result_that_lands_after_the_surface_was_destroyed_is_discarded(tmp_path, caplog):
+    """审计 P2-5：迁移面销毁后 worker 直接 `surface_signals.finished.emit` 会抛
+    "Signal source has been deleted"（`threading.excepthook` 一条未处理异常）。
+    修法：worker 只拿 `qt_delivery.live_signal` 造的 weakref 投递口；结局投不出去
+    就记一句丢弃，迁移面 wrapper 也不再被 worker 帧持有。
+    """
+    import gc
+    import logging
+    import threading
+    import weakref
+
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    started, release = threading.Event(), threading.Event()
+
+    def runner(config, *, apply=False, progress=None, assistant=None, **_kwargs):
+        started.set()
+        assert release.wait(10), "屏障没有被放行"
+        return _Report.build()
+
+    surface = migrate_ui.MigrationSurface(
+        Config(base=tmp_path), None, runner=runner, service_probe=lambda _cfg: "")
+    ref = weakref.ref(surface)
+    caught: list = []
+    previous = threading.excepthook
+    threading.excepthook = caught.append
+    try:
+        assert surface.run_preview() is True
+        assert started.wait(10), "迁移线程没有起来"
+        surface.deleteLater()
+        QCoreApplication.sendPostedEvents(surface, QEvent.Type.DeferredDelete)
+        del surface
+        gc.collect()
+        assert ref() is None, (
+            "worker 帧里还留着迁移面：最后一次 Python 释放会落在非 GUI 线程，"
+            "C++ 析构随之在那里发生")
+        with caplog.at_level(logging.INFO):
+            release.set()
+            assert _pump(lambda: not any(
+                t.name == "assistant-migrate" and t.is_alive()
+                for t in threading.enumerate())), "迁移线程没有收口"
+    finally:
+        # 先放行并等 worker 收口，再换回原钩子：收尾那一刻的异常也要落进 `caught`。
+        release.set()
+        _pump(lambda: not any(t.name == "assistant-migrate" and t.is_alive()
+                              for t in threading.enumerate()))
+        threading.excepthook = previous
+
+    assert caught == [], f"工作线程把异常抛给了 threading.excepthook：{caught}"
+    said = [r.getMessage() for r in caplog.records if "旧数据迁移·结局" in r.getMessage()]
+    assert said and "丢弃" in said[-1], [r.getMessage() for r in caplog.records]

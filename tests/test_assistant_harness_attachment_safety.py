@@ -321,3 +321,138 @@ def test_the_identity_record_does_not_grow_with_vanished_directories(tmp_path):
     assert "turn-gone" not in state, f"目录不在了，身份记录还留着：{sorted(state)}"
     assert "turn-after" in state
 
+
+
+# ---------------------------------------- 两个会话同一个工作区：pin 要记"谁声明的"
+# 工作区的附件根只有一份（`.dsh-attachments/`），而一个工作区里可以同时开着好几个会话。
+# 修前 `release_stale_pins()` 算的是「工作区里所有 pin − 本会话 live」，于是 A 跑一次
+# 清理就把 B 还引用着的副本撤了；再过 MAX_STAGED_TURNS 轮，B 的副本被当旧副本收走。
+# 现在 pin 记着声明者（账本键 = 会话 id），松手只撤自己声明过的那几条。
+SESSION_A = "session:aaaaaaaa"
+SESSION_B = "session:bbbbbbbb"
+
+
+def _declare(workspace: Path, turn_id: str, owner: str) -> bool:
+    return stage_mod.pin(workspace, turn_id, owner=owner, reason="账本仍引用这一轮")
+
+
+def test_one_sessions_release_leaves_the_others_pin_alone(tmp_path):
+    """各自 pin / 各自 unpin：松手只动自己的那几条。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = _source(tmp_path)
+    assert stage_mod.stage(workspace, "a1", [source]).ok
+    assert stage_mod.stage(workspace, "b1", [source]).ok
+    assert _declare(workspace, "a1", SESSION_A)
+    assert _declare(workspace, "b1", SESSION_B)
+    assert set(stage_mod.pinned_turns(workspace)) == {"a1", "b1"}
+
+    released, problems = stage_mod.release_stale_pins(workspace, ["a1"], owner=SESSION_A)
+
+    assert (released, problems) == ((), ()), "A 的账本还引用着 a1：没有东西该被撤"
+    assert set(stage_mod.pinned_turns(workspace)) == {"a1", "b1"}, (
+        "A 松手把 B 的 pin 一起撤了（跨会话误撤）")
+
+    released, problems = stage_mod.release_stale_pins(workspace, (), owner=SESSION_B)
+
+    assert (released, problems) == (("b1",), ()), "B 自己松手时只撤 b1 那一条"
+    assert stage_mod.pinned_turns(workspace) == ("a1",)
+
+
+def test_pruning_in_one_session_keeps_the_other_sessions_pinned_turn(tmp_path):
+    """A 一直发到上限之外，B 仍引用着的那一轮必须还在盘上（修前这里会少一个目录）。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = _source(tmp_path)
+    assert stage_mod.stage(workspace, "b1", [source]).ok
+    assert _declare(workspace, "b1", SESSION_B)
+
+    for index in range(stage_mod.MAX_STAGED_TURNS + 3):
+        turn = f"a{index:02d}"
+        assert stage_mod.stage(workspace, turn, [source]).ok
+        assert _declare(workspace, turn, SESSION_A)
+        stage_mod.release_stale_pins(workspace, [turn], owner=SESSION_A)
+
+    assert _files(workspace, "b1"), "B 仍引用着的副本被 A 的清场收走了"
+    assert "b1" in stage_mod.pinned_turns(workspace)
+    # 上界本身没有放松：A 自己那些没被改过的副本照样按条数收回（b1 之外只留上限那几个）
+    directories = [path.name for path in _root(workspace).iterdir() if path.is_dir()]
+    assert len(directories) == stage_mod.MAX_STAGED_TURNS + 1, directories
+    assert "a00" not in directories, directories
+
+
+def test_a_release_without_a_declared_owner_releases_nothing(tmp_path):
+    """说不清是谁的声明就不动：宁可多留一份，也不撤一个可能还在用的。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = _source(tmp_path)
+    assert stage_mod.stage(workspace, "t1", [source]).ok
+    assert _declare(workspace, "t1", SESSION_A)
+
+    assert stage_mod.release_stale_pins(workspace, ()) == ((), ())
+    assert stage_mod.pinned_turns(workspace) == ("t1",)
+
+
+def test_pin_records_who_declared_it_and_unpin_touches_only_the_declaration(tmp_path):
+    """pin 幂等、记下声明者；unpin 只撤声明，不删副本（回收仍归清理那一步）。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = _source(tmp_path)
+    assert stage_mod.stage(workspace, "t1", [source]).ok
+
+    assert _declare(workspace, "t1", SESSION_A) is True
+    assert _declare(workspace, "t1", SESSION_A) is True, "同一条 pin 再声明一次也必须成功"
+    assert stage_mod._read_state(_root(workspace))["t1"]["pin_owner"] == SESSION_A
+
+    assert stage_mod.unpin(workspace, "t1") is True
+    assert stage_mod.unpin(workspace, "t1") is True, "没有 pin 过的回合 unpin 也算成功（幂等）"
+    assert stage_mod.pinned_turns(workspace) == ()
+    assert _files(workspace, "t1"), "unpin 只撤声明，副本要等清理那一步才收"
+
+
+def test_a_pin_written_before_owners_existed_is_honoured_and_never_released_by_a_stranger(
+        tmp_path):
+    """旧 pin（记录里没有声明者）：读得懂、照样保护副本、也不许被别的会话撤掉。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = _source(tmp_path)
+    assert stage_mod.stage(workspace, "old", [source]).ok
+
+    base = _root(workspace)
+    state = stage_mod._read_state(base)
+    state["old"]["pinned"] = True
+    state["old"].pop("pin_owner", None)      # 升级前写下的记录：只有 pinned，没有声明者
+    assert stage_mod._write_state(base, state)
+
+    assert "old" in stage_mod.pinned_turns(workspace), "旧 pin 读不懂就等于把它的副本判死"
+    assert stage_mod.release_stale_pins(workspace, (), owner=SESSION_A) == ((), ()), (
+        "认不出声明者的旧 pin 被别的会话撤掉了")
+    assert "old" in stage_mod.pinned_turns(workspace)
+
+    _fill(workspace, source, stage_mod.MAX_STAGED_TURNS + 2)
+    assert _files(workspace, "old"), "旧 pin 同样保护它那份副本"
+
+    # 点名收回这条路仍然可用（会话删除走的就是它），旧 pin 不会永久钉住磁盘
+    assert stage_mod.unpin(workspace, "old") is True
+    stage_mod.prune(workspace)
+    assert _files(workspace, "old") == []
+
+
+def test_a_legacy_pin_is_adopted_by_the_ledger_that_pins_it_again(tmp_path):
+    """旧 pin 在下一轮被本账 re-pin 时补上声明者，此后按新规则可撤（不会永久钉住）。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = _source(tmp_path)
+    assert stage_mod.stage(workspace, "t1", [source]).ok
+    base = _root(workspace)
+    state = stage_mod._read_state(base)
+    state["t1"]["pinned"] = True
+    state["t1"].pop("pin_owner", None)
+    assert stage_mod._write_state(base, state)
+
+    assert _declare(workspace, "t1", SESSION_A) is True
+    assert stage_mod._read_state(base)["t1"]["pin_owner"] == SESSION_A
+
+    released, _problems = stage_mod.release_stale_pins(workspace, (), owner=SESSION_A)
+    assert released == ("t1",), "补上声明者之后，本账松手就该撤掉"
+    assert stage_mod.pinned_turns(workspace) == ()

@@ -32,6 +32,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 from pet.assistant import cards as asst_cards  # noqa: E402
@@ -194,7 +195,7 @@ def test_a_delete_step_renders_the_status_symbol_and_no_emoji_on_screen():
         assert not [label.text() for label in row.findChildren(QLabel)
                     if set(label.text()) & set("✓✕●○")]
         for label in bubble.findChildren(QLabel):
-            for glyph in set(asst_cards._STEP_GLYPHS) - {"✓", "✕", "●", "○"}:
+            for glyph in set(asst_cards._STEP_GLYPHS) - {"✓", "✕", "●", "○", "·", "…", "→"}:
                 assert glyph not in label.text(), (label.objectName(), label.text())
     finally:
         bubble.hide()
@@ -230,7 +231,7 @@ def test_a_failed_card_without_text_hides_the_empty_body_line():
 
 
 def test_a_failed_card_without_text_has_no_dead_gap_before_the_action_row():
-    """运行态短原因与原始错误之间只留布局间距，不再出现旧详情钮和动作行。"""
+    """失败卡默认折叠原始错误、展开钮可见、动作行常驻；相邻空隙都不超过布局间距。"""
     bubble = _failed_card_without_text()
     try:
         from PySide6.QtWidgets import QApplication
@@ -238,12 +239,24 @@ def test_a_failed_card_without_text_has_no_dead_gap_before_the_action_row():
         if QApplication.focusWidget() is not None:
             QApplication.focusWidget().clearFocus()
         bubble._sync_action_row()
-        assert bubble.detail_toggle.isHidden()
-        assert bubble.action_row.isHidden()
+        assert not bubble.detail_toggle.isHidden()
+        assert bubble.details_expanded() is False
+        assert not bubble.action_row.isHidden()
+        assert bubble.copy_button.graphicsEffect().opacity() == 0.0
+        assert bubble.copy_button.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         bottom = bubble.runtime_row.mapTo(bubble.surface, bubble.runtime_row.rect().bottomLeft()).y()
-        detail_top = bubble.detail_label.mapTo(bubble.surface, bubble.detail_label.rect().topLeft()).y()
-        gap = detail_top - bottom - 1
+        toggle_top = bubble.detail_toggle.mapTo(
+            bubble.surface, bubble.detail_toggle.rect().topLeft()).y()
+        gap = toggle_top - bottom - 1
         assert 0 <= gap <= GAP_LIMIT, (gap, bubble.body.isHidden())
+        bubble.detail_toggle.click()
+        _pump()
+        assert bubble.details_expanded() is True
+        toggle_bottom = bubble.detail_toggle.mapTo(
+            bubble.surface, bubble.detail_toggle.rect().bottomLeft()).y()
+        detail_top = bubble.detail_label.mapTo(
+            bubble.surface, bubble.detail_label.rect().topLeft()).y()
+        assert 0 <= detail_top - toggle_bottom - 1 <= GAP_LIMIT
     finally:
         bubble.hide()
         bubble.deleteLater()

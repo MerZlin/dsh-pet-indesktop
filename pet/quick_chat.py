@@ -28,7 +28,7 @@ from .speech_bubble import BUBBLE_STYLE_PRESETS
 from .speech_bubble_text import truncate_bubble_text
 
 from .chat.compaction import guard_status_for
-from .chat.models import ChatMessage
+from .chat.models import ChatMessage, resolve_provider_key_soft
 from .chat.markdown_view import markdown_to_html
 from .chat.memory_extract import schedule_extraction
 from .chat.prompt import PromptBuilder, roleplay_inputs
@@ -393,7 +393,9 @@ class QuickChatBubble(QFrame):
         self.page_widget.setVisible(False)
         self.hint_label.setText("思考中…")
         config = self.settings.active_config
-        config.api_key = self.config.resolve_api_key(config)
+        problem = resolve_provider_key_soft(self.config, config)
+        if problem:
+            self.hint_label.setText(problem)
         roleplay_on, roleplay_scene, roleplay_cast = roleplay_inputs(self.config)
         turn_id = user.message_id
         if roleplay_on:

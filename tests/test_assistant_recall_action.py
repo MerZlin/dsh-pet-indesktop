@@ -31,6 +31,7 @@ from pet.assistant import recall_action  # noqa: E402
 from pet.assistant import session as asst_session  # noqa: E402
 from pet.assistant import attachment_store as attachment_store_mod  # noqa: E402
 from pet.assistant import session_branches as branch_mod  # noqa: E402
+from pet.assistant import theme  # noqa: E402
 from pet.assistant import turn_rewind as rewind_mod  # noqa: E402
 from tests.test_assistant_panel import _FakeService, _panel, _pump_deferred  # noqa: E402
 
@@ -432,7 +433,8 @@ def test_the_action_does_not_squeeze_the_body_in_a_narrow_window(tmp_path):
         _hover(bubble)
         assert not bubble.recall_action.button.isHidden()
         assert bubble.surface.width() == narrow, "动作行不许把气泡挤宽"
-        assert bubble.recall_action.bar.height() <= 24, "动作行是 24px 的一行轻动作"
+        assert bubble.recall_action.bar.height() == theme.ACTION_ROW_HEIGHT == 28, (
+            "动作行高只有一个真值 theme.ACTION_ROW_HEIGHT")
     finally:
         panel.deleteLater()
         _pump_deferred()

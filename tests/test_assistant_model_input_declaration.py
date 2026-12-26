@@ -12,10 +12,9 @@
 2. 声明只有**一个存储**（`harness.connections` 文档里 `models[i].facts`，Rust 侧
    `config_service.rs` 的合法形状），也就只有一个消费源：`capability_args` 与
    「图片发没发」那句通知读的是同一份；
-3. **2026-11-23（AUTO-MODEL Task B）之后**：用户不再判这三态——它们由接口回报
-   （`source=provider`）或随包目录（`source=catalog`）自动落盘；页面上只剩一行可选的
-   「上下文窗口」（只在自动链失败时出现），「最大输出」整条删除。本文件因此钉的是
-   *"用户说过的值不被覆盖、没说过的不许编、窗口那一笔的来源与作用域"*；
+3. **能力编辑层**：三态能力与「上下文窗口」手动覆盖都可编辑（未声明仍是不猜的默认）；
+   接口/目录自动落盘保留，但用户在编辑器的显式声明（`source=user`）优先且不被覆盖。
+   本文件同时钉住 *"用户没说过的能力不凭空写支持、没动过的事实来源不被改写"*；
 4. 视频：`inputVideo` 的既有三态只读回显，页面明确说明目前无法发送；
 5. 危险动作（删模型）点名目标 + 说明不可自动恢复，当前在用的模型先不给入口。
 
@@ -89,6 +88,7 @@ class FakeConnection:
 def build(app):
     connection = FakeConnection()
     window = AiSettingsWindow(AiSettingsClient(connection), session_id="session:slot0")
+    assert window.wait_for_idle(), "initial config load did not settle"
     return window, connection
 
 
@@ -140,10 +140,12 @@ def test_existing_declarations_are_hidden_but_still_reach_the_request(app):
                 "thinking": {"state": "unknown", "source": "absent"}}
     entry["facts"] = existing
     window.reload()
+    assert window.wait_for_idle()
     for name in ("ai-settings-input-image", "ai-settings-input-tools", "ai-settings-input-thinking"):
         assert window.findChild(QComboBox, name) is None
     assert window.findChild(QLabel, "ai-settings-image-summary") is None
     window._persist_document()          # 写一次：页面自己不许改写这几条声明
+    assert window.wait_for_idle()
     facts = _facts(_patched(connection), "exact-model-a")
     assert facts == existing
     argv = session_mod.capability_args(_Provider(), facts)
@@ -164,6 +166,7 @@ def test_a_new_model_left_undeclared_declares_nothing(app):
     window, connection = build(app)
     add_model(window, "brand-new-model")
     window._on_save(PAGE_MODELS)
+    assert window.wait_for_idle()
     facts = _facts(_patched(connection), "brand-new-model")
     assert facts.get("imageInput", {}).get("state") == "unknown", facts
     assert session_mod.capability_args(_Provider(model="brand-new-model"), facts) == ()
@@ -177,6 +180,7 @@ def test_an_untouched_existing_model_keeps_its_facts_verbatim(app):
     """
     window, connection = build(app)
     window._on_save(PAGE_MODELS)
+    assert window.wait_for_idle()
     facts = _facts(_patched(connection), "exact-model-a")
     assert not [key for key in ("imageInput", "toolCalling", "thinking") if key in facts], (
         f"没动过的模型被写进了契约键：{facts}")
@@ -276,6 +280,7 @@ def test_an_untouched_model_gains_no_video_fact_and_the_page_says_what_it_can_do
     """未声明的旧模型不补写事实；视频设置完全不存在。"""
     window, connection = build(app)
     window._on_save(PAGE_MODELS)
+    assert window.wait_for_idle()
 
     facts = _facts(_patched(connection), "exact-model-a")
     assert "inputVideo" not in facts, (
@@ -310,6 +315,7 @@ def _with_second_model(app):
     connection.models_document["connections"][0]["models"].append(
         {"id": "old-model", "facts": {}})
     window.reload()
+    assert window.wait_for_idle()
     return window, connection
 
 
@@ -346,7 +352,8 @@ def test_the_model_in_use_cannot_be_deleted(app):
     assert row.delete_button is None, "在用的模型不给删除入口：先切到别的模型"
     assert row.badge is not None and row.badge.text() == "在用"
     assert "都不能删除" not in row.meta_label.text()
-    assert "在用模型不能删除" in row.meta_label.text(), row.meta_label.text()
+    assert "在用模型不能删除" not in row.meta_label.text()
+    assert "在用模型不能删除" in row.toolTip() or "在用模型不能删除" in (row.badge.toolTip() if row.badge else "")
     window.deleteLater()
 
 
@@ -354,6 +361,7 @@ def test_confirming_the_deletion_is_what_removes_the_model(app):
     window, connection = _with_second_model(app)
     window._ask_delete_model("old-model")
     window.findChild(QPushButton, "ai-settings-delete-model-confirm").click()
+    assert window.wait_for_idle()
     ids = [row.get("id") for row in _models(_patched(connection))]
     assert "old-model" not in ids, ids
     assert "exact-model-a" in ids, ids
@@ -443,14 +451,14 @@ def test_the_model_page_combos_do_not_size_the_column_from_their_longest_item(ap
     try:
         window.show()
         app.processEvents()
-        assert window.model_page.column_widget.maximumWidth() == CONTENT_WIDTH
+        assert window.model_split_host.width() <= CONTENT_WIDTH
         for name in ("ai-settings-provider", "ai-settings-protocol"):
             combo = window.findChild(QComboBox, name)
             assert combo is not None, name
             assert combo.maximumWidth() == ai_settings.ROW_CONTROL_WIDTH, (
                 name, combo.maximumWidth())
             assert combo.width() <= ai_settings.ROW_CONTROL_WIDTH, (name, combo.width())
-            assert combo.minimumWidth() >= 120, (name, combo.minimumWidth())
+            assert 0 <= combo.minimumWidth() <= 120, (name, combo.minimumWidth())
             current = combo.currentText()
             assert current, name
             assert current in combo.toolTip(), (name, combo.toolTip())
@@ -559,6 +567,7 @@ def test_adding_another_model_keeps_existing_declaration(app):
     facts = {"imageInput": {"state": "unsupported", "source": "user"}}
     _models(connection.models_document)[0]["facts"] = facts
     window.reload()
+    assert window.wait_for_idle()
     add_model(window, "second-model")          # 这一笔当场写盘
     document = _patched(connection)
     assert _facts(document, "exact-model-a") == facts
@@ -574,6 +583,7 @@ def test_opening_models_does_not_draft_or_save_a_video_fact(app):
     assert connection.models_document == before, "打开页面不许写盘"
     assert not [params for method, params in connection.calls if method == "config.patch"]
     window._on_save(PAGE_MODELS)
+    assert window.wait_for_idle()
     facts = _facts(_patched(connection), "exact-model-a")
     assert "inputVideo" not in facts, facts
     window.deleteLater()
@@ -612,19 +622,19 @@ def test_model_controls_persist_protocol_and_individual_facts(app, tmp_path):
                 return json.loads(row[0])["connections"][0]
 
             window = AiSettingsWindow(AiSettingsClient(lease.client))
+            assert window.wait_for_idle()
             window.show()
             _pick(window.provider_combo, "自定义")
             window.base_url_edit.setText("https://fixture.example.invalid/v1")
             window.base_url_edit.editingFinished.emit()
             add_model(window, "settings-b")
             _pick(window.protocol_combo, "OpenAI Responses")
-            # AUTO-MODEL Task B：能力不再由用户在页面上判（三态下拉已删），这一页也不该
-            # 摆第二层折叠（编辑器自带的「更多」壳不构造）。用户没说过的话，保存之后
-            # 文档里也不许凭空出现能力事实——这是"不编"的另一半。
+            # 这一页不摆第二层折叠（编辑器自带的「更多」壳不构造）。三态下拉在，但用户
+            # 没碰过它们 ⇒ 保存之后文档里也不许凭空出现能力事实（仍是 unknown/absent）。
             assert window.findChild(QAbstractButton, "ai-settings-model-more") is None
             for field in ("imageInput", "toolCalling", "thinking"):
                 assert window.findChild(
-                    QComboBox, f"ai-settings-fact-{field}") is None, field
+                    QComboBox, f"ai-settings-fact-{field}") is not None, field
             assert "已保存" in window.status.text(), window.status.text()
             custom = disk_connection()
             assert custom["protocol"] == "openai_responses"
@@ -648,13 +658,10 @@ def test_model_controls_persist_protocol_and_individual_facts(app, tmp_path):
             supervisor.close()
 
 
-# ------------------------------------------- 5. 窗口覆盖（AUTO-MODEL Task B 之后的形状）
+# ------------------------------------------- 5. 窗口覆盖（始终可选手动覆盖）
 #:
-#: 2026-11-23 Task B：普通路径**只剩**「上下文窗口」这一个可选覆盖，而且只在自动链
-#: （端点回报 / 随包目录）都识别不到时才出现。「最大输出」整条删除（完全自动，Task A
-#: 负责派生）；三个三态能力也不再由用户判（`source=provider` / `catalog` 自动落盘）。
-#: 下面这些用例因此只钉**仍然成立**的那部分：一个可选数字、来源不被改写、清空=未声明、
-#: 非法输入不进草稿、草稿按 (连接, 模型) 记账。
+#: 上下文窗口覆盖始终可设置（预设/自定义/清除）；「最大输出」仍是自动事实、不设输入框。
+#: 下面这些用例钉：来源不被改写、清空=删除窗口事实、非法输入不进草稿、草稿按 (连接, 模型) 记账。
 WINDOW_FIELD = "ai-settings-fact-contextWindow"
 
 
@@ -693,6 +700,7 @@ def _commit_window(window):
     真正落盘在这条信号上；所以用例要么发它，要么就等于"用户还没打完"。
     """
     _limit_input(window, WINDOW_FIELD).editingFinished.emit()
+    assert window.wait_for_idle()
 
 
 def _pick(combo, text):
@@ -701,6 +709,10 @@ def _pick(combo, text):
     assert index >= 0, text
     combo.setCurrentIndex(index)
     combo.activated.emit(index)
+    owner = combo.window()
+    wait = getattr(owner, "wait_for_idle", None)
+    if callable(wait):
+        wait()
 
 
 def _set_numbers(window, window_value=None, output_value=None):
@@ -709,10 +721,10 @@ def _set_numbers(window, window_value=None, output_value=None):
 
 
 def test_only_the_optional_window_is_left_for_the_user_to_fill(app):
-    """普通路径只剩一个可选窗口覆盖；「最大输出」不再是用户设置。
+    """数值输入只有「上下文窗口」；「最大输出」自动，三态能力是下拉而非数字框。
 
     控件仍是**文本输入**：不设一个低于契约的人工上限（任何正整数都收，合法性走
-    `_declared_limit`）。`model_caps.FIELDS` 里也只该剩这一条数值项。
+    `_declared_limit`）。视频仍是只读回显，不给编辑下拉。
     """
     from PySide6.QtWidgets import QLineEdit
 
@@ -728,8 +740,9 @@ def test_only_the_optional_window_is_left_for_the_user_to_fill(app):
             "最大输出完全自动，不许再摆一个让用户填的框")
         labels = [spec.label for spec in model_caps.FIELDS if spec.kind == "number"]
         assert labels == ["上下文窗口"], labels
-        assert all(spec.kind != "tristate" for spec in model_caps.FIELDS), (
-            "三态能力不再是用户的作业（由接口/目录自动填）")
+        tristate_keys = [spec.key for spec in model_caps.FIELDS if spec.kind == "tristate"]
+        assert tristate_keys == list(model_caps.CONTRACT_KEYS)
+        assert window.findChild(QComboBox, f"ai-settings-fact-{model_caps.VIDEO_KEY}") is None
     finally:
         window.deleteLater()
 
@@ -755,6 +768,7 @@ def test_an_untouched_catalog_number_keeps_its_source(app):
                  contextWindow={"value": 64000, "source": "catalog"},
                  maxOutputTokens={"value": 2048, "source": "catalog"})
         window.reload()
+        assert window.wait_for_idle()
         assert _limit_input(window, WINDOW_FIELD).text() == "64000"
         add_model(window, "another-model")      # 另一次改动带出来的写盘
         facts = _facts(_patched(connection), "exact-model-a")
@@ -775,6 +789,7 @@ def test_clearing_a_number_returns_it_to_unknown(app):
                           "maxOutputTokens": {"value": 2048, "source": "catalog"},
                           "imageInput": {"state": "supported", "source": "user"}}
         window.reload()
+        assert window.wait_for_idle()
         _limit_input(window, WINDOW_FIELD).clear()
         _commit_window(window)
         facts = _facts(_patched(connection), "exact-model-a")
@@ -797,6 +812,7 @@ def test_an_invalid_number_is_shown_and_never_saved(app):
         entry = _models(connection.models_document)[0]
         entry["facts"] = {"contextWindow": {"value": 64000, "source": "catalog"}}
         window.reload()
+        assert window.wait_for_idle()
         before = [params for method, params in connection.calls if method == "config.patch"]
         for bad in ("abc", "0", "-5", "1.5", "1e3x"):
             _limit_input(window, WINDOW_FIELD).setText(bad)
@@ -824,11 +840,13 @@ def test_a_new_model_does_not_inherit_the_previous_numbers(app):
     """新模型的框是空的：上一个模型的数字不许跟过来。"""
     window, connection = build(app)
     try:
-        models = _models(connection.models_document)
-        models.append({"id": "brand-new-model", "facts": {}})
+        # `_models()` 返回的是列表浅拷贝；必须直接写进文档的连接 models 才真的落盘/可读。
+        connection.models_document["connections"][0]["models"].append(
+            {"id": "brand-new-model", "facts": {}})
         connection.models_document["assistantModelRef"] = {
             "connectionId": "conn:one", "modelId": "exact-model-a"}
         window.reload()
+        assert window.wait_for_idle()
         _set_numbers(window, "131072", "8192")
         _commit_window(window)
         assert _facts(_patched(connection), "exact-model-a")["contextWindow"]["value"] == 131072
@@ -837,10 +855,14 @@ def test_a_new_model_does_not_inherit_the_previous_numbers(app):
         connection.models_document["assistantModelRef"] = {
             "connectionId": "conn:one", "modelId": "brand-new-model"}
         window.reload()
+        assert window.wait_for_idle()
         assert _limit_input(window, WINDOW_FIELD).text() == "", (
             "换到新模型时数值框还留着上一个模型的数字")
         # 在新模型上做一次真改动（设为默认就写盘）：它不该继承上一个模型的数字
         window._on_default_requested("brand-new-model")
+        assert window.wait_for_idle()
+        assert window._document()["assistantModelRef"]["modelId"] == "brand-new-model"
+        assert "brand-new-model" in [m["id"] for m in _models(_patched(connection))]
         facts = _facts(_patched(connection), "brand-new-model")
         assert "contextWindow" not in facts and "maxOutputTokens" not in facts, facts
         # 原来的模型没被这次写入抹掉
@@ -863,11 +885,13 @@ def test_the_numbers_reach_the_launch_and_the_role_catalog_the_same_way(app, tmp
     connection = FakeConnection()
     window = AiSettingsWindow(AiSettingsClient(connection), session_id="session:slot0",
                               config=config)
+    assert window.wait_for_idle()
     try:
         # 窗口由用户补一次；输出由**自动链**（端点/目录）填 —— 2026-11-23 Task B 之后
         # 界面不再提供输出输入框，这里按"自动链已经填过"写进文档，验证三个读者同源。
         _declare(connection, maxOutputTokens={"value": 8192, "source": "catalog"})
         window.reload()
+        assert window.wait_for_idle()
         _set_numbers(window, "131072")
         _commit_window(window)
         assert "已保存" in window.status.text(), window.status.text()
@@ -879,6 +903,7 @@ def test_the_numbers_reach_the_launch_and_the_role_catalog_the_same_way(app, tmp
     restarted = FakeConnection()
     restarted.models_document = saved
     window = AiSettingsWindow(AiSettingsClient(restarted), session_id="session:slot0")
+    assert window.wait_for_idle()
     try:
         assert _limit_input(window, WINDOW_FIELD).text() == "131072"
     finally:
@@ -921,6 +946,7 @@ def test_a_contradiction_is_kept_verbatim_and_refused_where_it_always_was(app):
                  contextWindow={"value": 1000, "source": "provider"},
                  maxOutputTokens={"value": 2000, "source": "provider"})
         window.reload()
+        assert window.wait_for_idle()
         add_model(window, "another-model")      # 一次真改动带出来的写盘
         facts = _facts(_patched(connection), "exact-model-a")
         assert facts["contextWindow"]["value"] == 1000, facts
@@ -964,6 +990,7 @@ def _switch(window, connection_id):
                         for i in range(window.connection_combo.count())]
     window.connection_combo.setCurrentIndex(index)
     window.connection_combo.activated.emit(index)
+    assert window.wait_for_idle()
     assert window._connection_id == connection_id, window._connection_id
 
 
@@ -983,6 +1010,7 @@ def _connection_facts(document, connection_id, model_id="exact-model-a"):
 def _two_connection_window(app, first=None, second=None):
     connection = TwoConnections(first, second)
     window = AiSettingsWindow(AiSettingsClient(connection), session_id="session:slot0")
+    assert window.wait_for_idle()
     return window, connection
 
 

@@ -16,9 +16,14 @@
 2. **落盘事实不让步**：`planning` / `awaiting_approval` 态下执行侧工具（写 / 删 /
    迁移 / 记忆写 / 执行 / 定时）在 `ToolRegistry` 那一层就被拒，**真的一个字节都不
    动**；只读工具照常可用（计划模式是"只调研"，不是"什么都干不了"）；
-3. **fail-open 的方向是刻意的**：闸门自己坏掉时**放行**（回到旧行为）。计划模式不是
-   安全边界——安全边界是工作区围栏、备份、`fs_undo` 与执行器那 8 条配方；把引导层
-   做成 fail-closed 会让一次读盘异常变成"用户什么都做不了"。
+3. **两种"不知道"分开处置**：闸门**函数自己抛异常**时放行（回到旧行为，见
+   `pet.chat.agent_tools.plan_mode_refusal`）——计划模式是引导层，不是安全边界，安全
+   边界是工作区围栏、备份、`fs_undo` 与执行器那 8 条配方；但**产物读不懂**（版本 /
+   会话 id / 状态词 / 形状对不上）一律 fail-closed（`STATE_UNREADABLE`）。后者说的
+   不是"闸门坏了"，而是"这一格现在是什么**不知道**"：把它读成 `off`（用户没开计划
+   模式）就会在可能是只读期的时候放行写/删/执行，坏文件于是成了绕过闸门的一条路。
+   修复路径仍然留着：用户显式再写一份计划（`/plan` 重进 / 提交 / 作废）走的是写侧，
+   写侧把坏产物当 `off`（见 `_machine_state`），一次落盘之后读侧又读到合法产物。
 
 四态与转换（`transition()` 是**纯函数**，非法转换抛 :class:`IllegalTransition`）::
 
@@ -52,8 +57,8 @@
 （`plan.write_json_atomic`）、同一套体积与条数上限（`plan.MAX_ITEMS` / `MAX_ITEM_CHARS`
 / `MAX_FILE_BYTES`）。这几条都有用例钉住（`tests/test_assistant_plan_mode.py` §6）。
 
-**注入预算**：整段（说明 + 计划正文 + 不可信信封）硬上限 :data:`MAX_INJECT_CHARS`；
-模板是定长的，**不随历史长度变化**，计划再长也只截断正文并如实标注还剩几步。
+**注入预算**：旧引擎的整段上限为 :data:`MAX_INJECT_CHARS`，超长正文会标注省略的步数。
+Harness 的批准回合沿用其上下文预算，提交计划卡快照的完整正文。
 
 **不新增**：偏好键、设置项、Qt 依赖、线程、定时器、网络。状态只存在那一个 JSON 里
 （进程内不留影子副本），所以读盘即真相、重启即复原、删会话即一起删。
@@ -65,9 +70,11 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping
 
+from ..config_write_lock import ConfigWriteError, config_write_lock
 from . import plan as plan_ledger
 from .namespace import ASSISTANT_NAMESPACE
 from .prompt import TIME_HEAD
@@ -77,7 +84,7 @@ if TYPE_CHECKING:  # 仅为注解：运行期不 import（工具面在打开助�
 
 log = logging.getLogger(__name__)
 
-#: 产物格式版本。未知版本按"读不懂"处理（fail-soft → 当成 off），不猜字段。
+#: 产物格式版本。未知版本按"读不懂"处理（`STATE_UNREADABLE`，闸门 fail-closed），不猜字段。
 VERSION = 1
 
 # ---------------------------------------------------------------- 四态
@@ -92,6 +99,30 @@ STATE_LABELS = {
     STATE_PLANNING: "规划中",
     STATE_AWAITING_APPROVAL: "等批准",
     STATE_EXECUTING: "执行中",
+}
+
+#: 计划产物**读不懂 / 对不上**时读侧给出的判定。它**不是**状态机的第五态（`STATES`
+#: 仍是四态，产物里也永远不写这个值）：它说的是"磁盘上有一份计划产物，但我们取不出它的
+#: 事实"——版本不认识、session_id 对不上、形状不认识，或者文件根本不是能读的 JSON。
+#:
+#: 为什么必须与 `off` 分开：`off` 的意思是"用户没开计划模式"（工具按用户自己的开关
+#: 放行）；这里的意思是"我们不知道这一格现在是什么"。"不知道"按"没开"处理，闸门就会在
+#: 可能是只读期的时候放行写/删/执行——那正是本模块修掉的那条断链
+#: （坏文件 → 读成 off → `denial_reason` 返回空串 → 放行）。
+STATE_UNREADABLE = "unreadable"
+
+#: 读不懂的形态（`PlanSnapshot.damaged` 的取值）。说法只在这里写一次：日志、拒绝句都取它。
+DAMAGE_CORRUPT = "corrupt"
+DAMAGE_OVERSIZE = "oversize"
+DAMAGE_VERSION = "version"
+DAMAGE_SESSION = "session"
+DAMAGE_STATE = "state"
+DAMAGE_TEXT = {
+    DAMAGE_CORRUPT: "文件读不懂",
+    DAMAGE_OVERSIZE: "文件超过大小上限",
+    DAMAGE_VERSION: "版本对不上",
+    DAMAGE_SESSION: "会话对不上",
+    DAMAGE_STATE: "状态认不出来",
 }
 
 #: 计划稿的批准状态。与 state 分开：`executing` 只是一个位置，"批准过"是另一件事，
@@ -142,10 +173,14 @@ _TRANSITIONS = {
 }
 
 # ---------------------------------------------------------------- 上限
-#: 步数 / 单步字数 / 文件字节：**直接取账本的那三个常量**（一份真源，不抄第二份）。
+#: **表单**限制（用户手写计划 / 待办账本）：步数 / 单步字数 / 文件字节：直接取账本的
+#: 那三个常量（一份真源，不抄第二份）。
 MAX_STEPS = plan_ledger.MAX_ITEMS
 MAX_STEP_CHARS = plan_ledger.MAX_ITEM_CHARS
 MAX_FILE_BYTES = plan_ledger.MAX_FILE_BYTES
+#: 读盘侧的界**没有常数**：写入时把当时生效的那一份（引擎声明的 / 表单的）记进计划文件
+#: （`"limits"`），读回按记下的那一份清洗。抄一份"引擎上限"到这里，H 一改界产品就按旧界
+#: 截它本来接受的计划，而两边都不会红。
 #: 目标一句话的长度上限（它只用来给计划定标题，不是正文）。
 MAX_GOAL_CHARS = 80
 #: 注入整段的硬上限（说明 + 计划正文 + 不可信信封）。定长模板，不随历史增长。
@@ -163,6 +198,7 @@ CODE_STEP_TOO_LONG = "plan_mode_step_too_long"
 CODE_CREDENTIAL = "plan_mode_credential"
 CODE_PATH = "plan_mode_path"
 CODE_WRITE_FAILED = "plan_mode_write_failed"
+CODE_STALE_REVISION = "plan_mode_stale_revision"
 #: **执行侧工具被计划模式拦住**的原因码。界面侧的人话在下一批接 UI 时补进
 #: `pet/chat/agent_progress` 的 `DENIED_CODES` / `DENIED_TEXT`（那里只管"界面怎么说"，
 #: 模型看到的是本模块给的一整句话，两者不冲突）。
@@ -227,8 +263,33 @@ def _now() -> str:
 
 
 @dataclass(frozen=True)
+class PlanApproval:
+    """批准那份版本的持久归属：版本号 + 批准时有效 owner（线上会话/分支）。
+
+    产物按本地会话 id 存放；同一个本地会话 P 可以承载不同线上会话或分支，所以"P 上
+    这份产物是 executing"并不等于"此刻的线上 owner 已获批准"。这段事实随产物落盘，
+    普通发送、重试与目标续作都读同一份归属与版本。
+    """
+
+    revision: int = 0
+    owner_session: str = ""
+    owner_branch: str = ""
+
+    def matches_owner(self, online_session, branch_id) -> bool:
+        if self.owner_session and self.owner_session != str(online_session or ""):
+            return False
+        if self.owner_branch and self.owner_branch != str(branch_id or ""):
+            return False
+        return True
+
+
+@dataclass(frozen=True)
 class PlanSnapshot:
-    """一个会话此刻的计划模式事实（只读快照；``present=False`` = 从来没有计划稿）。
+    """一个会话此刻的计划模式事实（只读快照）。
+
+    ``present`` = "这一格有没有**可用的**计划稿"：从来没有稿子是假，读不懂也是假
+    （读不懂时 ``damaged`` 非空、``state`` 是 `STATE_UNREADABLE`）——界面据此不出卡，
+    闸门据此 fail-closed，同一份事实回答两个问题。
 
     ``may_execute`` 是**唯一的**"能不能动手"判据：写侧（`ToolRegistry` 那道闸）与
     读侧（界面、测试）都问它，不各算一套。
@@ -245,6 +306,11 @@ class PlanSnapshot:
     approved_at: str = ""
     voided_at: str = ""
     path: Path | None = None
+    #: 读不懂的形态（`DAMAGE_*`）；空串 = 读得懂或压根没有产物。非空时 `state` 是
+    #: `STATE_UNREADABLE`、`present` 为假，而 :func:`may_execute` 一律为假。
+    damaged: str = ""
+    #: 批准落盘时的 owner 与版本；旧产物没有这一段（`None`）时按旧行为放行。
+    approval: PlanApproval | None = None
 
     @property
     def may_execute(self) -> bool:
@@ -268,8 +334,15 @@ def may_execute(snapshot) -> bool:
     * `off`：计划模式没开，一切按用户原来的开关走（``True``）；
     * `planning` / `awaiting_approval`：一律 ``False``（草稿、以及"批准了但还没进执行"
       都不算能动手的理由）；
-    * `executing`：只有 `status == approved` 才算（见 :func:`can_execute_plan`）。
+    * `executing`：只有 `status == approved` 才算（见 :func:`can_execute_plan`）；
+    * 读不懂的产物（``damaged`` / `state == unreadable`）：一律 ``False``。
+
+    最后一条是**安全侧的**：`off` 说的是"用户没开计划模式"，而读不懂说的事实是"我们
+    不知道这一格现在是什么"。把后者按前者放行，等于在"可能是只读期"的时候让写/删/执行
+    通过——坏文件（手改、半截写入、别的版本留下、会话 id 串了）就成了绕过闸门的一条路。
     """
+    if str(getattr(snapshot, "damaged", "") or ""):
+        return False
     state = str(getattr(snapshot, "state", STATE_OFF) or STATE_OFF)
     if state == STATE_OFF:
         return True
@@ -289,6 +362,54 @@ def can_execute_plan(snapshot) -> bool:
 
 
 # ---------------------------------------------------------------- 路径
+def same_approved_revision(approved: PlanSnapshot, current: PlanSnapshot) -> bool:
+    return (can_execute_plan(current) and approved.path == current.path
+            and approved.revision == current.revision and approved.steps == current.steps
+            and approved.goal == current.goal and approved.approval == current.approval)
+
+
+def approval_matches(snapshot, *, owner=None, online_session: str = "",
+                     branch_id: str = "", revision: int | None = None) -> bool:
+    """这份批准是否属于此刻的 owner 与版本（唯一判据）。
+
+    ``owner`` 是 `ComposerOwner` 形状（``session_id`` / ``branch_id``）；没有绑定的
+    旧产物（``approval is None``）保留向后兼容，只按版本与可执行性判断。
+    """
+    if snapshot is None or not can_execute_plan(snapshot):
+        return False
+    current_revision = int(getattr(snapshot, "revision", 0) or 0)
+    if revision is not None and current_revision != int(revision):
+        return False
+    approval = getattr(snapshot, "approval", None)
+    if approval is None:
+        return True
+    if int(approval.revision or 0) != current_revision:
+        return False
+    if owner is not None:
+        online_session = str(getattr(owner, "session_id", "") or "")
+        branch_id = str(getattr(owner, "branch_id", "") or "")
+    if not (approval.owner_session or approval.owner_branch):
+        return True
+    return approval.matches_owner(online_session, branch_id)
+
+
+def projection_matches_approval(snapshot, plan) -> bool:
+    """分支投影是否是这份已批准版本（普通发送/重试/续作只注入对应批准的版本）。
+
+    投影只有步骤条目与出处，没有批准状态；它必须可读、非空，并与批准产物的版本步骤
+    逐项一致。无投影/读不成/版本不同一律返回 False。
+    """
+    if snapshot is None or not can_execute_plan(snapshot):
+        return False
+    if plan is None or not getattr(plan, "ok", False):
+        return False
+    items = tuple(
+        str(getattr(item, "text", "") or "").strip()
+        for item in (getattr(plan, "items", ()) or ()))
+    steps = tuple(str(step or "").strip() for step in (getattr(snapshot, "steps", ()) or ()))
+    return bool(steps) and items == steps
+
+
 def plan_mode_path(config, session_id, *,
                    character_id: str = ASSISTANT_NAMESPACE) -> Path | None:
     """→ 该助手会话的计划产物路径；非助手命名空间 / 非法会话 id 返回 ``None``。
@@ -305,42 +426,136 @@ def plan_mode_path(config, session_id, *,
 
 
 # ---------------------------------------------------------------- 读写
-def _read(path: Path, session_id) -> dict | None:
-    """读并做格式闸；读不懂返回 ``None``（调用方降级成 off，绝不猜字段）。"""
+#: 同一份产物、同一种"读不懂"只留**一条** WARNING（进程级、有界）：闸门每次执行侧工具
+#: 调用都会读一遍，坏文件不该把日志刷满——第 2 次起降成 debug（拒绝照旧发生，那是行为，
+#: 不是日志）。键里带形态，所以"版本修好了、会话又串了"会再留一条。
+_WARNED: dict = {}
+_WARNED_LIMIT = 64
+
+
+def _warn_once(path: Path, damage: str, message: str, *args) -> None:
+    key = (str(path), damage)
+    if key in _WARNED:
+        log.debug(message, *args)
+        return
+    if len(_WARNED) >= _WARNED_LIMIT:
+        _WARNED.clear()
+    _WARNED[key] = None
+    log.warning(message, *args)
+
+
+def _read(path: Path, session_id) -> tuple[dict | None, str]:
+    """读并做格式闸：``(产物, 读不懂的形态)``；读得懂时形态是空串。
+
+    **"没有文件"与"读不懂"是两件不同的事实**，这条函数把它们分开返回：前者是"这条会话
+    还没有计划稿"（``off``，工具按用户开关放行），后者是"有一份稿子，但我们不知道它说
+    什么"（`STATE_UNREADABLE`，闸门必须 fail-closed）。把它们并成同一个 ``None``，闸门
+    就会在后者上放行——本模块修掉的那条断链就是从这儿开始的。
+
+    每一种"读不懂"都留一条 WARNING（每种形态每份产物一次，见 :func:`_warn_once`）：
+    **版本与会话 id 对不上以前是静默的**，用户只能看到"计划模式好像没了"，看不到
+    "盘上那份稿子被谁改过/串了会话"。
+    """
     try:
-        if path.stat().st_size > MAX_FILE_BYTES:
-            log.warning("计划产物超过大小上限，按没有计划处理：%s", path)
-            return None
-        data = json.loads(path.read_text(encoding="utf-8"))
+        size = path.stat().st_size
     except FileNotFoundError:
-        return None
+        return None, ""
+    except OSError as exc:
+        _warn_once(path, DAMAGE_CORRUPT,
+                   "计划产物读不到（按读不懂处理）：%s (%s)", path, type(exc).__name__)
+        return None, DAMAGE_CORRUPT
+    if size > MAX_FILE_BYTES:
+        _warn_once(path, DAMAGE_OVERSIZE,
+                   "计划产物超过大小上限，按读不懂处理：%s (%s 字节)", path, size)
+        return None, DAMAGE_OVERSIZE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError) as exc:
-        log.warning("计划产物读取失败（按没有计划处理）：%s (%s)", path, type(exc).__name__)
-        return None
-    if not isinstance(data, dict) or data.get("version") != VERSION:
-        return None
+        _warn_once(path, DAMAGE_CORRUPT,
+                   "计划产物读取失败（按读不懂处理）：%s (%s)", path, type(exc).__name__)
+        return None, DAMAGE_CORRUPT
+    if not isinstance(data, dict):
+        _warn_once(path, DAMAGE_CORRUPT, "计划产物不是一份对象（按读不懂处理）：%s", path)
+        return None, DAMAGE_CORRUPT
+    version = data.get("version")
+    if version != VERSION:
+        _warn_once(path, DAMAGE_VERSION,
+                   "计划产物版本不认识（读到 %r，本模块写的是 %r），按读不懂处理：%s",
+                   version, VERSION, path)
+        return None, DAMAGE_VERSION
     if str(data.get("session_id") or "") != str(session_id):
+        # 会话 id 本身不进日志：它只需要回答"对不上"，不需要把别人的会话名抄一遍。
+        _warn_once(path, DAMAGE_SESSION,
+                   "计划产物的 session_id 与这条会话对不上，按读不懂处理：%s", path)
+        return None, DAMAGE_SESSION
+    if str(data.get("state") or STATE_OFF) not in STATES:
+        _warn_once(path, DAMAGE_STATE,
+                   "计划产物里的 state 不认识（读到 %r），按读不懂处理：%s",
+                   data.get("state"), path)
+        return None, DAMAGE_STATE
+    return data, ""
+
+
+def _int_or(value, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _approval_from(data) -> PlanApproval | None:
+    raw = data.get("approval") if isinstance(data, Mapping) else None
+    if not isinstance(raw, Mapping):
         return None
-    return data
+    revision = _int_or(raw.get("revision"), _int_or(data.get("revision"), -1))
+    return PlanApproval(
+        revision=revision,
+        owner_session=str(raw.get("owner_session") or ""),
+        owner_branch=str(raw.get("owner_branch") or ""),
+    )
 
 
-def _summary(path: Path, session_id) -> tuple[str, str] | None:
-    """只取 ``(state, status)`` 的**轻量**读法：闸门每次工具调用都要问，路径上不做
-    正文清洗（清洗是 12 步满长计划里最贵的一段，实测 ~0.4 ms）。
+def _approval_dict(approval: PlanApproval | None) -> dict | None:
+    if approval is None:
+        return None
+    return {
+        "revision": int(approval.revision or 0),
+        "owner_session": str(approval.owner_session or ""),
+        "owner_branch": str(approval.owner_branch or ""),
+    }
+
+
+def _normalize_approval(raw, revision: int) -> PlanApproval | None:
+    if raw is None:
+        return None
+    if isinstance(raw, Mapping):
+        online = raw.get("owner_session") or raw.get("session_id") or ""
+        branch = raw.get("owner_branch") or raw.get("branch_id") or ""
+    else:
+        online = getattr(raw, "owner_session", getattr(raw, "session_id", "")) or ""
+        branch = getattr(raw, "owner_branch", getattr(raw, "branch_id", "")) or ""
+    return PlanApproval(revision=int(revision), owner_session=str(online),
+                        owner_branch=str(branch))
+
+
+def _summary(path: Path, session_id) -> PlanSnapshot:
+    """只取 ``state`` / ``status`` / ``damaged`` / ``present`` 的**轻量**读法：闸门每次
+    工具调用都要问，路径上不做正文清洗（清洗是 12 步满长计划里最贵的一段，实测 ~0.4 ms）。
 
     这里不返回任何计划正文，所以"不洗正文"不构成泄露面：正文要显示时走
-    :func:`snapshot`（它照样逐条清洗）。
+    :func:`snapshot`（它照样逐条清洗）。两个函数对同一个文件的判定逐字节一致。
     """
-    data = _read(path, session_id)
+    data, damage = _read(path, session_id)
+    if damage:
+        return PlanSnapshot(state=STATE_UNREADABLE, damaged=damage, path=path)
     if data is None:
-        return None
-    state = str(data.get("state") or STATE_OFF)
-    if state not in STATES:
-        return None
+        return PlanSnapshot(path=path)
     status = str(data.get("status") or STATUS_DRAFT)
     if status not in STATUSES:
         status = STATUS_DRAFT
-    return state, status
+    return PlanSnapshot(state=str(data.get("state") or STATE_OFF), status=status,
+                        revision=max(0, _int_or(data.get("revision"), 0)),
+                        present=True, path=path, approval=_approval_from(data))
 
 
 def _clean_goal(text) -> str:
@@ -350,22 +565,44 @@ def _clean_goal(text) -> str:
     return plan_ledger.sanitize_text(raw)[:MAX_GOAL_CHARS]
 
 
-def _clean_steps(rows) -> tuple:
-    """读盘侧清洗（磁盘可被手改：凭据/路径/超长一律就地处理，不信任写入方）。"""
+def _clean_steps(rows, limits=None) -> tuple:
+    """读盘侧清洗（磁盘可被手改：凭据/路径/超长一律就地处理，不信任写入方）。
+
+    上界**不是模块常数**：用这份产物自己记下的那一份界（`_artifact` 的 ``limits``）——
+    引擎交来的计划按引擎声明的界，用户手写的按表单的界。``None``（旧产物 / 旧引擎没声明）
+    时只做清洗，**不截条数、不截字数**：替它挑一个数就是在猜，而猜错了没人会红。
+    """
+    max_items, max_chars = _recorded_bounds(limits)
     steps: list[str] = []
-    for row in list(rows or ())[:MAX_STEPS]:
+    for row in list(rows or ()):
+        if max_items is not None and len(steps) >= max_items:
+            break
         if not isinstance(row, str):
             continue
         text = plan_ledger.sanitize_text(row)
         if not text:
             continue
-        steps.append(text[:MAX_STEP_CHARS])
+        steps.append(text[:max_chars] if max_chars is not None else text)
     return tuple(steps)
+
+
+def _recorded_bounds(limits) -> tuple[int | None, int | None]:
+    """产物里记下的界 → `(条数, 字数)`；缺哪一项就是"这一项没记"，不替它补。"""
+    if not isinstance(limits, Mapping):
+        return None, None
+    items = limits.get("maxItems")
+    chars = limits.get("maxItemChars")
+    items = items if isinstance(items, int) and not isinstance(items, bool) and items >= 1 else None
+    chars = chars if isinstance(chars, int) and not isinstance(chars, bool) and chars >= 1 else None
+    return items, chars
 
 
 def snapshot(config, session_id, *,
              character_id: str = ASSISTANT_NAMESPACE) -> PlanSnapshot:
-    """读一个会话此刻的计划模式事实（**fail-soft**：读不到 = 没有计划模式）。
+    """读一个会话此刻的计划模式事实。
+
+    两种"没有计划"必须分开：文件不存在 → `off`（按用户开关走）；文件在但**读不懂**
+    → `STATE_UNREADABLE` + ``damaged``（闸门 fail-closed，见 :func:`may_execute`）。
 
     进程内不留影子副本：每次调用都读那一个 JSON（几微秒），所以"界面显示的"与
     "闸门判的"永远是同一份磁盘事实，重启也不会漂。
@@ -373,7 +610,9 @@ def snapshot(config, session_id, *,
     path = plan_mode_path(config, session_id, character_id=character_id)
     if path is None:
         return PlanSnapshot()
-    data = _read(path, session_id)
+    data, damage = _read(path, session_id)
+    if damage:
+        return PlanSnapshot(state=STATE_UNREADABLE, damaged=damage, path=path)
     if data is None:
         return PlanSnapshot(path=path)
     state = str(data.get("state") or STATE_OFF)
@@ -390,7 +629,7 @@ def snapshot(config, session_id, *,
         state=state,
         status=status,
         goal=_clean_goal(data.get("goal")),
-        steps=_clean_steps(data.get("steps")),
+        steps=_clean_steps(data.get("steps"), data.get("limits")),
         revision=max(0, revision),
         present=True,
         created_at=str(data.get("created_at") or ""),
@@ -398,34 +637,40 @@ def snapshot(config, session_id, *,
         approved_at=str(data.get("approved_at") or ""),
         voided_at=str(data.get("voided_at") or ""),
         path=path,
+        approval=_approval_from(data),
     )
 
 
-def state_of(config, session_id, *, character_id: str = ASSISTANT_NAMESPACE) -> str:
-    """只要状态（**轻量**：不做正文清洗，闸门/徽标的高频路径用它）。"""
+def state_of(config, session_id, *, character_id: str = ASSISTANT_NAMESPACE,
+             owner=None) -> str:
+    """只要状态（**轻量**：不做正文清洗，闸门/徽标的高频路径用它）。
+
+    读不懂的产物返回 `STATE_UNREADABLE`（不是 `off`）：问"计划模式开着吗"的调用方
+    （Harness 的只读声明、界面态标、`/plan` 的切换）都必须看得见"这一格不知道"。
+    给了 `owner` 时，executing 还必须是这份 owner 已批准的那一版；否则按 `off`。
+    """
     path = plan_mode_path(config, session_id, character_id=character_id)
     if path is None:
         return STATE_OFF
-    summary = _summary(path, session_id)
-    return summary[0] if summary is not None else STATE_OFF
+    snapshot = _summary(path, session_id)
+    if snapshot.state == STATE_EXECUTING and owner is not None:
+        if not approval_matches(snapshot, owner=owner):
+            return STATE_OFF
+    return snapshot.state
 
 
 def gate_snapshot(config, session_id, *,
                   character_id: str = ASSISTANT_NAMESPACE) -> PlanSnapshot:
-    """闸门用的快照：只有 `state` / `status`（+ `present`），不带计划正文。
+    """闸门用的快照：只有 `state` / `status`（+ `present` / `damaged`），不带计划正文。
 
     与 :func:`snapshot` **同一次读盘、同一套格式闸**，只是省掉正文清洗——闸门本来
-    不看正文，也没机会把它泄出去。两者对同一个文件的 `state`/`status` 判定逐字节
-    一致（有用例钉住）。
+    不看正文，也没机会把它泄出去。两者对同一个文件的 `state`/`status`/`damaged` 判定
+    逐字节一致（有用例钉住）。
     """
     path = plan_mode_path(config, session_id, character_id=character_id)
     if path is None:
         return PlanSnapshot()
-    summary = _summary(path, session_id)
-    if summary is None:
-        return PlanSnapshot(path=path)
-    state, status = summary
-    return PlanSnapshot(state=state, status=status, present=True, path=path)
+    return _summary(path, session_id)
 
 
 def _save(config, session_id, artifact: dict, *,
@@ -444,6 +689,21 @@ def _save(config, session_id, artifact: dict, *,
         raise PlanModeError(str(exc), CODE_WRITE_FAILED) from exc
 
 
+def _serialize_plan_write(action):
+    @wraps(action)
+    def guarded(config, session_id, *args, character_id=ASSISTANT_NAMESPACE, **kwargs):
+        path = plan_mode_path(config, session_id, character_id=character_id)
+        try:
+            if path is not None:
+                with config_write_lock(path.parent):
+                    return action(config, session_id, *args, character_id=character_id, **kwargs)
+        except ConfigWriteError as exc:
+            raise PlanModeError("无法锁定计划文件，这次没有保存", CODE_WRITE_FAILED) from exc
+        return action(config, session_id, *args, character_id=character_id, **kwargs)
+
+    return guarded
+
+
 def delete_plan_mode(config, session_id, *,
                      character_id: str = ASSISTANT_NAMESPACE) -> bool:
     """删掉某条会话的计划产物（会话删除时由 `plan.delete_plan` 连带调用）。"""
@@ -451,13 +711,11 @@ def delete_plan_mode(config, session_id, *,
     if path is None:
         return False
     try:
-        path.unlink(missing_ok=True)
-        try:
-            path.parent.rmdir()
-        except OSError:
-            pass
+        if path.parent.exists():
+            with config_write_lock(path.parent):
+                path.unlink(missing_ok=True)
         return True
-    except OSError as exc:
+    except (OSError, ConfigWriteError) as exc:
         log.warning("计划产物删除失败：%s (%s)", path, type(exc).__name__)
         return False
 
@@ -488,7 +746,14 @@ def transition(state, event) -> str:
 
 def _artifact(previous: PlanSnapshot, session_id, *, state: str, status: str,
               steps, goal: str, revision: int, now: str,
-              approved_at: str = "", voided_at: str = "") -> dict:
+              approved_at: str = "", voided_at: str = "", limits=None,
+              approval: PlanApproval | None = None) -> dict:
+    """一份计划产物。
+
+    ``limits`` 是**写入时生效的那一份界**（引擎声明的原样，或表单那一档），读回据此清洗。
+    它跟着产物走，所以"读"不需要另一份判据、更不需要模块里的常数；``None`` = 提交它的
+    那份引擎没声明界，读回也**不替它补**。
+    """
     return {
         "version": VERSION,
         "session_id": str(session_id),
@@ -496,11 +761,13 @@ def _artifact(previous: PlanSnapshot, session_id, *, state: str, status: str,
         "status": status,
         "goal": goal,
         "steps": [str(step) for step in steps],
+        "limits": limits,
         "revision": int(revision),
         "created_at": previous.created_at or now,
         "updated_at": now,
         "approved_at": approved_at,
         "voided_at": voided_at,
+        "approval": _approval_dict(approval),
     }
 
 
@@ -508,6 +775,23 @@ def _load_present(config, session_id, character_id) -> PlanSnapshot:
     return snapshot(config, session_id, character_id=character_id)
 
 
+def _machine_state(snapshot) -> str:
+    """状态机眼里的"现在在哪一态"：读不懂的产物按 `off`。
+
+    读侧（闸门与界面）把坏产物当"不知道"并 fail-closed；写侧不能也当成"不知道"，否则
+    `/plan` 重进、提交、作废这些**用户显式动作**永远走不动，坏文件就只能靠手删——那等于
+    用"不知道"把用户锁在外面。
+
+    这不是放宽闸门：让路的是一次**显式落盘**（写入方是用户动作或已批准的路径），落完之后
+    读侧读到的又是一份合法产物，闸门照旧按它判。作废/批准这类"要靠现有批准状态"的动作
+    在这里仍然被拒（`off` 走到 `approve` 是表外转换）。
+    """
+    if str(getattr(snapshot, "damaged", "") or ""):
+        return STATE_OFF
+    return str(getattr(snapshot, "state", STATE_OFF) or STATE_OFF)
+
+
+@_serialize_plan_write
 def enter(config, session_id, *, goal="", character_id: str = ASSISTANT_NAMESPACE) -> PlanSnapshot:
     """进入规划态（**只有用户能开**：这个函数是界面入口，不是模型工具）。
 
@@ -515,7 +799,7 @@ def enter(config, session_id, *, goal="", character_id: str = ASSISTANT_NAMESPAC
     这样"第几次规划"在磁盘上可查。
     """
     current = _load_present(config, session_id, character_id)
-    state = transition(current.state, EVENT_ENTER)
+    state = transition(_machine_state(current), EVENT_ENTER)
     now = _now()
     # 版本号只在**提交**时加：`enter` 只是开一张空稿，第几次"提交过计划"才是版本。
     artifact = _artifact(
@@ -525,16 +809,66 @@ def enter(config, session_id, *, goal="", character_id: str = ASSISTANT_NAMESPAC
     return snapshot(config, session_id, character_id=character_id)
 
 
-def normalize_steps(raw) -> tuple[tuple, str, str]:
+def _effective_limits(*, editing: bool, limits) -> dict | None:
+    """这次提交**实际生效**的界，原样记进产物（引擎声明的那一份不再加工）。
+
+    这是"读回要用哪一份界"的唯一答案：写入时记下来，读的时候照抄，不再问任何常数。
+    表单那一档记表单的两条（它没有 id 长度这一项，不编一个）。
+    """
+    if editing:
+        return {"maxItems": MAX_STEPS, "maxItemChars": MAX_STEP_CHARS}
+    declared = _declared_limits(limits)
+    if declared is None:
+        return None
+    recorded = {"maxItems": declared[0], "maxItemChars": declared[1]}
+    if declared[2] is not None:
+        recorded["maxIdChars"] = declared[2]
+    return recorded
+
+
+def _declared_limits(limits) -> tuple[int, int, int | None] | None:
+    """引擎声明的界 → `(maxItems, maxItemChars, maxIdChars)`；`None` = 没声明或读不懂。
+
+    拼写与 H 的 `PlanLimits` 逐字对齐（camelCase）。读不懂的声明按"没有声明"处理是**错**的
+    ——坏声明要被读成坏快照（`harness_projection._plan_limits` 就是这么判的）；这里拿到的是
+    已经过那道关的字典，所以只做防御性取值，判据仍只有一处。
+    """
+    if not isinstance(limits, dict):
+        return None
+    items = limits.get("maxItems")
+    chars = limits.get("maxItemChars")
+    if isinstance(items, bool) or not isinstance(items, int) or items < 1:
+        return None
+    if isinstance(chars, bool) or not isinstance(chars, int) or chars < 1:
+        return None
+    ids = limits.get("maxIdChars")
+    ids = ids if isinstance(ids, int) and not isinstance(ids, bool) and ids >= 1 else None
+    return int(items), int(chars), ids
+
+
+def normalize_steps(raw, *, editing: bool = True, limits: dict | None = None) -> tuple[tuple, str, str]:
     """校验一份计划步骤；``(步骤元组, 原因码, 人话原因)``，合法时后两项为空串。
 
     与账本同一条纪律：**明确拒绝**，不做"静默截掉一半"。凭据与绝对路径在**清洗前**
     就判（清洗会把它们替换掉，替换完就再也看不出原件里有密钥了）。
+
+    ``editing=False`` = 这份步骤来自**模型自己的 `plan.update`**：界由**引擎声明**
+    （答案里的 `limits`，`limits` 参数就是它），产品不维护第二份数字。三条**输入形态**
+    规则（步数上限 / 单步字数 / 不许绝对路径）是 UI 手写计划的表单限制，不是"计划是什么"
+    的事实，套在模型交上来的计划上等于把它整份吞掉；所以这一档只留"能不能上卡"的判据
+    ——类型、凭据（安全）、非空——再加上**引擎自己声明的那两条**。
+
+    `limits=None`（旧引擎没声明）**不猜**：不拿表单的 12/120，也不拿任何"当前上限"顶替；
+    那份计划引擎已经收过，产品照收。绝对路径在清洗里换成 `[路径]`，不会原样写进盘。
     """
     if not isinstance(raw, (list, tuple)):
         return (), CODE_INVALID_STEPS, (
             "steps 必须是一个字符串列表（每一步一句话），例如 [\"读一遍现有实现\"]")
-    if len(raw) > MAX_STEPS:
+    declared = _declared_limits(limits)
+    if not editing and declared is not None and len(raw) > declared[0]:
+        return (), CODE_TOO_MANY_STEPS, (
+            f"计划的引擎声明最多 {declared[0]} 步（这次给了 {len(raw)} 步）")
+    if editing and len(raw) > MAX_STEPS:
         return (), CODE_TOO_MANY_STEPS, (
             f"计划最多 {MAX_STEPS} 步（这次给了 {len(raw)} 步）：把太细的合并掉，"
             "只留真要做的")
@@ -546,16 +880,19 @@ def normalize_steps(raw) -> tuple[tuple, str, str]:
         if kind:
             return (), CODE_CREDENTIAL, (
                 f"第 {index} 步里有疑似凭据（{kind}）：计划里不许写密钥、口令或令牌")
-        if plan_ledger.has_absolute_path(entry):
+        if editing and plan_ledger.has_absolute_path(entry):
             return (), CODE_PATH, (
                 f"第 {index} 步里有绝对路径：计划只写要做什么，路径在回答里说")
         text = plan_ledger.sanitize_text(entry)
         if not text:
             return (), CODE_EMPTY_STEP, f"第 {index} 步没写内容：每一步都要说清做什么"
-        if len(text) > MAX_STEP_CHARS:
+        if editing and len(text) > MAX_STEP_CHARS:
             return (), CODE_STEP_TOO_LONG, (
                 f"第 {index} 步有 {len(text)} 字，超过 {MAX_STEP_CHARS} 字："
                 "把它拆成两步，或删掉细节")
+        if not editing and declared is not None and len(text) > declared[1]:
+            return (), CODE_STEP_TOO_LONG, (
+                f"第 {index} 步有 {len(text)} 字，超过计划声明的 {declared[1]} 字")
         steps.append(text)
     if not steps:
         return (), CODE_EMPTY_PLAN, (
@@ -563,15 +900,20 @@ def normalize_steps(raw) -> tuple[tuple, str, str]:
     return tuple(steps), "", ""
 
 
+@_serialize_plan_write
 def submit(config, session_id, steps, *, goal=None,
-           character_id: str = ASSISTANT_NAMESPACE) -> PlanSnapshot:
+           character_id: str = ASSISTANT_NAMESPACE, editing: bool = True,
+           limits: dict | None = None) -> PlanSnapshot:
     """提交（或更新）计划 → `awaiting_approval`；校验不过抛 :class:`PlanModeError`。
 
     校验**先于**状态变更与落盘：被拒的计划既不改状态，也不在磁盘上留半份稿子。
+
+    ``editing=False``：这份步骤由模型自己的 `plan.update` 交来（见
+    [`normalize_steps`]），只做"能不能上卡"的判据，不套用户手写的表单限制。
     """
     current = _load_present(config, session_id, character_id)
-    target = transition(current.state, EVENT_SUBMIT)
-    clean, code, reason = normalize_steps(steps)
+    target = transition(_machine_state(current), EVENT_SUBMIT)
+    clean, code, reason = normalize_steps(steps, editing=editing, limits=limits)
     if code:
         raise PlanModeError(reason, code)
     now = _now()
@@ -579,16 +921,25 @@ def submit(config, session_id, steps, *, goal=None,
         current, session_id, state=target, status=STATUS_DRAFT, steps=clean,
         goal=_clean_goal(goal) if goal is not None else current.goal,
         revision=current.revision + 1, now=now,
+        limits=_effective_limits(editing=editing, limits=limits),
     )
     _save(config, session_id, artifact, character_id=character_id)
     return snapshot(config, session_id, character_id=character_id)
 
 
-def approve(config, session_id, *,
-            character_id: str = ASSISTANT_NAMESPACE) -> PlanSnapshot:
-    """用户批准 → `executing`。**这是唯一能让执行侧工具放行的动作**。"""
+@_serialize_plan_write
+def approve(config, session_id, *, expect_revision: int | None = None,
+            character_id: str = ASSISTANT_NAMESPACE, approval=None) -> PlanSnapshot:
+    """用户批准 → `executing`。**这是唯一能让执行侧工具放行的动作**。
+
+    ``approval`` 是批准那一刻的有效 owner（线上会话/分支）；落盘成持久归属，供普通
+    发送、重试与目标续作核对同一会话、分支与版本。不给时按旧产物（无绑定）写入。
+    """
     current = _load_present(config, session_id, character_id)
-    target = transition(current.state, EVENT_APPROVE)
+    target = transition(_machine_state(current), EVENT_APPROVE)
+    if expect_revision is not None and current.revision != expect_revision:
+        raise PlanModeError(
+            f"计划已更新为第 {current.revision} 版，请重新查看后再批准。", CODE_STALE_REVISION)
     if not current.steps:
         raise PlanModeError(
             "还没有可批准的计划：先让助手提交一份（至少一步）再来批准", CODE_NO_PLAN)
@@ -600,11 +951,13 @@ def approve(config, session_id, *,
     artifact = _artifact(
         current, session_id, state=target, status=STATUS_APPROVED, steps=current.steps,
         goal=current.goal, revision=current.revision, now=now, approved_at=now,
+        approval=_normalize_approval(approval, current.revision),
     )
     _save(config, session_id, artifact, character_id=character_id)
     return snapshot(config, session_id, character_id=character_id)
 
 
+@_serialize_plan_write
 def revise(config, session_id, steps=None, *,
            character_id: str = ASSISTANT_NAMESPACE) -> PlanSnapshot:
     """回到规划态（**批准一起收回**）：可以顺手换一份步骤，也可以只是回去想。
@@ -613,7 +966,7 @@ def revise(config, session_id, steps=None, *,
     重新上锁、重新批准。
     """
     current = _load_present(config, session_id, character_id)
-    target = transition(current.state, EVENT_REVISE)
+    target = transition(_machine_state(current), EVENT_REVISE)
     clean = current.steps
     revision = current.revision
     if steps is not None:
@@ -630,11 +983,12 @@ def revise(config, session_id, steps=None, *,
     return snapshot(config, session_id, character_id=character_id)
 
 
+@_serialize_plan_write
 def void(config, session_id, *,
          character_id: str = ASSISTANT_NAMESPACE) -> PlanSnapshot:
     """作废：退出计划模式，稿子留在盘上、状态置 `voided`，**此后再也不能执行**。"""
     current = _load_present(config, session_id, character_id)
-    target = transition(current.state, EVENT_VOID)
+    target = transition(_machine_state(current), EVENT_VOID)
     now = _now()
     artifact = _artifact(
         current, session_id, state=target, status=STATUS_VOIDED, steps=current.steps,
@@ -644,11 +998,12 @@ def void(config, session_id, *,
     return snapshot(config, session_id, character_id=character_id)
 
 
+@_serialize_plan_write
 def leave(config, session_id, *,
           character_id: str = ASSISTANT_NAMESPACE) -> PlanSnapshot:
     """退出计划模式（不改稿子）。`off` 时重复调用是**无操作**，不是错误。"""
     current = _load_present(config, session_id, character_id)
-    target = transition(current.state, EVENT_LEAVE)
+    target = transition(_machine_state(current), EVENT_LEAVE)
     if not current.present:
         return PlanSnapshot(state=target, path=current.path)
     now = _now()
@@ -677,6 +1032,10 @@ _DENIAL_UNAPPROVED = (
     "这份计划没有获得批准（未提交或已作废）：{tool} 这次没有执行，一个字节都没动"
     "——先让用户批准计划，或退出计划模式。"
 )
+_DENIAL_DAMAGED = (
+    "这份计划取不出来（{why}）：{tool} 这次没有执行，一个字节都没动"
+    "——先退出或重进计划模式（/plan）重新写一份，再来动手。"
+)
 
 
 def denial_reason(snapshot_or_state, tool="这一步") -> str:
@@ -684,14 +1043,23 @@ def denial_reason(snapshot_or_state, tool="这一步") -> str:
 
     `off` 与"已批准的 executing"返回空串——闸门因此不需要自己维护工具名单。
     传状态字符串时按"没有批准证据"处理（字符串里没有 `status`）。
+    读不懂的产物**不放行**，也不归成 `off`：它说的事实是"这份计划取不出来"，所以理由
+    里要点名是哪一种对不上（版本 / 会话 / 形状 / 状态词），并给出唯一那条修复路径。
     """
     if isinstance(snapshot_or_state, str):
         state = str(snapshot_or_state or STATE_OFF)
         approved = False
+        damage = ""
     else:
         state = str(getattr(snapshot_or_state, "state", STATE_OFF) or STATE_OFF)
         approved = may_execute(snapshot_or_state)
+        damage = str(getattr(snapshot_or_state, "damaged", "") or "")
     name = str(tool or "这一步")
+    if state == STATE_UNREADABLE:
+        damage = damage or DAMAGE_CORRUPT
+    if damage:
+        return _DENIAL_DAMAGED.format(
+            why=DAMAGE_TEXT.get(damage, DAMAGE_TEXT[DAMAGE_CORRUPT]), tool=name)
     if state == STATE_OFF:
         return ""
     if state == STATE_EXECUTING and approved:
@@ -754,7 +1122,7 @@ def readonly_gate(config, session_id, *, character_id: str = ASSISTANT_NAMESPACE
 
 
 # ---------------------------------------------------------------- 提示词注入
-def render_plan_body(snapshot_or_none, *, budget: int) -> str:
+def render_plan_body(snapshot_or_none, *, budget: int | None) -> str:
     """计划正文（不含说明段）：目标 + 有界步骤列表；放不下就**如实**说还剩几步。"""
     goal = str(getattr(snapshot_or_none, "goal", "") or "").strip()
     steps = tuple(getattr(snapshot_or_none, "steps", ()) or ())
@@ -766,7 +1134,7 @@ def render_plan_body(snapshot_or_none, *, budget: int) -> str:
     used = len(header)
     for index, step in enumerate(steps, start=1):
         line = f"{index}. {step}"
-        if used + len(line) + 1 > budget:
+        if budget is not None and used + len(line) + 1 > budget:
             lines.append(_TRUNCATION.format(count=len(steps) - (index - 1)))
             break
         lines.append(line)
@@ -798,42 +1166,130 @@ _HARNESS_INSTRUCTIONS = {
 }
 
 
+class PlanInstruction(str):
+    """计划说明字符串（仍是 ``str``），带来源状态供上下文守卫核对。
+
+    `explicit_approved` 标记它来自显式批准的派发（``render_for_prompt(approved)``）；
+    普通发送只用 ``harness_instruction(state)`` 的标记，必须再对上分支投影。
+    """
+
+    def __new__(cls, text, *, state=STATE_OFF, explicit_approved: bool = False,
+                revision: int = 0):
+        obj = super().__new__(cls, str(text or ""))
+        obj.state = str(state or STATE_OFF)
+        obj.explicit_approved = bool(explicit_approved)
+        obj.revision = int(revision or 0)
+        return obj
+
+
 def harness_instruction(state) -> str:
     """Harness 引擎这一回合要注入的计划说明（`off` / 未知态返回空串）。"""
-    return _HARNESS_INSTRUCTIONS.get(str(state or STATE_OFF), "")
+    name = str(state or STATE_OFF)
+    text = _HARNESS_INSTRUCTIONS.get(name, "")
+    if not text:
+        return ""
+    return PlanInstruction(text, state=name)
 
 
-
-def render_for_prompt(snapshot_or_none) -> str:
+def render_for_prompt(snapshot_or_none, *, harness: bool = False) -> str:
     """这一回合要注入的整段（说明 + 计划正文）；``off`` / 空状态返回空串。
 
     返回的是**整段**：说明部分是本地定长模板（可信），计划正文来自模型自己且磁盘
     可被手改，所以正文再套一层【不可信内容】信封，与其它工具资料同一个口径。
-    整段硬上限 :data:`MAX_INJECT_CHARS`，超了先截正文并标注。
+    旧引擎沿用 :data:`MAX_INJECT_CHARS`；Harness 走其既有上下文预算，不截断已审阅步骤。
     """
     state = str(getattr(snapshot_or_none, "state", STATE_OFF) or STATE_OFF)
     if state == STATE_OFF:
         return ""
-    instruction = _INSTRUCTIONS.get(state)
+    instruction = harness_instruction(state) if harness else _INSTRUCTIONS.get(state)
     if not instruction:
         return ""
+    explicit = bool(harness and state == STATE_EXECUTING
+                    and can_execute_plan(snapshot_or_none))
+    revision = _int_or(getattr(snapshot_or_none, "revision", 0), 0)
+
+    def tagged(text):
+        if not harness:
+            return str(text)
+        return PlanInstruction(text, state=state, explicit_approved=explicit,
+                               revision=revision)
+
     # 启动第二刀：`wrap_untrusted` 只是字符串包装，函数级 import 让"打开助手"不必为
     # 整个工具面付钱（与 `plan._prompt_note` 同一条手法）。
     from ..chat.agent_tools import wrap_untrusted
 
-    budget = MAX_INJECT_CHARS
-    if len(instruction) >= budget:
-        return instruction[:budget]
+    budget = None if harness else MAX_INJECT_CHARS
+    if budget is not None and len(instruction) >= budget:
+        return tagged(instruction[:budget])
     # 信封本身也占预算：先把信封长度量出来，再给正文剩多少。
     envelope = len(wrap_untrusted(""))
-    room = budget - len(instruction) - 1 - envelope
-    body = render_plan_body(snapshot_or_none, budget=max(1, room))
+    room = None if budget is None else max(1, budget - len(instruction) - 1 - envelope)
+    body = render_plan_body(snapshot_or_none, budget=room)
     if not body:
-        return instruction
+        return tagged(instruction)
     block = f"{instruction}\n{wrap_untrusted(body)}"
-    if len(block) > budget:  # 兜底：预算算术改动后也不许越界
+    if budget is not None and len(block) > budget:  # 兜底：预算算术改动后也不许越界
         block = block[:budget]
-    return block
+    return tagged(block)
+
+
+def _derived_branch(config, session_id) -> str:
+    """当前会话在登记表里的分支（没 fork 过就是默认分支）；读不到返回空串。"""
+    try:
+        from .harness_session import BRANCH_DEFAULT, session_token
+        from .message_recall import attribution_branch
+
+        online = str(session_token(session_id) or "")
+        return str(attribution_branch(config, online) or "") or BRANCH_DEFAULT
+    except Exception:  # noqa: BLE001 - 登记不可读时省略执行说明
+        return ""
+
+
+def context_instruction(config, session_id, plan_mode_text, *, plan=None, owner=None) -> str:
+    """发送上下文里的计划说明守卫：执行说明只发给获批版本与对应投影。
+
+    `plan_mode_text` 来自 ``harness_instruction(panel.plan_state())``（普通发送/重试/
+    目标续作）或 ``render_for_prompt(approved_plan, harness=True)``（批准派发）。执行
+    说明必须对得上本地持久批准的同版本、同一分支；普通发送还必须对得上当前分支投影
+    的步骤（无投影/读不成/版本不同都不带执行说明）。非执行说明原样返回。
+    """
+    raw = str(plan_mode_text or "").strip()
+    if not raw:
+        return ""
+    state = str(getattr(plan_mode_text, "state", "") or "")
+    explicit = bool(getattr(plan_mode_text, "explicit_approved", False))
+    revision = int(getattr(plan_mode_text, "revision", 0) or 0)
+    if not state and raw.startswith(_INSTRUCTIONS[STATE_EXECUTING]):
+        state = STATE_EXECUTING
+    if state != STATE_EXECUTING:
+        return raw
+    session_id = str(session_id or "")
+    if not session_id:
+        return ""
+    try:
+        stored = snapshot(config, session_id)
+    except Exception:  # noqa: BLE001 - 读不到计划产物就不放执行说明
+        return ""
+    if owner is not None:
+        # session_id 只定位本地产物。打开线上历史时，承载会话的登记分支与它无关。
+        if not owner.session_id or not owner.branch_id:
+            return ""
+        if not approval_matches(stored, owner=owner, revision=revision or None):
+            return ""
+    else:
+        # 未提供线上归属的旧调用方仅有本地登记可核对。
+        if not can_execute_plan(stored) or (revision and stored.revision != revision):
+            return ""
+        approval = stored.approval
+        if approval is not None and (
+                approval.revision != stored.revision or
+                (approval.owner_branch and _derived_branch(config, session_id) != approval.owner_branch)):
+            return ""
+    if explicit:
+        return raw if stored.steps and raw == render_for_prompt(stored, harness=True) else ""
+    if not projection_matches_approval(stored, plan):
+        return ""
+    return raw
 
 
 def apply_to_messages(messages, block):
@@ -954,10 +1410,17 @@ __all__ = [
     "CODE_NO_PLAN",
     "CODE_PATH",
     "CODE_READONLY",
+    "CODE_STALE_REVISION",
     "CODE_STEP_TOO_LONG",
     "CODE_TOO_MANY_STEPS",
     "CODE_VOIDED",
     "CODE_WRITE_FAILED",
+    "DAMAGE_CORRUPT",
+    "DAMAGE_OVERSIZE",
+    "DAMAGE_SESSION",
+    "DAMAGE_STATE",
+    "DAMAGE_TEXT",
+    "DAMAGE_VERSION",
     "EVENTS",
     "EVENT_APPROVE",
     "EVENT_ENTER",
@@ -974,6 +1437,8 @@ __all__ = [
     "MAX_STEP_CHARS",
     "PLAN_BODY_HEAD",
     "PLAN_MODE_HEAD",
+    "PlanApproval",
+    "PlanInstruction",
     "PlanModeError",
     "PlanSnapshot",
     "READONLY_STEP_TEXT",
@@ -988,11 +1453,14 @@ __all__ = [
     "STATE_LABELS",
     "STATE_OFF",
     "STATE_PLANNING",
+    "STATE_UNREADABLE",
     "TOOL_NAME",
     "VERSION",
     "apply_to_messages",
+    "approval_matches",
     "approve",
     "can_execute_plan",
+    "context_instruction",
     "delete_plan_mode",
     "denial_reason",
     "enter",
@@ -1002,6 +1470,7 @@ __all__ = [
     "may_execute",
     "normalize_steps",
     "plan_mode_path",
+    "projection_matches_approval",
     "readable_step",
     "readonly_gate",
     "render_for_prompt",

@@ -404,10 +404,22 @@ STATIC_FEATURES: dict[str, FeatureSpec] = {
             "assistant_harness_args",
             "assistant_harness_script",
             "assistant_harness_verify",
-            "assistant_harness_timeout",
             "assistant_reasoning_expanded",
             "assistant_keep_running_on_close",
+            "assistant_goal_autocontinue",
         ),
+        # 2026-11-30（设置瘦身第一批）：`assistant_harness_engine` 仍是**活键**——设置页
+        # 那一行删了，但 `harness_session.engine_mode` 照旧认它：显式选过旧引擎（`off`）的
+        # 用户继续走旧引擎，新用户默认走内置 Harness。所以它留在 `config_keys` 里。
+        # `assistant_step_density` 则相反：折叠行数固定 4 行，卡片不再读它（零读点），
+        # 键与出厂默认值只为不丢旧用户的值而保留——与 `allow_cross_screen_mixed_dpr`
+        # 同一条纪律，处置见 `docs/SETTINGS-CHANGE-GATES.md`。
+        # `assistant_harness_timeout` 同理且更彻底：产品侧不再有默认空闲/墙钟回合上限
+        # （只在显式配置或传输失联时收口），这个键自 2026-11-30 起零读点、不参与任何
+        # 判定；键与默认值保留只为不丢旧用户盘上的值。守卫
+        # `tests/test_assistant_harness_timeout_is_not_consumed.py`
+        # 会在有人把它读回来的那一刻变红——想恢复这个旋钮，先改那条守卫并写清理由。
+        legacy_config_keys=("assistant_harness_timeout", "assistant_step_density"),
         needs_network=True,
         needs_paid=True,  # 复用 chat 的 provider 与凭据
         # R2-Wiring：默认引擎是 Rust Harness（`pet-harness` 子进程），按"有外部进程"对待。
@@ -646,7 +658,10 @@ STATIC_FEATURES: dict[str, FeatureSpec] = {
         requires=(),
         optional_deps=(),
         menu_action_ids=(),
-        config_keys=("allow_cross_screen", "allow_cross_screen_mixed_dpr"),
+        config_keys=("allow_cross_screen",),
+        # 混合缩放跨屏的试验开关已在 4.5 收口删除（2026-11-30）：能力恒开，键与
+        # 出厂默认值保留只为不丢旧用户的值（旧配置里可能写着 false，它已无读点）。
+        legacy_config_keys=("allow_cross_screen_mixed_dpr",),
         needs_network=False,
         needs_paid=False,
         needs_external_process=False,

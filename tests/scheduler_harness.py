@@ -178,7 +178,8 @@ class Harness:
 
     def __init__(self, tmp_path, *, clock=None, delivery=None, presence=None,
                  coordinator=None, tool_runner=None, confirmer=None, spawn=None,
-                 enabled=True, instance_id="") -> None:
+                 enabled=True, instance_id="", memory_lease=None,
+                 receipt_lease=None) -> None:
         self.clock = clock or MutableClock()
         self.delivery = delivery or FakeDelivery()
         self.presence = presence or (lambda: self.delivery.presence())
@@ -201,6 +202,8 @@ class Harness:
             tool_runner=tool_runner,
             clock=self.clock,
             confirmed_by=self.confirmer,
+            memory_lease=memory_lease,
+            receipt_lease=receipt_lease,
             spawn=self.spawn,
         )
 
@@ -254,7 +257,8 @@ class Harness:
 
     def add_task(self, *, title="测试任务", kind="at", schedule=None, action=None,
                  condition=None, catchup=None, allow_absent_egress=False,
-                 character=DEFAULT_CHARACTER, now=None, tz=None) -> dict:
+                 character=DEFAULT_CHARACTER, now=None, tz=None,
+                 harness_memory=False, host=None) -> dict:
         moment = now or self.clock()
         draft = {
             "title": title,
@@ -270,13 +274,15 @@ class Harness:
             draft["condition"] = condition
         if catchup is not None:
             draft["catchup"] = catchup
-        task, code = model.build_task(draft, now=moment, existing=self.service.tasks(), tz=tz)
+        task, code = model.build_task(draft, now=moment, existing=self.service.tasks(), tz=tz,
+                                      harness_memory=harness_memory)
         assert code == "", f"建任务被拒：{code}"
+        if host is not None:
+            # `host_*` 是创建路径在 `build_task` 之后才盖上的字段（`host_operations._propose`），
+            # 所以注入口也按同一顺序补：schema 先过，宿主身份后贴。
+            task.update(host)
+        assert self.store.commit_create(self.service.tasks(), task, self.service._state), "任务注入落盘失败"  # noqa: SLF001
         self.service._tasks.append(task)  # noqa: SLF001 - 用例直接注入定义
-        assert self.service._save_tasks(), "任务定义落盘失败（用例环境问题）"  # noqa: SLF001
-        # 与产品 `create_task` 同一顺序：建任务即落一份状态文件（否则"tasks 有、state 无"
-        # 会被判成损坏而全部暂停）。
-        self.store.save_state(self.service._state, fsync=False)
         return task
 
 

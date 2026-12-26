@@ -35,8 +35,46 @@ REASON_OUTPUT_TRUNCATED = "turn_output_truncated"
 REASON_ROUNDS_EXHAUSTED = "turn_rounds_exhausted"
 #: 时间上限：工具阶段总预算用完，或单个工具超时（R0 N1 / `tool_timeout`）。
 REASON_TIME_EXHAUSTED = "turn_time_exhausted"
+
 #: planner 降级：规划请求失败，改成"用已有资料直接回答"（R0 N2 / N3）。
 REASON_PLANNER_DEGRADED = "turn_planner_degraded"
+
+# ---------------------------------------------------------------- Harness 预算/形状上限
+#
+# Harness 的 `budget_exhausted` 终态带八个原始码（`pet-kernel::REASON_CODES_BUDGET`），
+# 但只有**三个维度**（`crates/pet-loop/src/progress.rs` 的 `REASON_STALL` /
+# `REASON_REPEAT` / `REASON_FAILURES` 是**形状**上限，其余是**花费**上限）。修前产品侧把
+# 三个形状上限折叠进既有码，于是用户读到的是假原因：
+#
+#   budget_repeat_fingerprint   → turn_rounds_exhausted  「轮数上限」
+#   budget_no_effective_progress→ turn_pending_plan      「还有未完成项」
+#   budget_consecutive_failures → turn_tool_failed       「N 个工具失败」
+#   budget_tokens/cost/user_limit → turn_failed          「这一轮没做成」
+#   budget_tool_resources       → turn_time_exhausted     「到时间了」
+#
+# 五条都不成立（`contracts/budget.md` §7 明确**没有**轮数硬线，§2 写明
+# `effective_progress` 是停滞计数、§6.5 说 `tool_resources` 表现为排队/拒绝新调用）。
+# 所以各自开一格：一个形状上限一个码、一句话。四值不变（预算耗尽仍落 `failed` 终态，
+# 由 `harness_projection.OUTCOME_BY_TERMINAL` 决定），变的只是"叫它什么"。
+#: **同一个只读调用重复**：`toolName + argumentsDigest + resultDigest` 三元组出现到上限
+#: （默认 3 次）就判停。它不是轮数上限——重复几次与跑了几轮没有关系。
+REASON_REPEAT_FINGERPRINT = "turn_repeat_fingerprint"
+#: **连续没有新证据**（契约 §2 的 `stall` 计数）：连续若干步都没有新文件/新状态/新的
+#: 检查结果，于是收尾。它与「还有未完成项要你决定」是两件事：这一档没有待决定的东西。
+REASON_NO_PROGRESS = "turn_no_effective_progress"
+#: **同一类失败连续出现**（契约 §5 按分类计数）：某一失败分类（工具/服务/权限/判据）
+#: 连续到上限。它与「有 N 个工具失败但照常交付」不同：后者说"有一部分没做成"，
+#: 这一档说"再试也还是同一条路"。
+REASON_CONSECUTIVE_FAILURES = "turn_consecutive_failures"
+#: **这一轮的用量预算到顶**：累计 token（`budget_tokens`）、费用（`budget_cost`）或用户
+#: 自己设的额度（`budget_user_limit`）用完。三个原始码在用户侧是同一件事（用完了、
+#: 该调预算），所以一个产品码；具体是哪一维由原始码在排查详情里说。
+REASON_SPEND_EXHAUSTED = "turn_spend_exhausted"
+REASON_PARENT_BUDGET_EXHAUSTED = "turn_parent_budget_exhausted"
+#: **工具资源占满**（契约 §6.5）：并发在飞操作数到上限，新调用被排队或拒绝。它与
+#: 「到时间了」不是一件事——这一档一秒墙钟预算都没花掉。
+REASON_TOOL_RESOURCES = "turn_tool_resources_exhausted"
+
 #: 溢出自动恢复（D5）：provider 报"上下文超限"→ 裁剪早期历史 → 重试一次并成功。
 #: 它说的是"请求超出了模型窗口，我们压缩之后才答成"，不是"答完了"。
 REASON_CONTEXT_RECOVERED = "turn_context_recovered"
@@ -64,6 +102,17 @@ REASON_FAILED = "turn_failed"
 #: 一个说"没人判"，把后者说成前者就是给用户一条假失败。只由 Harness 侧产出
 #: （`pet-kernel` 的 `verification_inconclusive`），provider 不写这个码。
 REASON_VERIFICATION_INCONCLUSIVE = "turn_verification_inconclusive"
+#: **这一轮根本没有判据**（W30-N07 的第五终态 `delivered_unverified` 的唯一允许码，
+#: Harness 原始码 `delivered_without_criteria`）：提交里没有声明 VerifySpec，所以从
+#: 一开始就不存在"谁判过"这件事，答复照常生成并交付。
+#:
+#: 它与 :data:`REASON_VERIFICATION_INCONCLUSIVE` 是两句不同的话，**不许压成一个码**：
+#: 那一档是"**有**判据、判据自己给不出结论"（判据命令不存在/环境不可复现/验证器自挂），
+#: 终态仍是 `failed`；这一档是"提交里没有判据"，终态是第五态 `delivered_unverified`。
+#: 压成一个码的后果是落盘的 `reasonCodes` 解释不了终端为什么一半是 `failed`、一半不是
+#: ——同一个产品码在同一条臂里对两个终态，读者只能猜。只由 Harness 侧产出，provider
+#: 不写这个码。
+REASON_DELIVERED_WITHOUT_CRITERIA = "turn_delivered_without_criteria"
 #: **装不下**：模型的上下文窗口拒绝了这个请求，有界压缩之后仍然装不下（D4.5-A9）。
 #:
 #: 它与 :data:`REASON_FAILED`（"别的什么原因失败了"）分开，因为用户要做的事完全不同：
@@ -89,7 +138,10 @@ REASONS = frozenset({
     REASON_PENDING_PLAN, REASON_AWAITING_USER, REASON_TOOL_FAILED,
     REASON_TOOL_DENIED, REASON_USER_DENIED, REASON_USER_STOPPED, REASON_FAILED,
     REASON_CONTEXT_RECOVERED, REASON_MODEL_FALLBACK, REASON_VERIFICATION_INCONCLUSIVE,
-    REASON_CONTEXT_OVERFLOW, REASON_STREAM_IDLE, REASON_STATE_UNKNOWN,
+    REASON_DELIVERED_WITHOUT_CRITERIA, REASON_CONTEXT_OVERFLOW, REASON_STREAM_IDLE,
+    REASON_STATE_UNKNOWN,
+    REASON_REPEAT_FINGERPRINT, REASON_NO_PROGRESS, REASON_CONSECUTIVE_FAILURES,
+    REASON_SPEND_EXHAUSTED, REASON_TOOL_RESOURCES, REASON_PARENT_BUDGET_EXHAUSTED,
 })
 
 #: "这一轮换了条路才做成"的两类恢复事实（D5 压缩重试 / D6 换备选模型）。
@@ -113,10 +165,20 @@ RECOVERY_CODES = frozenset({REASON_CONTEXT_RECOVERED, REASON_MODEL_FALLBACK})
 #: 有任何更具体的坏消息时都不该由它们当结论（口径见 `RECOVERY_CODES` 的说明）。
 TERMINATION_ORDER = (
     REASON_USER_STOPPED,
+    REASON_PARENT_BUDGET_EXHAUSTED,
     REASON_OUTPUT_TRUNCATED,
     REASON_ROUNDS_EXHAUSTED,
     REASON_TIME_EXHAUSTED,
     REASON_PLANNER_DEGRADED,
+    # Harness 的预算/形状上限（`budget_exhausted` 那八个原始码，见上面那一节的对照）。
+    # 它们排在**工具侧的码之前**：这些是 Harness 判停时自己点名的根因，而工具侧的
+    # 拒绝/失败往往正是它们的症状——让症状当结论，用户就又读到一条假原因。
+    # 三者之间的先后只影响"一轮同时撞上两个上限"时的措辞（Harness 只报一个触发的码）。
+    REASON_NO_PROGRESS,
+    REASON_REPEAT_FINGERPRINT,
+    REASON_CONSECUTIVE_FAILURES,
+    REASON_SPEND_EXHAUSTED,
+    REASON_TOOL_RESOURCES,
     REASON_USER_DENIED,
     REASON_TOOL_DENIED,
     REASON_PARTIAL_ARTIFACTS,
@@ -128,6 +190,10 @@ TERMINATION_ORDER = (
     # 「没人判过」比「判过没通过」更接近用户要的那句话：它是"这一轮的说法没有证据"，
     # 排在 `REASON_FAILED` 之前，任何工具侧/恢复类事实都不会替它当结论。
     REASON_VERIFICATION_INCONCLUSIVE,
+    # 第五终态那一句紧挨着它（两档都是"没人判过"，但**不是一个码**）：一个说"有判据、
+    # 判据给不出结论"，一个说"根本没有判据"。先后只在两者同时出现时影响措辞，Harness
+    # 不会同时报这两个码——第五终态的唯一允许码就是后者。
+    REASON_DELIVERED_WITHOUT_CRITERIA,
     REASON_CONTEXT_OVERFLOW,
     # 看门狗判停的这一档同样是"具体失败"，排在泛化的 `REASON_FAILED` 之前：
     # 只要这一轮记着"那边没回话"，就不该让它落成一句没有原因的"没做成"。

@@ -1348,6 +1348,39 @@ def test_w5_three_turns_extract_memory_pairs_in_order(tmp_path):
 
 
 # ---------------------------------------------------------------- A2 回归守卫
+def test_a_harness_supplement_never_becomes_the_turns_terminal_target(tmp_path):
+    """实测（steer_cancel）：终态打进了插话气泡，`fail()` 当场抛 `_retry_short`。
+
+    插话是用户那一格，但它**不是**这一轮的收口对象。旧引擎那条路一直把补充插在回答
+    **之前**（`_active_bubble()` 因此仍指向回答），Harness 那条路把补充追加到末尾，
+    于是这条不变量在两条路上各说一套：流式正文、思考、终态全落到用户格上。
+    """
+    from types import SimpleNamespace
+
+    from pet.assistant.harness_lane import HarnessLane
+
+    panel, service, _ = _panel(tmp_path)
+    lane = HarnessLane(panel)
+    lane.turn = SimpleNamespace(steer=lambda text: None)
+    try:
+        rid = _send(panel, service, "做件事")
+        assert _roles(panel) == [ROLE_USER, ROLE_ASSISTANT]
+        panel.set_input_text("插一句")
+        assert lane.offer_steering() is True
+        assert _roles(panel) == [ROLE_USER, ROLE_USER, ROLE_ASSISTANT], (
+            "补充插在回答之前：屏上顺序与落盘顺序 U0,S1,A0 同一份")
+        answer = panel._active_bubble()
+        assert answer.role == ROLE_ASSISTANT, "这一轮的收口对象必须仍是回答气泡"
+        answer.fail("这一轮没做成")
+        app.processEvents()
+        assert answer.state() == asst_cards.STATE_FAILED
+        service.stopped.emit(rid)
+        app.processEvents()
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
 def test_a2_a_busy_send_queues_and_a_busy_steer_still_steers(tmp_path):
     """W9-UX §4：忙时按发送 = **排队**（不打断、不派发新回合）；插话仍在，但要显式按。
 

@@ -14,6 +14,18 @@
    计数与依据进 tooltip（`detail`）。三处措辞**同源**，不是三份文案。
 3. **不改四值语义**：`TerminalReport.outcome` 原样带出 `derive_terminal` 的结论，
    本模块只决定"怎么称呼"，不决定"算不算成功"。
+
+产物那层"四值"与 Harness 那层"终态"是两个集合，别混（2026-12-12 澄清）：
+
+* **产品四值**（`turn_journal.OUTCOMES`）：`completed` / `failed` / `stopped` /
+  `abandoned`——账本只回答"结束了没有、以什么方式结束"。
+* **Harness 五终态**（`harness_projection.TERMINAL_STATES`）：`completed` 独立核验通过、
+  `failed` 没做成、`cancelled` 你让停的、`budget_exhausted` 预算用尽没跑完、
+  `delivered_unverified` 已答复交付但没有判据核验过（第五态，2026-11-17 W30-N07）。
+  投影映射到四值时第五态**刻意落空串**（`OUTCOME_BY_TERMINAL` 里没有它）：落 `failed`
+  是把用户的答复判成没做成，落 `completed` 是伪称核验通过。
+
+所以"四态封闭"只说产品四值那一层；把它当成 Harness 终态就错了。
 """
 
 from __future__ import annotations
@@ -42,6 +54,13 @@ STOPPED_STEP = "已按用户要求停下（未完成）"
 #: 右端那枚重试按钮的措辞必须与它同源；停下不自带承诺，它的动作词见 `STOPPED_RETRY_ACTION_*`
 #: 与邻位那条「失败与停下刻意用两句不同的词」的说明。
 FAILED_STATE = "上一轮失败 · 可重试"
+
+#: 失败那一档的**配色名**（`_TEXTS` 第二列里唯一表示"没做成"的取值）。
+#:
+#: 它有一个读口（:func:`is_failure_code`）：用户可见的「这一轮没做成」只许在这一档说。
+#: 别按文本关键词猜档（`cards.failure_headline`）：那样「已按现有资料回答 · …」这一族
+#: ——已经交付、只是碰到了某个上限——会被压成失败。配色与措辞都读同一份 `_TEXTS`。
+FAILED_KIND = "failed"
 
 # ---------------------------------------------------------------- 面板级异常事实（A6）
 #
@@ -345,22 +364,21 @@ def stopped_state_line(*, supplements: str = "",
 # ---------------------------------------------------------------- 待补的判据（P2）
 #
 # `verification_inconclusive` 的终态自带 `pendingItems`，而那是 Harness 的**英文原话**
-# （"pass `verification` in the submission …"）。问题行说的是一件"用户要动手才能补"的
+# （Harness 对本轮缺判据/未完成的英文事实说明；不要求用户在提交里声明命令）。问题行说的是一件"用户要动手才能补"的
 # 事，所以屏上那句必须是中文、点明缺什么与怎么补；英文原文退到 `detail` 末尾只做排查。
 #
 # 措辞仍然只写在这里（与 `_TEXTS` 同一份出处）：`harness_lane._note_pending_items` 只
 # 负责把这条事实挂上问题行，不许在那边另写一套词。
 #: 缺什么（这一档的判据只有一条来源：终态自己点名的 `pendingItems`）。
 PENDING_CRITERION_MISSING = (
-    "缺一条独立判据：这一轮没有可判定「做成 / 没做成」的依据，所以既不能说做成、"
+    "这一轮没有能判定「做成 / 没做成」的检查结果，所以既不能说做成、"
     "也不能说没做成。")
 #: 怎么补（同一个动作：声明一条独立跑、结果能判定的检查命令）。
 #: 这一档**不给用户布置作业**（2026-11-21）：提交里的 `verification` 由产品拼，用户没有
 #: "在提交里声明"这个入口；设置页也没有一个"一步一步教你写命令"的位置。所以这句话只说
 #: 事实：这一轮没有被独立核验，答复照常交付。
 PENDING_CRITERION_FIX = (
-    "这一轮没有可用的验证判据，所以不会被判成完成；答复本身照常交付，"
-    "只是没有独立核验。")
+    "这一轮没有可用的验证方式，所以不会被标成完成；答复本身照常交付。")
 #: 英文原文那一块的抬头（不写抬头会被当成"没翻译完"）。
 PENDING_RAW_TITLE = "Harness 原话（排查用）："
 
@@ -382,7 +400,12 @@ def pending_items_detail(items) -> str:
 
 @dataclass(frozen=True)
 class TerminalReport:
-    """一轮结束的用户可见结论（码 + 四值 + 三处措辞）。"""
+    """一轮结束的用户可见结论（码 + 产品四值 outcome + 三处措辞）。
+
+    `outcome` 是**产品账本**那一层（`turn_journal.OUTCOMES`，四个值），不是 Harness 终态；
+    Harness 终态有五个（模块说明里逐个写了含义），第五态 `delivered_unverified`
+    不落四值，所以这一档的 `outcome` 是空串。
+    """
 
     code: str = ""
     outcome: str = ""
@@ -443,9 +466,17 @@ UNKNOWN_CODE_DETAIL_MISSING = (
 #:
 #: 「没人判过」那一档的**交付口径**（W9-UX / Astra 裁决 6）：状态行说交付，徽标说
 #: 没独立核验。两截都是事实，且与「完成」「没做成」两句都不同字面。
-INCONCLUSIVE_STATE_TEMPLATE = "{delivery} · 未独立核验"
+INCONCLUSIVE_STATE_TEMPLATE = "{delivery} · 结果待确认"
 INCONCLUSIVE_DELIVERED_WORD = "已交付"
 INCONCLUSIVE_ANSWERED_WORD = "已回复"
+#: 同一档的**结论行**（气泡节点与外层消息格读它）。2026-11-21 的口径与
+#: `PENDING_CRITERION_FIX` 同一条：这一档**不给用户布置作业**——提交里的 `verification`
+#: 由产品拼，界面里没有"声明一条检查命令"这个入口。修前这一格写的是"要一个可判定的
+#: 结论，请给这一轮声明一条检查命令"，那是一句指向不存在入口的假指令。现在只说事实：
+#: 答复照常交付、没有独立核验、所以不会被判成完成（也**没有**说它失败）。
+INCONCLUSIVE_HEADLINE = (
+    "这一轮的结果还没有确认：既不能说做成，也不能说没做成；"
+    "答复照常交付。")
 #: 这一档的配色：**中性**（既不是失败的叉，也不是完成）。`StatusDot` 有专门的形状。
 INCONCLUSIVE_KIND = "inconclusive"
 #: 中性族**不给状态行动作位**（理由见上面动作小节的长注释）：第四终态
@@ -457,17 +488,80 @@ INCONCLUSIVE_KIND = "inconclusive"
 #: 但它是一次真失败（有判据却给不出结论），重试入口必须留着——把它一起收掉就是把
 #: 失败静音（N07 主控裁定）。
 NO_ACTION_KINDS = frozenset({DELIVERED_UNVERIFIED_KIND})
+NO_ANSWER_STATE = "这一轮没能给出答复"
+#: 第五终态（`delivered_without_criteria`）主状态那一句：**唯一出处**，状态行、气泡结论行、
+#: 任务卡片与 `_TEXTS` 里那一行都读它（`terminal_report.delivered_unverified_state` 是读口）。
+#: 放在 `_TEXTS` 之前的原因只有一个：同一句不许有第二个字面量。它为什么只证明交付、
+#: 不证明做成，见下面「第五终态（W30-N07）」那一节。
+DELIVERED_UNVERIFIED_STATE = "已答复。"
+
+
+def budget_summary(limit: str, *, has_answer: bool) -> str:
+    prefix = "已按现有资料回答" if has_answer else NO_ANSWER_STATE
+    return f"{prefix} · {limit}"
+
+
+_BUDGET_LIMITS = {
+    journal.REASON_ROUNDS_EXHAUSTED: "轮数上限",
+    journal.REASON_TIME_EXHAUSTED: "到时间了",
+    reason.REASON_REPEAT_FINGERPRINT: "同一调用重复出现",
+    reason.REASON_NO_PROGRESS: "连续几步没有新证据",
+    reason.REASON_CONSECUTIVE_FAILURES: "同类失败连续出现",
+    reason.REASON_SPEND_EXHAUSTED: "这一轮的预算到顶",
+    reason.REASON_TOOL_RESOURCES: "工具资源占满",
+}
+
+
+def budget_limit_for(code: str) -> str:
+    return _BUDGET_LIMITS.get(code, "")
+
+
 _TEXTS = {
     journal.REASON_NORMAL_END: ("完成", "", ""),
     journal.REASON_OUTPUT_TRUNCATED: (
         "输出被截断", "",
         "回复在「最大输出 Token」处被切断，后面的内容没有生成。"),
     journal.REASON_ROUNDS_EXHAUSTED: (
-        "已按现有资料回答 · 轮数上限", "",
+        budget_summary(_BUDGET_LIMITS[journal.REASON_ROUNDS_EXHAUSTED], has_answer=True), "",
         "工具调用已经到轮数上限，这一轮按已有资料收尾，可能不完整。"),
     journal.REASON_TIME_EXHAUSTED: (
-        "已按现有资料回答 · 到时间了", "",
+        budget_summary(_BUDGET_LIMITS[journal.REASON_TIME_EXHAUSTED], has_answer=True), "",
         "这一轮的时间用完了，按已有资料收尾，可能不完整。"),
+    # Harness 的预算/形状上限（`budget_exhausted` 那一族）。修前它们被折叠进上面那几句
+    # ——重复指纹被说成「轮数上限」、停滞被说成「还有未完成项」、连续失败被说成「N 个
+    # 工具失败」、用量到顶被说成「这一轮没做成」、工具资源占满被说成「到时间了」。五条
+    # 假原因中的任何一条都会把用户推向错误的下一步，所以**一个上限一句话**。
+    #
+    # Legacy 的结算表沿用原有措辞；Harness 从实际正文判定有没有答复，再合成同一族结论。
+    reason.REASON_REPEAT_FINGERPRINT: (
+        budget_summary(_BUDGET_LIMITS[reason.REASON_REPEAT_FINGERPRINT], has_answer=True), "",
+        "同一个只读调用（工具、参数、结果都一样）重复出现，没有带来新信息；"
+        "这一轮按已有资料收尾，已成立的部分照常交付。"
+        "要接着做：换一个查法或换一组参数，别再读同一份东西。"),
+    reason.REASON_NO_PROGRESS: (
+        budget_summary(_BUDGET_LIMITS[reason.REASON_NO_PROGRESS], has_answer=True), "",
+        "连续几步都没有带来新证据（没有新文件、新状态、新的检查结果），"
+        "这一轮按已有资料收尾，已成立的部分照常交付。"
+        "要接着做：把任务缩到一步能出结果，再发一次。"),
+    reason.REASON_CONSECUTIVE_FAILURES: (
+        budget_summary(_BUDGET_LIMITS[reason.REASON_CONSECUTIVE_FAILURES], has_answer=True), "",
+        "同一类失败（工具、服务、权限或判据里的同一种）连续出现，再试也还是同一条路，"
+        "所以这一轮按已有资料收尾，已成立的部分照常交付。"
+        "要接着做：先把那一类失败本身解决掉。"),
+    reason.REASON_SPEND_EXHAUSTED: (
+        budget_summary(_BUDGET_LIMITS[reason.REASON_SPEND_EXHAUSTED], has_answer=True), "",
+        "这一轮的预算到顶了（累计 token、费用，或你自己设定的额度）。"
+        "如果有已成立的部分，仍会保留。"
+        "要接着做：把那一维预算调大，或把任务拆小再跑一次。"),
+    reason.REASON_PARENT_BUDGET_EXHAUSTED: (
+        "父预算池已用尽", "",
+        "父任务和子任务共享的请求额度已用尽，这次请求没有发出。"
+        "要接着做，可以增加请求预算，或把任务拆小再试。"),
+    reason.REASON_TOOL_RESOURCES: (
+        budget_summary(_BUDGET_LIMITS[reason.REASON_TOOL_RESOURCES], has_answer=True), "",
+        "同时在跑的工具调用到了资源上界，新的调用被排队或拒绝，"
+        "这一轮因此按已有资料收尾，已成立的部分照常交付。"
+        "要接着做：等排队的调用跑完再发，或把任务拆小。"),
     journal.REASON_PLANNER_DEGRADED: (
         "直接回答 · 中途没做完规划", "",
         "中途没能继续规划，这一轮直接用已有资料回答，可能不完整。"),
@@ -489,7 +583,7 @@ _TEXTS = {
     # 看门狗判停（`stream_idle_timeout`）：**那边没回话**，与"我们自己的时间用完了"
     # 是两件事，所以单独一档。用户要做的不是翻自己的工作，而是再发一次/查连接。
     reason.REASON_STREAM_IDLE: (
-        "这一轮被中断 · 网络那头没响应", "failed",
+        "这一轮被中断 · 网络那头没响应", FAILED_KIND,
         "网络那头长时间没有响应，这一轮被中断了。可以再发一次；"
         "如果反复出现，看一眼网络，或者模型服务是不是连不上。"),
     journal.REASON_PARTIAL_ARTIFACTS: (
@@ -510,10 +604,15 @@ _TEXTS = {
     journal.REASON_USER_STOPPED: (
         STOPPED_STATE, "stopped", STOPPED_CONCLUSION),
     journal.REASON_FAILED: (
-        "这一轮没做成", "failed", ""),
-    # D4.5-A8：「没人判过」不是「没做成」。四态仍是 failed（契约四态封闭，没有第五
-    # 个"部分完成"态），但措辞必须说清是**缺少判据**，否则用户看到的是自己并没说错的
-    # 工作被判成失败。结论行点明缺什么，以及怎么补。
+        "这一轮没做成", FAILED_KIND, ""),
+    # D4.5-A8：「没人判过」不是「没做成」。这里的码落在 `failed` 终态，但措辞必须说清
+    # 是**缺少判据**，否则用户看到的是自己并没说错的工作被判成失败。结论行点明缺什么，
+    # 以及怎么补。
+    #
+    # 终态共五个（`harness_projection.TERMINAL_STATES`，2026-11-17 起）：
+    # `completed` 独立核验通过；`failed` 没做成；`cancelled` 你让停的；
+    # `budget_exhausted` 预算用尽没跑完；`delivered_unverified` 已答复交付、但没有
+    # 判据核验过（第五态，只证明交付，不是"部分完成"）。
     reason.REASON_STATE_UNKNOWN: (
         UNKNOWN_CODE_STATE, "", ""),
     # W9-UX（Astra 裁决 6「交付状态与验证徽标分开」）：这一档是「**没人判过**」，不是
@@ -524,8 +623,16 @@ _TEXTS = {
     reason.REASON_VERIFICATION_INCONCLUSIVE: (
         INCONCLUSIVE_STATE_TEMPLATE.format(delivery=INCONCLUSIVE_DELIVERED_WORD),
         INCONCLUSIVE_KIND,
-        "这一轮没有独立判据判定过：既不能说做成，也不能说没做成。"
-        "要一个可判定的结论，请给这一轮声明一条检查命令。"),
+        INCONCLUSIVE_HEADLINE),
+    # 第五终态的唯一允许码（W30-N07 / 2026-12-10 拆码）：**提交里根本没有判据**，不是
+    # "有判据、判据给不出结论"（上面那一格）。两档各有自己的码与自己的措辞，只有"不许被
+    # 说成没做成"这一条口径同源（`UNJUDGED_CODES`）。
+    #
+    # 三个格各说一件事：措辞复用第五态那一句（同一屏读到的是同一句话）、档复用
+    # `DELIVERED_UNVERIFIED_KIND`（中性、在 `NO_ACTION_KINDS` 里，所以不给「再跑一次」）、
+    # 结论行留空（这一档不额外下任何结论）。
+    reason.REASON_DELIVERED_WITHOUT_CRITERIA: (
+        DELIVERED_UNVERIFIED_STATE, DELIVERED_UNVERIFIED_KIND, ""),
 }
 
 
@@ -565,6 +672,16 @@ def kind_for(code) -> str:
     return str(entry[1]) if entry else ""
 
 
+def is_failure_code(code) -> bool:
+    """这个码配的是**失败**那一档吗（"这一轮没做成"只许在这一档说）。
+
+    与 :func:`kind_for` 是同一个读口：配色档本来就回答"这一轮算不算没做成"，这里只把
+    那一列翻成一个布尔，绝不另判一次。真失败（`turn_failed` / 网络那头没响应）→ ``True``；
+    中性档（完成、截断、各种上限、没人判过…）→ ``False``。
+    """
+    return kind_for(code) == FAILED_KIND
+
+
 def headline_for(code) -> str:
     """一个码的**唯一**结论行（`state_text_for` 的兄弟：同一份表的第三列）。
 
@@ -577,17 +694,45 @@ def headline_for(code) -> str:
     return _format(entry[2], _Counts()) if entry else ""
 
 
-def is_inconclusive(code) -> bool:
-    """这个原因码是不是"**没人判过**"那一档（`verification_inconclusive`）。
+def conclusion_for(code) -> str:
+    """一个码在**历史气泡结论行**上的那句话（**唯一出处**：`harness_history_ui` 读它）。
 
-    判据只在这里：状态行、气泡节点前缀与问题行都必须同源。它**不是**第五个终态——
-    四值仍是 `failed`（契约封闭），这里只回答"措辞与归属按哪一档走"。
+    取表里**一行**那句（第一列），也就是状态行 / 后台通知 / 任务卡上的同一个字面。为什么
+    不是第三列（`headline_for`）：那一列是"解释"——预算族三句一段，实时面板把它和
+    `report.detail` 一起铺在消息格里；重开后的气泡只有一行，而且用户先前读到的就是通知与
+    状态行上那句短话。两处措辞不同但不矛盾（第三列是第一列的展开，结论方向一致），
+    而"重开之后说成另一件事"——修前那句「这一轮没做成」——才是这一批要消灭的假话。
+
+    判档与措辞在这一份表里各有一个读口，调用方不许自己拼：
+    算不算没做成 → :func:`is_failure_code`（= :func:`kind_for`）；说什么 → 本函数。
     """
-    return str(code or "") == reason.REASON_VERIFICATION_INCONCLUSIVE
+    return state_text_for(code)
+
+
+#: "**没人判过**"这一族的两个码。它们是**两个码**（各自的终态、各自的措辞、各自的
+#: 原始码），这一个集合只回答"该不该按中性收口"——不是身份合并：
+#: * `turn_verification_inconclusive`：**有**判据、判据自己给不出结论（四值是 `failed`）；
+#: * `turn_delivered_without_criteria`：提交里**根本没有**判据（第五终态
+#:   `delivered_unverified`）。
+#: 两档共用的是"不许被说成没做成"这一条纪律，不是它们的原因码。
+UNJUDGED_CODES = frozenset({
+    reason.REASON_VERIFICATION_INCONCLUSIVE,
+    reason.REASON_DELIVERED_WITHOUT_CRITERIA,
+})
+
+
+def is_inconclusive(code) -> bool:
+    """这个码是不是"**没人判过**"那一族（该按中性收口、不许说成没做成）。
+
+    读口只在这里：状态行、气泡节点前缀与问题行都必须同源。它回答的是**口径**，不是
+    身份——身份就是码本身（`:data:`UNJUDGED_CODES` 里那两个码互不相同，见那一处的
+    说明）。它也不是第五个终态：终态由投影的 `terminal_state` 说。
+    """
+    return str(code or "") in UNJUDGED_CODES
 
 
 def inconclusive_state(*, delivered: bool) -> str:
-    """「没人判过」那一档的主状态：`已交付 · 未独立核验` / `已回复 · 未独立核验`。
+    """「没人判过」那一档的主状态（取 `INCONCLUSIVE_*_WORD` 当前常量值）。
 
     `delivered` 的判据只有一条：**这一轮动过东西**（工具调用条数 > 0，来自事件事实）。
     没动过东西的那一轮说「已回复」——两句话都不冒充做成，也都不像失败。
@@ -607,15 +752,11 @@ def inconclusive_state(*, delivered: bool) -> str:
 # * **只证明交付**：不许出现「完成 / 做完了 / 通过」这类关于工作本身的断言；
 # * **不造假验证阶段**：没有 `verification_started` 就没有"正在验证 / 验证结束"，
 #   所以这里一个阶段词都不写。
-DELIVERED_UNVERIFIED_STATE = "已答复，未独立核验。"
-#: 同一句话的详情（状态行 tooltip / 问题行 detail）：**点明缺的是什么、怎么补**。
-#: `AGENTS.md`（缺少判据是事实、不是用户的作业）钉死了这一段的措辞边界：**不许**让
-#: 用户去"声明一条检查命令"，**不许**指向教这件事的设置入口。缺的那一环由产品补，
-#: 用户只需要知道结论停在哪一档、以及这一档到底证明了什么。
-DELIVERED_UNVERIFIED_DETAIL = (
-    "本轮未设置独立判据：提交里没有声明 VerifySpec，所以没有任何检查判定过这次工作。"
-    "这句话只证明答复已经交付，不证明任务目标达成、也不证明事实正确或产物合格。"
-    "缺的这一环是判据本身，不在你的操作上——这一档的结论只能停在“已答复”。")
+# 那一句字面量在 `_TEXTS` 上面的常量区（`DELIVERED_UNVERIFIED_STATE`）：表里那一行要读它，
+# 所以它必须定义在表之前——同一句话不许有两个出处。
+#: 同一句话的详情（状态行 tooltip / 问题行 detail）：只陈述本轮交付事实，
+#: 不把验收责任推给用户（`AGENTS.md`：缺少判据是产品事实，不是用户的作业）。
+DELIVERED_UNVERIFIED_DETAIL = "这一轮直接给出了答复，没有另外执行检查。"
 #: 原始原因码那一段的抬头（排查要能读到 Harness 原话，但它不该是第一行）。
 DELIVERED_UNVERIFIED_RAW_TITLE = "Harness 原话（排查用）："
 
@@ -640,6 +781,18 @@ def delivered_unverified_detail(harness_codes=()) -> str:
         if not code:
             continue
         raw.append(f"{code}：{detail}" if detail else code)
+    if raw:
+        parts.extend([DELIVERED_UNVERIFIED_RAW_TITLE, *raw])
+    return "\n".join(parts)
+
+
+BUDGET_EXHAUSTED_STATE = "预算用完了 · 预算池已用尽"
+
+
+def parent_budget_detail(harness_codes) -> str:
+    parts = [headline_for(reason.REASON_PARENT_BUDGET_EXHAUSTED)]
+    raw = [entry["detail"] for entry in harness_codes
+           if entry.get("detail") and entry.get("code") == "budget_parent_exhausted"]
     if raw:
         parts.extend([DELIVERED_UNVERIFIED_RAW_TITLE, *raw])
     return "\n".join(parts)
@@ -726,7 +879,7 @@ def report_for(folded, requested="completed", *, pending_supplements=None) -> Te
         # 四值判了失败时状态行必须是失败配色（降级成功仍是中性色）。
         # W9-UX：**「没人判过」除外**——它落在失败四态里只是契约封闭的结果，界面说
         # 的是"已交付/已回复 + 未独立核验"，配失败红就是把用户的工作判成出错。
-        kind = "failed"
+        kind = FAILED_KIND
     return TerminalReport(
         code=code,
         outcome=outcome,

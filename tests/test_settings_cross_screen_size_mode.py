@@ -196,3 +196,88 @@ def test_context_menu_does_not_duplicate_the_setting():
     names = {str(key) for key in actions}
     assert "cross_screen_size_mode" not in names
     assert not any("size_mode" in name for name in names)
+
+
+# ---------------------------------------------------------------- 行为面（2026-11-30 收口）
+#
+# 上面那些用例只验"配置怎么读写、行怎么显示"。keep / follow 的**行为**此前一条都没有，
+# 于是"设置写对了、跨屏时却仍跟随缩放"这种缺陷只能靠用户实机发现。
+#
+# 这里钉住两点：① 换算必须用**跨屏前那块屏**的 DPR；② follow 一律不动 scale。
+# 为什么不能用 `sprite.dpr`：壳在拖拽过程中已经按"这只此刻所在屏"喂过它，过缝之后那个
+# 字段就是**新屏**的值，`旧/新` 恒为 1，keep 会静默失效（实机症状正是"保持大小没作用"）。
+
+def _fake_screen(dpr: float):
+    class _Screen:
+        def devicePixelRatio(self) -> float:
+            return dpr
+
+    return _Screen()
+
+
+def _size_mode_shell(source, mode: str = "keep"):
+    import types as _types
+
+    from pet.overlay_shell import OverlayShell
+
+    shell = _types.SimpleNamespace()
+    shell._cross_screen_size_mode = lambda: mode
+    shell._screen_of_sprite = lambda _sprite: source
+    shell._apply_keep_size_scale = _types.MethodType(
+        OverlayShell._apply_keep_size_scale, shell)
+    return shell
+
+
+def test_keep_size_uses_the_source_screen_not_the_already_fed_dpr():
+    import types as _types
+
+    from pet.overlay_shell import OverlayShell
+
+    source = _fake_screen(1.0)
+    target = _fake_screen(2.0)
+    shell = _size_mode_shell(source)
+    # 真实时序：过缝之后 sprite.dpr 已被目标窗喂成 2.0
+    sprite = _types.SimpleNamespace(scale=1.0, dpr=2.0)
+
+    changed = OverlayShell._apply_cross_screen_size_mode(
+        shell, sprite, target, source=source)
+
+    assert changed is True, "keep 必须动手（不能因为 sprite.dpr 已是新值就放弃）"
+    assert abs(sprite.scale - 0.5) < 1e-6, "物理尺寸不变 ⇒ scale 乘 旧DPR/新DPR = 0.5"
+    assert abs(sprite._size_mode_dpr - 2.0) < 1e-9
+
+
+def test_keep_size_is_idempotent_for_the_same_target_dpr():
+    import types as _types
+
+    from pet.overlay_shell import OverlayShell
+
+    source = _fake_screen(1.0)
+    target = _fake_screen(2.0)
+    shell = _size_mode_shell(source)
+    sprite = _types.SimpleNamespace(scale=1.0, dpr=2.0)
+
+    OverlayShell._apply_cross_screen_size_mode(shell, sprite, target, source=source)
+    first = sprite.scale
+    again = OverlayShell._apply_cross_screen_size_mode(
+        shell, sprite, target, source=source)
+
+    assert again is False, "同一个目标 DPR 不许重复缩放"
+    assert abs(sprite.scale - first) < 1e-9
+
+
+def test_follow_mode_never_touches_scale():
+    import types as _types
+
+    from pet.overlay_shell import OverlayShell
+
+    source = _fake_screen(1.0)
+    target = _fake_screen(2.0)
+    shell = _size_mode_shell(source, mode="follow")
+    sprite = _types.SimpleNamespace(scale=1.0, dpr=1.0)
+
+    changed = OverlayShell._apply_cross_screen_size_mode(
+        shell, sprite, target, source=source)
+
+    assert changed is False
+    assert sprite.scale == 1.0

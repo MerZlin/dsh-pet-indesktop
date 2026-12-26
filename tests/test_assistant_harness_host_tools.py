@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -257,6 +259,86 @@ def test_the_document_worker_declaration_is_local_only(tmp_path):
     text = json.dumps(declaration, ensure_ascii=False)
     for forbidden in ("http", "https", "apiKeyEnv", "cloud"):
         assert forbidden not in text, f"本地后端不该出现 {forbidden}：{text}"
+
+
+#: 子进程里那个"碰 PySide6 就记一笔"的拦截器：与 `tests/test_agent_headless.py`
+#: 的 headless 守卫**同一条**判据（它把 `find_spec` 与 import 都记成一次尝试）。
+_QT_BLOCKER = (
+    "import os\n"
+    "import sys\n"
+    "marker = os.environ.get('NOPT_QT_MARKER')\n"
+    "class Blocker:\n"
+    "    def find_spec(self, fullname, path=None, target=None):\n"
+    "        if fullname == 'PySide6' or fullname.startswith('PySide6.'):\n"
+    "            if marker:\n"
+    "                with open(marker, 'a', encoding='utf-8') as handle:\n"
+    "                    handle.write(fullname + '\\n')\n"
+    "            raise ImportError('PySide6 is blocked in this declaration test')\n"
+    "        return None\n"
+    "sys.meta_path.insert(0, Blocker())\n"
+)
+
+#: 声明档在**没有加载 Qt 的进程**里跑一遍：这正是 headless CLI 的形状。
+_QT_FREE_PROBE = (
+    "import json\n"
+    "import sys\n"
+    "from pet.assistant import harness_session\n"
+    "from pet.config import Config\n"
+    "assert 'PySide6' not in sys.modules, '探针进程自己先加载了 Qt'\n"
+    "config = Config(base=sys.argv[1])\n"
+    "env = harness_session.host_tools_env(config)\n"
+    "key = harness_session.HOST_TOOLS_ENV\n"
+    "payload = json.loads(env[key]) if key in env else {}\n"
+    "print(json.dumps({\n"
+    "    'declaration': sorted(payload),\n"
+    "    'worker': payload.get('documentWorker'),\n"
+    "    'loaded': 'PySide6' in sys.modules,\n"
+    "}))\n"
+)
+
+
+def test_the_declaration_states_the_worker_without_touching_the_qt_import_machinery(tmp_path):
+    """headless 那一侧也要声明文档 worker：能力是**部署**的，不是父进程的加载状态。
+
+    判据是子进程的真实事实，两条一起看：
+
+    * ``HOST_TOOLS_ENV`` 里有 ``documentWorker`` 且 ``textLayer`` 为真——这台机器上
+      PySide6 是装着的，worker 子进程（同一份部署）真的能渲染；
+    * marker 为空——声明过程中没有 import PySide6，也没有借 ``sys.meta_path`` 去问它。
+      后一半很重要：headless 守卫把 ``find_spec('PySide6')`` 也记成一次导入尝试，所以
+      "查部署"必须落在文件层/冻结模块表上，而不是导入钩子上。
+    """
+    block_dir = tmp_path / "qt-block"
+    block_dir.mkdir()
+    (block_dir / "sitecustomize.py").write_text(_QT_BLOCKER, encoding="utf-8")
+    probe = tmp_path / "qt_free_declaration_probe.py"
+    probe.write_text(_QT_FREE_PROBE, encoding="utf-8")
+    marker = tmp_path / "qt-import-attempted.txt"
+    config_root = tmp_path / "config-root"
+    config_root.mkdir()
+
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join([str(block_dir), str(REPO_ROOT)])
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["NOPT_QT_MARKER"] = str(marker)
+    proc = subprocess.run(
+        [sys.executable, str(probe), str(config_root)],
+        cwd=str(REPO_ROOT), env=env, capture_output=True, text=True,
+        encoding="utf-8", timeout=120,
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    seen = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert seen["loaded"] is False, seen
+    assert "documentWorker" in seen["declaration"], seen
+    worker = seen["worker"]
+    assert worker is not None, seen
+    assert worker["textLayer"] is True, worker
+    assert worker["render"] is True, worker
+    assert worker["formats"] == ["pdf"], worker
+    attempts = marker.read_text(encoding="utf-8") if marker.exists() else ""
+    assert attempts == "", f"声明过程碰了 PySide6 的导入机制：{attempts}"
+
 
 
 def test_the_child_env_carries_the_declaration_and_keeps_the_policy(tmp_path, monkeypatch):
@@ -560,7 +642,7 @@ def test_a_parent_exported_host_tools_declaration_is_not_handed_over_without_one
     }
     monkeypatch.setenv(session_mod.HOST_TOOLS_ENV, json.dumps(forged, sort_keys=True))
     monkeypatch.setenv(session_mod.PROVIDER_KEY_ENV, _PARENT_PROVIDER_KEY)
-    monkeypatch.setattr(session_mod, "host_tools_declaration", lambda config: None)
+    monkeypatch.setattr(session_mod, "host_tools_declaration", lambda config, *, workspace=None: None)
     cfg = _cfg(tmp_path)
     # 世界本身先断言：这一档就是"产品不声明"，否则判据已经换了对象
     assert session_mod.host_tools_declaration(cfg) is None

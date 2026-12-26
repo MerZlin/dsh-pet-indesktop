@@ -225,7 +225,7 @@ def test_the_wait_is_bounded_when_a_job_ignores_cancel(qapp, tmp_path, monkeypat
         assert report["finished"] == 0, report
         assert jobs.active() == ("pack-dl-core",), jobs.active()
     finally:
-        downloader._cancel = True          # monkeypatch 在用例结束时自动还原
+        downloader._cancel.set()           # monkeypatch 在用例结束时自动还原
         downloader.wait(10.0)
 
 

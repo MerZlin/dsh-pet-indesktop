@@ -116,9 +116,11 @@ def make_window(app, target, calls):
         return connection_probe(snapshot)
 
     window = AiSettingsWindow(AiSettingsClient(Connection()), probe=probe)
+    assert window.wait_for_idle()
     window.base_url_edit.setText(target["baseUrl"])
     window.api_key_edit.setText(target["apiKey"])
     add_model(window, target["modelId"])
+    assert window.wait_for_idle()
     window.show()
     return window
 
@@ -153,7 +155,12 @@ def test_probe_keeps_gui_events_alive_and_button_busy(app):
 
 
 def test_close_cancels_inflight_probe_and_joins_thread(app):
-    with endpoint(hold=True) as (target, seen, arrived, _):
+    """关窗立即取消并隐藏窗口；线程仍被 join 并从强登记表回收，取消结果不回写已关窗 UI。"""
+    import shiboken6
+
+    from pet.assistant import ai_settings as aism
+
+    with endpoint(hold=True) as (target, seen, arrived, release):
         window = make_window(app, target, [])
         try:
             window.test_button.click()
@@ -163,10 +170,29 @@ def test_close_cancels_inflight_probe_and_joins_thread(app):
             from PySide6.QtTest import QSignalSpy
 
             finished = QSignalSpy(thread.finished)
-            window.close()
-            pump_until(app, lambda: finished.count() == 1 and not window.isVisible(), timeout=2)
-            assert window._probe_thread is None
+            status_during = window.status.text()
+            assert window.close(), "探测未结束时窗口 close() 被拦截"
+            # 立即关窗断言在服务端正 hold 住 POST 时成立（不依赖服务端先放响应）
+            assert not window.isVisible(), "关窗后窗口仍可见"
+            assert thread.cancelled.is_set(), "关窗未取消在途探测"
+            assert window._probe_binding is None, "关窗未立即清理探测绑定"
+            # 后台安全退休：等 finished 与队列槽 _probe_finished 都落地（不赌 QSignalSpy 直连先后）
+            pump_until(
+                app,
+                lambda: finished.count() == 1 and window._probe_thread is None,
+                timeout=4,
+            )
+            assert finished.count() == 1
+            assert window._probe_binding is None and not window._probe_closing
+            pump_until(app, lambda: thread not in aism._LIVE_PROBES, timeout=2)
+            if shiboken6.isValid(thread):
+                assert thread.wait(0) and not thread.isRunning()
+            # C++ QThread 在 GUI 线程经 deleteLater 完成销毁（或已销毁）
+            pump_until(app, lambda: not shiboken6.isValid(thread), timeout=2)
+            # 迟到/取消回执不得覆盖关窗前在途状态；线程在服务端未 release 时自行退出
+            assert window.status.text() == status_during
             assert [row[0] for row in seen] == ["GET", "POST"]
+            assert not release.is_set(), "线程退出不应依赖服务端 release（取消必须打断在途请求）"
         finally:
             window.close()
             window.deleteLater()
@@ -214,7 +240,7 @@ def test_window_inference_switch_is_live(app):
             pump_until(app, lambda: window.test_button.isEnabled())
             assert window.status.text() == probe_copy.text_for("list_only")
             # 关掉"顺便试一次提问"之后，那句必须说清这一次没真问过模型（措辞随文案走）
-            assert "还没真发过一次提问" in window.status.text()
+            assert "尚未测试对话" in window.status.text()
             assert [row[0] for row in seen] == ["GET"]
         finally:
             window.close()
@@ -222,27 +248,63 @@ def test_window_inference_switch_is_live(app):
 
 
 def test_entry_close_waits_for_probe_before_deleting_window(app):
+    """函数名保留兼容 nodeid 基线；契约已更新为「立即关窗销毁窗口 + 后台 join 安全退休线程」。
+
+    反例判据：worker 被 `release` 扣住（不主动响应取消）时验证：
+    1) close_window 立即取消探测、清绑定与 owner 引用、关窗并销毁窗口 C++ 对象（不等 worker）；
+    2) 窗口销毁后仍在跑的 QThread 不被连带析构，仍由 `_LIVE_PROBES` 强引用钉住；
+    3) `release` 放行产生迟到结果后，已销毁窗口不被触碰，线程完成 `wait` join、
+       摘出 `_LIVE_PROBES` 并在 GUI 线程完成 C++ `QThread` 销毁。
+    """
+    import shiboken6
     from PySide6.QtTest import QSignalSpy
     from PySide6.QtWidgets import QWidget
 
+    from pet.assistant import ai_settings as aism
     from pet.assistant import ai_settings_entry
+    from pet.assistant.ai_settings_client import ProbeResult
 
-    with endpoint(hold=True) as (target, _, arrived, _):
+    entered = threading.Event()
+    release = threading.Event()
+
+    def late_probe(snapshot):
+        entered.set()
+        release.wait(8.0)
+        return ProbeResult(ok=True, kind="list_only", message="迟到结果不应落地", models=["late-model"])
+
+    with endpoint(hold=True) as (target, _seen, _arrived, _ep_release):
         owner = QWidget()
-        window = make_window(app, target, [])
+        window = AiSettingsWindow(AiSettingsClient(Connection()), probe=late_probe)
+        assert window.wait_for_idle()
+        window.base_url_edit.setText(target["baseUrl"])
+        window.api_key_edit.setText(target["apiKey"])
+        add_model(window, target["modelId"])
+        assert window.wait_for_idle()
+        window.show()
         setattr(owner, ai_settings_entry.WINDOW_ATTR, window)
         window.test_button.click()
-        pump_until(app, arrived.is_set)
-        finished = QSignalSpy(window._probe_thread.finished)
+        pump_until(app, entered.is_set)
+        thread = window._probe_thread
+        assert thread is not None and thread.isRunning()
+        finished = QSignalSpy(thread.finished)
         destroyed = QSignalSpy(window.destroyed)
         ai_settings_entry.close_window(owner)
-        pump_until(app, lambda: finished.count() == 1 and window._probe_thread is None)
-        # 等真正的销毁发生（关窗把删除排在探针收尾之后）。等信号，不做进程级冲刷：
-        # 无接收者的 `sendPostedEvents(None, DeferredDelete)` 会把别的测试遗留的排队删除
-        # 一起派发，正是 `tests/conftest.py` 那条销毁纪律否决的形态。
+        assert ai_settings_entry.window_of(owner) is None
+        assert thread.cancelled.is_set()
+        assert not window.isVisible()
+        assert window._probe_binding is None
         pump_until(app, lambda: destroyed.count() == 1, timeout=2)
+        assert not shiboken6.isValid(window), "close_window 后窗口 C++ 未及时销毁"
+        assert finished.count() == 0, "测试前提：窗口销毁时 worker 仍应被 release 扣住未退出"
+        assert thread in aism._LIVE_PROBES, "窗口先销毁后活 QThread 失去强引用保护"
+
+        release.set()
+        pump_until(app, lambda: finished.count() == 1, timeout=4)
+        pump_until(app, lambda: thread not in aism._LIVE_PROBES, timeout=2)
+        pump_until(app, lambda: not shiboken6.isValid(thread), timeout=2)
         assert ai_settings_entry.window_of(owner) is None
         owner.deleteLater()
+        QCoreApplication.sendPostedEvents(owner, QEvent.Type.DeferredDelete)
 
 
 def test_cancelled_probe_sends_nothing():

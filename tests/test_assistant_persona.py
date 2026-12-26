@@ -30,10 +30,9 @@ def test_builtin_persona_carries_no_role_or_scene_material():
 
 
 # ------------------------------------------------------------------ 解析
-def test_empty_persona_falls_back_to_the_builtin():
-    builtin = asst_persona.BUILTIN_ASSISTANT_PERSONA
+def test_empty_persona_is_not_injected_as_a_builtin():
     for raw in ("", "   ", "\n\t ", None):
-        assert asst_persona.resolve_persona(raw) == builtin
+        assert asst_persona.resolve_persona(raw) == ""
 
 
 def test_custom_persona_is_stripped_and_used_verbatim():
@@ -53,13 +52,13 @@ def test_persona_exactly_at_the_limit_is_kept_intact():
     assert asst_persona.resolve_persona(raw) == raw
 
 
-def test_whitespace_only_after_strip_falls_back():
-    assert asst_persona.resolve_persona("  \u3000  \n") == asst_persona.BUILTIN_ASSISTANT_PERSONA
+def test_whitespace_only_after_strip_is_not_injected():
+    assert asst_persona.resolve_persona("  \u3000  \n") == ""
 
 
-def test_non_string_persona_falls_back_instead_of_raising():
-    assert asst_persona.resolve_persona(123) == asst_persona.BUILTIN_ASSISTANT_PERSONA
-    assert asst_persona.resolve_persona(["x"]) == asst_persona.BUILTIN_ASSISTANT_PERSONA
+def test_non_string_persona_is_ignored_instead_of_raising():
+    assert asst_persona.resolve_persona(123) == ""
+    assert asst_persona.resolve_persona(["x"]) == ""
 
 
 def test_persona_never_reads_the_chat_default_prompt(tmp_path):
@@ -70,7 +69,7 @@ def test_persona_never_reads_the_chat_default_prompt(tmp_path):
     builtin = asst_persona.BUILTIN_ASSISTANT_PERSONA
 
     assert "SENTINEL-CHAT-PERSONA" not in asst_persona.resolve_persona("")
-    assert asst_persona.resolve_persona("") == builtin
+    assert builtin not in asst_persona.resolve_persona("")
 
 
 def test_persona_limit_matches_the_config_constant():

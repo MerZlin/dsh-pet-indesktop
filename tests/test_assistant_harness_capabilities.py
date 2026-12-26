@@ -229,6 +229,13 @@ def test_the_notice_says_whether_the_image_actually_went():
     # 提交之前不许说"已发送"（修前这里断言的正是那句假话）。
     assert "已按你的设置作为图片随请求发送" not in planned
     assert "计划" in planned
+    from pet.assistant import image_degrade as degrade_mod
+
+    planned_degraded = lane_mod.image_transport_notice(
+        2, True, degraded=degrade_mod.DEGRADE_UNAVAILABLE, engine_note="本机没有 OCR 模型")
+    assert planned_degraded == planned
+    assert "没有作为图片送出" not in planned_degraded
+    assert "OCR" not in planned_degraded
     sent = lane_mod.image_transport_notice(2, True, submitted=True)
     assert "已随本次请求提交" in sent
     assert sent != planned

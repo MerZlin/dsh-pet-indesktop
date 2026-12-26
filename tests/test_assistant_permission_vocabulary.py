@@ -210,3 +210,101 @@ def test_the_in_page_trust_confirmation_strip_speaks_the_current_words():
         assert strip.confirm_button.text().startswith("开启"), strip.confirm_button.text()
     finally:
         strip.deleteLater()
+
+
+def test_action_scope_save_is_off_gui_shows_pending_and_keeps_its_semantics(tmp_path):
+    """慢 RPC 下 `ActionScope._save` 不挡 GUI；进行中有可见提示，回来后照旧写两处。"""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QThread
+
+    from tests.test_assistant_harness_config_wire import (
+        FakeConfigService,
+        FakeConnection,
+        _connection,
+        _execution_document,
+    )
+
+    service = FakeConfigService(document=_execution_document("read-only", "ask"), revision=1)
+    upstream = _connection(service)
+    gui_thread = app.thread()
+    calls: list[tuple[str, bool]] = []
+    release = threading.Event()
+
+    def slow(method, params):
+        calls.append((method, QThread.currentThread() is gui_thread))
+        if method in ("runtime.describe", "config.get", "config.patch"):
+            release.wait(2.0)
+        return upstream.call(method, params)
+
+    connection = FakeConnection(slow)
+    cfg = Config(base=tmp_path / "scope")
+    cfg.set("assistant_harness_engine", "pipe")
+    cfg.set("assistant_harness_exec_tier", "read-only")
+    cfg.set("assistant_harness_approval", "ask")
+    assert cfg.save() is True
+    scope = settings_sections.ActionScope(cfg, client=SimpleNamespace(connection=connection))
+    try:
+        values = [scope.combo.itemData(i) for i in range(scope.combo.count())]
+        started = time.perf_counter()
+        scope._save(values.index("host-auto"))
+        elapsed = time.perf_counter() - started
+        assert elapsed < 0.15, f"ActionScope._save 在 GUI 线程等了慢 RPC：{elapsed:.3f}s"
+        assert scope.is_saving(), "慢 RPC 还在飞，却没有 pending 状态"
+        assert "正在" in scope.pending_text(), scope.pending_text()
+        assert "正在" in scope.note.text(), scope.note.text()
+        deadline = time.monotonic() + 1.0
+        while not calls and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.005)
+        assert calls and all(not is_gui for _method, is_gui in calls), calls
+        release.set()
+        assert scope.wait_for_save(5.0), scope.note.text()
+        assert cfg.get("assistant_harness_exec_tier") == "host-auto"
+        assert cfg.get("assistant_harness_approval") == "allow"
+        assert not scope.is_saving()
+        assert scope.combo.currentData() == "host-auto"
+    finally:
+        release.set()
+        scope.deleteLater()
+
+
+def test_action_scope_slow_failure_is_visible_and_does_not_claim_success(tmp_path):
+    from types import SimpleNamespace
+
+    from tests.test_assistant_harness_config_wire import (
+        FakeConfigService,
+        FakeConnection,
+        _connection,
+        _execution_document,
+    )
+
+    service = FakeConfigService(document=_execution_document("read-only", "ask"), revision=1)
+    upstream = _connection(service)
+
+    def disconnect_on_patch(method, params):
+        if method == "config.patch":
+            raise ConnectionResetError("no commit receipt")
+        return upstream.call(method, params)
+
+    connection = FakeConnection(disconnect_on_patch)
+    cfg = Config(base=tmp_path / "scope-fail")
+    cfg.set("assistant_harness_engine", "pipe")
+    cfg.set("assistant_harness_exec_tier", "read-only")
+    cfg.set("assistant_harness_approval", "ask")
+    assert cfg.save() is True
+    scope = settings_sections.ActionScope(cfg, client=SimpleNamespace(connection=connection))
+    succeeded: list[bool] = []
+    scope.save_succeeded.connect(lambda: succeeded.append(True))
+    try:
+        values = [scope.combo.itemData(i) for i in range(scope.combo.count())]
+        scope._save(values.index("host-auto"))
+        assert scope.wait_for_save(10.0), scope.note.text()
+        assert not succeeded, "没有按工作区记住时不能发 save_succeeded"
+        assert not scope.note.isHidden()
+        assert "没能按工作目录记住" in scope.note.text(), scope.note.text()
+        assert cfg.get("assistant_harness_exec_tier") == "host-auto", "降级仍只落本机默认档"
+    finally:
+        scope.deleteLater()

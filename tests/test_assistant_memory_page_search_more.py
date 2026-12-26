@@ -3,9 +3,8 @@
 
 现场：每个作用域 `limit=100`（`memory_page.py` 的 `DEFAULT_LIMIT`），有更早数据时页面
 只说一句「另有 N 条更早的没有显示」——没有搜索、没有翻页/加载更多，控件只有回收站筛选
-与表格；而且窗口已经开着时再点一次入口只 `show()/raise()`，记忆页**不重读**（
-`ai_settings_entry.open_window` 只 reload 了后台目标那一页），别处刚记下的事实要等重启
-才看得见。
+与表格；而且窗口已经开着时再点一次入口只 `show()/raise()`，记忆页**不重读**，别处刚记下
+的事实要等重启才看得见。
 
 三条判据：
 
@@ -138,11 +137,18 @@ def _queries(store) -> list[dict]:
     return [params for method, params in store.calls if method == "memory.query"]
 
 
+def _wait(widget, budget: float = 5.0):
+    assert widget.wait_for_idle(budget), (
+        f"记忆页后台任务没有收口（pending={widget.pending_text()!r}）")
+
+
 def _widget(store, *, limit=None):
     _qapp()
     module = _module()
     page = module.MemoryPage(store) if limit is None else module.MemoryPage(store, limit=limit)
-    return module.MemoryWidget(page)
+    widget = module.MemoryWidget(page)
+    _wait(widget)
+    return widget
 
 
 def _column_texts(widget, column: int = 0) -> list[str]:
@@ -220,6 +226,7 @@ def test_load_more_follows_the_cursor_and_does_not_re_read_the_first_page():
         f"开头两段都该从头上开始：{first}")
 
     widget.more.click()
+    _wait(widget)
 
     walked = _queries(store)
     # 只有 user 那一段还有剩下的：第二次**只**多读这一页，不重发前面读过的段
@@ -249,6 +256,7 @@ def test_each_scope_pages_with_its_own_cursor():
     assert widget.rows_list.count() == 200, "开头两段各读一页"
 
     widget.more.click()
+    _wait(widget)
 
     walked = _queries(store)[2:]
     assert [params.get("cursor") for params in walked] == [
@@ -264,10 +272,12 @@ def test_load_more_keeps_appending_until_the_scope_is_exhausted():
     widget = _widget(store, limit=100)
 
     widget.more.click()
+    _wait(widget)
     assert widget.rows_list.count() == 200
     assert not widget.more.isHidden(), "还剩 50 条，按钮不该收起来"
 
     widget.more.click()
+    _wait(widget)
     assert widget.rows_list.count() == 250
     assert widget.more.isHidden(), "读完了还留着按钮"
 
@@ -288,6 +298,7 @@ def test_a_failed_page_keeps_the_cursor_and_says_why():
     store.fail_cursor = True
 
     widget.more.click()
+    _wait(widget)
 
     assert widget.rows_list.count() == 100, "一次失败不该把已经读到的行弄丢"
     assert not widget.more.isHidden(), "失败就收起按钮 = 用户没有重试的路"
@@ -295,6 +306,7 @@ def test_a_failed_page_keeps_the_cursor_and_says_why():
 
     store.fail_cursor = False
     widget.more.click()
+    _wait(widget)
 
     assert widget.rows_list.count() == 150, "重试没有接着上次的位置读"
     assert "再读一批没有成功" not in widget.note.text(), widget.note.text()
@@ -366,6 +378,7 @@ def test_reopening_the_window_reloads_the_memory_page(tmp_path):
     window = ai_settings_entry.open_window(owner, link=store)
     try:
         assert window.memory_widget is not None
+        _wait(window.memory_widget)
         first = len(_queries(store))
         assert first >= 1, "打开时没有读一次记忆"
         assert "mem:1" in [row.id for row in window.memory_widget.page.rows()]
@@ -374,6 +387,7 @@ def test_reopening_the_window_reloads_the_memory_page(tmp_path):
         store.entries.append(_entry("mem:9", "刚记下的一条"))
 
         again = ai_settings_entry.open_window(owner, link=store)
+        _wait(again.memory_widget)
         assert again is window, "第二次点入口不许再建一扇窗"
         assert len(_queries(store)) > first, "重新打开没有重新拉数据"
         assert "mem:9" in [row.id for row in window.memory_widget.page.rows()], (
@@ -440,6 +454,7 @@ def test_local_short_time_and_recoverable_rows_below_active_memory():
 
     store = MutationStore([_entry("memory:active", "保留的条目", observedAt=stamp), deleted])
     widget = module.MemoryWidget(module.MemoryPage(store))
+    _wait(widget)
     widget.widget.show()
     try:
         local = datetime.fromisoformat(stamp).astimezone()
@@ -455,6 +470,7 @@ def test_local_short_time_and_recoverable_rows_below_active_memory():
         action = widget.trash_list.action_button(0)
         assert isinstance(action, QPushButton) and action.text() == "恢复"
         action.click()
+        _wait(widget)
         assert widget.trash_group.title_label.text() == "已删除 0 条"
         assert widget.trash_list.count() == 0
         assert widget.rows_list.count() == 2

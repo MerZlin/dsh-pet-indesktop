@@ -180,6 +180,27 @@ def digest_of(path, *, limit: int = ATTACHMENT_DIGEST_LIMIT_BYTES) -> str:
     return hexdigest
 
 
+# ---------------------------------------------------------------- 上屏那句
+#: 带附件那一轮在上屏正文里的附件块前缀（构造与解析共用这一处）。
+DISPLAY_ATTACHMENT_PREFIX = "\n\n附件："
+
+
+def display_block(names) -> str:
+    """→ 上屏正文里的附件块（`\\n\\n附件：甲、乙`）；没有名字时不拼。"""
+    labels = [str(name) for name in (names or ()) if str(name or "")]
+    return DISPLAY_ATTACHMENT_PREFIX + "、".join(labels) if labels else ""
+
+
+def display_names(display_text) -> tuple:
+    """→ 上屏正文点名的附件（没有附件块 → 空）。只读文本，不看账本。"""
+    text = str(display_text or "")
+    index = text.rfind(DISPLAY_ATTACHMENT_PREFIX)
+    if index < 0:
+        return ()
+    tail = text[index + len(DISPLAY_ATTACHMENT_PREFIX):].strip()
+    return tuple(name.strip() for name in tail.split("、") if name.strip())
+
+
 # ---------------------------------------------------------------- 引用
 @dataclass(frozen=True)
 class AttachmentRef:

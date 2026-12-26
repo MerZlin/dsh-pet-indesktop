@@ -123,7 +123,19 @@ def _pid_alive(pid: int) -> bool:
     )
 
 
-def _pids_named(name: str) -> set[int]:
+def _pids_named(name: str, executable: Path | None = None) -> set[int]:
+    if executable is not None:
+        expected = str(executable.resolve()).replace("'", "''")
+        script = (
+            f"Get-CimInstance Win32_Process -Filter \"Name='{name}'\" "
+            f"| Where-Object {{ $_.ExecutablePath -eq '{expected}' }} "
+            "| Select-Object -ExpandProperty ProcessId"
+        )
+        return {
+            int(line)
+            for line in _run(["powershell", "-NoProfile", "-Command", script]).splitlines()
+            if line.strip().isdigit()
+        }
     found: set[int] = set()
     for line in _run(
         ["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"]
@@ -229,12 +241,14 @@ def _close_and_wait(client: HarnessClient | None, pid: int) -> None:
             wait_until(lambda: not _pid_alive(pid), timeout=20, interval=0.1)
         except AssertionError:
             _kill(pid)
+            wait_until(lambda: not _pid_alive(pid), timeout=20, interval=0.1)
 
 
 # ============================================================ ① 重绑定活过重启
-def test_workspace_rebind_survives_restart_with_one_id_in_argv_and_runtime_describe(tmp_path):
+def test_workspace_rebind_survives_restart_with_one_id_in_argv_and_runtime_describe(
+        tmp_path, harness_copy):
     """搬家保留身份：重启之后 argv / runtime.describe / 登记表说的是同一个 id。"""
-    residue_before = _pids_named(HARNESS_NAME)
+    residue_before = _pids_named(HARNESS_NAME, harness_copy)
     store = tmp_path / "store"
     workspace_a = tmp_path / "workspace-a"
     workspace_b = tmp_path / "workspace-b"
@@ -355,15 +369,15 @@ def test_workspace_rebind_survives_restart_with_one_id_in_argv_and_runtime_descr
         _close_and_wait(client, first_pid)
         _close_and_wait(second_client, second_pid)
         if not failed:
-            after = _pids_named(HARNESS_NAME)
+            after = _pids_named(HARNESS_NAME, harness_copy)
             assert not (after - residue_before), (
                 f"这次运行留下了 pet-harness.exe 残留：{sorted(after - residue_before)}")
 
 
 # ============================================================ ② 三种拼写一个 id
-def test_workspace_id_derivation_matches_between_product_and_rust_process(tmp_path):
+def test_workspace_id_derivation_matches_between_product_and_rust_process(tmp_path, harness_copy):
     """同一串路径的不同拼写：产品传进 argv 的 id 与 Rust 自报的 id 逐字相同。"""
-    residue_before = _pids_named(HARNESS_NAME)
+    residue_before = _pids_named(HARNESS_NAME, harness_copy)
     # 三种拼写指向**同一个**目录：普通、正斜杠、尾随分隔符。
     workspace = tmp_path / "spelled"
     workspace.mkdir(parents=True, exist_ok=True)
@@ -409,10 +423,9 @@ def test_workspace_id_derivation_matches_between_product_and_rust_process(tmp_pa
     finally:
         failed = sys.exc_info()[0] is not None
         for pid in residues:
-            if _pid_alive(pid):
-                _kill(pid)
+            _close_and_wait(None, pid)
         if not failed:
-            after = _pids_named(HARNESS_NAME)
+            after = _pids_named(HARNESS_NAME, harness_copy)
             assert not (after - residue_before), (
                 f"这次运行留下了 pet-harness.exe 残留：{sorted(after - residue_before)}")
 

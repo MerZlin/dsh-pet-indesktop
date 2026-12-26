@@ -190,11 +190,17 @@ def test_reconciling_to_unknown_still_counts_as_an_unknown_fact():
 
 
 # ---------------------------------------------------------------- 结论行的计数也读事实
-def test_the_conclusion_counts_failures_that_fell_out_of_the_window():
-    """结论行里的"N 个工具失败"必须数**完整事实**，不能只数屏上那 64 行。
+def test_the_conclusion_is_built_from_the_full_fact_set_not_the_display_window():
+    """结论行读的是**完整**事实集合，不是屏上那 64 行。
 
-    `budget_consecutive_failures` → `turn_tool_failed`（「已回答 · {f} 个工具失败」）：
-    第 1 条失败、其余 128 条成功时，用户看到的那句话必须是"1 个工具失败"。
+    修前这条用例的载体是 `budget_consecutive_failures → turn_tool_failed`
+    （「已回答 · N 个工具失败」）。那个映射本身就是一条假原因：Harness 判停的理由是
+    "同一类失败连续出现"，它数的是**分类连续次数**，与"有几个工具失败"是两件事
+    （分类还可能是服务商/权限/判据）。所以那个原始码现在有自己的一格
+    （`tests/test_assistant_terminal_budget_shapes.py`），句子不再带工具计数。
+
+    用例的**正题**（展示窗口不改写业务事实）因此改用同一份 wiring 上仍然可判据的那
+    两件事：第 1 条失败只在完整集合里，屏上那 64 行一条失败都没有。
     """
     p = proj.HarnessProjection()
     sequence = 1
@@ -208,4 +214,9 @@ def test_the_conclusion_counts_failures_that_fell_out_of_the_window():
     snap = p.snapshot()
     assert not any(row.operation_id == _operation_id(1) for row in snap.tools), (
         "前提：第 1 条确实已经掉出展示窗口")
-    assert snap.summary == "已回答 · 1 个工具失败", snap.summary
+    # 这一格说的是 Harness 判停的那个形状上限（不是"N 个工具失败"，见上）。
+    assert snap.summary == "已按现有资料回答 · 同类失败连续出现", snap.summary
+    # 事实集合仍是完整的：那次失败只在完整集合里数得到，窗口里一次都没有。
+    assert snap.tools_total == _TOTAL_OPERATIONS
+    assert proj._tool_counts(snap.tools_all)["failed"] == 1
+    assert proj._tool_counts(snap.tools)["failed"] == 0

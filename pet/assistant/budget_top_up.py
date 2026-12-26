@@ -7,10 +7,9 @@
 
 这个模块是那一件事在**产品侧**的全部规则与文案，零 Qt、零磁盘：
 
-* 什么时候给入口（:func:`offer`）——只有终态是 `budget_exhausted`、而且这一条链还没
-  追加过的时候。判据只有终态值，不猜原因码：原因码是**为什么**耗尽，能不能追加由
-  Harness 按它自己的记录判（`crates/pet-loop/src/lib.rs::decide_budget_top_up`），
-  产品这边连"问一问"都不许越过它自己的判定；
+* 什么时候给入口（:func:`offer`）——终态是 `budget_exhausted`、本链还没追加过；
+  token 耗尽时，还需引擎确认 token 上限是推导出的，并非调用方显式设定。最终是否受理由
+  Harness 的 `decide_budget_top_up` 决定；
 * 要追加多少（`TOP_UP_REQUESTS` / `TOP_UP_WALL_CLOCK_MS`）与那句话怎么说
   （:func:`Offer.action_text` / :func:`granted_line`）；
 * 被拒之后怎么说（:func:`refusal_text`）——Harness 的拒绝码是闭集，每个码一句人话，
@@ -30,6 +29,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Mapping
+
+from ..harness_client.errors import HarnessClientError
+
+TOKEN_GATE_EXPLICIT = "token_gate_is_the_callers"
+TOKEN_GATE_UNCONFIRMED = "token_gate_unconfirmed"
+TOKEN_GATE_EXPLICIT_TEXT = "这次用完了既定上限，追加不适用，需要你调整上限或新开一轮。"
+TOKEN_GATE_UNCONFIRMED_TEXT = "未能确认 token 上限能否追加，可以新开一轮。"
 
 #: 一次追加给多少请求。默认与 Harness 侧常量同值（`BUDGET_TOP_UP_REQUESTS`）：产品
 #: 只能**请求**这个数，能不能给由 Harness 判；它给 0 或超出上限就是拒绝，不是悄悄改数。
@@ -40,6 +47,11 @@ TOP_UP_WALL_CLOCK_MS = 10 * 60 * 1000
 
 #: 一轮可以追加几次。1 —— 这条常数就是"追加"与"永不耗尽"之间的那条线。
 TOP_UP_LIMIT = 1
+
+#: 只有「可追加的显式资源预算」耗尽可能给 top-up 入口。
+#: 无进展/重复指纹/连续失败等形状停止是循环本身的问题，多给请求不会解决；
+#: 显式 token/费用预算的追加由 Harness 另行判定，产品不先摆一个会被拒的入口。
+EXTENDABLE_BUDGET_CODES = frozenset({"budget_user_limit", "budget_wall_clock"})
 
 #: 预算耗尽那个终态值（`harness_projection.TERMINAL_BUDGET` 的同一个词）。
 BUDGET_TERMINAL = "budget_exhausted"
@@ -117,6 +129,36 @@ def budget_codes(view) -> tuple[str, ...]:
     return tuple(code for code in raw_codes(view) if code.startswith("budget_"))
 
 
+def token_gate_stopped(view) -> bool:
+    if getattr(view, "terminal_state", "") != BUDGET_TERMINAL:
+        return False
+    codes = budget_codes(view)
+    return bool(codes and codes[0] == "budget_tokens")
+
+
+def token_top_up_block(client) -> str:
+    """Read the same live process budget used by decide_budget_top_up."""
+    try:
+        facts = client.call("runtime.describe", {})
+    except HarnessClientError:
+        return TOKEN_GATE_UNCONFIRMED
+    limits = facts.get("limits") if isinstance(facts, Mapping) else None
+    if not isinstance(limits, Mapping) or "maxTurnTokens" not in limits:
+        return TOKEN_GATE_UNCONFIRMED
+    ceiling = limits["maxTurnTokens"]
+    if ceiling is None:
+        return ""
+    return TOKEN_GATE_EXPLICIT if type(ceiling) is int and ceiling > 0 else TOKEN_GATE_UNCONFIRMED
+
+
+def blocked_text(code: str) -> str:
+    if code == TOKEN_GATE_EXPLICIT:
+        return TOKEN_GATE_EXPLICIT_TEXT
+    if code == TOKEN_GATE_UNCONFIRMED:
+        return TOKEN_GATE_UNCONFIRMED_TEXT
+    return ""
+
+
 def _granted_covers(granted: Granted | None, turn_id: str) -> bool:
     """这一条链是否已经追加过（`turn_id` 是这一轮的原始回合或追加花掉的那一轮）。"""
     if granted is None or not turn_id:
@@ -136,6 +178,10 @@ def offer(view, granted: Granted | None, *,
         return None
     if str(getattr(view, "terminal_state", "") or "") != BUDGET_TERMINAL:
         return None
+    if not any(code in EXTENDABLE_BUDGET_CODES for code in budget_codes(view)):
+        return None
+    if token_gate_stopped(view) and getattr(view, "token_top_up_block", None) != "":
+        return None
     stopped_turn_id = str(getattr(view, "turn_id", "") or "")
     if not stopped_turn_id:
         # 不知道追加给哪一轮就不能追加：Harness 那边按回合判，猜一个只会被拒。
@@ -146,28 +192,20 @@ def offer(view, granted: Granted | None, *,
     span = int(wall_clock_ms)
     if amount <= 0 or span <= 0:
         return None
-    parts: list[str] = []
-    summary = " ".join(str(getattr(view, "summary", "") or "").split())
-    if summary:
-        parts.append(summary)
     codes = budget_codes(view)
-    if codes:
-        parts.append("原因码：" + "、".join(codes))
-    pending = tuple(getattr(view, "pending_items", ()) or ())
-    if pending:
-        parts.append("还没做完：" + "；".join(str(item) for item in pending[:3]))
-    parts.append(
-        f"点下面那次才会追加：这一轮再给 {amount} 次请求 / {minutes(span)} 分钟，"
-        "接着刚才那件事继续。")
-    parts.append(
-        "追加只对**这一轮**生效，而且只有一次：这一轮再耗尽就没有第二次了，"
-        "想再要多请新开一轮（那是另一次计费）。")
+    reasons = {
+        "budget_user_limit": "达到本轮追加的请求上限",
+        "budget_wall_clock": "达到单轮时长上限",
+    }
+    reason = next((reasons[code] for code in codes if code in reasons), "本轮可追加的额度已用完")
+    summary = " ".join(str(getattr(view, "summary", "") or "").split())
+    parts = [reason]
     return Offer(
         stopped_turn_id=stopped_turn_id,
         requests=amount,
         wall_clock_ms=span,
-        title="这一轮的预算用完了（可以追加一次）",
-        detail=" ".join(part for part in parts if part),
+        title=f"本轮额度 · {summary or '预算已用完'}",
+        detail="\n".join(parts),
         action_text=f"再给这一轮 {amount} 次请求 / {minutes(span)} 分钟，继续",
         keep_text="不加预算，新开一轮",
     )
@@ -218,8 +256,7 @@ def _refusal_sentences() -> dict:
         "not_requested_by_user": "追加预算只能由人来点，程序不能自己抬高上限。",
         "requests_too_large": "要的请求数超过了一次追加的上限。",
         "wall_clock_too_large": "要的时长超过了一次追加的上限。",
-        "token_gate_is_the_callers": (
-            "这一轮是调用方设的 token 上限停的：加请求数和分钟都抬不高它。"),
+        TOKEN_GATE_EXPLICIT: TOKEN_GATE_EXPLICIT_TEXT,
         "unknown_stopped_turn": "执行引擎找不到这一轮（可能已经被清理或换了分支）。",
         "empty_ask": "这次追加没有写清要加多少。",
         "ledger_unwritable": "追加记录写不进磁盘，所以这次没有追加（记不住的追加不算数）。",

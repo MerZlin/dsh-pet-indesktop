@@ -1,30 +1,21 @@
 # -*- coding: utf-8 -*-
-"""页内鱼群设置：开关、四类角色、每角色模型、自定义角色、价格/实测摘要（F1 Task 3）。
+"""页内鱼群设置：全自动模式下的单一「启用鱼群」开关。
 
-设计权威：`D:/dsh-pet-4.5/docs/design/FISH-SCHOOL-MULTI-MODEL-DESIGN-2026-11-22.md`
-§4.1（角色目录）、§4.2（事实/价格/评测）、§7.2（只呈现真实数量）、§13.1（历史存快照）。
-计划：`D:/dsh-pet-4.5/docs/plans/FISH-SCHOOL-F1-ROLE-CONFIG-2026-11-22.md` Task 3。
-
-这一份钉的是**配置偏好页**的合同，不是执行链（F2/F3 才接 provider 与批量 spawn）：
+契约：
 
 1. 鱼群是助手设置页里的**一类**（`settings_host` 的左列与页签），不是新窗口、不是弹窗；
-2. 默认关；开关、四类内置角色、每角色模型、自定义角色（添加/停用/说明）都能存能读回；
-3. 主脑那一格**就是** `assistantModelRef`（保存时两处一起写）；其它角色只写自己的
-   `modelRef`，互不串；
-4. 保存走同一个 `AiSettingsClient` 的 CAS；冲突留草稿并给"以我的为准"；新窗口读回同一份；
+2. 页面只有「启用鱼群」开关，没有角色行 / 模型下拉 / 说明编辑 / 添加角色 / 并行子任务上限；
+3. 新配置只写 `fishSchool: {"enabled": bool}`；旧文档（带 `roles[]`）能读出开关状态，
+   保存时规范化移除 `roles`，且不触碰 `assistantModelRef`、连接目录与凭据引用；
+4. 保存走同一个 `AiSettingsClient` 的 CAS；冲突留草稿并给「以我的为准」；新窗口读回同一份；
 5. 密钥永不进文档（这一页根本不碰钥匙串）；
-6. 文案不许暗示"开启后已开始调度"，也不许留下"只保存配置/下一阶段接入"这类过期话
-   （F3 起批量派发与排队都真的存在，见 `test_assistant_fish_runtime.py`）。
-
-数据层（`fish_catalog`）的判据在 `tests/test_assistant_fish_catalog.py`；这里只在真正
-需要"页面上读到的那句话"时引用它。
+6. 文案说清「开启后自动决定是否拆分、角色与模型；简单任务仍由主 Agent 完成」。
 """
 from __future__ import annotations
 
 import copy
 import json
 import os
-import re
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -33,9 +24,9 @@ import pytest  # noqa: E402
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QAbstractButton,
-    QAbstractScrollArea,
     QApplication,
     QComboBox,
     QLabel,
@@ -44,14 +35,14 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
-from pet.assistant import fish_catalog  # noqa: E402
+from pet.assistant import fish_catalog, settings_copy  # noqa: E402
 from pet.assistant.ai_settings_client import (  # noqa: E402
     PAGE_EXECUTION,
     PAGE_MODELS,
     AiSettingsClient,
 )
 from pet.assistant.settings_rows import SettingsPage  # noqa: E402
-from pet.assistant.settings_visual import SettingsCombo, SettingsToggle  # noqa: E402
+from pet.assistant.settings_visual import SettingsToggle  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -63,16 +54,7 @@ def _pump(times: int = 4) -> None:
 
 # ---------------------------------------------------------------- 替身服务端
 class StoreConnection:
-    """按 `config_service` 的语义应答：`config.get` / `config.patch`（CAS + 同 id 重放）。
-
-    真实的 CAS 判断仍由 `AiSettingsClient` 做——这里只模拟服务端那一侧：revision 落后就
-    conflict、同一个 mutationId 再发就回放原结果、合法文档才写盘。
-
-    **按 namespace 分开存**（F3 Task 3）：鱼群与主脑模型引用住在 `harness.connections`，
-    并行子任务上限住在 `harness.execution`——它们各有 revision，一次保存是两次 CAS。
-    `.document` / `.revision` 仍旧指 connections 那一份（既有用例一字未改）；
-    `.execution` 是第二份。
-    """
+    """按 `config_service` 的语义应答：`config.get` / `config.patch`（CAS + 同 id 重放）。"""
 
     def __init__(self, document: dict | None = None, revision: int = 0,
                  execution: dict | None = None, execution_revision: int = 0):
@@ -153,7 +135,6 @@ class StoreConnection:
             return reply
         raise AssertionError(f"unexpected call {method}")
 
-    # 外部写者（模拟"另一个窗口先存了"）
     def external_write(self, document: dict) -> None:
         self.document = copy.deepcopy(document)
         self.revision += 1
@@ -176,8 +157,6 @@ def _document() -> dict:
                     "id": "main-model",
                     "facts": {
                         "contextWindow": {"value": 131072, "source": "user"},
-                        # 成对声明：Harness 的角色工厂要求窗口 + 输出都在
-                        # （`UndeclaredLimits`），只有窗口的模型派不出去。
                         "maxOutputTokens": {"value": 8192, "source": "user"},
                         "imageInput": {"state": "supported", "source": "user"},
                     },
@@ -224,29 +203,15 @@ def _document() -> dict:
     }
 
 
-def _page(document=None, *, revision=0, execution=None, execution_revision=0):
-    """一份页面 + 它背后的替身服务端（真 `AiSettingsClient`，真 CAS，两份文档）。"""
+def _page(document=None, *, revision=0):
     from pet.assistant import fish_settings
 
     connection = StoreConnection(
-        document if document is not None else _document(), revision,
-        execution=execution, execution_revision=execution_revision)
+        document if document is not None else _document(), revision)
     client = AiSettingsClient(connection)
     page = fish_settings.FishSettingsWidget(client)
+    assert page.wait_for_idle(5.0), page.pending_text()
     return page, connection
-
-
-def _rows(page):
-    return {row.role_id: row for row in page.role_rows}
-
-
-def _choose(combo: QComboBox, model_id: str) -> None:
-    for index in range(combo.count()):
-        data = combo.itemData(index)
-        if data and data[1] == model_id:
-            combo.setCurrentIndex(index)
-            return
-    raise AssertionError(f"下拉里没有 {model_id}：{[combo.itemText(i) for i in range(combo.count())]}")
 
 
 def _visible_texts(widget: QWidget) -> list[str]:
@@ -276,7 +241,6 @@ def test_the_fish_page_is_a_category_inside_the_assistant_settings(tmp_path):
         fish = getattr(window, "fish_widget", None)
         assert fish is not None, "页签里没有鱼群页对象"
         assert isinstance(fish.page_view, SettingsPage), "鱼群页要用设置页那套行/组/页"
-        # 页内嵌，不是弹出窗：它住在窗口的页签里
         assert window.isAncestorOf(fish.widget)
     finally:
         panel.close()
@@ -293,198 +257,121 @@ def test_the_page_has_no_modal_surface_and_no_second_window():
         assert banned not in source, f"鱼群页里出现了 {banned}"
 
 
-# ---------------------------------------------------------------- 2. 开关与四类角色
-def test_the_school_switch_is_off_by_default_and_is_written_as_a_boolean():
-    page, connection = _page()
+def test_the_page_is_a_single_switch_with_no_manual_role_controls():
+    page, _connection = _page()
     try:
         assert isinstance(page.school_switch, SettingsToggle)
+        assert page.school_switch.isChecked() is False
+        assert len(page.page_view.groups) == 1
+        group = page.page_view.groups[0]
+        assert group.title_text == settings_copy.FISH_GROUP_SCHOOL
+        assert len(group.rows) == 1
+        assert group.rows[0].title_text == settings_copy.FISH_SCHOOL_TITLE
+        assert group.rows[0].control is page.school_switch
+        # 不再有角色行、模型下拉、名字/说明输入、添加角色或并行上限
+        assert not page.widget.findChildren(QComboBox)
+        assert not page.widget.findChildren(QLineEdit)
+        for name in ("role_rows", "children_combo", "add_button", "model_combo"):
+            assert not hasattr(page, name), f"页面仍暴露手工角色控件：{name}"
+        assert not [b for b in page.widget.findChildren(QPushButton)
+                    if b is not page.save_button and b.isVisibleTo(page.widget)]
+    finally:
+        page.deleteLater()
+
+
+# ---------------------------------------------------------------- 2. 开关与规范化
+def test_clicking_the_school_switch_saves_immediately():
+    page, connection = _page()
+    try:
         assert page.school_switch.isChecked() is False, "默认关"
-        page.save()
+        QTest.mouseClick(page.school_switch, Qt.MouseButton.LeftButton)
+        assert page.wait_for_idle(5.0), page.pending_text()
         document = connection.document
-        assert document["fishSchool"]["enabled"] is False
+        assert document["fishSchool"] == {"enabled": True}
+        assert "roles" not in document["fishSchool"]
+        assert page.has_unsaved_draft() is False
+        assert page.save_button.isHidden()
+        assert page.status.text().startswith("鱼群配置已保存"), page.status.text()
     finally:
         page.deleteLater()
 
 
-def test_the_four_built_in_roles_are_listed_before_anything_is_saved():
-    page, _connection = _page()
-    try:
-        ids = [row.role_id for row in page.role_rows]
-        assert ids == ["coordinator", "executor", "planner", "reviewer"], ids
-        kinds = [row.kind for row in page.role_rows]
-        assert kinds == ["coordinator", "executor", "planner", "reviewer"]
-        assert [row.name for row in page.role_rows] == [
-            "主脑肥鱼", "力工肥鱼", "策划肥鱼", "审核肥鱼"]
-        for row in page.role_rows:
-            assert isinstance(row.model_combo, SettingsCombo)
-        # 主脑那一格读的就是 `assistantModelRef`（设计 §4.1）；其余三张一个都不许预填
-        assert _rows(page)["coordinator"].selected_pair() == ("conn:main", "main-model")
-        for role_id in ("executor", "planner", "reviewer"):
-            assert _rows(page)[role_id].selected_pair() is None, (
-                f"{role_id} 没有选模型时不许替用户选一个")
-    finally:
-        page.deleteLater()
-
-
-# ---------------------------------------------------------------- 3. 每角色模型
-def test_each_role_writes_only_its_own_model_reference():
+def test_a_failed_immediate_switch_write_rolls_back_the_control():
     page, connection = _page()
+    original = connection.call
+
+    def failing(method, params):
+        if method == "config.patch":
+            raise ConnectionRefusedError(10061, "refused")
+        return original(method, params)
+
     try:
-        rows = _rows(page)
-        _choose(rows["executor"].model_combo, "work-model")
-        _choose(rows["planner"].model_combo, "review-model")
+        connection.call = failing
+        QTest.mouseClick(page.school_switch, Qt.MouseButton.LeftButton)
+        assert page.wait_for_idle(5.0), page.pending_text()
+        assert page.school_switch.isChecked() is False
+        assert page.has_unsaved_draft() is False
+        assert "鱼群配置没保存" in page.status.text()
+    finally:
+        connection.call = original
+        page.deleteLater()
+
+
+def test_an_old_config_with_roles_loads_the_switch_and_normalizes_on_save():
+    document = _document()
+    document["fishSchool"] = {
+        "enabled": True,
+        "roles": [
+            {"roleId": "coordinator", "name": "主脑肥鱼", "kind": "coordinator",
+             "modelRef": None, "enabled": True, "instructions": ""},
+            {"roleId": "executor", "name": "力工肥鱼", "kind": "executor",
+             "modelRef": {"connectionId": "conn:work", "modelId": "work-model"},
+             "enabled": True, "instructions": "只改我点名的目录。"},
+        ],
+    }
+    page, connection = _page(document)
+    try:
+        assert page.school_switch.isChecked() is True, "旧配置的开关状态要读得出来"
+        assert page.has_unsaved_draft() is False, "读旧配置不算草稿"
+        page.school_switch.setChecked(False)
+        page.mark_dirty()
         page.save()
-        roles = {role["roleId"]: role for role in connection.document["fishSchool"]["roles"]}
-        assert roles["executor"]["modelRef"] == {
-            "connectionId": "conn:work", "modelId": "work-model",
-            "protocol": "anthropic_messages"}
-        assert roles["planner"]["modelRef"] == {
-            "connectionId": "conn:work", "modelId": "review-model",
-            "protocol": "anthropic_messages"}
-        assert roles["reviewer"]["modelRef"] is None, "没选的角色不许被顺带写上"
-        # 主脑没动 → 主模型引用原样
-        assert connection.document["assistantModelRef"]["modelId"] == "main-model"
+        assert page.wait_for_idle(5.0), page.pending_text()
+        assert connection.document["fishSchool"] == {"enabled": False}
+        assert "roles" not in connection.document["fishSchool"], "保存规范化移除旧角色表"
     finally:
         page.deleteLater()
 
 
-def test_the_coordinator_row_is_the_main_model_and_stays_in_sync():
-    page, connection = _page()
+def test_an_old_disabled_config_with_roles_loads_as_off():
+    document = _document()
+    document["fishSchool"] = {"enabled": False, "roles": [{"roleId": "executor"}]}
+    page, _connection = _page(document)
     try:
-        rows = _rows(page)
-        assert rows["coordinator"].selected_pair() == ("conn:main", "main-model"), (
-            "主脑那一格读的就是 assistantModelRef"
-        )
-        _choose(rows["coordinator"].model_combo, "work-model")
-        page.save()
-        written = connection.document
-        main_ref = written["assistantModelRef"]
-        assert (main_ref["connectionId"], main_ref["modelId"]) == ("conn:work", "work-model")
-        coordinator = next(role for role in written["fishSchool"]["roles"]
-                           if role["roleId"] == "coordinator")
-        assert coordinator["modelRef"] == main_ref, "两处必须逐字段相同（一份真值）"
-
-        # 换一个非主脑角色不会动主模型
-        page.reload()
-        _choose(_rows(page)["reviewer"].model_combo, "review-model")
-        page.save()
-        assert connection.document["assistantModelRef"]["modelId"] == "work-model"
+        assert page.school_switch.isChecked() is False
     finally:
         page.deleteLater()
 
 
-# ---------------------------------------------------------------- 4. 自定义角色 / 停用 / 说明
-def test_a_custom_role_can_be_added_disabled_and_carries_instructions():
-    page, connection = _page()
+def test_saving_keeps_the_rest_of_the_connection_document_verbatim():
+    document = _document()
+    document["fishSchool"] = {"enabled": True, "roles": [{"roleId": "executor"}]}
+    page, connection = _page(document)
     try:
-        page.add_button.click()
-        _pump()
-        assert len(page.role_rows) == 5
-        custom = page.role_rows[-1]
-        assert custom.kind == "custom"
-        assert custom.role_id.startswith("custom"), custom.role_id
-        assert custom.role_id not in {"coordinator", "executor", "planner", "reviewer"}
-        custom.name_edit.setText("中文润色")
-        custom.instructions_edit.setText("只改措辞，不改事实。")
-        _choose(custom.model_combo, "work-model")
-        _rows(page)["executor"].enabled_switch.setChecked(False)
-        page.save()
-
-        written = {role["roleId"]: role for role in connection.document["fishSchool"]["roles"]}
-        assert written[custom.role_id]["name"] == "中文润色"
-        assert written[custom.role_id]["kind"] == "custom"
-        assert written[custom.role_id]["instructions"] == "只改措辞，不改事实。"
-        assert written[custom.role_id]["modelRef"]["modelId"] == "work-model"
-        assert written["executor"]["enabled"] is False
-        assert written["executor"]["instructions"] == ""
-        assert written["planner"]["enabled"] is True
-
-        # 读回：新窗口（新 client、同一份服务端文档）看到的是同一份
-        page.reload()
-        again = {row.role_id: row for row in page.role_rows}
-        assert again[custom.role_id].name_edit.text() == "中文润色"
-        assert again["executor"].enabled_switch.isChecked() is False
-    finally:
-        page.deleteLater()
-
-
-def test_a_second_custom_role_gets_its_own_id():
-    page, connection = _page()
-    try:
-        page.add_button.click()
-        page.add_button.click()
-        _pump()
-        ids = [row.role_id for row in page.role_rows]
-        assert len(ids) == len(set(ids)), ids
-        page.save()
-        written = [role["roleId"] for role in connection.document["fishSchool"]["roles"]]
-        assert len(written) == len(set(written))
-    finally:
-        page.deleteLater()
-
-
-# ---------------------------------------------------------------- 5. 事实摘要如实
-def test_facts_price_and_evaluation_are_shown_with_unknowns_named():
-    from pet.assistant import fish_catalog
-
-    page, _connection = _page()
-    try:
-        rows = _rows(page)
-        _choose(rows["executor"].model_combo, "work-model")
-        _pump()
-        work_text = rows["executor"].facts_text()
-        assert "上下文 33k" in work_text, work_text  # 复审 P1：窗口也走紧凑尺
-        assert "图片 不支持" in work_text, work_text
-        assert "CNY" in rows["executor"].pricing_text(), rows["executor"].pricing_text()
-        assert "12 次里 9 次通过" in rows["executor"].evaluation_text()
-        # 披露区那两行带前缀（"价格：…" / "实测：…"），读起来是一件事
-        assert rows["executor"].evaluation_label.text().startswith("实测：")
-        assert rows["executor"].price_label.text().startswith("价格：")
-        # 没有价目/实测时，那一句自成一句（不加前缀，免得同一个词说两遍）
-        assert rows["planner"].price_label.text() == fish_catalog.PRICING_UNKNOWN_TEXT
-        assert rows["planner"].evaluation_label.text() == fish_catalog.EVALUATION_UNKNOWN_TEXT
-        # 未选模型的角色：三项都说未知，不许出现 0
-        planner_row = rows["planner"]
-        assert planner_row.pricing_text() == fish_catalog.PRICING_UNKNOWN_TEXT
-        assert planner_row.evaluation_text() == fish_catalog.EVALUATION_UNKNOWN_TEXT
-        # 选了 bare-model（facts 空、无价格无实测）
-        _choose(planner_row.model_combo, "review-model")
-        _pump()
-        assert planner_row.pricing_text() == fish_catalog.PRICING_UNKNOWN_TEXT
-        assert planner_row.evaluation_text() == fish_catalog.EVALUATION_UNKNOWN_TEXT
-        assert "0 元" not in planner_row.summary_text(), planner_row.summary_text()
-    finally:
-        page.deleteLater()
-
-
-# ---------------------------------------------------------------- 6. 保存 / 冲突 / 重启
-def test_saving_goes_through_the_same_cas_and_keeps_the_draft_on_a_conflict():
-    page, connection = _page()
-    try:
+        before = copy.deepcopy(connection.document)
         page.school_switch.setChecked(True)
-        _choose(_rows(page)["executor"].model_combo, "work-model")
-        # 另一个写者先存了（同一份文档、revision +1）
-        other = _document()
-        other["sessionModelRefs"] = {"session:other": {"connectionId": "conn:work",
-                                                       "modelId": "work-model"}}
-        connection.external_write(other)
-
+        page.mark_dirty()
         page.save()
-        _pump()
-        assert "fishSchool" not in connection.document, "冲突时不许写进去"
-        assert "别人的修改" in page.status.text(), page.status.text()
-        # 草稿留着：开关与选择都没被回滚
-        assert page.school_switch.isChecked() is True
-        assert _rows(page)["executor"].selected_pair() == ("conn:work", "work-model")
-        assert page.rebase_button.isVisibleTo(page.toolbar)
-
-        page.rebase_button.click()
-        _pump()
-        assert connection.document["fishSchool"]["enabled"] is True
-        assert {role["roleId"]: role for role in connection.document["fishSchool"]["roles"]}[
-            "executor"]["modelRef"]["modelId"] == "work-model"
-        # 别人写进去的那一项没被这次保存抹掉（草稿是从当前文档长出来的）
-        assert connection.document["sessionModelRefs"], "重基线之后别人的改动必须还在"
+        assert page.wait_for_idle(5.0), page.pending_text()
+        after = connection.document
+        assert after["connections"] == before["connections"], "连接的模型与事实一个字节都不许动"
+        assert after["assistantModelRef"] == before["assistantModelRef"], (
+            "鱼群页不再改动主模型引用"
+        )
+        assert after["sessionModelRefs"] == before["sessionModelRefs"]
+        pricing = after["connections"][1]["models"][0]["pricing"]
+        assert pricing["inputPerMillion"] == 2.0, "价格块原样保留"
+        assert after["connections"][0]["credentialRef"] == "provider/main"
     finally:
         page.deleteLater()
 
@@ -493,40 +380,98 @@ def test_a_fresh_window_reads_the_same_school_back():
     page, connection = _page()
     try:
         page.school_switch.setChecked(True)
-        _choose(_rows(page)["reviewer"].model_combo, "review-model")
-        _rows(page)["planner"].instructions_edit.setText("先给方案再动手")
+        page.mark_dirty()
         page.save()
+        assert page.wait_for_idle(5.0), page.pending_text()
     finally:
         page.deleteLater()
 
     from pet.assistant import fish_settings
 
     reopened = fish_settings.FishSettingsWidget(AiSettingsClient(connection))
+    assert reopened.wait_for_idle(5.0), reopened.pending_text()
     try:
         assert reopened.school_switch.isChecked() is True
-        rows = _rows(reopened)
-        assert rows["reviewer"].selected_pair() == ("conn:work", "review-model")
-        assert rows["planner"].instructions_edit.text() == "先给方案再动手"
     finally:
         reopened.deleteLater()
 
 
-def test_saving_keeps_the_rest_of_the_connection_document_verbatim():
+# ---------------------------------------------------------------- 3. 保存 / 冲突 / 草稿
+def test_saving_goes_through_the_same_cas_and_keeps_the_draft_on_a_conflict():
     page, connection = _page()
     try:
-        before = copy.deepcopy(connection.document)
-        _choose(_rows(page)["executor"].model_combo, "work-model")
+        page.school_switch.setChecked(True)
+        page.mark_dirty()
+        other = _document()
+        other["sessionModelRefs"] = {"session:other": {"connectionId": "conn:work",
+                                                       "modelId": "work-model"}}
+        connection.external_write(other)
+
         page.save()
-        after = connection.document
-        assert after["connections"] == before["connections"], "连接的模型与事实一个字节都不许动"
-        assert after["sessionModelRefs"] == before["sessionModelRefs"]
-        pricing = after["connections"][1]["models"][0]["pricing"]
-        assert pricing["inputPerMillion"] == 2.0, "价格块原样保留"
+        assert page.wait_for_idle(5.0), page.pending_text()
+        _pump()
+        assert "fishSchool" not in connection.document, "冲突时不许写进去"
+        assert "别人的修改" in page.status.text(), page.status.text()
+        # 草稿留着：开关没被回滚
+        assert page.school_switch.isChecked() is True
+        assert page.has_unsaved_draft() is True
+        assert page.rebase_button.isVisibleTo(page.toolbar)
+
+        page.rebase_button.click()
+        _pump()
+        assert connection.document["fishSchool"] == {"enabled": True}
+        # 别人写进去的那一项没被这次保存抹掉（草稿是从当前文档长出来的）
+        assert connection.document["sessionModelRefs"], "重基线之后别人的改动必须还在"
     finally:
         page.deleteLater()
 
 
-# ---------------------------------------------------------------- 7. 密钥与文案
+def test_discard_restores_the_committed_switch_and_writes_nothing():
+    page, connection = _page()
+    try:
+        page.school_switch.setChecked(True)
+        page.mark_dirty()
+        assert page.has_unsaved_draft() is True
+        assert page.unsaved_mark.isVisibleTo(page.toolbar)
+        assert page.discard_button.isVisibleTo(page.toolbar)
+        page.discard_draft()
+        assert page.wait_for_idle(5.0), page.pending_text()
+        assert page.school_switch.isChecked() is False
+        assert page.has_unsaved_draft() is False
+        assert page.unsaved_mark.isHidden()
+        assert connection.writes == 0
+        assert settings_copy.FISH_DISCARDED in page.status.text()
+    finally:
+        page.deleteLater()
+
+
+def test_a_save_failure_keeps_the_draft_and_is_human_text():
+    page, connection = _page()
+    original = connection.call
+
+    def failing(method, params):
+        if method == "config.patch":
+            raise ConnectionRefusedError(10061, "refused")
+        return original(method, params)
+
+    try:
+        page.school_switch.setChecked(True)
+        page.mark_dirty()
+        connection.call = failing
+        page.save()
+        assert page.wait_for_idle(5.0), page.pending_text()
+        said = page.status.text()
+        assert "鱼群配置没保存" in said, said
+        assert "ConnectionRefusedError" not in said
+        assert page.has_unsaved_draft() is False
+        assert page.school_switch.isChecked() is False
+        assert "再拨一次开关" in said
+    finally:
+        connection.call = original
+        page.deleteLater()
+
+
+# ---------------------------------------------------------------- 4. 密钥与文案
 def test_the_page_never_touches_the_secret_store_or_writes_key_material(monkeypatch):
     from pet.chat import models as chat_models
 
@@ -538,8 +483,9 @@ def test_the_page_never_touches_the_secret_store_or_writes_key_material(monkeypa
     page, connection = _page()
     try:
         page.school_switch.setChecked(True)
-        _choose(_rows(page)["executor"].model_combo, "work-model")
+        page.mark_dirty()
         page.save()
+        assert page.wait_for_idle(5.0), page.pending_text()
         serialized = json.dumps(connection.document, ensure_ascii=False)
         assert "sk-" not in serialized and "apiKey" not in serialized
         assert connection.document["connections"][0]["credentialRef"] == "provider/main", (
@@ -549,21 +495,23 @@ def test_the_page_never_touches_the_secret_store_or_writes_key_material(monkeypa
         page.deleteLater()
 
 
-def test_the_copy_never_claims_dispatch_is_already_running():
-    """文案说的是**能力**，不是"现在正在跑"；也不许留 F2 之前那句过期话。"""
+def test_the_copy_describes_automatic_delegation_and_no_stale_manual_roles():
+    """文案说清自动决定拆分/角色/模型，简单任务仍由主 Agent 完成；没有旧角色表单话术。"""
     page, _connection = _page()
     try:
         texts = " ".join(_visible_texts(page.widget))
+        desc = settings_copy.FISH_SCHOOL_DESC
     finally:
         page.deleteLater()
     for banned in ("已派单", "已开始调度", "正在调度", "已经开始分派", "鱼群运行中"):
         assert banned not in texts, (banned, texts)
-    for stale in ("下一阶段", "只保存", "还没接入", "这一版没有"):
-        assert stale not in texts, f"这段文案已经过期（F3 起批量派发与排队都真的存在）：{stale}"
-    assert "一次能派好几个" in texts and "排队" in texts, texts
+    for stale in ("下一阶段", "只保存", "还没接入", "这一版没有", "添加角色", "并行子任务上限"):
+        assert stale not in texts, (stale, texts)
+    assert len(desc) <= 15, desc
+    assert desc in texts, texts
 
 
-# ---------------------------------------------------------------- 8. 窄窗与刷新
+# ---------------------------------------------------------------- 5. 窄窗与刷新
 def test_the_page_fits_a_narrow_window_without_horizontal_scrolling(tmp_path):
     from tests.test_assistant_settings_visual_spec import _open_settings_panel
     from pet.assistant import settings_host
@@ -578,8 +526,7 @@ def test_the_page_fits_a_narrow_window_without_horizontal_scrolling(tmp_path):
         scroll = fish.widget
         assert not scroll.horizontalScrollBar().isVisible()
         assert fish.page_view.width() <= 720
-        for row in fish.role_rows:
-            assert row.widget.width() <= fish.page_view.width()
+        assert fish.school_row.width() <= fish.page_view.width()
     finally:
         panel.close()
         panel.deleteLater()
@@ -588,6 +535,7 @@ def test_the_page_fits_a_narrow_window_without_horizontal_scrolling(tmp_path):
 def test_switching_back_reloads_the_school_from_the_committed_document(tmp_path):
     from tests.test_assistant_settings_visual_spec import _open_settings_panel
     from pet.assistant import settings_host
+    from pet.assistant.ai_settings_client import Draft
 
     panel = _open_settings_panel(tmp_path, 1440, 900)
     try:
@@ -595,18 +543,7 @@ def test_switching_back_reloads_the_school_from_the_committed_document(tmp_path)
         window = host.ai_window()
         fish = window.fish_widget
         document = _document()
-        document["fishSchool"] = {
-            "enabled": True,
-            "roles": [
-                {"roleId": "executor", "name": "力工肥鱼", "kind": "executor",
-                 "modelRef": None, "enabled": True, "instructions": ""},
-                {"roleId": "custom:9", "name": "第九个", "kind": "custom",
-                 "modelRef": None, "enabled": True, "instructions": ""},
-            ],
-        }
-        # 切回来要真的重读一次（`_RELOAD_ATTR` 那条）：把 `load` 换成读一份新文档
-        from pet.assistant.ai_settings_client import Draft
-
+        document["fishSchool"] = {"enabled": True, "roles": []}
         reads = {"count": 0}
 
         def load(_namespace):
@@ -623,488 +560,219 @@ def test_switching_back_reloads_the_school_from_the_committed_document(tmp_path)
         finally:
             monkey.undo()
         assert reads["count"] >= 1, "切回来没有重读"
-        assert [row.role_id for row in fish.role_rows] == ["executor", "custom:9"]
         assert fish.school_switch.isChecked() is True
     finally:
         panel.close()
         panel.deleteLater()
 
 
-# ------------------- 9. 凭据可用性：目录 ready ≠ 有 key（F2 Task 3 复审）
-#: 复审发现的形态：页面只看目录（模型在册就画「可用」），缺 `credentialRef` 或钥匙串里
-#: 没有 key 的角色照样显示可用，直到 spawn 才被 Rust 拒掉。修法不是把两件事合成一件，
-#: 而是**合并显示、分开记账**：`fishSchool` 一个字节都不改（凭据状态不是配置）。
-
-KEY_MAIN = "sk-main-fishpage-only"
-KEY_WORK = "sk-work-fishpage-only"
-
-
-def _role_document(*, drop_work_ref: bool = False) -> dict:
-    """带 `fishSchool` 的一份文档：主脑 → conn:main，力工 → conn:work，另加一行未选模型。
-
-    凭据状态只对"目录 ready 的行"有意义（`fish_catalog.merged_state`），所以这一组用例
-    必须先让角色真的**选了模型**——没有 `fishSchool` 时页面画的是四张骨架（`modelRef` 空）。
-    """
-    document = _document()
-    if drop_work_ref:
-        document["connections"][1].pop("credentialRef")
-    document["fishSchool"] = {
-        "enabled": True,
-        "roles": [
-            {"roleId": "coordinator", "name": "主脑肥鱼", "kind": "coordinator",
-             "modelRef": {"connectionId": "conn:main", "modelId": "main-model"},
-             "enabled": True, "instructions": ""},
-            {"roleId": "executor", "name": "力工肥鱼", "kind": "executor",
-             "modelRef": {"connectionId": "conn:work", "modelId": "work-model"},
-             "enabled": True, "instructions": ""},
-            {"roleId": "custom:1", "name": "还没配", "kind": "custom",
-             "modelRef": None, "enabled": True, "instructions": ""},
-        ],
-    }
-    return document
+# ---------------------------------------------------------------- 6. 键盘与可访问性
+def test_the_switch_is_keyboard_reachable_and_accessible():
+    page, _connection = _page()
+    try:
+        page.tab.resize(720, 600)
+        page.tab.show()
+        _pump()
+        switch = page.school_switch
+        assert switch.focusPolicy() != Qt.FocusPolicy.NoFocus, "键盘要够得到"
+        assert switch.accessibleName() == settings_copy.FISH_SCHOOL_TITLE
+        assert settings_copy.FISH_SCHOOL_DESC in switch.accessibleDescription()
+        assert page.school_row.accessibleName() == settings_copy.FISH_SCHOOL_TITLE
+        assert page.school_row.accessibleDescription() == settings_copy.FISH_SCHOOL_DESC
+        switch.setFocus()
+        _pump()
+        assert app.focusWidget() is switch
+        QTest.keyClick(switch, Qt.Key.Key_Space)
+        assert page.wait_for_idle(5.0), page.pending_text()
+        assert page.wait_for_idle(5.0), page.pending_text()
+        assert page.school_switch.isChecked() is True
+        assert page.has_unsaved_draft() is False
+    finally:
+        page.tab.deleteLater()
 
 
-@pytest.fixture
-def keychain(monkeypatch):
-    """把钥匙串换成可写的替身（`available` 也一起换：真后端在这台机器上可能没有）。"""
-    from pet.chat import models
+# ---------------------------------------------------------------- 7. 错误态与重试
+def test_load_error_renders_visible_problem_and_retry_recovers():
+    from pet.assistant.ai_settings_client import Draft
+    from pet.assistant.fish_settings import FishSettingsWidget
 
-    keys = {"provider/main": KEY_MAIN, "provider/work": KEY_WORK}
-    monkeypatch.setattr(models.SecretStore, "available", property(lambda self: True),
-                        raising=True)
-    monkeypatch.setattr(models.SecretStore, "get",
-                        lambda self, reference: keys.get(str(reference or ""), ""),
-                        raising=True)
-    return keys
+    class Client:
+        def __init__(self):
+            self.fail = True
+
+        def load(self, namespace):
+            if self.fail:
+                raise ConnectionRefusedError(10061, "refused")
+            return Draft(PAGE_MODELS, _document(), 1)
+
+    client = Client()
+    page = FishSettingsWidget(client)
+    try:
+        assert page.wait_for_idle(5.0), page.pending_text()
+        _pump()
+        page.tab.resize(720, 600)
+        page.tab.show()
+        page.tab.activateWindow()
+        _pump()
+        assert page.page_view is not None, "读失败时整页空白，只剩一个空壳"
+        assert page.error_retry.isVisible(), "读失败必须给可点的重试"
+        assert page.error_label.isVisible() and page.error_label.text().strip()
+        assert page.error_label.text() == page.status.text()
+        client.fail = False
+        page.error_retry.setFocus()
+        QTest.keyClick(page.error_retry, Qt.Key.Key_Space)
+        assert page.wait_for_idle(5.0), page.pending_text()
+        _pump()
+        assert isinstance(page.school_switch, SettingsToggle)
+        assert page._error_page is False
+        assert not page.status.isVisible()
+    finally:
+        page.tab.deleteLater()
 
 
-def _page_with_checker(document=None, checker=None):
+# ---------------------------------------------------------------- 8. 后台化（慢 RPC / 代次）
+class _SlowConnection(StoreConnection):
+    """在 `call` 上记录线程并可按方法阻塞，验证鱼群读写在后台线程。"""
+
+    def __init__(self, document=None, *, revision=0,
+                 delay=0.0, delay_methods=()):
+        super().__init__(document, revision)
+        self.calls: list[tuple[str, bool]] = []
+        self.delay = float(delay)
+        self.delay_methods = set(delay_methods)
+
+    def call(self, method: str, params: dict):
+        from PySide6.QtCore import QThread
+
+        self.calls.append((method, QThread.currentThread() is app.thread()))
+        if method in self.delay_methods and self.delay:
+            import time
+
+            time.sleep(self.delay)
+        return super().call(method, params)
+
+
+def test_opening_the_fish_page_is_off_gui_and_shows_pending():
+    import time
+
     from pet.assistant import fish_settings
 
-    connection = StoreConnection(document if document is not None else _role_document())
-    page = fish_settings.FishSettingsWidget(AiSettingsClient(connection),
-                                            credential_checker=checker)
-    return page, connection
-
-
-def _state_of(page, role_id: str) -> str:
-    """这一行**屏上**的状态词（描述**第一行**的第二段）。
-
-    2026-11-23（P2 #7）起默认行只说"职责 · 状态"：能力事实搬进披露区，所以第二行可能是
-    "去「模型」页…"这类下一步。这里因此按**第一行**取，不把第二行算进状态词。
-
-    2026-11-25（状态色批）起状态词那一格包着带色的 `<span>`（上屏形态），所以先剥标签
-    再比词——比的是**屏上那句话**，不是控件里存的原文。
-    """
-    description = re.sub(r"<[^>]+>", "", _rows(page)[role_id].row.desc_label.text())
-    first = description.splitlines()[0] if description else ""
-    return first.split(" · ")[1] if " · " in first else first
-
-
-def test_a_role_whose_connection_has_a_key_is_available(keychain):
-    """有 key：状态是「可用」，没有任何补密钥提示。"""
-    page, _connection = _page(_role_document())
+    connection = _SlowConnection(_document(), delay=0.25,
+                                 delay_methods={"config.get"})
+    client = AiSettingsClient(connection)
+    started = time.perf_counter()
+    page = fish_settings.FishSettingsWidget(client)
+    elapsed = time.perf_counter() - started
     try:
-        _pump()
-        for role_id in ("coordinator", "executor"):
-            assert _state_of(page, role_id) == "可用", _rows(page)[role_id].summary_text()
-            assert "模型」页" not in _rows(page)[role_id].row.desc_label.text()
+        assert elapsed < 0.15, f"鱼群页构造被同步 config.get 拖住：{elapsed:.3f}s"
+        assert page.is_busy(), "慢读还没回来却没标成进行中"
+        assert "正在" in page.pending_text(), page.pending_text()
+        assert "正在" in page.status.text(), page.status.text()
+        assert page.wait_for_idle(6.0), page.pending_text()
+        assert page._error_page is False
+        assert page.school_switch.isChecked() is False
+        assert connection.calls and all(not is_gui for _m, is_gui in connection.calls), (
+            connection.calls)
+        assert all(method != "config.get" or True for method, _ in connection.calls)
     finally:
         page.deleteLater()
 
 
-def test_the_state_word_carries_its_own_colour(keychain):
-    """状态词那一格按四类语义上色：绿=好、红=真的坏了、墨=不适用（2026-11-25 状态色批）。
+def test_saving_the_fish_page_is_off_gui_shows_pending_and_preserves_cas():
+    import time
 
-    改前整行都是 `INK_3` 灰字："可用"与"缺密钥"在屏上只有词不一样、颜色一模一样，用户
-    那句"混成一团、没有明确区分"就是这一行。现在**只染状态词**，而且成功那支是
-    `theme.SUCCESS`（自己的一支绿），不是主色。
-    """
-    from pet.assistant import theme
+    from PySide6.QtCore import QThread
 
-    keychain.pop("provider/work")
-    page, _connection = _page(_role_document())
-    try:
-        _pump()
-        ready = _rows(page)["coordinator"].row.desc_label.text()
-        assert f"color:{theme.SUCCESS}" in ready, ready
-        assert f"color:{theme.WATER}" not in ready, "成功不许再退回主色（这就是本批要修的病根）"
-
-        missing = _rows(page)["executor"].row.desc_label.text()
-        assert f"color:{theme.INLINE_FAILURE}" in missing, missing
-        # 只染状态词那一格：行动指令那句是纯文本，整句染色会把"去哪儿补"也读成报警。
-        assert missing.count("<span") == 1, missing
-
-        unconfigured = _rows(page)["custom:1"].row.desc_label.text()
-        assert f"color:{theme.INK}" in unconfigured, unconfigured
-        assert f"color:{theme.INLINE_FAILURE}" not in unconfigured, (
-            "「还没有选模型」是还没配，不是坏了：它说墨色")
-    finally:
-        page.deleteLater()
-
-
-def test_a_role_without_a_key_says_so_and_points_at_the_model_page(keychain):
-    """钥匙串里没有这把 key：状态是「缺密钥」，并明说去哪儿补——只给连接身份，不给值。"""
-    keychain.pop("provider/work")
-    page, _connection = _page(_role_document())
-    try:
-        _pump()
-        row = _rows(page)["executor"]           # 力工 → conn:work
-        assert _state_of(page, "executor") == "缺密钥", row.summary_text()
-        hint = row.row.desc_label.text()
-        assert "「模型」页" in hint, hint
-        assert "力工连接" in hint, hint          # 连接身份（label），不是凭据条目
-        assert "provider/work" not in hint, hint
-        assert KEY_MAIN not in hint and KEY_WORK not in hint, hint
-        # 有 key 的那一行不受影响
-        assert _state_of(page, "coordinator") == "可用"
-    finally:
-        page.deleteLater()
-
-
-def test_a_connection_without_a_credential_reference_is_a_missing_key(keychain):
-    """连接连 `credentialRef` 都没有：同样是「缺密钥」，不是「可用」。"""
-    page, _connection = _page(_role_document(drop_work_ref=True))
-    try:
-        _pump()
-        assert _state_of(page, "executor") == "缺密钥", _rows(page)["executor"].summary_text()
-        assert "力工连接" in _rows(page)["executor"].row.desc_label.text()
-    finally:
-        page.deleteLater()
-
-
-def test_a_failed_credential_read_shows_unknown_not_available(keychain, monkeypatch):
-    """读钥匙串失败：显示「密钥未知」——既不装成可用，也不说成缺密钥。"""
-    from pet.chat import models
-
-    def broken(_self, _reference):
-        raise RuntimeError("keychain backend is down")
-
-    monkeypatch.setattr(models.SecretStore, "get", broken, raising=True)
-    page, _connection = _page(_role_document())
-    try:
-        _pump()
-        row = _rows(page)["executor"]
-        assert _state_of(page, "executor") == "密钥未知", row.summary_text()
-        assert "模型」页" not in row.row.desc_label.text(), "未知不该给补密钥的行动指令"
-        assert "可用" not in _state_of(page, "executor")
-    finally:
-        page.deleteLater()
-
-
-def test_the_host_path_defers_the_keychain_read_until_the_page_is_shown():
-    """宿主那条路（`settings_host` 用 `build_deferred_widget`）构造期**不读**钥匙串。"""
     from pet.assistant import fish_settings
 
-    calls: list[int] = []
+    calls: list[tuple[str, bool]] = []
+    connection = StoreConnection(_document())
 
-    def checker(_document):
-        calls.append(1)
-        return {"conn:main": fish_catalog.CREDENTIAL_PRESENT,
-                "conn:work": fish_catalog.CREDENTIAL_PRESENT}
+    class SlowSaveClient(AiSettingsClient):
+        def save_with_receipt_retry(self, draft, *, attempts=2):
+            calls.append((draft.namespace, QThread.currentThread() is app.thread()))
+            time.sleep(0.25)
+            return super().save_with_receipt_retry(draft, attempts=attempts)
 
-    connection = StoreConnection(_role_document())
-    page = fish_settings.build_deferred_widget(AiSettingsClient(connection),
-                                               credential_checker=checker)
+    slow = SlowSaveClient(connection)
+    page = fish_settings.FishSettingsWidget(slow)
     try:
-        assert calls == [], "构造这一页就扫了一遍钥匙串（开窗要先等那段导入）"
-        page.refresh_credentials_after_show()
-        _pump()
-        assert len(calls) == 1, calls
-        assert _state_of(page, "executor") == "可用"
-        # 同一次显示只补一拍：再排一次不会重读
-        page.refresh_credentials_after_show()
-        _pump()
-        assert len(calls) == 1, calls
-    finally:
-        page.deleteLater()
-
-
-def test_a_directly_built_page_reads_once_right_away():
-    """直接构造（测试/其它入口）与改动前一致：构造完就有一份真实状态。"""
-    calls: list[int] = []
-
-    def checker(_document):
-        calls.append(1)
-        return {"conn:main": fish_catalog.CREDENTIAL_PRESENT,
-                "conn:work": fish_catalog.CREDENTIAL_MISSING_KEY}
-
-    page, _connection = _page_with_checker(checker=checker)
-    try:
-        assert len(calls) == 1, calls
-        assert _state_of(page, "executor") == "缺密钥"
-    finally:
-        page.deleteLater()
-
-
-def test_an_injected_checker_is_used_instead_of_the_real_keychain(monkeypatch):
-    """可注入 checker（测试/渲染用）；注入时**不碰**真实 `SecretStore`。"""
-    from pet.chat import models
-
-    def refuse(*_args, **_kwargs):
-        raise AssertionError("注入了 checker 却还在读真实钥匙串")
-
-    monkeypatch.setattr(models.SecretStore, "get", refuse, raising=True)
-    page, _connection = _page_with_checker(
-        checker=lambda _document: {"conn:main": fish_catalog.CREDENTIAL_PRESENT,
-                                   "conn:work": fish_catalog.CREDENTIAL_MISSING_KEY})
-    try:
-        assert _state_of(page, "coordinator") == "可用"
-        assert _state_of(page, "executor") == "缺密钥"
-    finally:
-        page.deleteLater()
-
-
-def test_the_production_default_checker_goes_through_the_real_secret_store(keychain):
-    """不注入时走真实那条路（`SecretStore` → 状态词），不是另一套凭据存储。"""
-    from pet.assistant import fish_settings, harness_session
-
-    document = _role_document()
-    states = fish_settings._default_credential_checker(document)
-    assert states["conn:main"] == fish_catalog.CREDENTIAL_PRESENT
-    assert states["conn:work"] == fish_catalog.CREDENTIAL_PRESENT
-    # 与 Harness 起进程时那一次读是同一份判断（不是两套"什么算有 key"）
-    assert states == harness_session.connection_credential_states(document)
-    # 拿掉凭据条目：同一条路给出 missing_ref，而不是"没有这把 key 就算可用"
-    without_ref = _role_document(drop_work_ref=True)
-    assert (fish_settings._default_credential_checker(without_ref)["conn:work"]
-            == fish_catalog.CREDENTIAL_MISSING_REF)
-
-
-def test_saving_refreshes_the_credential_state(keychain):
-    """保存后刷新：补上 key 之后（模型页那一侧的动作），这一行从「缺密钥」变「可用」。"""
-    keychain.pop("provider/work")
-    page, connection = _page(_role_document())
-    try:
-        _pump()
-        assert _state_of(page, "executor") == "缺密钥"
-        keychain["provider/work"] = "sk-work-补上了"
-        page.school_switch.setChecked(True)      # 一次真实保存
-        page.save()
-        _pump()
-        assert connection.writes >= 1, "这次保存没有写盘"
-        assert _state_of(page, "executor") == "可用", _rows(page)["executor"].summary_text()
-    finally:
-        page.deleteLater()
-
-
-def test_a_model_without_both_limits_says_so_and_points_at_the_facts_editor(keychain):
-    """额度没成对声明：页面也不许说「可用」——那一派出 Harness 就拒（`UndeclaredLimits`）。"""
-    document = _role_document()
-    document["connections"][0]["models"][0]["facts"].pop("maxOutputTokens")
-    page, _connection = _page(document)
-    try:
-        _pump()
-        row = _rows(page)["coordinator"]
-        assert _state_of(page, "coordinator") == "没声明上下文/输出", row.summary_text()
-        hint = row.row.desc_label.text()
-        # AUTO-MODEL Task B：模型页那一块改成「能力与窗口」，而且**只**让用户补窗口
-        # （那一页已经没有「最大输出」输入了）。指向必须跟着改，否则用户按这句话过去
-        # 找不到那个入口；同时**不许**承诺"最大输出自动决定"——那条派生在 Task A。
-        assert "「模型」页" in hint and "上下文窗口" in hint, hint
-        assert "最大输出自动" not in hint, hint
-        assert "main-model" in hint, hint
-    finally:
-        page.deleteLater()
-
-
-def test_the_credential_state_never_rewrites_the_fish_school_document(keychain):
-    """合并显示**不改写**文档：角色行与连接上的 `credentialRef` 一个字节都不动。"""
-    keychain.pop("provider/work")
-    document = _role_document()
-    page, connection = _page(document)
-    try:
-        _pump()
-        composed = page.compose()
-        assert composed["fishSchool"]["roles"] == page._entries_from_rows()
-        assert composed["fishSchool"]["enabled"] is True
-        for connection_row in composed["connections"]:
-            assert "credentialState" not in connection_row
-            assert "hasKey" not in connection_row
-        assert composed["connections"][1]["credentialRef"] == "provider/work"
-        assert "缺密钥" not in json.dumps(composed, ensure_ascii=False), (
-            "展示用的状态词被写进了文档")
-        page.save()
-        _pump()
-        assert "缺密钥" not in json.dumps(connection.document, ensure_ascii=False)
-    finally:
-        page.deleteLater()
-
-
-# ---------------------------------------------------------------- 9. 并行子任务上限（第二份文档、第二次 CAS）
-def _choose_children(page, value) -> None:
-    combo = page.children_combo
-    for index in range(combo.count()):
-        if combo.itemData(index) == value:
-            combo.setCurrentIndex(index)
-            return
-    raise AssertionError(
-        f"下拉里没有 {value!r}：{[combo.itemData(i) for i in range(combo.count())]}")
-
-
-def test_the_children_cap_is_a_second_document_and_is_left_unwritten_when_unset():
-    """文档里没有 `taskChildren` ⇒ 这一页不写这个键（服务端用它自己的启动值）。"""
-    page, connection = _page()
-    try:
-        assert page.stated_children() is None
-        assert page.children_combo.currentData() is None, "默认是「跟随默认（没设）」"
+        assert page.wait_for_idle(5.0), page.pending_text()
         page.school_switch.setChecked(True)
+        page.mark_dirty()
+        started = time.perf_counter()
         page.save()
-        _pump()
-        assert connection.document["fishSchool"]["enabled"] is True, "鱼群那一半照常写"
-        assert connection.execution is None, "没设过就不许写执行文档"
-        assert connection.revisions[PAGE_EXECUTION] == 0
+        elapsed = time.perf_counter() - started
+        assert elapsed < 0.15, f"鱼群保存被同步 config.patch 拖住：{elapsed:.3f}s"
+        assert page.is_busy(), "慢保存还在飞，却没标成进行中"
+        assert "正在" in page.pending_text(), page.pending_text()
+        assert "正在" in page.status.text(), page.status.text()
+        assert page.wait_for_idle(6.0), page.pending_text()
+        assert connection.document["fishSchool"] == {"enabled": True}
+        assert connection.revisions[PAGE_MODELS] == 1
+        assert page.status.text(), "保存结束应该有回执"
+        assert calls and all(not is_gui for _namespace, is_gui in calls), calls
+        assert not page.is_busy() and page.pending_text() == ""
     finally:
         page.deleteLater()
 
 
-def test_choosing_a_cap_writes_the_execution_document_and_nothing_else():
-    page, connection = _page()
+def test_a_slow_stale_fish_load_cannot_overwrite_a_newer_read():
+    """旧代次的慢读迟到时丢弃，不覆盖后发的新读结果。"""
+    import threading
+    import time
+
+    from pet.assistant import fish_settings
+    from pet.assistant.ai_settings_client import Draft
+
+    old_doc = _document()
+    old_doc["fishSchool"] = {"enabled": False}
+    new_doc = _document()
+    new_doc["fishSchool"] = {"enabled": True}
+    connection = StoreConnection(old_doc)
+    client = AiSettingsClient(connection)
+    first_load_started = threading.Event()
+    release_first = threading.Event()
+    lock = threading.Lock()
+    state = {"models": 0}
+
+    class GatedClient(AiSettingsClient):
+        def load(self, namespace):
+            with lock:
+                state["models"] += 1
+                call = state["models"]
+            if call == 2:
+                draft = super().load(namespace)
+                first_load_started.set()
+                release_first.wait(3.0)
+                return draft
+            if call == 3:
+                return Draft(namespace, copy.deepcopy(new_doc), 2)
+            return super().load(namespace)
+
+    gated = GatedClient(connection)
+    page = fish_settings.FishSettingsWidget(gated)
+    timer = threading.Timer(1.0, release_first.set)
+    timer.start()
     try:
-        before = copy.deepcopy(connection.document)
-        _choose_children(page, 3)
-        page.save()
-        _pump()
-        assert connection.execution["taskChildren"] == 3, connection.execution
-        assert connection.revisions[PAGE_EXECUTION] == 1
-        assert connection.document["connections"] == before["connections"], "连接一个字节都不动"
-        assert "taskChildren" not in connection.document, "上限不许写进鱼群那份文档"
-        assert "fishSchool" not in connection.execution
+        assert page.wait_for_idle(5.0), page.pending_text()
+
+        started = time.perf_counter()
         page.reload()
-        _pump()
-        assert page.children_combo.currentData() == 3, "读回来还是那一个数"
-        assert "并行子任务上限已保存" in page.status.text(), page.status.text()
-    finally:
-        page.deleteLater()
-
-
-def test_a_stored_zero_is_shown_as_zero_and_left_alone():
-    """0 是"不给子任务"这个选择，不是"没设"：照实显示，也不替用户改回 1。"""
-    page, connection = _page(execution={"workspace": {"workspaceId": "ws:1"},
-                                        "taskChildren": 0}, execution_revision=2)
-    try:
-        assert page.stated_children() == 0
-        assert page.children_combo.currentData() == 0
-        texts = [page.children_combo.itemText(index)
-                 for index in range(page.children_combo.count())]
-        assert "不给子任务（0）" in texts, texts
-        page.save()
-        _pump()
-        assert connection.execution["taskChildren"] == 0
-        assert connection.revisions[PAGE_EXECUTION] == 2, "没动它就不许写"
-        assert connection.execution["workspace"] == {"workspaceId": "ws:1"}, (
-            "执行文档的其余键原样搬回")
-    finally:
-        page.deleteLater()
-
-
-def test_a_half_saved_fish_school_is_visible_when_the_cap_conflicts():
-    """两半不是一次事务：鱼群成了、上限冲突 ⇒ 状态行必须两边都说到。"""
-    page, connection = _page()
-    try:
-        _choose_children(page, 2)
-        # 另一个窗口先写了执行文档（revision 前进），这次上限必然冲突。
-        connection.external_execution_write({"workspace": {"workspaceId": "ws:panel"},
-                                            "taskChildren": 4})
-        page.save()
-        _pump()
-        assert connection.document["fishSchool"] is not None, "鱼群那一半照常提交"
-        text = page.status.text()
-        assert "鱼群配置已保存" in text, text
-        assert "并行子任务上限没写进去" in text, text
-        assert connection.execution["taskChildren"] == 4, "冲突不写盘"
-        assert page.rebase_button.isVisibleTo(page.toolbar)
-        # 「以我的为准」只重基线执行那一份，再存一次就写进去
-        page.rebase_button.click()
-        _pump()
-        assert connection.execution["taskChildren"] == 2, connection.execution
-        assert connection.execution["workspace"] == {"workspaceId": "ws:panel"}, (
-            "重基线之后别人写进去的键必须还在")
-    finally:
-        page.deleteLater()
-
-
-def test_a_half_saved_cap_is_visible_when_the_fish_school_conflicts():
-    page, connection = _page()
-    try:
-        _choose_children(page, 3)
-        other = _document()
-        other["sessionModelRefs"] = {"session:other": {"connectionId": "conn:work",
-                                                       "modelId": "work-model"}}
-        connection.external_write(other)
-        page.save()
-        _pump()
-        text = page.status.text()
-        assert "并行子任务上限已保存" in text, text
-        assert "鱼群配置没写进去" in text, text
-        assert "fishSchool" not in connection.document, "冲突的那一半不写盘"
-        assert connection.execution["taskChildren"] == 3, "另一份文档照常写入"
-        assert page.rebase_button.isVisibleTo(page.toolbar)
-        page.rebase_button.click()
-        _pump()
-        assert connection.document["fishSchool"]["enabled"] is False
-        assert connection.document["sessionModelRefs"], "别人写进去的那一项没被抹掉"
-    finally:
-        page.deleteLater()
-
-
-def test_the_children_row_really_draws_its_control(tmp_path):
-    """行内下拉必须是"看得见的一格"：`Ignored` 横向策略在行结构里会被压成 0 宽。"""
-    from tests.test_assistant_settings_visual_spec import _open_settings_panel
-    from pet.assistant import settings_host
-
-    panel = _open_settings_panel(tmp_path, 1440, 900)
-    try:
-        host = panel.settings_host
-        host.select(settings_host.CATEGORY_FISH)
-        for _ in range(4):
+        elapsed = time.perf_counter() - started
+        assert elapsed < 0.15, f"reload 在 GUI 线程等慢读：{elapsed:.3f}s"
+        assert first_load_started.wait(2.0), "第一次 reload 没有进入后台读"
+        page.reload()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not page.school_switch.isChecked():
             app.processEvents()
-        fish = host.ai_window().fish_widget
-        combo = fish.children_combo
-        assert combo.isVisibleTo(fish.widget), "并行子任务上限那一格没上屏"
-        assert combo.width() >= 120, f"那一格只有 {combo.width()}px，等于没画"
+            time.sleep(0.005)
+        assert page.school_switch.isChecked() is True, "新读没有落地"
+        release_first.set()
+        assert page.wait_for_idle(5.0), page.pending_text()
+        assert page.school_switch.isChecked() is True, "旧代次结果覆盖了新读"
+        assert page.pending_text() == ""
     finally:
-        panel.close()
-        panel.deleteLater()
-
-
-def test_a_saved_school_keeps_the_cap_choice_when_the_execution_write_fails():
-    """鱼群成了、上限**普通失败**（不是 CAS 冲突）：只重读鱼群那一份，上限的草稿留着。
-
-    整页重读会把用户刚选的上限按旧的已提交值填回去（"我选了 3，一保存变回没设"）——
-    这一条钉住"失败的那一半草稿不许被重读抹掉"。
-    """
-    page, connection = _page()
-    original = connection.call
-
-    def failing(method, params):
-        if method == "config.patch" and params.get("namespace") == PAGE_EXECUTION:
-            raise RuntimeError("回执丢了（模拟传输失败）")
-        return original(method, params)
-
-    try:
-        _choose_children(page, 3)
-        connection.call = failing
-        page.save()
-        _pump()
-        text = page.status.text()
-        assert "鱼群配置已保存" in text, text
-        assert "并行子任务上限没保存" in text, text
-        # 上限那一半真的没写盘，而且**用户选的那个 3 还在**
-        assert connection.execution is None, "失败的那一半不许有半份文档落盘"
-        assert page.children_combo.currentData() == 3, "用户选的上限被整页重读抹掉了"
-        assert page.stated_children() is None, "已提交文档里本来就没有这个键"
-        assert page.unsaved_mark.isVisibleTo(page.toolbar), (
-            "还有没写进去的改动，未保存标记要留着")
-        # 成功那一半与已提交文档一致
-        assert connection.document["fishSchool"]["enabled"] is False
-        assert page._draft.revision == connection.revisions[PAGE_MODELS]
-        # 通道恢复后重试一次就写进去（草稿从来没被丢掉）
-        connection.call = original
-        page.save()
-        _pump()
-        assert connection.execution["taskChildren"] == 3, connection.execution
-        assert "并行子任务上限已保存" in page.status.text(), page.status.text()
-    finally:
-        connection.call = original
+        timer.cancel()
+        release_first.set()
         page.deleteLater()

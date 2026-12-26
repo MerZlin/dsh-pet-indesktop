@@ -35,6 +35,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..config_write_lock import ConfigWriteError, atomic_write_json, config_write_lock
 from . import human_error
 
 #: 三个来源的名字。与 Rust `pet_tools::skills::SkillSource` 逐字一致。
@@ -53,6 +54,21 @@ FILE_MAX_BYTES = 1024 * 1024
 MAX_ENTRIES = 200
 
 STORE_VERSION = 1
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def _state_names(value) -> set[str]:
+    if value is None:
+        return set()
+    if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
+        raise ValueError("expected a list of skill names")
+    names = {name.strip() for name in value if name.strip()}
+    for name in names:
+        name.encode("utf-8")
+    return names
 
 
 @dataclass
@@ -110,33 +126,31 @@ class SkillCatalog:
 
     # -- 状态记录 ---------------------------------------------------------
 
-    def _read_store(self) -> tuple[list[str], str]:
-        if not self.store_path.is_file():
-            return [], ""
+    def _read_store(self) -> tuple[dict | None, str]:
         try:
-            document = json.loads(self.store_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            return [], human_error.text(error, hint="现在按「都开着」显示")
-        disabled = [
-            str(name).strip()
-            for name in document.get("disabled", [])
-            if str(name).strip()
-        ]
-        return sorted(set(disabled)), ""
+            document = json.loads(
+                self.store_path.read_text(encoding="utf-8"), parse_constant=_reject_json_constant,
+            )
+            if not isinstance(document, dict):
+                raise ValueError("expected an object")
+            disabled = _state_names(document.get("disabled"))
+            model_disabled = _state_names(document.get("modelDisabled")) & disabled
+            version = document.get("version")
+            if type(version) is not int or not 0 <= version < 2**64:
+                version = STORE_VERSION
+            return {"version": version, "disabled": sorted(disabled),
+                    "modelDisabled": sorted(model_disabled)}, ""
+        except FileNotFoundError:
+            return {"version": STORE_VERSION, "disabled": [], "modelDisabled": []}, ""
+        except OSError as error:
+            reason = f"无法读取：{human_error.text(error)}"
+        except (ValueError, RecursionError):
+            reason = "文件损坏或格式不正确。"
+        return None, f"技能启停记录（{self.store_path}）{reason} 启停状态未知，未覆盖原文件。"
 
-    def _write_store(self, disabled: list[str]) -> str:
-        self.store_path.parent.mkdir(parents=True, exist_ok=True)
-        document = {"version": STORE_VERSION, "disabled": sorted(set(disabled))}
-        temporary = self.store_path.with_suffix(".json.tmp")
-        temporary.write_text(
-            json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
-        temporary.replace(self.store_path)
-        return ""
-
-    def disabled(self) -> list[str]:
-        return self._read_store()[0]
+    def disabled(self) -> list[str] | None:
+        document, _ = self._read_store()
+        return document["disabled"] if document is not None else None
 
     def roots(self) -> list[tuple[str, Path]]:
         """三个来源的位置。页面要显示"技能该放哪"，并且「打开技能目录」要开一个真目录。"""
@@ -145,7 +159,8 @@ class SkillCatalog:
     # -- 扫描 -------------------------------------------------------------
 
     def rows(self) -> list[SkillRow]:
-        disabled, state_problem = self._read_store()
+        document, state_problem = self._read_store()
+        disabled = document["disabled"] if document is not None else None
         rows: list[SkillRow] = []
         self._scan_problems = list(self._root_problems)
         if state_problem:
@@ -196,7 +211,7 @@ class SkillCatalog:
         return unique
 
     def _read_row(
-        self, kind: str, root: Path, stem: str, path: Path, disabled: list[str]
+        self, kind: str, root: Path, stem: str, path: Path, disabled: list[str] | None
     ) -> SkillRow:
         try:
             source = path.relative_to(root.parent.parent).as_posix()
@@ -249,7 +264,7 @@ class SkillCatalog:
                 reason=reason,
             )
         name, description, version, ignored = parsed
-        off = name in disabled
+        off = disabled is not None and name in disabled
         return SkillRow(
             id=row_id,
             name=name,
@@ -258,8 +273,8 @@ class SkillCatalog:
             source=source,
             digest="sha256:" + hashlib.sha256(raw).hexdigest(),
             version=version,
-            status="disabled" if off else "ready",
-            enabled=not off,
+            status="state_unknown" if disabled is None else "disabled" if off else "ready",
+            enabled=disabled is not None and not off,
             disabled_reason="已关闭：你的启停记录里关掉了它" if off else "",
             ignored_keys=ignored,
         )
@@ -276,26 +291,44 @@ class SkillCatalog:
         rows = self.rows()
         if not any(row.name == name for row in rows):
             return f"目录里没有叫 {name!r} 的技能"
-        disabled, _problem = self._read_store()
-        names = [item for item in disabled if item != name]
-        if not enabled:
-            names.append(name)
-        problem = self._write_store(names)
-        return problem or None
+        try:
+            with config_write_lock(self.store_path.parent, timeout=0):
+                document, problem = self._read_store()
+                if document is None:
+                    return problem
+                names = set(document["disabled"])
+                model_disabled = set(document["modelDisabled"])
+                model_disabled.discard(name)
+                if enabled:
+                    names.discard(name)
+                else:
+                    names.add(name)
+                atomic_write_json(self.store_path, {
+                    **document, "disabled": sorted(names), "modelDisabled": sorted(model_disabled),
+                })
+        except (OSError, ConfigWriteError) as error:
+            return (f"无法保存技能启停记录（{self.store_path}）："
+                    f"{human_error.text(error, hint='原状态未改，请稍后重试')}")
+        return None
 
     # -- 声明 -------------------------------------------------------------
 
-    def declaration(self) -> dict | None:
-        """交给 Harness 的 `skills` 段；没有额外来源也没有关掉的技能时是 `None`。"""
-        disabled, _problem = self._read_store()
+    def declaration(self, *, include_state_file=False, use_workspace_root=False) -> dict | None:
+        """交给 Harness 的 `skills` 段；未知状态交由引擎读取原文件，不传空禁用表。"""
+        disabled = self.disabled()
         sources = [
-            {"kind": kind, "path": str(Path(path))}
+            {"kind": kind, "path": str(path)}
             for kind, path in self._roots
-            if Path(path).is_dir()
+            if path.is_dir()
         ]
-        if not sources and not disabled:
+        if not (sources or use_workspace_root) and disabled == []:
             return None
-        return {"sources": sources, "disabled": disabled}
+        payload = {"sources": sources}
+        if disabled is not None:
+            payload["disabled"] = disabled
+        if include_state_file or disabled is None:
+            payload["stateFile"] = str(self.store_path)
+        return payload
 
 
 #: Windows 建不了（或建了也取不到）的目录名字符，导入时从技能名里剔掉。
@@ -483,6 +516,7 @@ def _status_text(status: str) -> str:
         "ready": "可用",
         "disabled": "已关闭",
         "unreadable": "不可读",
+        "state_unknown": "启停状态未知",
     }.get(status, status)
 
 

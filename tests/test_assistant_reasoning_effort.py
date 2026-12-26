@@ -174,14 +174,15 @@ def test_the_json_is_byte_identical_when_the_model_declares_no_levels():
 
 
 def test_a_facts_table_with_only_efforts_still_declares_them():
-    """只写了 `reasoningEfforts`、三个布尔键一个都没有时，档位**照样**要声明出去。
+    """只写了 `reasoningEfforts`、三个布尔键一个都没有时：档位与旧视觉回退进同一份声明。
 
-    这一格修的是一个死开关：`capability_payload` 在"没有任何契约键"时回 `None`，
-    若照旧落进视觉路由那条退路，Rust 侧"发不发档位"的第三个条件（模型声明过这一档）
-    永远不成立——用户在顶栏选了档位，Harness 却一次都不会写 `reasoning_effort`。
+    这一格修的是两个死开关：`capability_payload` 在"没有任何契约键"时回 `None`，若照旧
+    跳过档位，Rust 侧"发不发档位"的第三个条件永远不成立；反过来，只有档位时也不能把
+    旧 `chat_inline` 视觉回退的 `imageInput: true` 丢掉（P0-2）。
     """
     facts = {EFFORTS: ["high"]}
-    assert _payload(session_mod.capability_args(_Provider(), facts)) == {EFFORTS: ["high"]}
+    assert _payload(session_mod.capability_args(_Provider(), facts)) == {
+        "imageInput": True, EFFORTS: ["high"]}
 
     # 真正的"没有声明"（facts 缺失 / 空表 / 档位读不出来）仍然走视觉路由，一字节不变。
     for silent in (None, {}, {EFFORTS: []}, {EFFORTS: "hgih"}):
@@ -190,41 +191,47 @@ def test_a_facts_table_with_only_efforts_still_declares_them():
 
 
 # --------------------------------------------------------------- ③ 档位落点
-def test_reasoning_effort_arg_is_empty_for_auto_and_the_level_otherwise():
-    assert session_mod.reasoning_effort_arg(_Config()) == ()
-    assert session_mod.reasoning_effort_arg(_Config(effort="")) == ()
-    for level in ("none", "low", "medium", "high"):
-        assert session_mod.reasoning_effort_arg(_Config(effort=level)) == (
-            session_mod.REASONING_EFFORT_FLAG, level)
+def test_reasoning_effort_arg_only_sends_an_explicit_declared_level():
+    declared = {EFFORTS: ["low", "high"]}
+    # 没选过档位（自动）= 不表态：命令行不带 --reasoning-effort，绝不偷偷发 high。
+    assert session_mod.reasoning_effort_arg(_Config(), declared) == ()
+    assert session_mod.reasoning_effort_arg(_Config(effort="low"), declared) == (
+        session_mod.REASONING_EFFORT_FLAG, "low")
+    # 跨模型残留的非法档同样不发送（界面显示自动与实际请求一致）
+    assert session_mod.reasoning_effort_arg(_Config(effort="medium"), declared) == ()
+    assert session_mod.reasoning_effort_arg(_Config(effort="high"), {}) == ()
+    # 显式关思考永远保留
+    assert session_mod.reasoning_effort_arg(_Config(effort="none"), declared) == (
+        session_mod.REASONING_EFFORT_FLAG, "none")
 
 
 @pytest.mark.parametrize("broken", ["hgih", "自动", " 低 ", "auto", None, 3, [], {}])
 def test_a_broken_level_reads_as_auto_and_never_raises(broken):
-    """写坏了按自动处理（不抛异常、也不猜一档）。"""
-    assert session_mod.reasoning_effort_level(_Config(effort=broken)) == ""
+    """写坏了按自动处理（不抛异常）：不传参数，不偷偷落成 high。"""
+    declared = {EFFORTS: ["low", "high"]}
+    assert session_mod.reasoning_effort_level(_Config(effort=broken), declared) is None
+    assert session_mod.reasoning_effort_arg(_Config(effort=broken), declared) == ()
+    assert session_mod.reasoning_effort_level(_Config(effort=broken)) is None
     assert session_mod.reasoning_effort_arg(_Config(effort=broken)) == ()
 
 
 @pytest.mark.parametrize("written", ["HIGH", " high ", "Low"])
 def test_case_and_padding_are_the_same_word_not_a_different_value(written):
     """大小写/空白只是同一个词写歪了（与 `exec_tier` 同一口径），不是"别的值"。"""
-    assert session_mod.reasoning_effort_level(_Config(effort=written)) == written.strip().lower()
+    declared = {EFFORTS: ["low", "high"]}
+    assert session_mod.reasoning_effort_level(_Config(effort=written), declared) == written.strip().lower()
 
 
-def test_provider_cli_detail_adds_the_flag_only_when_a_level_was_chosen():
-    """自动档 = 启动命令逐字节不变；选了档位才多两个 token。"""
+def test_provider_cli_detail_adds_the_selected_declared_level_only():
     provider = _Provider()
-    auto = session_mod.provider_cli_detail(_Config(provider))[0]
-    explicit_auto = session_mod.provider_cli_detail(_Config(provider, effort=""))[0]
-    assert auto == explicit_auto, "没设过与设成自动必须是同一条启动命令"
-    assert session_mod.REASONING_EFFORT_FLAG not in auto
-
-    chosen = session_mod.provider_cli_detail(_Config(provider, effort="low"))[0]
-    assert chosen[:len(auto)] == auto, "新参数只能追加，既有参数一个都不许移动"
-    assert chosen[len(auto):] == (session_mod.REASONING_EFFORT_FLAG, "low")
-    for level in ("none", "medium", "high"):
-        args = session_mod.provider_cli_detail(_Config(provider, effort=level))[0]
-        assert args[len(auto):] == (session_mod.REASONING_EFFORT_FLAG, level)
+    facts = {EFFORTS: ["low", "high"]}
+    no_choice = _Config(provider)
+    no_choice.dir = ""
+    chosen = _Config(provider, effort="low")
+    assert session_mod.reasoning_effort_arg(no_choice, facts) == ()
+    assert session_mod.reasoning_effort_arg(chosen, facts) == (
+        session_mod.REASONING_EFFORT_FLAG, "low")
+    assert session_mod.reasoning_effort_arg(_Config(provider, effort="high"), {}) == ()
 
 
 # --------------------------------------------------------------- ④ 顶栏菜单
@@ -280,7 +287,7 @@ class _Panel:
             "connections": [{
                 "connectionId": "conn:main", "label": "主连接", "protocol": "openai_chat",
                 "baseUrl": "https://main.example.invalid/v1",
-                "models": [{"id": "gpt-6.2-sol", "facts": {}}],
+                "models": [{"id": "gpt-6.2-sol", "facts": {"reasoningEfforts": ["low", "high"]}}],
             }],
             "assistantModelRef": {"connectionId": "conn:main", "modelId": "gpt-6.2-sol"},
         })
@@ -294,12 +301,19 @@ class _Panel:
         pass
 
 
-def _menu(app, config):
+def _menu(app, config, *, efforts=("low", "high"), model_id="gpt-6.2-sol", facts=None):
     from PySide6.QtWidgets import QMenu
 
     from pet.assistant import model_switcher
 
     panel = _Panel(config)
+    document = panel.connection.document
+    model = document["connections"][0]["models"][0]
+    model["id"] = model_id
+    model["facts"] = (
+        dict(facts) if facts is not None
+        else ({} if efforts is None else {"reasoningEfforts": list(efforts)}))
+    document["assistantModelRef"]["modelId"] = model_id
     menu = QMenu()
     model_switcher.populate(panel, menu)
     return panel, menu, model_switcher
@@ -309,29 +323,104 @@ def _effort_actions(menu):
     return [action for action in menu.actions() if action.data() is not None]
 
 
-def test_the_menu_offers_five_levels_after_the_model_rows(app):
-    panel, menu, switcher = _menu(app, _MenuConfig())
+def test_the_menu_uses_only_the_selected_model_declared_levels_and_a_real_default(app):
+    config = _MenuConfig()
+    panel, menu, switcher = _menu(app, config)
     try:
         texts = [action.text() for action in menu.actions()]
         assert switcher.REASONING_EFFORT_SECTION in texts, texts
         rows = _effort_actions(menu)
-        assert [action.text() for action in rows] == ["自动（不传）", "关", "低", "中", "高"]
-        assert [action.data() for action in rows] == ["", "none", "low", "medium", "high"]
-        assert all(action.isCheckable() for action in rows), "五档必须是可勾选的"
-        assert [action.isChecked() for action in rows] == [True, False, False, False, False], (
-            "没设过 ⇒ 自动档打勾")
-        # 模型行在前、档位在后（顶栏第一件事仍然是选模型）
+        assert [action.text() for action in rows] == ["自动", "关", "低", "高"]
+        assert [action.data() for action in rows] == ["", "none", "low", "high"]
+        assert [action.isChecked() for action in rows] == [True, False, False, False]
+        assert config.saved == 0, "打开菜单不写配置；自动档在启动参数处不传档位"
+        assert session_mod.reasoning_effort_arg(
+            config, {"reasoningEfforts": ["low", "high"]}) == ()
         assert texts.index("主连接 · gpt-6.2-sol") < texts.index(switcher.REASONING_EFFORT_SECTION)
+        assert "管理模型…" not in texts
     finally:
         menu.deleteLater()
 
 
-def test_the_menu_checks_the_level_that_is_really_stored(app):
-    for effort, expected in (("high", "高"), ("none", "关"), ("hgih", "自动（不传）")):
-        panel, menu, _ = _menu(app, _MenuConfig(effort))
+def test_the_menu_hides_efforts_for_a_model_without_a_declaration(app):
+    panel, menu, switcher = _menu(app, _MenuConfig(), efforts=None, model_id="mystery-model")
+    try:
+        texts = [a.text() for a in menu.actions()]
+        assert switcher.REASONING_EFFORT_SECTION not in texts
+        assert switcher.REASONING_SWITCH_SECTION not in texts
+        assert session_mod.REASONING_EFFORT_CONFIG_KEY not in panel.config.values
+    finally:
+        menu.deleteLater()
+
+
+def test_declared_provider_levels_drive_the_menu_not_the_model_name(app):
+    """档位是供应商/模型声明的；没有声明就不按模型名补一套。"""
+    # 名字像 DS 但没有任何声明：没有档位，只有思考开关（或什么都没有）。
+    config = _MenuConfig()
+    bare = {"thinking": {"state": "supported"}}
+    panel, menu, switcher = _menu(
+        app, config, efforts=None, model_id="deepseek-v4-flash", facts=bare)
+    try:
+        texts = [a.text() for a in menu.actions()]
+        assert switcher.REASONING_EFFORT_SECTION not in texts, texts
+        assert switcher.REASONING_SWITCH_SECTION in texts, texts
+        assert session_mod.reasoning_effort_arg(config, bare, "deepseek-v4-flash") == ()
+    finally:
+        menu.deleteLater()
+
+    # DeepSeek 官方 /models 的声明（supported_levels 含 max）：菜单照声明给出三档，
+    # 没选过档位时如实显示自动，选项里出现「最大」。
+    declared = {"thinking": {"state": "supported"},
+                "reasoningEfforts": {"value": ["low", "high", "max"], "source": "provider"}}
+    panel2, menu2, switcher2 = _menu(
+        app, config, efforts=None, model_id="deepseek-v4-flash", facts=declared)
+    try:
+        assert switcher2.REASONING_EFFORT_SECTION in [a.text() for a in menu2.actions()]
+        rows = _effort_actions(menu2)
+        assert [a.data() for a in rows] == ["", "none", "low", "high", "max"]
+        assert [a.text() for a in rows] == ["自动", "关", "低", "高", "最大"]
+        assert [a.isChecked() for a in rows] == [True, False, False, False, False]
+        assert panel2._reasoning_effort_label == ""
+        assert session_mod.reasoning_effort_arg(config, declared, "deepseek-v4-flash") == ()
+    finally:
+        menu2.deleteLater()
+
+    # OpenAI 系声明 minimal/xhigh：两个新档位名都能被选中、写盘、带进命令行。
+    high_declared = {"reasoningEfforts": {"value": ["minimal", "low", "medium", "high", "xhigh"]}}
+    assert model_caps.reasoning_effort_for(high_declared, "xhigh", "gpt-6.2-sol") == "xhigh"
+    assert model_caps.effort_label("xhigh") == "超高"
+    assert model_caps.effort_label("minimal") == "最低"
+    assert model_caps.effort_label("max") == "最大"
+    assert model_caps.efforts_of(
+        {"reasoningEfforts": ["minimal", "high", "xhigh", "max"]}) == (
+            "minimal", "high", "xhigh", "max")
+
+
+def test_thinking_only_model_gets_an_on_off_switch(app):
+    config = _MenuConfig()
+    facts = {"thinking": {"state": "supported"}}
+    panel, menu, switcher = _menu(
+        app, config, efforts=None, model_id="mystery-model", facts=facts)
+    try:
+        texts = [a.text() for a in menu.actions()]
+        assert switcher.REASONING_SWITCH_SECTION in texts
+        action = next(a for a in menu.actions() if a.text() == "开启思考")
+        assert action.isCheckable() and action.isChecked()
+        action.trigger()  # toggle off
+        assert config.values[session_mod.REASONING_EFFORT_CONFIG_KEY] == "none"
+        assert session_mod.reasoning_effort_arg(config, facts, "mystery-model") == (
+            session_mod.REASONING_EFFORT_FLAG, "none")
+    finally:
+        menu.deleteLater()
+
+
+def test_declared_model_levels_replace_invalid_or_unsupported_saved_values(app):
+    for effort in (None, "medium"):
+        config = _MenuConfig(effort)
+        panel, menu, switcher = _menu(app, config)
         try:
-            checked = [action.text() for action in _effort_actions(menu) if action.isChecked()]
-            assert checked == [expected], (effort, checked)
+            checked = [action.data() for action in _effort_actions(menu) if action.isChecked()]
+            assert checked == [""], (effort, checked)
         finally:
             menu.deleteLater()
 
@@ -347,16 +436,15 @@ def test_choosing_a_level_writes_the_config_and_says_next_round(app):
         assert config.saved == 1
         assert panel.states[-1] == "已设为「低」，下一轮生效", panel.states
         assert "已生效" not in panel.states[-1], "档位是进程级的，说已生效就是骗人"
-        # 五档互斥：勾只落在刚选的那一档上
-        assert [action.isChecked() for action in _effort_actions(menu)] == [
-            False, False, True, False, False]
+        # 互斥：勾只落在刚选的那一档上
+        assert [action.isChecked() for action in _effort_actions(menu)] == [False, False, True, False]
     finally:
         menu.deleteLater()
 
 
 def test_a_failed_save_never_claims_the_level_was_set(app):
     config = _MenuConfig(save_result=False)
-    panel, menu, _ = _menu(app, config)
+    panel, menu, _ = _menu(app, config, efforts=("low", "medium", "high"))
     try:
         target = next(action for action in _effort_actions(menu) if action.text() == "中")
         target.trigger()
@@ -365,3 +453,58 @@ def test_a_failed_save_never_claims_the_level_was_set(app):
         assert "没有保存" in panel.states[-1], panel.states
     finally:
         menu.deleteLater()
+
+
+def test_saved_connection_without_effort_facts_uses_the_verified_catalog():
+    """老连接 facts 里没有档位：精确 provider 命中时用随包目录补读，不靠名字猜。"""
+    facts = {"thinking": {"state": "supported"}}
+    assert model_caps.effective_efforts(facts, "deepseek-flash", provider="deepseek") == (
+        "low", "high", "max")
+    assert model_caps.effective_efforts(facts, "gpt-6.2-sol", provider="openai") == (
+        "low", "medium", "high", "xhigh", "max")
+    # 私有网关认不出 provider：不按裸 id 跨 provider 套官方目录（P1-5）。
+    assert model_caps.effective_efforts(facts, "gpt-6.3-astra") == ()
+    # 已确认的 DeepSeek 精确 id 在官方或兼容中转站都使用适配器默认；GPT 裸 id 不套目录。
+    assert model_caps.effective_efforts(facts, "deepseek-v4.1-flash", provider="deepseek") == (
+        "low", "high", "max")
+    assert model_caps.effective_efforts(facts, "deepseek-v4.1-flash") == ("low", "high", "max")
+    # 目录里没有的其它模型：不按名字（deepseek… / gpt-…）补一套。
+    assert model_caps.effective_efforts(facts, "deepseek-v4.1-flash-1018") == ()
+
+    # 启动链只按精确 (provider, model) 用目录：自定义网关的裸 id 不跨 provider 套官方档位。
+    custom = _Provider()
+    custom.model = "deepseek-flash"
+    custom.vision_same_as_chat = False
+    assert session_mod.reasoning_effort_arg(
+        _Config(custom, effort="low"), facts, "deepseek-flash") == ()
+    assert _payload(session_mod.capability_args(custom, facts)) == {"thinking": True}
+
+    official = _Provider()
+    official.model = "deepseek-flash"
+    official.base_url = "https://api.deepseek.com/v1"
+    payload = _payload(session_mod.capability_args(official, facts))
+    assert payload["reasoningEfforts"] == ["low", "high", "max"], payload
+    assert session_mod.reasoning_effort_arg(
+        _Config(official, effort="low"), facts, "deepseek-flash") == (
+            session_mod.REASONING_EFFORT_FLAG, "low")
+
+
+def test_the_provider_declaration_beats_the_catalog_and_user_declaration_beats_both():
+    """优先级：facts（用户/端点回报） > 目录；端点回报覆盖目录由 merge_facts 决定。"""
+    provider_declared = {"reasoningEfforts": {"value": ["low", "high"], "source": "provider"}}
+    assert model_caps.effective_efforts(
+        provider_declared, "deepseek-flash", provider="deepseek") == ("low", "high")
+    user_declared = {"reasoningEfforts": {"value": ["high"], "source": "user"}}
+    assert model_caps.effective_efforts(
+        user_declared, "deepseek-flash", provider="deepseek") == ("high",)
+    merged, filled = model_caps.merge_facts(
+        provider_declared,
+        catalog={"reasoningEfforts": {"value": ["low", "high", "max"], "source": "catalog"}})
+    assert merged["reasoningEfforts"]["value"] == ["low", "high"], filled
+    # 用户显式值永不被目录/端点覆盖
+    merged2, filled2 = model_caps.merge_facts(
+        user_declared,
+        provider={"reasoningEfforts": {"value": ["low", "high"], "source": "provider"}},
+        catalog={"reasoningEfforts": {"value": ["low", "high", "max"], "source": "catalog"}})
+    assert merged2["reasoningEfforts"]["value"] == ["high"]
+    assert filled2 == ()

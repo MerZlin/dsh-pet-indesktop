@@ -24,6 +24,7 @@ import os
 import pytest
 
 from pet.harness_client import (
+    HarnessConnectError,
     HarnessInstanceMismatch,
     HarnessSupervisor,
     describe_endpoint,
@@ -77,12 +78,35 @@ def two_roots(tmp_path):
     return root_a, workspace_a, root_b, workspace_b
 
 
-def test_a_connection_to_another_root_is_refused(two_roots, tmp_path):
-    """①期望 root=A，管道上是 root=B ⇒ 拒绝，且原因里点名 B。
+def test_a_different_root_uses_a_different_pipe_and_never_attaches(two_roots, tmp_path):
+    """①期望 root=A，root=B 的实例在另一条管道上：不串连，也不被连上。
 
-    这就是事故的复现形态：客户端拿着 root=A 的意图，连上了 root=B 的实例。
-    修改前它**一声不响地用**（红证见报告 §2）。
+    端点名按 (profile, root) 派生后，"同 profile 另一个 root"在传输层就分开了；
+    root=A 的调用方拿不到 B 的端点（`allow_spawn=False` ⇒ 诚实失败），不会悄悄用 B。
     """
+    from pet.harness_client import pipe_name_for
+
+    root_a, workspace_a, root_b, workspace_b = two_roots
+    owner, lease = _serve(tmp_path, root_b, workspace_b)
+    try:
+        assert pipe_name_for(PROFILE, root_a) != pipe_name_for(PROFILE, root_b)
+        with isolated(tmp_path):
+            intruder = HarnessSupervisor(tmp_path / "intruder", connect_timeout=30)
+            try:
+                with pytest.raises(HarnessConnectError):
+                    intruder.acquire(
+                        PROFILE, root=root_a, workspace=workspace_a, transport="pipe",
+                        env=child_env(tmp_path), allow_spawn=False,
+                    )
+            finally:
+                intruder.close()
+    finally:
+        lease.close()
+        owner.close()
+
+
+def test_same_root_different_workspace_is_refused(two_roots, tmp_path):
+    """连上同一条管道但 workspace 对不上：仍然拒绝，并点名两边的事实。"""
     root_a, workspace_a, root_b, workspace_b = two_roots
     owner, lease = _serve(tmp_path, root_b, workspace_b)
     try:
@@ -91,14 +115,14 @@ def test_a_connection_to_another_root_is_refused(two_roots, tmp_path):
             try:
                 with pytest.raises(HarnessInstanceMismatch) as caught:
                     intruder.acquire(
-                        PROFILE, root=root_a, workspace=workspace_a, transport="pipe",
-                        env=child_env(tmp_path),
+                        PROFILE, root=root_b, workspace=workspace_a, transport="pipe",
+                        env=child_env(tmp_path), allow_spawn=False,
                     )
             finally:
                 intruder.close()
         message = str(caught.value)
-        assert "root-b" in message.replace("\\", "/"), message
-        assert "root-a" in message.replace("\\", "/"), message
+        assert "workspace-b" in message.replace("\\", "/"), message
+        assert "workspace-a" in message.replace("\\", "/"), message
         assert caught.value.mismatches, caught.value
     finally:
         lease.close()
@@ -164,7 +188,7 @@ def test_diagnose_names_the_occupier(two_roots, tmp_path):
     root_b, workspace_b = two_roots[2], two_roots[3]
     owner, lease = _serve(tmp_path, root_b, workspace_b, connection="conn:w76-diag")
     try:
-        report = describe_endpoint(PROFILE, timeout=10.0)
+        report = describe_endpoint(PROFILE, timeout=10.0, store_root=root_b)
         assert report["occupied"] is True, report
         assert report["storeRoot"].replace("\\", "/").endswith("root-b"), report
         assert report["workspaceRoot"].replace("\\", "/").endswith("workspace-b"), report
@@ -181,7 +205,8 @@ def test_diagnose_names_the_occupier(two_roots, tmp_path):
 def test_diagnose_reports_an_empty_endpoint_honestly(tmp_path):
     """没人占着的 profile：说清楚"没人"，不要编一个主人。"""
     with isolated(tmp_path):
-        report = describe_endpoint("profile:w76-empty", timeout=0.5)
+        report = describe_endpoint(
+            "profile:w76-empty", timeout=0.5, store_root=tmp_path / "store")
     assert report["occupied"] is False, report
     assert report["reason"], report
 
@@ -209,11 +234,42 @@ def test_path_spelling_is_not_identity(tmp_path):
     assert other.mismatches(facts), "另一个 root 必须被判为不符"
 
 
-def test_declared_connection_is_read_from_the_argv_it_will_pass():
-    """期望只能来自"真的要交出去的那份 argv"：两种写法都要认，没声明就是 None。"""
+def test_declared_connection_is_read_from_the_argv_it_will_pass(tmp_path):
+    """期望只能来自"真的要交出去的那份 argv"：两种写法都要认，重复时以最后一次为准。
+
+    子进程（`clap_lite`）重复 flag 是 last-wins，期望必须同源同序——first-wins 会让
+    下面三条重复用例红，进而把"声明 A、实例却是 B"误判成另一个实例。
+    """
     from pet.harness_client import read_declared_flag
 
     assert read_declared_flag(("--connection-id", "conn:one"), "--connection-id") == "conn:one"
     assert read_declared_flag(("--connection-id=conn:two",), "--connection-id") == "conn:two"
     assert read_declared_flag(("--model", "m"), "--connection-id") is None
     assert read_declared_flag((), "--connection-id") is None
+    # 重复：split / equal / mixed 都取最后一次声明。
+    assert read_declared_flag(
+        ("--connection-id", "conn:first", "--connection-id", "conn:last"), "--connection-id"
+    ) == "conn:last"
+    assert read_declared_flag(
+        ("--connection-id=conn:first", "--connection-id=conn:last"), "--connection-id"
+    ) == "conn:last"
+    assert read_declared_flag(
+        ("--connection-id=conn:first", "--connection-id", "conn:last"), "--connection-id"
+    ) == "conn:last"
+    assert read_declared_flag(
+        ("--connection-id", "conn:first", "--connection-id=conn:last"), "--connection-id"
+    ) == "conn:last"
+    # `--connection-id` 后面紧跟另一个 flag：子进程不把它当值，这里也不能。
+    assert read_declared_flag(("--connection-id", "--stdio"), "--connection-id") is None
+    # 后面那次没带值不构成声明，也不抹掉前面已经声明的值。
+    assert read_declared_flag(
+        ("--connection-id", "conn:kept", "--connection-id", "--stdio"), "--connection-id"
+    ) == "conn:kept"
+    # 期望从同一份最终 argv 读出来，且读到的是最后一个声明（不是另一个来源）。
+    expect = HarnessSupervisor(tmp_path).expectation_for(
+        PROFILE,
+        root=None,
+        workspace=None,
+        extra_args=("--workspace-id", "workspace:first", "--workspace-id=workspace:last"),
+    )
+    assert expect.workspace_id == "workspace:last"

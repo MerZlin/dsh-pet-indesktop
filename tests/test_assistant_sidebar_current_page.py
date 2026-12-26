@@ -86,7 +86,9 @@ def test_the_new_chat_focus_ring_does_not_borrow_the_selected_fill(tmp_path):
         app.processEvents()
         assert panel.session_list.count() >= 1
 
-        item = panel.session_list.item(0)
+        item = next(
+            panel.session_list.item(r) for r in range(panel.session_list.count())
+            if panel.session_list.item(r).data(Qt.ItemDataRole.UserRole))
         panel.session_list.setCurrentItem(item)
         app.processEvents()
         assert item.isSelected(), "选中态是这条用例的前提"
@@ -155,15 +157,15 @@ def test_hover_is_not_the_selected_fill_for_actions_or_routes(tmp_path):
 
 def _entry_fill(panel, button) -> str:
     """入口按钮上的一格真实像素（取整个侧栏的抓图，透明底的按钮自己 grab 不解背景）。"""
-    origin = button.mapTo(panel.sidebar, QPoint(0, 0))
-    image = panel.sidebar.grab().toImage()
+    origin = button.mapTo(panel, QPoint(0, 0))
+    image = panel.grab().toImage()
     return "#%06X" % (
-        image.pixel(origin.x() + button.width() - 6, origin.y() + button.height() // 2)
+        image.pixel(origin.x() + button.width() - 6, origin.y() + 6)
         & 0xFFFFFF)
 
 
 def test_the_bottom_entry_of_the_current_page_is_the_only_one_that_is_lit(tmp_path):
-    """底部两个入口按**当前页**点亮：进设置页只有设置亮，进任务记录页只有任务记录亮。
+    """两个导航入口按**当前页**点亮：进设置页只有设置亮，进任务记录页只有任务记录亮。
 
     缺陷原状（ops5.5 终审 P1 顺带）：两颗入口在任何页上长得一模一样，用户看不出自己
     现在在哪一页（而页头只有一行小字）。
@@ -180,12 +182,10 @@ def test_the_bottom_entry_of_the_current_page_is_the_only_one_that_is_lit(tmp_pa
         plain_tasklog = _entry_fill(panel, tasklog)
         assert not settings.property("active"), "初始（对话页）两颗入口都不该是亮的"
         assert not tasklog.property("active")
-        # 容差 4 而不是 12：CANVAS（#F5F6FA）与 PRIMARY_SOFT（#E9EDF5）在 R 通道只差 12，
-        # 12 的容差会让"没有当前页样式"的旧行为也绿（实测：删掉 [active] 规则后本用例仍
-        # 通过）。这里要判的是**换了底色**，不是"在浅色附近"。
-        assert _near(theme.CANVAS, plain_settings, 4), (
+        # 普通入口与品牌栏同底；当前页入口必须换成选中浅底。
+        assert _near(theme.SURFACE, plain_settings, 4), (
             f"对话页的设置入口不是侧栏底色：{plain_settings}")
-        assert _near(theme.CANVAS, plain_tasklog, 4)
+        assert _near(theme.SURFACE, plain_tasklog, 4)
 
         QTest.mouseClick(settings, Qt.MouseButton.LeftButton)
         app.processEvents()
@@ -225,7 +225,7 @@ def _swatch(panel, button):
     """整块按钮的抓图（从侧栏抓图里裁出来），供逐像素比较。"""
     from PySide6.QtGui import QPixmap
 
-    origin = button.mapTo(panel.sidebar, QPoint(0, 0))
-    image = panel.sidebar.grab().toImage()
+    origin = button.mapTo(panel, QPoint(0, 0))
+    image = panel.grab().toImage()
     return QPixmap.fromImage(
         image.copy(origin.x(), origin.y(), button.width(), button.height()))

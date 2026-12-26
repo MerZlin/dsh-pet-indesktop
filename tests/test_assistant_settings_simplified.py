@@ -23,6 +23,9 @@ def panel(tmp_path, monkeypatch):
     panel.open_settings()
     app.processEvents()
     assert panel.current_page() == PAGE_SETTINGS
+    window = panel.settings_host.ai_window()
+    if window is not None:
+        assert window.wait_for_idle(), "settings window did not finish loading"
     try:
         yield panel
     finally:
@@ -66,7 +69,10 @@ def test_rendered_settings_do_not_show_internal_terms(panel):
         app.processEvents()
         assert host.current_category() == key
         texts = list(_visible_text(host))
-        hits = [text for text in texts if any(term.casefold() in text.casefold() for term in forbidden)]
+        # 能力编辑器常显后，三态下拉里「未声明」作为独立选项文案合法；句子/标签里仍禁。
+        hits = [text for text in texts
+                if any(term.casefold() in text.casefold() for term in forbidden)
+                and not (text.strip() == "未声明")]
         if hits:
             leaks[key] = hits
     assert not leaks, leaks
@@ -83,9 +89,8 @@ def test_model_rows_and_redundant_navigation_do_not_exist(panel):
     assert not [label for label in labels if any(label in text for text in texts)]
     assert host.ai_window().findChild(QWidget, "ai-settings-input-video") is None
     titles = set(_visible_text(host.nav))
-    # 2026-11-25 用户裁定「后台目标接线」：这一项**必须**在导航里（此前它只活在工具面，
-    # 产品里零入口）。其余四个仍是旧黑话，不许回来。
-    assert "后台目标" in titles
+    # 2026-11-30：设置里**没有**「后台目标」这一页（那张表单撤了；目标判据层留给模型工具）。
+    assert "后台目标" not in titles
     assert not titles.intersection({"任务", "助手设置", "连接", "本机"})
     assert "高级" in titles
 
@@ -122,9 +127,10 @@ def test_saving_an_unrelated_field_ignores_removed_controls_and_old_drafts(panel
 
 def test_five_settings_categories_are_reachable(panel):
     host = panel.settings_host
-    # 2026-11-22（F1 Task 3）：鱼群是第五类，排在「记忆」与「高级」之间。
+    # 2026-11-22（F1 Task 3）：鱼群是第五类，排在「记忆」与「高级」之间；
+    # 2026-11-30：「后台目标」那一类撤掉了，所以左列回到五类。
     assert [button.text() for button in host._buttons.values()] == [
-        "模型", "对话偏好", "记忆", "鱼群", "后台目标", "高级",
+        "模型", "对话偏好", "记忆", "鱼群", "高级",
     ]
     for key, button in host._buttons.items():
         button.click()
@@ -139,55 +145,73 @@ def test_custom_protocol_is_visible_only_for_custom_provider(panel):
     panel.settings_host.select(CATEGORY_MODELS)
     window = panel.settings_host.ai_window()
     combo = window.findChild(QComboBox, "ai-settings-protocol")
-    assert combo is not None and combo.isVisible()
+    assert combo is not None
+    window.provider_combo.setCurrentIndex(0)
+    app.processEvents()
+    assert not window._protocol_row.isVisibleTo(panel)
+    assert not combo.isVisibleTo(panel)
+    window.provider_combo.setCurrentIndex(window.provider_combo.count() - 1)
+    app.processEvents()
+    assert window._protocol_row.isVisibleTo(panel)
+    assert combo.isVisibleTo(panel)
     assert [combo.itemText(i) for i in range(combo.count())] == [
         "OpenAI 兼容", "Anthropic", "Gemini", "OpenAI Responses",
     ]
     window.provider_combo.setCurrentText("Anthropic")
-    assert not combo.isVisible()
+    app.processEvents()
+    assert not combo.isVisibleTo(panel)
 
 
-def test_model_capabilities_have_exactly_one_disclosure_layer(panel):
-    """能力与窗口那一块只有**一层**折叠：组标题右端那枚箭头（B7 裁定）。
-
-    改前是两层：组级折叠 + 编辑器自带的「更多」。2026-11-23（AUTO-MODEL Task B）之后
-    那一块里**只剩**窗口覆盖这一行（三态能力与最大输出都不再由用户填），所以这条守卫
-    改钉三件事：组折叠是唯一那层、编辑器不再造「更多」、那一块里没有任何三态下拉。
-    """
+def test_model_capabilities_are_named_and_visible_without_group_fold(panel):
+    """能力编辑器不再收进「模型列表」折叠；独立命名组常显，编辑器自身也无「更多」壳。"""
     panel.settings_host.select(CATEGORY_MODELS)
     app.processEvents()
     window = panel.settings_host.ai_window()
-    group = window._models_group
-    assert group.disclosure is not None and group.detail_open() is False
+    group = window.capabilities_group
+    assert group.title_text == "当前模型能力与上下文"
+    assert group.disclosure is None
+    assert window._models_group.disclosure is None
+    assert group.title_label.isVisibleTo(window)
+    assert window._facts_row.isVisibleTo(window)
 
     assert window.findChild(QAbstractButton, "ai-settings-model-more") is None, (
         "编辑器自带的「更多」壳还在——这一块又变成两层折叠了")
     assert window.model_facts.more is None
-    for key in ("imageInput", "toolCalling", "thinking"):
-        assert window.findChild(QComboBox, f"ai-settings-fact-{key}") is None, (
-            f"{key} 的三态下拉还在：能力不该是用户的作业")
 
-    group.set_detail_open(True)
+    # 旧代码/旧偏好若仍调 `_models_group.set_detail_open(False)`，也不会把能力区藏起来。
+    window._models_group.set_detail_open(False)
     app.processEvents()
-    # 展开之后看见的是「窗口覆盖」那一行（自动链失败才有；fixture 的模型没有窗口）
+    assert window.model_facts.isVisibleTo(window)
+    assert not window._connection_group.detail_open(), "接入细节的默认收起偏好保持不变"
+
+    for key in ("imageInput", "toolCalling", "thinking"):
+        combo = window.findChild(QComboBox, f"ai-settings-fact-{key}")
+        assert combo is not None and combo.isVisibleTo(window), key
     field = window.findChild(QLineEdit, "ai-settings-fact-contextWindow")
-    assert field is not None and field.isVisible()
+    assert field is not None
+    assert window.model_facts.window_row.isVisibleTo(window)
 
 
 def test_diagnostics_switches_write_to_disk(panel):
+    """抽屉里那枚开关改一下就落盘（即时写入，没有「保存」）。
+
+    2026-11-30（设置瘦身第一批）：原来这条盯的是引擎开关；那一行删了（默认内置引擎、
+    读取保留），所以判据换到同一组第一行（能力总闸）上——"点了就写盘"这条语义不变。
+    """
     controls = panel.settings_drawer.rows
-    keys = ("assistant_harness_engine",)
+    keys = ("chat_agent_tools",)
     assert panel.settings_host.current_category() == CATEGORY_MODELS
     assert all(not controls[key].isVisible() for key in keys)
     assert "assistant_harness_verify" not in controls
+    assert "assistant_harness_engine" not in controls, "引擎开关那一行已从用户面删除"
     panel.settings_host.select("drawer")
-    for key, expected in zip(keys, ("pipe",), strict=True):
+    for key, expected in zip(keys, (False,), strict=True):
         control = controls[key]
         assert control.isVisible()
         control.click()
         assert Config(base=panel.config.dir.parent).get(key) == expected
         control.click()
-        assert Config(base=panel.config.dir.parent).get(key) == "off"
+        assert Config(base=panel.config.dir.parent).get(key) is True
 
 
 def test_scope_switches_both_keys_on_disk(panel, monkeypatch):
@@ -205,16 +229,20 @@ def test_scope_switches_both_keys_on_disk(panel, monkeypatch):
     panel.config.set("assistant_harness_engine", "pipe")
     connection = _connection(FakeConfigService())
     monkeypatch.setattr(panel, "_config_link", lambda: HarnessConfigLink(lambda: connection))
-    assert panel.choose_mode("host-auto", confirmed=True)
+    panel.choose_mode("host-auto", confirmed=True)
+    assert panel.wait_for_mode(5.0), panel.mode_notice()
+    assert panel.mode_outcome() is True, panel.mode_notice()
     assert Config(base=panel.config.dir.parent).get("assistant_harness_exec_tier") == "host-auto"
     assert Config(base=panel.config.dir.parent).get("assistant_harness_approval") == "allow"
     panel.choose_mode("read-only")
+    assert panel.wait_for_mode(5.0), panel.mode_notice()
+    assert panel.mode_outcome() is True, panel.mode_notice()
     assert Config(base=panel.config.dir.parent).get("assistant_harness_exec_tier") == "read-only"
     assert Config(base=panel.config.dir.parent).get("assistant_harness_approval") == "ask"
 
 
 
-def test_tools_share_a_row_layout_and_save_both_timings(panel):
+def test_tools_share_a_row_layout_and_save_mcp_timeout(panel):
     host = panel.settings_host
     host.select("skills")
     window = host.ai_window()
@@ -226,23 +254,16 @@ def test_tools_share_a_row_layout_and_save_both_timings(panel):
     assert (window.skills_widget.list_rows.widget.objectName()
             == window.mcp_widget.list_rows.widget.objectName()
             == "assistant-capability-list")
-    # B3 改写：这两项（单回合最长 / 外部工具超时）已经搬进「高级 › 执行引擎」，
-    # 所以判据从 `capabilities_widget.timing` 换成设置抽屉里那份（同一批控件、同一条
-    # 写盘路径，见 `pet/assistant/settings_sections.py::ToolTimingSettings.rows`）。
     host.select("drawer")
     app.processEvents()
     timing = panel.settings_drawer.timing
-    assert timing.turn.isVisible()
+    assert timing.timeout.isVisible()
     settings = window.mcp_widget.page.settings
     assert settings.upsert({"serverId": "local", "transport": {"kind": "stdio", "command": ["local"]},
                             "limits": {"timeoutMs": 10000, "maxOutputBytes": 5000}}) is None
     # 高级页那份计时控件读的是同一份 MCP 存储在**上一次 refresh 时**的快照（页面回来时
     # `showEvent → refresh()` 会重读，产品路径就是这样），所以这里也走那一条：
     panel.settings_drawer.refresh()
-    assert timing.turn.currentText() == "30 分钟"
-    timing.turn.setCurrentIndex(2)
-    timing.turn.activated.emit(2)
-    assert Config(base=panel.config.dir.parent).get("assistant_harness_timeout") == 3600
     timing.timeout.setValue(12.5)
     timing.timeout.editingFinished.emit()
     from pet.assistant.mcp_settings import McpSettings

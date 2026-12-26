@@ -41,10 +41,37 @@ dialog`` 的 ``route_settings_config`` 对已路由对象原样返回），而 `
 已经在盘上（所以文案是"设置已保存、自启没成"），但异常一旦穿出关闭路径，这一次关闭就
 永远没有结果（点 X 没反应）——同样收进这一组出口。
 
-**再入纪律**：Qt 的 ``closeEvent`` 内部会转成 ``reject()``，两者都会走本闸门；用户在关闭
+**再入纪律**：Qt 的 ``closeEvent`` 内部会转成 ``reject()``，落盘那条路上两者都会走本闸门；用户在关闭
 那一刻做的决定记在 ``host._close_decided`` 上（由本模块持有语义）：重入只关窗，不再保存、
 不再弹第二个框（历史实现里 X 关闭会把整表写回两次）。用户选「继续编辑」时**不**记这个
 决定——下一次关闭必须重新走一遍保存，否则草稿会被静默丢掉。
+
+**右上角 X 不保存（2026-11-30 用户口径）**：点 X 是"离开，不落盘"，与「保存并退出」
+/ Esc（"落盘，落不成让用户选"）是两件事，所以另开 :func:`discard_before_close`：
+有未保存改动时先提醒一次（「继续编辑」是默认钮与 Esc 钮，「仍然退出」只由明确点击
+触发），选退出就**丢弃改动**关窗——落盘一步都不走，走的是已有的放弃出口
+（:func:`discard_unsaved_drafts`，与保存失败时那条「放弃未保存的改动并关闭」同一份）。
+"有没有未保存改动"只有一处判据：:func:`has_unsaved_changes` 拿构造期末尾记下的
+表单基线（:func:`note_form_baseline`）比对控件现值，不另造第二套脏标记。真实点 X 与
+程序化关闭（退出收尾的 ``closeAllWindows``、产品自己的 ``close()``）由
+:func:`is_user_close` 分开：只有前者改语义，后者维持原样。
+
+**判据覆盖到"不在普通控件里"的三处编辑器（2026-11-30 边界补丁）**：菜单布局树、快捷
+启动列表、台词编辑器的值都不在 ``QLineEdit`` / ``QComboBox`` 这类普通控件状态里——
+``_write_config`` 读的是 ``MenuLayoutEditor.value()``、``QuickLaunchEditor.apps()`` 与
+``_dialogue_scope_buffer``。只按普通控件比对，改了这三处再点 X 就是"改动被丢弃却
+不提醒"。所以基线里另记一份 :func:`_structural_state`：三处各自**保存时真正读的那份
+值**（序列化后的布局树 / 应用表的身份三元组 / 台词各编辑层的文本），照旧只在
+:func:`has_unsaved_changes` 这一处比对。**不**拿"发过 ``changed`` 信号"当脏判据：那只
+在改动发生的那一拍成立，回答不了"现在是否与基线相同"（拖回去、删掉再建都不会消掉它）。
+
+**异步回填不制造误报（同一批的第二处边界）**：有些行由后台查询在上屏之后回填（余额
+档位、模型列表这类），回填把条目重排一遍、把同一份选中值重新指一次，序号跟着变但保存
+值一寸没动。下拉的判据因此只认**保存值**（``currentData()``）与它显示的那句话，序号与
+条目表不进判据——见 :func:`_select_state`。选"排除"而不是"基线延后生效"的理由：回填
+没有统一的完成信号（探测线程、钥匙串补读、`QTimer.singleShot` 各来各的），"延后"要么
+猜一个时刻、要么把用户在回填之前做的真改动一起洗进基线（那是**漏判**，方向比多问一句
+危险）；排除的只是回填唯一会动的那两位，真改动（换一个选中值 / 改一行字）照样判得出来。
 
 **会话结束（注销/关机）另走一条**：Qt 在 ``aboutToQuit`` 之后还会 ``closeAllWindows``，
 设置窗因此照样进 ``closeEvent``；那时**不许**弹任何模态框（关机流程会被一个没人看的框挂
@@ -58,8 +85,20 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtWidgets import QMessageBox, QPushButton
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QAbstractSpinBox,
+    QComboBox,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSlider,
+    QTextEdit,
+    QWidget,
+)
 
+from .settings.popup import ModernSelect
 from .webm_clip import session_ending
 from .settings_slot_config import (
     SAVE_FAILURE_AUTOSTART,
@@ -78,13 +117,21 @@ __all__ = [
     "CLOSE_SAVED",
     "DISCARD_LABEL",
     "DISCARD_UNVERIFIED_TITLE",
+    "EXIT_ANYWAY_LABEL",
     "KEEP_LABEL",
+    "UNSAVED_TITLE",
     "build_save_failure_box",
+    "build_unsaved_box",
     "confirm_discard_unsaved",
+    "confirm_exit_without_saving",
+    "discard_before_close",
     "discard_unsaved_drafts",
     "discard_unverified_copy",
     "failure_of",
+    "has_unsaved_changes",
+    "is_user_close",
     "layout_failure",
+    "note_form_baseline",
     "notify_discard_unverified",
     "save_before_close",
 ]
@@ -121,6 +168,21 @@ LAYOUT_TITLE = "菜单布局未保存"
 LAYOUT_HEADLINE = "菜单布局无效，本次改动没有保存："
 #: 放弃完成了、但"共享视图就是磁盘现状"这句话**核对不上**时的可见诊断标题。
 DISCARD_UNVERIFIED_TITLE = "改动已放弃，但没能核对磁盘"
+#: 右上角 X 的提醒（2026-11-30 用户口径）：**不保存**，只是先说一句再走。
+UNSAVED_TITLE = "设置没有保存"
+UNSAVED_HEADLINE = "这个窗口里有还没保存的改动。"
+UNSAVED_HINT = ("选择「继续编辑」回到窗口，本次改动一个字节都不会丢；"
+                "选择「仍然退出」则丢弃本次改动，磁盘上的设置保持原样。")
+#: 破坏性出口的文案和 :data:`DISCARD_LABEL` 同一条理由自写：产品没装 Qt 中文翻译。
+EXIT_ANYWAY_LABEL = "仍然退出"
+#: 表单基线挂在宿主上的属性名（构造期末尾记一次，X 关闭时拿来比对）。
+FORM_BASELINE_ATTR = "_form_value_baseline"
+#: 「不是值控件」/「已随旧页销毁」的哨兵：既区分"没这项"，也允许合法的 ``None`` 值。
+_NOT_TRACKED = object()
+#: 基线表里"三处结构编辑器"那一格的键（它们不是控件，见 :func:`_structural_state`）。
+_STRUCTURAL_KEY = object()
+#: 结构编辑器状态读不出来（异常已记日志）：拿它比任何一份读得出来的状态都算"变了"。
+_UNREADABLE = object()
 
 
 def layout_failure(diagnostics) -> SaveFailure:
@@ -238,20 +300,25 @@ def confirm_discard_unsaved(parent, failure) -> bool:
         box.deleteLater()
 
 
-def _decide(host, failure: SaveFailure) -> str:
-    """按用户的选择收口：放弃 → **作废还没写成功的草稿**并记下决定（调用方随即关窗）。
+def _discard_and_close(host) -> None:
+    """放弃草稿并记下决定（失败出口与右上角 X 共用这一份，别写第二遍）。
 
     放弃必须是"真的放弃"：关窗只关掉窗口，草稿还留在共享的配置面上（进程内 fallback
     下那份视图在设置窗关掉之后仍被运行期使用，见 ``discard_unsaved_drafts``）。作废
     要与磁盘核对，核对不上就**可见地**说明"这次没能核对磁盘"——不许只写日志、更不许
     假称放弃完全成功。
     """
-    if not confirm_discard_unsaved(host, failure):
-        return CLOSE_KEEP_EDITING
     host._close_decided = True
     verified, path = discard_unsaved_drafts(host)
     if not verified:
         notify_discard_unverified(host, path)
+
+
+def _decide(host, failure: SaveFailure) -> str:
+    """按用户的选择收口：放弃 → **作废还没写成功的草稿**并记下决定（调用方随即关窗）。"""
+    if not confirm_discard_unsaved(host, failure):
+        return CLOSE_KEEP_EDITING
+    _discard_and_close(host)
     return CLOSE_DISCARD
 
 
@@ -377,3 +444,226 @@ def save_before_close(host) -> str:
                                            kind=SAVE_FAILURE_AUTOSTART))
     host._close_decided = True
     return CLOSE_SAVED
+
+
+# ------------------------------------------------- 右上角 X：不保存，先提醒一次
+def is_user_close(event) -> bool:
+    """这次关闭是不是用户自己按的右上角 X（Alt+F4 同一条：窗口系统发起的关闭）。
+
+    判据是 Qt 的 ``spontaneous``：窗口管理器发来的关闭事件带这个标记（实测：Windows 下
+    对窗口 ``PostMessage(WM_CLOSE)``，``closeEvent`` 里读到 ``spontaneous() is True``），
+    程序化关闭（退出收尾的 ``closeAllWindows``、产品自己的 ``close()``、``accept()``）
+    不带。后者一律维持原语义——那些路径不是"用户点了 X"。
+    """
+    spontaneous = getattr(event, "spontaneous", None)
+    return bool(spontaneous and spontaneous())
+
+
+def _frozen(value):
+    """把控件的值状态冻住：``currentData()`` 可能返回与配置共享的 dict/list。"""
+    if isinstance(value, (str, int, float, bool, type(None), tuple, frozenset)):
+        return value
+    return repr(value)
+
+
+def _alive(widget) -> bool:
+    """控件还在不在：域重建后注册表里的控件可能已随旧页销毁（见 :func:`_control_state`）。"""
+    if widget is None:
+        return False
+    import shiboken6
+
+    return bool(shiboken6.isValid(widget))
+
+
+def _select_state(kind: str, control):
+    """下拉的判据：**保存值**（``currentData``）加它显示的那句话——**不含序号**。
+
+    ``_write_config`` 落盘的是 ``currentData()``；序号（``currentIndex()``）与条目表
+    不是保存值的一部分。上屏后异步回填的行（余额档位、模型列表这类）只是把条目重新
+    排一遍、把同一份选中值重新指一次，序号就跟着变位——把序号算进判据只会把"用户没
+    改过"说成改过（点 X 多问一句），不增加任何判据能力。这就是"排除异步回填控件"的
+    落地方式：不逐个点名控件（点名单漏一个就漏一次判断），而是排除它们唯一会动的东西。
+    显示文案仍留在判据里：数据为 ``None`` 的下拉（条目不带 data）只能靠它分辨选中项。
+    """
+    return (kind, _frozen(control.currentData()), control.currentText())
+
+
+def _control_state(control):
+    """"值控件"的当前状态；不是值控件、或已随旧页销毁时返回 :data:`_NOT_TRACKED`。
+
+    死控件守卫与 ``settings_default_marks._control_value`` 同一纪律：域重建后注册表里
+    的控件可能已随旧页销毁（C++ 已删、Python 壳还在），摸它就是 RuntimeError。
+    """
+    if not _alive(control):
+        return _NOT_TRACKED
+    if isinstance(control, ModernSelect):
+        # 自绘下拉（QAbstractButton 子类、不可勾选）：值在 currentData。
+        return _select_state("select", control)
+    if isinstance(control, QComboBox):
+        return _select_state("combo", control)
+    if isinstance(control, QAbstractButton):
+        return ("checked", control.isChecked()) if control.isCheckable() else _NOT_TRACKED
+    if isinstance(control, QAbstractSpinBox):
+        return ("spin", control.text())
+    if isinstance(control, QLineEdit):
+        return ("line", control.text())
+    if isinstance(control, (QPlainTextEdit, QTextEdit)):
+        return ("text", control.toPlainText())
+    if isinstance(control, QSlider):
+        return ("slider", control.value())
+    return _NOT_TRACKED
+
+
+# ---------------------------------------- 不在普通控件里的三处编辑器（保存值同源）
+def _menu_layout_state(editor):
+    """菜单布局树：``MenuLayoutEditor.value()`` 序列化后的那份结构。
+
+    ``value()`` 就是 ``_write_config`` 写进 ``context_menu_layout`` 的那份值（缩进层级
+    与勾选状态都在 ``nodes`` 里），所以"现在与基线是否相同"问的就是落盘会发生什么变化。
+    """
+    if not _alive(editor):
+        return _NOT_TRACKED
+    return repr(editor.value())
+
+
+def _quick_launch_state(editor):
+    """快捷启动：``QuickLaunchEditor.apps()`` 的身份三元组，按列表顺序。
+
+    列表项是 ``QListWidgetItem`` 不是控件，普通判据摸不到；``apps()`` 就是写进
+    ``quick_launch_apps`` 的那份值。顺序即菜单顺序，所以按顺序取而不是排序。
+    """
+    if not _alive(editor):
+        return _NOT_TRACKED
+    return tuple(
+        tuple(sorted((str(key), str(value)) for key, value in dict(app).items()))
+        for app in editor.apps()
+    )
+
+
+def _dialogue_state(host):
+    """台词编辑器：各编辑层缓冲的文本（``{层: {事件: 文本}}``）。
+
+    编辑框本身是 ``QPlainTextEdit``、已被普通判据覆盖；这里补的是**不在编辑框里**的
+    那一半——切层时 ``_dialogue_flush_scope`` 把该层编辑内容写进 ``_dialogue_scope_buffer``，
+    切回去之后编辑框显示的又是另一层，用户改过的那一层只剩缓冲里这一份。不比对缓冲，
+    "在 DSH 专属层改一句、切回全局层再点 X"就是静默丢改动。
+    """
+    buffer = getattr(host, "_dialogue_scope_buffer", None)
+    if not isinstance(buffer, dict):
+        return _NOT_TRACKED
+    return tuple(sorted(
+        (str(scope),
+         tuple(sorted((str(key), str(value)) for key, value in values.items()))
+         if isinstance(values, dict) else repr(values))
+        for scope, values in buffer.items()
+    ))
+
+
+def _structural_state(host):
+    """三处结构编辑器的当前状态（宿主没有那个编辑器时该格为 :data:`_NOT_TRACKED`）。
+
+    读失败（脏数据的缓冲、编辑器内部抛异常）时返回 :data:`_UNREADABLE` 并记日志：
+    这一拍答不出"改没改"，就按**有改动**处理（点 X 多问一句），而不是让异常穿出
+    ``closeEvent``——那样窗口连关都关不掉，正好是本模块要消灭的那个病。
+    """
+    try:
+        return (
+            _menu_layout_state(getattr(host, "menu_layout_editor", None)),
+            _quick_launch_state(getattr(host, "quick_launch_editor", None)),
+            _dialogue_state(host),
+        )
+    except Exception:
+        logging.exception("读取结构编辑器状态失败：本次按「有未保存改动」处理")
+        return _UNREADABLE
+
+
+def _baseline_state(host, key):
+    """基线表某一格对应的"现值"（控件格取控件状态，结构格取结构编辑器状态）。"""
+    if key is _STRUCTURAL_KEY:
+        return _structural_state(host)
+    return _control_state(key)
+
+
+def note_form_baseline(host) -> None:
+    """记下"窗口刚打开时表单长什么样"——脏检查的**唯一**基线（构造期末尾调用一次）。"""
+    baseline = {}
+    for control in host.findChildren(QWidget):
+        state = _control_state(control)
+        if state is not _NOT_TRACKED:
+            baseline[control] = state
+    baseline[_STRUCTURAL_KEY] = _structural_state(host)
+    setattr(host, FORM_BASELINE_ATTR, baseline)
+
+
+def has_unsaved_changes(host) -> bool:
+    """表单现值与打开时那份基线是否不同（= 有还没保存的改动）。
+
+    覆盖两层：普通值控件（:func:`_control_state`）与三处结构编辑器（:func:`_structural_state`）。
+    没有基线（测试替身 / 非设置窗宿主）时返回 ``False``：那种宿主没有"表单现值"这一层。
+    基线之后才造出来的控件（打开后才构造的页）不计入——它们由构造代码按配置填好，
+    与基线同源，不是用户的改动；已随旧页销毁的控件跳过（它不是表单的一部分）。
+    """
+    baseline = getattr(host, FORM_BASELINE_ATTR, None)
+    if not baseline:
+        return False
+    for key, state in baseline.items():
+        current = _baseline_state(host, key)
+        if current is not _NOT_TRACKED and current != state:
+            return True
+    return False
+
+
+def build_unsaved_box(parent) -> tuple[QMessageBox, QPushButton, QPushButton]:
+    """构造右上角 X 的提醒框（不 exec，便于断言文案与按钮语义）。
+
+    与 :func:`build_save_failure_box` 同一族：非破坏性的「继续编辑」是默认钮**且**是
+    Esc 钮（误触回车/Esc 只会回到窗口），破坏性的「仍然退出」只由明确点击触发。
+    """
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle(UNSAVED_TITLE)
+    box.setText(UNSAVED_HEADLINE)
+    box.setInformativeText(UNSAVED_HINT)
+    keep = box.addButton(KEEP_LABEL, QMessageBox.ButtonRole.AcceptRole)
+    exit_anyway = box.addButton(EXIT_ANYWAY_LABEL, QMessageBox.ButtonRole.DestructiveRole)
+    box.setDefaultButton(keep)
+    box.setEscapeButton(keep)
+    return box, keep, exit_anyway
+
+
+def confirm_exit_without_saving(parent) -> bool:
+    """弹提醒框并返回用户是否选择「仍然退出」（继续编辑/关框一律 False）。"""
+    box, _keep, exit_anyway = build_unsaved_box(parent)
+    try:
+        box.exec()
+        return box.clickedButton() is exit_anyway
+    finally:
+        box.deleteLater()
+
+
+def discard_before_close(host) -> str:
+    """右上角 X 的关闭闸门：**不保存**；有未保存改动时先提醒一次再走。
+
+    返回 :data:`CLOSE_DISCARD`（调用方照常关窗）/ :data:`CLOSE_KEEP_EDITING`（不关窗，
+    控件里的草稿原样保留）。:data:`CLOSE_SAVED` 只出现在会话结束那条分支上，含义同样是
+    "可以关窗"。
+
+    为什么不复用 :func:`save_before_close`：X 的语义是"离开、不落盘"，「保存并退出」/
+    Esc 的语义是"落盘、落不成让用户选"——同一份闸门表达不了两件事，硬塞进去会让两条
+    路径互相污染。落盘一步都不走；选退出时走已有的放弃出口（:func:`_discard_and_close`）。
+    """
+    if getattr(host, "_close_decided", False) or getattr(host, "_saved_via_button", False):
+        # 本次关闭已经做过决定（含"落盘已由窗口外入口完成"）：只关窗，不再问、不再写。
+        return CLOSE_DISCARD
+    if session_ending():
+        # 注销/关机：Qt 正在 closeAllWindows，提醒框是模态循环，不许弹。保持原语义的
+        # 最大 best-effort 落盘——关机时把用户刚改的东西默默丢掉，连一句提醒的机会都没有。
+        return save_before_close(host)
+    if not has_unsaved_changes(host):
+        host._close_decided = True
+        return CLOSE_DISCARD
+    if not confirm_exit_without_saving(host):
+        # 用户要留在窗口里：**不**记 ``_close_decided``，下一次关闭必须重新问一遍。
+        return CLOSE_KEEP_EDITING
+    _discard_and_close(host)
+    return CLOSE_DISCARD

@@ -175,7 +175,13 @@ def _import_winrt():
     return _Manager
 
 
-# ------------------------------------------------------- manager 复用（issue #404）
+# ------------------------------------------------------- manager 复用（issue #404 / #468）
+#
+# 四个 manager 消费入口（_read_async / _facts_async / _pick_playback_session /
+# _play_session_async）统一走 _manager_async：每个入口紧接着都会调一次
+# get_sessions()，那就是复用前的活性检查——结果直接用于本拍，不再先空跑一遍
+# 探活枚举，也不在探活里吞掉首次失败。get_sessions() 抛错即 _drop_manager()
+# 丢当前线程缓存、异常照原样上交（公开入口按既有口径降级），下一拍重新激活一次。
 #
 # ``request_async()`` 每次都是一次 SMTC 激活往返，本机实测单次 ~5.9ms 墙钟，是一拍
 # 采样里最贵的一步（会话枚举 0.003ms、逐字段读取 0.002ms、峰值 COM 0.08ms——全都是
@@ -209,7 +215,7 @@ async def _manager_async(manager_cls):
 
 
 def _drop_manager() -> None:
-    """丢掉当前线程缓存的 manager（采样异常后下一拍重新激活）。"""
+    """丢掉当前线程缓存的 manager（会话枚举异常后下一拍重新激活）。"""
     _MANAGER_LOCAL.manager = None
     _MANAGER_LOCAL.cls = None
     _MANAGER_LOCAL.at = 0.0
@@ -1065,8 +1071,12 @@ async def _pick_playback_session(tracked_app_id: str | None = None):
     manager_cls = _import_winrt()
     if manager_cls is None:
         return None
-    manager = await manager_cls.request_async()
-    return await _pick_playing_session(manager, tracked_app_id)
+    manager = await _manager_async(manager_cls)
+    try:
+        return await _pick_playing_session(manager, tracked_app_id)
+    except Exception:
+        _drop_manager()
+        raise
 
 
 async def _skip_async(to_previous: bool) -> bool:
@@ -1134,8 +1144,9 @@ SMTC_READ_TIMEOUT_SECONDS = 2.0
 # 允许同时"卡住不还"的读线程数。1 = 当前那条，2 = 再加一条已退役的。上限存在的
 # 理由：卡死的那次调用收不回来，线程只能留在进程里，不设上限就是无限堆线程。
 SMTC_READ_STUCK_LIMIT = 2
-# 读线程名：线程数上限的判定与测试都按它数。全部 COM 读取共用**一条**公寓
-# （AGENTS：COM 对象的使用面留在创建它的线程里），因此也只共用一份 manager 缓存。
+# 读线程名：线程数上限的判定与测试都按它数。全部有界 COM 读取共用**一条**公寓
+# （AGENTS：COM 对象的使用面留在创建它的线程里），该读线程上只共用一份 manager
+# 缓存；直接走 ``_run_sync`` 的控制入口则用各自调用线程的 ``_MANAGER_LOCAL``。
 _READER_THREAD_NAME = "smtc-read"
 
 # 读取降级的统一返回值（与"读到 None = 没有会话"不是一回事，故用独立哨兵）。
@@ -1413,9 +1424,14 @@ async def _play_session_async(exe_name: str) -> bool:
     # 也让调用方可以据此判断"需要先启动它"。
     if not player_process_running(exe_name):
         return False
-    manager = await manager_cls.request_async()
+    manager = await _manager_async(manager_cls)
+    try:
+        sessions = manager.get_sessions()
+    except Exception:
+        _drop_manager()
+        raise
     wanted = str(exe_name or "").strip().lower()
-    for session in manager.get_sessions():
+    for session in sessions:
         if wanted and wanted in str(session.source_app_user_model_id).lower():
             return bool(await session.try_play_async())
     return False

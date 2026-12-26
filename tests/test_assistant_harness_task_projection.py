@@ -24,6 +24,7 @@ from pet.harness_client import client as client_mod
 from pet.assistant import task_tree
 
 TURN = "turn:t1"
+PRODUCT_TURN_ID = "4129a7e1c8b34f6d9a0e2c7b8d1f5a63"
 
 
 def info(
@@ -171,6 +172,20 @@ def test_a_child_the_list_does_not_mention_is_kept():
 # 4. the lane draws from the list, not from the prose
 # ---------------------------------------------------------------------------
 
+def _wait_lane_read(lane, *, budget: float = 10.0) -> bool:
+    """等一次后台 `task.list` 落地：帧里不再同步读，答案经 `OffThreadCall` 回 GUI 线程。"""
+    from tests.assistant_qt_support import wait_for_qt
+
+    return wait_for_qt(lambda: bool(lane._task_lists) and not lane._task_read_busy, budget)
+
+
+def _wait_lane_idle(lane, *, budget: float = 10.0) -> bool:
+    """等这一次在飞的后台读取收口（本来就没有在飞就直接返回）。"""
+    from tests.assistant_qt_support import wait_for_qt
+
+    return wait_for_qt(lambda: not lane._task_read_busy, budget)
+
+
 def _lane():
     """一个最小宿主：真 `HarnessLane` + 假 client，只测"行从哪来"。"""
     import os
@@ -221,6 +236,23 @@ def _list_wire(children) -> dict:
     }
 
 
+def test_task_list_parses_pool_facts_and_keeps_missing_ones_unknown():
+    """新字段解析为零/数字；老服务端没有这些字段时是未知（None/空串），不是 0。"""
+    wire = _list_wire([])
+    wire.update({
+        "available": 16, "budgetMode": "finite", "pendingChildren": 0,
+        "queuedChildren": 0, "reservedRequestsTotal": 0,
+    })
+    parsed = client_mod.TaskList.from_wire(wire)
+    assert (parsed.available, parsed.budget_mode, parsed.pending_children,
+            parsed.queued_children, parsed.reserved_total) == (16, "finite", 0, 0, 0)
+    legacy = client_mod.TaskList.from_wire(_list_wire([]))
+    assert legacy.available is None
+    assert legacy.budget_mode == ""
+    assert legacy.pending_children is None and legacy.queued_children is None
+    assert legacy.reserved_total is None
+
+
 def test_the_lane_draws_the_rows_from_the_list_and_not_from_the_spawn_prose():
     """父回合的工具行说"刚派出"，`task.list` 说它已经交付：界面信后者。"""
     import types
@@ -228,7 +260,8 @@ def test_the_lane_draws_the_rows_from_the_list_and_not_from_the_spawn_prose():
     lane, _panel = _lane()
 
     class _Turn:
-        turn_id = TURN
+        turn_id = PRODUCT_TURN_ID
+        harness_turn_id = TURN
         identity = _identity()
 
     class _Client:
@@ -271,6 +304,8 @@ def test_the_lane_draws_the_rows_from_the_list_and_not_from_the_spawn_prose():
     view = types.SimpleNamespace(tools=tuple(prose), is_terminal=False, turn_id=TURN)
     lane._sync_task_tree(view)
 
+    assert _wait_lane_read(lane), (client.asked, lane._task_read_busy)
+
     assert client.asked == [TURN], "拉的是这个父回合的 list"
     by_task = {row.task_id: row for row in lane._task_rows.values()}
     assert by_task["task:7-0001"].status == "committed", "摘要说'刚派出'，list 说已交付"
@@ -280,6 +315,7 @@ def test_the_lane_draws_the_rows_from_the_list_and_not_from_the_spawn_prose():
     # 关窗重开/迟到的终态帧：list 这次没有说那条已交付的 child，也不许改口成"未回报"。
     terminal = types.SimpleNamespace(tools=tuple(prose), is_terminal=True, turn_id=TURN)
     lane._sync_task_tree(terminal)
+    assert _wait_lane_idle(lane)
     by_task = {row.task_id: row for row in lane._task_rows.values()}
     assert by_task["task:7-0001"].status == "committed", "已知完成不被 unreported 覆盖"
     assert by_task["task:7-0002"].is_unreported, "没人回报过的那条才是未回报"
@@ -292,7 +328,8 @@ def test_a_list_that_cannot_be_asked_keeps_the_rows_we_already_have():
     lane, _panel = _lane()
 
     class _Turn:
-        turn_id = TURN
+        turn_id = PRODUCT_TURN_ID
+        harness_turn_id = TURN
         identity = _identity()
 
     class _Client:
@@ -366,7 +403,8 @@ def test_a_known_structured_state_survives_a_list_failure_at_the_parent_terminal
     lane, _panel = _lane()
 
     class _Turn:
-        turn_id = TURN
+        turn_id = PRODUCT_TURN_ID
+        harness_turn_id = TURN
         identity = _identity()
 
     client = _FlakyClient([_committed_child()])
@@ -375,12 +413,23 @@ def test_a_known_structured_state_survives_a_list_failure_at_the_parent_terminal
 
     live = types.SimpleNamespace(tools=(_spawn_prose(),), is_terminal=False, turn_id=TURN)
     lane._sync_task_tree(live)
+    assert _wait_lane_read(lane)
     assert {row.task_id: row.status for row in lane._task_rows.values()} == {
         "task:7-0001": "committed"}, "第一次列表把它记成 committed"
     assert client.calls == 1
 
-    terminal = types.SimpleNamespace(tools=(_spawn_prose(),), is_terminal=True, turn_id=TURN)
+    late = {
+        "tool_name": "task.spawn",
+        "summary": "child task:7-0002 is spawned (2 request(s) reserved, 600000 ms wall "
+                   "clock, 300000 ms tool time)",
+        "outcome": "succeeded",
+        "operation_id": "operation:op2",
+        "turn_id": TURN,
+    }
+    terminal = types.SimpleNamespace(tools=(_spawn_prose(), late), is_terminal=True,
+                                     turn_id=TURN)
     lane._sync_task_tree(terminal)
+    assert _wait_lane_idle(lane)
     assert client.calls == 2, "第二次也真的去问了（只是它失败了）"
     rows = {row.task_id: row for row in lane._task_rows.values()}
     assert rows["task:7-0001"].status == "committed", \
@@ -396,7 +445,8 @@ def test_a_first_history_row_without_a_list_is_filled_from_the_prose_and_claims_
     lane, _panel = _lane()
 
     class _Turn:
-        turn_id = TURN
+        turn_id = PRODUCT_TURN_ID
+        harness_turn_id = TURN
         identity = _identity()
 
     class _Client:

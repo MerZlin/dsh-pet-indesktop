@@ -252,6 +252,19 @@ def content_ref_digest(payload: Any) -> str:
     return str(ref.get("digest") or "")
 
 
+def user_text_ref_digest(payload: Any) -> str:
+    """`userTextRef.digest`：用户原话的出处，仅 `userTextVersion == 1` 时成立。
+
+    `contentRef` 是这一轮的**整份请求内容**（人设/记忆/历史摘录 + 本轮请求），
+    `userTextRef` 才是用户那句话。读用户正文必须走这个 ref；版本不对或结构不合法
+    （旧记录、别的客户端写的载荷）一律给空串，让调用方退回旧的 `contentRef` 读法。
+    """
+    if not isinstance(payload, Mapping) or payload.get("userTextVersion") != 1:
+        return ""
+    ref = payload.get("userTextRef")
+    return str(ref.get("digest") or "") if isinstance(ref, Mapping) else ""
+
+
 def content_ref_preview(payload: Any) -> str:
     """`contentRef.preview`（服务端给的前缀，**不能**当正文用，只作兜底提示）。"""
     if not isinstance(payload, Mapping):

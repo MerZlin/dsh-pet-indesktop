@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
+import time
 
 import pytest
 
@@ -160,15 +162,82 @@ def test_full_resync_codes_are_exactly_the_cursor_failures():
 
 
 # ----------------------------------------------------------------- 端点名派生
-def test_pipe_name_is_derived_from_the_profile_not_concatenated():
+def test_pipe_name_is_derived_from_the_profile_and_store_root(monkeypatch):
     import hashlib
 
+    from pet.harness_client import transport
+
+    monkeypatch.setattr(transport.os.path, "exists", lambda path: False)
+    monkeypatch.setattr(
+        transport.os.path, "abspath", lambda path: str(path).rstrip("/\\"))
     profile = "profile:one"
-    digest = hashlib.sha256(profile.encode("utf-8")).hexdigest()
-    assert pipe_name_for(profile) == r"\\.\pipe\pet-harness-" + digest[:16]
-    assert endpoint_id_for(profile) == "endpoint:" + digest[:16]
-    assert pipe_name_for("profile:one") != pipe_name_for("profile:two")
-    assert "profile" not in pipe_name_for("profile:one")
+    root = r"C:\Users\Example\Pet Store"
+    legacy = hashlib.sha256(profile.encode("utf-8")).hexdigest()[:16]
+    # store_root=None 保留旧口径（诊断/兼容测试）；生产调用必须传 root。
+    assert pipe_name_for(profile) == r"\\.\pipe\pet-harness-" + legacy
+    assert endpoint_id_for(profile) == "endpoint:" + legacy
+    assert "profile" not in pipe_name_for(profile)
+    digest = hashlib.sha256(
+        (profile + "\nc:/users/example/pet store").encode("utf-8")).hexdigest()[:16]
+    assert pipe_name_for(profile, root) == r"\\.\pipe\pet-harness-" + digest
+    assert pipe_name_for(profile, root) != pipe_name_for(profile)
+    assert pipe_name_for("profile:one", root) != pipe_name_for("profile:two", root)
+
+
+def test_pipe_name_fixed_vector_matches_the_cross_language_contract(monkeypatch):
+    from pet.harness_client import transport
+
+    profile = "profile:local"
+    expected = r"\\.\pipe\pet-harness-7b9d6ca5f10a66c7"
+    monkeypatch.setattr(transport.os.path, "exists", lambda path: False)
+    monkeypatch.setattr(
+        transport.os.path, "abspath", lambda path: str(path).rstrip("/\\"))
+    for spelling in (
+        r"C:\Users\Example\Pet Store",
+        r"c:/users/example/pet store",
+        r"\\?\C:\Users\Example\Pet Store",
+    ):
+        assert pipe_name_for(profile, spelling) == expected, spelling
+    assert transport.canonical_store_root(r"\\?\C:\Users\Example\Pet Store") == (
+        "c:/users/example/pet store")
+    # 保留上一版的固定向量作对照。
+    assert pipe_name_for(
+        "profile:local", r"C:\Users\Me\Harness\Store") == (
+        r"\\.\pipe\pet-harness-d463e39542e5124f")
+
+
+def test_pipe_name_uses_abspath_for_a_nonexistent_relative_root(tmp_path, monkeypatch):
+    import os
+
+    from pet.harness_client.transport import canonical_store_root
+
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "missing" / "store"
+    assert not root.exists()
+    canonical = canonical_store_root("missing/store")
+    expected = os.path.abspath(str(root)).replace("\\", "/").lower()
+    assert canonical == expected, canonical
+    assert pipe_name_for("profile:relative", "missing/store") == (
+        pipe_name_for("profile:relative", root))
+
+
+def test_pipe_name_spells_one_root_the_same_way_and_splits_different_roots(tmp_path):
+    profile = "profile:shared"
+    root = tmp_path / "store"
+    root.mkdir()
+    (root / "sub").mkdir()
+    names = {
+        pipe_name_for(profile, spelling)
+        for spelling in (
+            str(root),
+            str(root).replace("\\", "/"),
+            str(root) + "/",
+            str(root / "sub" / ".."),
+        )
+    }
+    assert len(names) == 1, names
+    assert pipe_name_for(profile, root) != pipe_name_for(profile, tmp_path / "other")
+    assert pipe_name_for(profile, root) != pipe_name_for("profile:two", root)
 
 
 # --------------------------------------------------------------------- 身份
@@ -626,7 +695,13 @@ def test_the_projection_keeps_a_bounded_event_window_without_losing_the_cursor()
     assert [event.sequence for event in projection.events] == [4, 5]
 
 
-def test_the_binary_location_interface_documents_both_dev_and_packaged_paths():
+def test_the_binary_location_interface_documents_both_dev_and_packaged_paths(monkeypatch):
+    # 这份"接口说明"要在**没有 override** 的口径下读：`dev_candidates_ranked()` 明确把
+    # `PET_HARNESS_BIN` / `PET_HARNESS_DEV_TARGETS` 当隔离边界（"Do not leak unrelated
+    # binaries from ancestor worktrees"），设了它就不枚举祖先开发树，`dev` 因此为空。
+    # 那是实现里写明的行为，不是缺陷；不隔离的话，谁在本机设了这个变量跑全量，这条就假红。
+    monkeypatch.delenv("PET_HARNESS_BIN", raising=False)
+    monkeypatch.delenv("PET_HARNESS_DEV_TARGETS", raising=False)
     from pet.harness_client.locate import description
 
     rules = description()
@@ -682,3 +757,55 @@ def test_typed_events_keep_the_wire_params_for_a_ui_projection():
         }
     )
     assert display.raw and display.raw["class"] == "display"
+
+
+# ------------------------------------------------ RPC 预算（一次 RPC 等得完什么）
+#: 用户决策 TTL：审批/提问/写确认等人点一下的窗口，超时按 deny/default 收口（Harness
+#: 业务规则，不是模型请求超时）。
+_USER_DECISION_TTL_S = 120.0
+#: 传输余量：帧编解码 + 管道往返 + 服务端调度。
+_TRANSPORT_MARGIN_S = 5.0
+
+
+def test_the_default_rpc_budget_covers_the_user_decision_ttl_not_a_turn_limit():
+    """普通控制 RPC 的默认等待覆盖 120 s 用户决策 TTL + 5 s 传输余量。
+
+    这是**单条 RPC 的回答等待**，不是回合上限：长任务走事件流短 poll
+    （`HarnessTurn._pump` 每 0.1 s 取一次），回合墙钟只来自调用方显式
+    `terminal_timeout`。三处默认值都要钉住——产品三条入口都经 supervisor 建连接，
+    只改客户端那一个默认等于没改。
+    """
+    from pet.harness_client import HarnessClient
+    from pet.harness_client import client as client_module
+    from pet.harness_client.supervisor import HarnessSupervisor
+
+    assert client_module.DEFAULT_REQUEST_TIMEOUT_MS == 125_000
+    assert client_module.DEFAULT_REQUEST_TIMEOUT_S == 125.0
+    assert client_module.DEFAULT_REQUEST_TIMEOUT_MS == int(
+        (_USER_DECISION_TTL_S + _TRANSPORT_MARGIN_S) * 1000)
+    assert client_module.DEFAULT_REQUEST_TIMEOUT_S >= _USER_DECISION_TTL_S
+    for factory in (HarnessClient.__init__, HarnessClient.open_stdio,
+                    HarnessSupervisor.__init__):
+        default = inspect.signature(factory).parameters["request_timeout"].default
+        assert default == client_module.DEFAULT_REQUEST_TIMEOUT_S == 125.0, factory
+    # 不传时真的落在连接上：默认值不是"文档里的一句话"。
+    assert HarnessClient(object()).request_timeout == 125.0
+
+
+def test_an_explicit_request_timeout_is_not_overridden_by_the_default():
+    """显式预算照旧生效：默认值只补空缺（诊断面 / 探针 / 测试替身都靠这一点）。"""
+    from pet.harness_client import HarnessClient
+
+    assert HarnessClient(object(), request_timeout=0.4).request_timeout == 0.4
+
+
+def test_next_event_honours_a_short_poll_timeout_instead_of_blocking_for_the_rpc_budget():
+    """事件等待是一次短 poll：到点抛 `HarnessTimeout`，不做 125 s 一次性阻塞。"""
+    from pet.harness_client import HarnessClient, HarnessTimeout
+
+    client = HarnessClient(object())
+    started = time.monotonic()
+    with pytest.raises(HarnessTimeout):
+        client.next_event(timeout=0.05)
+    elapsed = time.monotonic() - started
+    assert elapsed < 1.0, elapsed

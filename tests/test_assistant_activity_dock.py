@@ -142,16 +142,17 @@ def test_hiding_one_slot_keeps_the_dock_and_removing_the_last_one_collapses_it(t
         _pump_deferred()
 
 
-def test_the_empty_state_really_shows_the_pet_avatar(tmp_path):
+def test_the_empty_state_shows_a_small_impression_mark(tmp_path):
     panel, _service, _config = _panel(tmp_path)
     try:
         panel.show()
         app.processEvents()
         empty = panel.empty_state
-        assert empty.avatar.has_pixmap()
-        assert empty.avatar.isVisibleTo(empty), "角色头像建了却藏着，空态就没有大肥鱼"
-        assert empty.avatar.mapTo(empty, empty.avatar.rect().center()).x() < empty.title.mapTo(
-            empty, empty.title.rect().topLeft()).x(), "空态不该再有标题行"
+        assert empty.sigil.isVisibleTo(empty), "生成图形建了却藏着，空态就没有主视觉"
+        assert empty.sigil.clock() is panel.thought_clock
+        assert empty.sigil.mapTo(empty, empty.sigil.rect().topLeft()).x() == empty.title.mapTo(
+            empty, empty.title.rect().topLeft()).x(), "印记与标题共用一条安静的内容轴"
+        assert empty.sigil.height() <= 96, "空态装饰不能重新成为大主角"
     finally:
         panel.close()
         panel.deleteLater()

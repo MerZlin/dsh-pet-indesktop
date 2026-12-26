@@ -34,7 +34,7 @@ from ..chat.compaction import (
     render_summary_block,
     uncovered_messages,
 )
-from ..chat.models import ChatMessage, ChatSession
+from ..chat.models import ChatMessage, ChatSession, resolve_provider_key_soft
 from . import session as session_view
 from . import context_spill, plan, plan_mode, turn_journal, usage as usage_mod, work_record
 from .prompt import build_assistant_messages
@@ -477,7 +477,7 @@ def provider_config_for(config):
     凭据走 `Config.resolve_api_key`（系统钥匙串优先），与聊天窗同一条链。
     """
     provider = config.chat_settings().active_config
-    provider.api_key = config.resolve_api_key(provider)
+    resolve_provider_key_soft(config, provider)
     # D6：备选 provider 的凭据**只在真的要降级时**才解析（`providers.fallback_configs`
     # 调这个回调）。这里注入的是同一个既有入口，不新造第二条凭据链；稳态一次都不读钥匙串。
     provider.fallback_key = config.resolve_api_key
@@ -589,7 +589,8 @@ def prepare_turn(
     user_message = user_message or ChatMessage("user", shown or text)
     # B2：历史只取**活动分支**看得到的那些（`visible_messages` 是唯一读取器）。旧会话没有
     # 分支记录时它就是原样全部消息，所以请求与改造前逐字节相同；非助手会话不看这份记录。
-    history = (session_view.visible_messages(config, current) if is_assistant_session
+    # 本地命令消息（origin="command"）不进模型上下文。
+    history = (session_view.model_history(config, current) if is_assistant_session
                else list(current.messages))
     # B1：本回合的 runId（沿用既有的回合身份 `user_message.message_id`，与 journal /
     # steering / 工作记录同一个值）在**开跑这一刻**绑定活动分支。写入侧据此盖章，所以
@@ -908,6 +909,7 @@ def prepare_turn(
         user_text=text,
         history=pending_history,
         persona_raw=persona,
+        include_custom_persona=True,
         memory_payload=payload,
         summary_text=summary_block,
         work_record_text=record_text or None,
@@ -1023,7 +1025,7 @@ def schedule_compaction_for(config, plan, *, store, provider, on_summary=None) -
         character_id=session_view.character_id(),
         # 摘要是**提示词可见**的写入者（它的正文会作为 `summary_text` 再进请求），所以它读的
         # 也必须是同一条 canonical 历史：否则被撤回那句会顺着摘要回到下一次请求里。
-        messages=session_view.visible_messages(config, plan.session),
+        messages=session_view.model_history(config, plan.session),
         covered_ids=plan.covered,
         prev_summary=prev_text,
         prev_summary_dropped=prev_dropped,

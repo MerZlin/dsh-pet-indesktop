@@ -4,7 +4,7 @@ import re
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QPoint, QRect
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QPalette, QTextLayout
 from PySide6.QtWidgets import QAbstractButton, QLabel, QPlainTextEdit, QWidget
 
@@ -86,7 +86,7 @@ def test_background_action(conversation):
     assert row.expand_button.height() == theme.ACTION_ROW_HEIGHT
     # 2026-11-21：行里是「命令 + 运行状态」两段，不再有 `运行(...)` 的调试括号；
     # 状态图形是自绘画的，颜色仍取 INLINE_ACTIVE 令牌。
-    assert title.strip() == 'python -m http.server 正在运行', title
+    assert title.strip() == 'python -m http.server 进行中', title
     assert not re.search(r'运行\(|已交付|已派出|本轮|到期会停止', title), title
     assert row.status_glyph.color().upper() == token(theme.INLINE_ACTIVE).upper(), (
         "运行中的状态图形是主色（INLINE_ACTIVE），不是随便一档灰蓝")
@@ -107,7 +107,7 @@ def test_background_action(conversation):
             == theme.ACTIVITY_SECTION_PAD + StatusGlyph.SIZE
             + background_view.ROW_GLYPH_GAP), "明细文字对齐到命令那一列（缩进 = 内距 + 图形 + 间隙）"
     assert not row._detail.findChildren(QWidget, 'assistant-inline-disclosure')
-    assert row.log.font().pixelSize() == 12 and row.log.height() <= 200
+    assert row.log.font().pixelSize() == 13 and row.log.height() <= 200
     composer = panel.findChild(QWidget, 'assistant-composer')
     origin = composer.mapTo(panel, QPoint())
     gap = QRect(origin.x(), origin.y() - 80, composer.width(), 80)
@@ -207,9 +207,9 @@ def test_page_text_colors_stay_in_kimi_palette(conversation):
     # `theme.INLINE_ACTIVE` = WATER `#3D5192`），所以它读令牌、不抄字面量——把 `#3B5BDB`
     # 继续留在允许集合里，等于允许一个已经不存在的颜色重新出现。
     allowed = {'#1a1d21', '#3c4149', '#8a9099', '#9aa0a8', token(theme.INLINE_ACTIVE),
-               token(theme.INK), token(theme.INK_4),
+               token(theme.INK), token(theme.INK_3), token(theme.INK_4),
                '#c8372d', '#2f8f5b', '#b4740f', '#e6e8ec', '#d8dce2', '#f7f8fa',
-               '#f0f1f4', '#edeff3', '#ffffff'}
+               '#f0f1f4', '#edeff3', '#ffffff', token(theme.PRIMARY_DEEP)}
     colors = {widget.palette().color(widget.foregroundRole()).name()
               for widget, text in visible_text(panel) if text.strip()}
     assert colors <= allowed, [(w.objectName(), t) for w, t in visible_text(panel)
@@ -219,8 +219,11 @@ def test_page_text_colors_stay_in_kimi_palette(conversation):
 
 def test_conversation_has_no_standalone_buttons(conversation):
     panel, row = conversation
-    standalone = [button.objectName() for button in panel.conversation_body.findChildren(QAbstractButton)
-                  if button.isVisible() and not row.isAncestorOf(button)]
+    standalone = [
+        button.objectName() for button in panel.conversation_body.findChildren(QAbstractButton)
+        if button.isVisible() and not row.isAncestorOf(button)
+        and not button.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    ]
     assert standalone == []
 
 
@@ -291,7 +294,7 @@ def test_real_child_name_status_and_raw_result(conversation):
     child, = tree.row_widgets()
     # 标题只有「子任务」+ 真实数量/运行数，任务名只出现在它自己那一行
     assert tree.header_title() == '子任务'
-    assert tree.header_meta() == '1 个 · 1 个在跑', tree.header_meta()
+    assert tree.header_meta() == '1 个，1 个在跑', tree.header_meta()
     assert '整理三条待办' not in tree.title_text()
     assert tree.header.glyph.color().upper() == token(theme.INLINE_ACTIVE).upper(), (
         "子任务在跑 = 主色状态图形（与后台服务行同一档令牌）")

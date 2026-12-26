@@ -20,36 +20,72 @@
    路径——模型的工具才真能打开那份文件。复制失败就**不发**这一句；账本与清场与旧引擎
    同一口径，重试按账本把原来那份重新挂上。
 
-线程模型：`HarnessTurn.start()` 的消费线程只发排队信号；本模块的所有方法都在 GUI 线程
+线程模型：`HarnessTurn.start()` 的消费线程只发排队信号；本模块的**方法**都在 GUI 线程
 被调用（`on_view`/`on_terminal` 也是排队过来的），所以碰控件是安全的。
+
+后台服务、终态用量、子任务 RPC 以及审批 / 提问 / 取消 / 关窗取消这些会阻塞的 RPC 都由
+工作线程执行。子任务的模块级函数 `_child_read_offthread` / `_child_cancel_offthread` /
+`_child_resume_offthread` / `_task_rows_offthread` / `_child_live_attach_offthread` /
+`_child_live_detach_offthread`：子任务视图与子任务坞把它们放进工作线程
+跑（`task.read` / `task.cancel` / `task.resume` / `task.list` 与实时 `session.attach` /
+`session.detach` 都是会阻塞的 RPC）；决策卡与
+取消的 worker 函数同样只拿纯数据，回执经跳板按令牌回到 GUI 线程。它们只拿
+"客户端 + 身份 + 原父回合 + task id"这些纯数据，**不碰本类实例**，也不碰任何 QObject——否则
+工作线程的帧就成了面板的持有者，面板先销毁时最后一次释放会落在非 GUI 线程
+（`pet/qt_delivery.py` 记的那族）。接线层交给视图的是 `_ChildWorkerPlan`（计划器），
+`plan(task_id)` 在 GUI 线程现算那份 `partial`。
+
+**子任务列表读取是帧驱动 + 事件级触发的后台读取**（2026-12-13）：`_sync_task_tree` 每帧
+只把已知的结构化行与这一帧的工具事实画出来，**不在 GUI 线程发 `task.list`**；要不要再问
+一次由 `_maybe_read_task_rows` 判（新 `task.*` 事实、换回合、要问的回合集合变了、或者还有
+在跑的行且过了合并窗），一次至多一条在飞，结局经 `offthread.OffThreadCall` 回到 GUI 线程
+再按回合合并。迟到的答案按代次（`_task_read_epoch`）与逐 child 的帧事实代次丢弃。
 """
 from __future__ import annotations
 
 import logging
-import weakref
+import threading
+import time
 import types
 import uuid
+import weakref
+from dataclasses import dataclass
+from functools import partial
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, QSize
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QTextEdit
+from PySide6.QtGui import QFont, QTextOption
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout
+from shiboken6 import isValid
 
 from . import budget_top_up as top_up_mod
+from . import close_confirm as close_confirm_mod
+from . import deferred_release as deferred_release_mod
+from . import delivery_context
+from . import session_navigation
+from . import session as session_view
+from . import session_rail_refresh
+from . import gui_identity
+from .dispatch_ticket import DispatchTicket
 from . import human_error
 from . import background_view as background_mod
 from . import harness_attachments as stage_mod
 from . import harness_context as context_mod
 from . import harness_history_ui as history_ui
+from . import history_notice_queue
 from . import harness_projection as projection_mod
 from . import harness_rewind as rewind_mod
 from . import harness_session as session_mod
 from . import harness_sessions as sessions_mod
+from . import harness_steer_plan as steer_plan_mod
 from . import harness_usage as usage_mod
 from . import jobs as jobs_mod
 from . import memory_page as memory_page_mod
+from . import off_gui
 from . import plan_mode as plan_mode_mod
 from . import problem_notice
 from . import state_row as state_row_mod
+from . import task_carryover
+from . import task_resume as task_resume_mod
 from . import task_tree as task_tree_mod
 from . import task_tree_view as task_tree_view_mod
 from . import terminal_report as report_mod
@@ -57,19 +93,41 @@ from . import ui_prefs
 from . import theme
 from .chrome import tinted_icon
 from .cards import ROLE_ASSISTANT, ROLE_USER, STATE_DONE, STATE_FAILED, STATE_STREAMING
+from .source_text import SourceTextEdit
 from .decision_dock import DecisionCard, action_button
+from .harness_connection import LaneConnection
+from . import offthread
+from .offthread import OffThreadCall
 from ..chat import question_card as question_mod
 from ..chat import terminal_reason as reason_mod
+from .. import qt_delivery
 from ..harness_client import client as harness_client_mod
+from ..harness_client.errors import HarnessConnectError, HarnessRpcError, HarnessTransportClosed
 from ..harness_client.identity import SessionIdentity
 
 log = logging.getLogger(__name__)
+
+
+def _is_harness_assistant(value) -> bool:
+    """测试把模块里的 `HarnessAssistant` 换成 `partial(..., profile_id=...)` 时仍认得出真实类型。"""
+    cls = session_mod.HarnessAssistant
+    while isinstance(cls, partial):
+        cls = cls.func
+    return isinstance(cls, type) and isinstance(value, cls)
 
 #: "气泡 → turn"记忆的上限（一条会话同时挂在屏上的轮次远小于它；最坏也只是少一个入口）。
 MAX_TURN_BUBBLES = 256
 
 #: 行上那句实时摘要最多这么多个字（一行、截断，不把整段输出搬进明细）。
 LIVE_TEXT_LIMIT = 120
+
+#: 一次子任务列表读取最多替几个回合问（活回合 + 若干原父回合）。一帧至多派一条读取，
+#: 每个回合一条 RPC；超出这个数的原父回合按"最久没读过"轮转，不会有谁被永远跳过。
+TASK_LIST_MAX_TURNS = 8
+
+#: 两帧之间至少隔这么久才为"还在跑/排队的行"再问一次列表。它是**合并窗**不是定时器：
+#: 没有帧就没有读取，也没有任何定时器；同一时刻至多一条在飞。
+TASK_LIST_COALESCE_S = 1.0
 
 
 def live_line(item) -> str:
@@ -99,14 +157,8 @@ def live_line(item) -> str:
 #: 跑任何功能检查。写"测试通过"就是把一条真证据冒充成另一条（产品纪律：不许）。
 ARTIFACT_SCOPE_TEXT = "产物已核对（未做功能检查）"
 
-#: 「这一轮没人判过」在问题行上的**唯一**一句（D4.5-A8）。与状态行那句
-#: （`terminal_report` 的「无法判定是否做成 · 缺少独立判据」）不是重复：那句说结论，
-#: 这句说"你要补什么"，并挂着 Harness 终态自己点名的 `pendingItems` 原文。
-INCONCLUSIVE_NOTICE = "这一轮没有独立判据判定过（未判定完成）"
-
-#: 「这一轮明确没做完这些」在问题行上的那一句（H0-F13）。它与上面那句**不合并**：
-#: 那句话说的是"没人判过"（结论未知），这句说的是"判过/到点了，还差这些"（已知缺口）。
-PENDING_ITEMS_NOTICE = "这一轮还有没做完的项（下面逐条列出，不是「没人判过」）"
+INCONCLUSIVE_NOTICE = "结果待确认"
+PENDING_ITEMS_NOTICE = "还有 {count} 项待处理"
 
 #: 桌宠镜像状态名。与 `pet.agent_link.assistant_mirror.MIRROR_STATES` 和
 #: `panel._MIRROR_*` 是同一套词（`tests/test_assistant_harness_panel.py` 钉着这层对齐）：
@@ -118,6 +170,15 @@ MIRROR_STOPPED = "stopped"
 
 #: 面板"控制台状态行"的 kind（与 `panel.STATE_FAILED` 同值）。
 STATE_BUSY = "busy"
+CONNECTION_PENDING_TEXT = "正在接回执行引擎，请就绪后再试"
+
+#: 引擎**开着**却拿不到接线时那两句（`send_lane` 的第三条路）：这一轮不派发、不回落旧引擎。
+#: 两句都说清"没动任何东西"与下一步，因为用户看到的是状态行上唯一那一行字。
+LANE_UNAVAILABLE_TEXT = (
+    "执行引擎没接上（Harness 接线建不起来）：这一句没有发送，一个字节都没动，"
+    "也没有退回旧引擎——重开助手再试，详情见日志。")
+LANE_CLOSED_TEXT = (
+    "这个助手窗口已经关了：这一句没有发送，也没有退回旧引擎——重新打开助手再发。")
 
 #: 断网这一档**自己的**状态行 kind（不是 `failed`）：`terminal_report` 只给失败/停下两档
 #: 动作措辞，别的档一个控件都不摆——而这一档恰恰不许摆「重试」。这一轮的结果是**未知**，
@@ -140,6 +201,12 @@ BUSY_STATE_TEXT = "正在等模型"
 #: `turn.submit()` 不带异常返回的那一刻（Harness 真的收下了）才换成 [`BUSY_STATE_TEXT`]。
 SUBMIT_STATE_TEXT = "已交给助手，正在提交"
 
+#: 上下文代次在准备期间变化导致这一句没有提交时，状态行说的那一句。
+#: 与 [`SUBMIT_STATE_TEXT`] 成对：`send_text()` 先写下提交中的事实，拒发时必须把它
+#: 换成这句诚实的可重发提示，不能把用户留在「正在提交」的假忙里。
+STALE_DISPATCH_STATE_TEXT = "会话上下文已更新，这一句没有发出去，请重新发送"
+STALE_DISPATCH_TOOLTIP = "等上下文重读完成后重新发送即可；输入与附件都还在。"
+
 #: 产品的"这条会话从哪儿来" → Harness 的来路词表（P1-1）。
 #:
 #: Harness 侧是**封闭枚举**（`contracts/submit-acceptance.md` / `events.md` 的
@@ -161,17 +228,7 @@ SOURCE_KIND_BY_PANEL_SOURCE = {
 }
 
 APPROVAL_OBJECT = "assistant-approval-card"
-APPROVAL_OPTION_OBJECT = "assistant-inline-action"
-#: 卡面上那一行只回答一个用户问题："我点了允许，还会再问我吗"。
-#: 完整范围（换工具/换目标/换会话、不写盘、硬守卫例外）不住这里——它在
-#: `APPROVAL_ALLOW_SCOPE`，挂在这一行和「允许」按钮的悬浮提示上。
-#: 卡面一句话、细则按需展开：一句话说不完的规则，用户看得见的那部分只会变成噪音。
-#:
-#: 「**同一个工具**的同一目标」这两个限定词缺一不可：grant 的覆盖判据是
-#: 工具名 + 实现版本 + 策略代次 + 目标前缀（`crates/pet-permission/src/lib.rs::layer_b`），
-#: 只写"同一目标"会让用户以为换一个工具碰同一个路径也不再问——那正好是这条授权
-#: 想划清的那条线。
-APPROVAL_SCOPE_FACT = "本次会话 30 分钟内，同一个工具的同一目标不再询问"
+APPROVAL_SCOPE_FACT = "本次会话 30 分钟内，同一个工具同一版本对同一目标免询问"
 
 #: 两个出口的措辞（决策坞四张卡共用一套词）：否定一律「不允许」，肯定按**真实范围**
 #: 说清是哪一种——这张卡发的是本会话 30 分钟的 session grant，写文件确认那一次是
@@ -181,14 +238,13 @@ APPROVAL_DENY_TEXT = "不允许"
 
 #: 完整 diff 折叠区的尺寸带：矮了读不全一行增删，高了会把卡片撑掉整块对话区。
 #: 宽度不设限——它跟卡片走（布局里是 Expanding）。
-APPROVAL_DIFF_MIN_HEIGHT = 96
+APPROVAL_DIFF_MIN_HEIGHT = 100
 APPROVAL_DIFF_MAX_HEIGHT = 220
 
-#: 摘要折叠区的尺寸带：服务端没有真实 diff 时只展开**一行**操作摘要，那是摘要不是
-#: diff，所以按内容收紧、用面板的常规 UI 字体（等宽字体 + 96px 灰框会让人以为读的是
-#: 完整改动）。`APPROVAL_SUMMARY_LEAD` 是那句诚实标注，跟着摘要一起显示。
-APPROVAL_SUMMARY_MIN_HEIGHT = 32
-APPROVAL_SUMMARY_MAX_HEIGHT = 56
+#: 短摘要按内容收紧，长路径和原文在只读区内换行。
+APPROVAL_SUMMARY_MIN_HEIGHT = 34
+APPROVAL_SUMMARY_MAX_HEIGHT = 120
+APPROVAL_QUESTION_LIMIT = 48
 APPROVAL_SUMMARY_LEAD = "仅操作摘要"
 
 #: 展开区的两个形态共用同一块只读区，**材料也只有一种**：`theme.SINK` 底、无边框、
@@ -202,8 +258,8 @@ _APPROVAL_DIFF_STYLE = f"""
         border: none;
         border-radius: {theme.RADIUS_SECTION}px;
         font-family: 'Consolas', 'Courier New', monospace;
-        font-size: 12px;
-        padding: 6px 10px;
+        font-size: 13px;
+        padding: 4px 10px;
         margin: 0;
     }}
 """
@@ -216,8 +272,8 @@ _APPROVAL_SUMMARY_STYLE = f"""
         background: {theme.SINK};
         border: none;
         border-radius: {theme.RADIUS_SECTION}px;
-        font-size: 12px;
-        padding: 6px 8px;
+        font-size: 13px;
+        padding: 1px 8px;
         margin: 0;
     }}
 """
@@ -244,7 +300,7 @@ _APPROVAL_SUMMARY_STYLE = f"""
 #:   * **硬守卫不吃 grant** —— layer A 的 ask 在 `evaluate` 里直接压过 layer B，任何 grant
 #:     都答不了它（那几条 ask 由执行档位 `ExecTier::answers` 单独回答）。
 APPROVAL_ALLOW_SCOPE = (
-    "允许的范围：本次会话内 30 分钟，同一个工具的同一条目标（目录含它下面的路径）不再询问，"
+    "允许的范围：本次会话内 30 分钟，同一个工具的同一版本对同一条目标（目录含它下面的路径）不再询问，"
     "以最后一次允许起算；换工具或换目标仍会再问，换一个会话也不认。"
     "这些允许不写盘，服务退出或重启就没了。"
     "例外：系统目录、解释器与终端、本机与内网地址这类询问不吃这里的允许"
@@ -267,6 +323,10 @@ NEED_CONFIRM_JUMP_OBJECT = "assistant-need-confirm-jump"
 #: 就会漂（本批之前这两个键住在这个文件里，键表里查不到）。
 PROBLEM_FAULT = problem_notice.PROBLEM_FAULT
 PROBLEM_APPROVAL = problem_notice.PROBLEM_APPROVAL
+PROBLEM_BACKGROUND_REFRESH = "harness_background_refresh"
+#: 引擎交来的计划没能进计划状态机（`plan-mode/<sid>.json` 仍是空稿）：卡不会出现，
+#: 这句是它唯一的出口（修前只有一条 warning）。
+PROBLEM_PLAN_ADOPT = "harness_plan_adopt"
 
 #: 故障那一句（与 `harness_session.TurnFault.text` 同源，这里只做转出）。
 FAULT_NOTICE = session_mod.FAULT_TEXT_TRANSPORT
@@ -356,12 +416,13 @@ def conclusion_text(summary, *, artifacts: bool) -> str:
 
 
 def bubble_terminal_verb(view) -> str:
-    """终态这一格气泡按哪一档收口：``stopped`` / ``inconclusive`` / ``fail`` / ``finish``。
+    """终态气泡按停止、未判定、已知原因、失败或正常收口。
 
     为什么把这条判据单独拎出来：`inconclusive`（没人判过）与 `fail`（判过没通过）在
     四值里都是 `failed`，但**画法不许一样**——走 `fail` 就会在节点上写「失败：这一轮
     没做成」，与同一屏状态行的「无法判定是否做成」直接相反（C3 评审批 B P3）。
-    四值封闭不变，这里只决定"用哪一种措辞与归属"。
+    产品四值封闭不变（第五终态 `delivered_unverified` 刻意不落四值），这里只决定
+    "用哪一种措辞与归属"。
 
     第五态 `delivered_unverified`（W30-N07）排在**最前面**判，落点是 ``finish``：
     正文按正常收口摆好，**不写任何结论行**。它既不是 `failed` 那一族（不许画成"没做
@@ -379,9 +440,24 @@ def bubble_terminal_verb(view) -> str:
     codes = tuple(str(code or "") for code in (getattr(view, "reason_codes", ()) or ()))
     if any(report_mod.is_inconclusive(code) for code in codes):
         return "inconclusive"
+    if (getattr(view, "specific_terminal_summary", False)
+            or (codes and codes[0] == reason_mod.REASON_PARENT_BUDGET_EXHAUSTED)):
+        return "conclude"
     if view.job_view()["status"] == jobs_mod.STATUS_FAILED:
         return "fail"
     return "finish"
+
+
+def _qt_host():
+    """跳板的 GUI 侧父宿主：**应用对象**，不是面板。
+
+    面板会先于迟到终态消失（关窗之后消费线程才收口），所以不能拿面板当父宿主——那会把
+    「终态必须送到 lane」这条既有语义一起删掉（`tests/test_assistant_harness_delivery_notify.py`
+    的迟到终态用例）。挂到 `QApplication` 上，`~QObject` 就只发生在 GUI 线程（应用收尾）；
+    跳板本身由 lane 在**没有下一帧**时 `deleteLater()` 收回（`_retire_relays`），所以它
+    不会陪应用活到进程结束，也不会把 lane/面板钉住。
+    """
+    return QApplication.instance()
 
 
 class _Hop(QObject):
@@ -389,6 +465,10 @@ class _Hop(QObject):
 
     与 `panel._PrepareHop` 同一形态：**只投递、不判断、不持有面板**——载荷是一份不可变的
     投影快照（`harness_projection.Projection`），槽里只读它。
+
+    父宿主是 `QApplication`（见 `_qt_host`）：本对象与 lane、与交给回合的投递闭包互相
+    引用，Python 侧收不干净，C++ 生命因此不能交给 GC——而它又必须活过面板销毁（迟到
+    终态仍要送到 lane），所以唯一的 GUI 侧宿主是应用对象。
     """
 
     changed = Signal(object)
@@ -397,13 +477,20 @@ class _Hop(QObject):
     #: 把两者合并就等于用一次故障回调伪造一个 Harness 终态。
     fault = Signal(object)
     rewind_approvals = Signal(object, object)
+    consumer_exited = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        #: 审批 / 提问 / 取消这些后台 RPC 的统一落点：worker 只拿它的投递口，
+        #: 行回执按令牌回 GUI 线程；跳板销毁时登记表自动摘除。
+        self.rpc_port = offthread.ResultPort(self)
 
 
 class _QuestionHop(QObject):
     """把读线程上的 `question.request` 投到 GUI 线程。
 
     提问卡是 `QWidget`，只能在 GUI 线程建；而通知是在客户端读线程上被 `_publish` 出来的。
-    这个跳板**只投递**（载荷是一条 `QuestionRequest`，不可变），槽里才碰控件。
+    跳板把来源连接和 `QuestionRequest` 一起投递，槽里核对当前连接后才碰控件。
     """
 
     asked = Signal(object)
@@ -477,16 +564,7 @@ class BudgetTopUpCard(QFrame):
 
 
 class ApprovalCard(DecisionCard):
-    """折叠态直接可审批；允许范围与完整条款按需展开。
-
-    **四张决策面共用一副骨架**（2026-11-22）：审批卡、Harness 提问、旧 `ask` 与写确认
-    都是 :class:`~pet.assistant.decision_dock.DecisionCard`——小类目一行、16/500 问句、
-    正文块、右端动作区，卡面 16/12 内距、行距 8。改前这一张自己拼了四段内距
-    （`16/8/16/6`、`16/4/16/4`、`16/0/16/0`、`16/8/16/16`），同一排卡片里审批卡每一行
-    都比别人高半格，问句与说明也不在同一条左缘（ops5.5 复核 P0②）。
-    盾徽仍然站在"图形"那一格（`replace_glyph`），类目词走骨架的 kicker；`request_id` /
-    `resolve` / `note_origin` / 允许·拒绝的 objectName 与回调一个都没动。
-    """
+    """对象与范围常显。原文和差异按需展开，答复后原位保留服务端回执。"""
 
     answered = Signal(str, str)   # (request_id, "allow"|"deny")
 
@@ -514,52 +592,36 @@ class ApprovalCard(DecisionCard):
         self.question_label.setObjectName("assistant-approval-question")
         self.question_label.setWordWrap(True)
 
-        # 第三块：一句话范围 + 查看改动（骨架的正文块；左右 16 由卡给一次）
+        self._diff_display = self._reader("assistant-approval-diff", "操作摘要")
+        self._preview = self._reader("assistant-approval-preview", "操作对象和预览")
+        self.body.setSpacing(4)
+        self.add_body(self._preview)
+        self.add_body(self._diff_display)
+
         info_row = QHBoxLayout()
         info_row.setContentsMargins(0, 0, 0, 0)
         info_row.setSpacing(8)
-        self.info_label = QLabel("请确认", self)
+        self.info_label = QLabel(self)
         self.info_label.setObjectName("assistant-approval-info")
+        self.info_label.setTextFormat(Qt.TextFormat.PlainText)
         self.info_label.setWordWrap(True)
-        # 卡面一句话，完整规则挂悬浮提示（与「允许」按钮同一份 `APPROVAL_ALLOW_SCOPE`）
         self.info_label.setToolTip(APPROVAL_ALLOW_SCOPE)
-        info_row.addWidget(self.info_label)
-        self.view_changes = QPushButton("查看改动", self)
+        info_row.addWidget(self.info_label, 1)
+        self.view_original = action_button("查看原文", parent=self)
+        self.view_original.setObjectName("assistant-approval-original")
+        self.view_original.clicked.connect(self._toggle_original)
+        info_row.addWidget(self.view_original)
+        self.view_changes = action_button("查看改动", parent=self)
         self.view_changes.setObjectName("assistant-approval-view-changes")
-        self.view_changes.setFixedSize(100, 24)
-        self.view_changes.setCursor(Qt.PointingHandCursor)
-        self.view_changes.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                color: {theme.PRIMARY};
-                border: 1px solid {theme.PRIMARY};
-                border-radius: 4px;
-                font-size: 12px;
-                padding: 2px 8px;
-            }}
-            QPushButton:hover {{
-                background: {theme.PRIMARY};
-                color: white;
-            }}
-        """)
         self.view_changes.clicked.connect(self._show_changes)
         info_row.addWidget(self.view_changes)
         self.add_body_layout(info_row)
-
-        # 第四块：改动/摘要展开区（折叠态不占位；"查看改动"/"查看详情"展开）
-        # 必须挂在卡片自己的布局里：脱离布局的子控件会停在 (0, 0) 浮在盾徽上。
-        self._diff_display = QTextEdit(self)
-        self._diff_display.setObjectName("assistant-approval-diff")
-        self._diff_display.setReadOnly(True)
-        self._diff_display.setVisible(False)
-        self._diff_display.setMinimumHeight(APPROVAL_DIFF_MIN_HEIGHT)
-        self._diff_display.setMaximumHeight(APPROVAL_DIFF_MAX_HEIGHT)
-        self._diff_display.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._diff_display.setMinimumWidth(0)
-        self._diff_display.setStyleSheet(_APPROVAL_DIFF_STYLE)
-        # 摘要块住在骨架的正文块里：左右 16 由卡给一次（没有第二层外边距），所以它与
-        # 问句、说明逐像素同一条左缘，收起时也不留下一截行内距。
-        self.add_body(self._diff_display)
+        self._child_scope = QLabel(APPROVAL_SCOPE_FACT, self)
+        self._child_scope.setWordWrap(True)
+        self._child_scope.hide()
+        self.add_body(self._child_scope)
+        self.original_display = self._reader("assistant-approval-original-text", "请求原文")
+        self.add_body(self.original_display)
 
         # 最后：动作区（骨架的 `actions`）。两颗都走 `decision_dock.action_button`
         # （28px、8px 圆角、令牌取色、`[primary]`/`[danger]` 两种语义）：改前这里是定宽
@@ -583,14 +645,30 @@ class ApprovalCard(DecisionCard):
         self.add_action(self.deny_button)
         self.add_action(self.allow_button)
 
-        # 非必要的内部状态
+        self.setTabOrder(self.deny_button, self.allow_button)
+        self.allow_button.setAccessibleDescription(APPROVAL_ALLOW_SCOPE)
+        self.deny_button.setAccessibleDescription(APPROVAL_DENY_SCOPE)
         self._request_id = ""
         self._request_summary = ""
         self._resolved = ""
+        self._pending = False
         self._request_raw = {}
-        self._summary_note = QLabel("", self)
-        self._summary_note.hide()
-        self._view_changes_obj = self.view_changes
+        self._patch = ""
+        self._original = ""
+
+    def _reader(self, name: str, label: str) -> SourceTextEdit:
+        display = SourceTextEdit(self)
+        display.setObjectName(name)
+        display.setAccessibleName(label)
+        display.setReadOnly(True)
+        display.setTabChangesFocus(True)
+        display.setWordWrapMode(QTextOption.WrapMode.WrapAnywhere)
+        display.document().setDocumentMargin(0)
+        display.setMinimumWidth(0)
+        display.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        display.setStyleSheet(_APPROVAL_SUMMARY_STYLE)
+        display.hide()
+        return display
 
     @staticmethod
     def _classify_action(summary: str, raw: dict | None = None) -> str:
@@ -626,19 +704,9 @@ class ApprovalCard(DecisionCard):
         return ""
 
     @staticmethod
-    def _extract_target(summary: str, raw: dict | None = None) -> str:
-        data = dict(raw or {})
-        target = str(data.get("normalizedTarget") or "").strip()
-        if target and target != "<unknown target>":
-            return target
-        text = str(summary or "").strip()
-        _, sep, rest = text.partition(": ")
-        body = rest if sep else text
-        _, on_sep, tail = body.partition(" on ")
-        if on_sep:
-            cleaned = tail.strip()
-            return "" if cleaned == "<unknown target>" else cleaned
-        return ""
+    def _target(raw: dict) -> str:
+        target = str(raw.get("normalizedTarget") or "")
+        return target if target.strip() and target != "<unknown target>" else ""
 
     def _format_question(self, summary: str, raw: dict | None = None) -> str:
         """将摘要转换为授权问句，严格保留真实动作（读/写/执行）。
@@ -660,17 +728,20 @@ class ApprovalCard(DecisionCard):
             data = dict(self._request_raw or {})
         action = self._classify_action(summary, data)
         verb = {"read": "读取", "write": "写入", "exec": "执行"}.get(action, "")
-        target = self._extract_target(summary, data)
-
-        # Wire 形态（如 `fs.read: fs.read on C:/work/a.md`）：保留中文真实动词与原始摘要信息
-        if target and (" on " in text or ": " in text):
+        target = self._target(data)
+        tool = str(data.get("toolName") or "")
+        if target:
+            if action in ("read", "write"):
+                name = target.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+                if name and len(name) <= APPROVAL_QUESTION_LIMIT:
+                    # 问句只说人话：内部工具名（`fs.write` 等）不进用户可见文本，
+                    # 它仍是应答身份与预览区的事实（2026-12-20 去内部协议词）。
+                    return f"允许肥鱼{verb}「{name}」吗？"
             if action == "exec":
-                return f"允许肥鱼执行「{target}」（{text}）吗？"
-            if verb:
-                shown = target.replace("\\", "/").rsplit("/", 1)[-1] or target
-                if shown.lower().endswith(".md"):
-                    return f"允许肥鱼{verb}「{shown}」（{text}）吗？"
-                return f"允许肥鱼{verb} {target}（{text}）吗？"
+                return "允许肥鱼执行以下命令吗？"
+            return f"允许肥鱼使用 {tool} 吗？" if tool else "允许以下操作吗？"
+        if not text or len(text) > APPROVAL_QUESTION_LIMIT or " on " in text or "\n" in text:
+            return "允许肥鱼执行以下命令吗？" if action == "exec" else "允许以下操作吗？"
 
         # 中文简短摘要对 .md 文件做书名号包裹，但动词必须按实际动作，绝不把所有 .md 都说成写入
         md_match = re.match(r"^(写入|读取|执行)\s+[\'\"]?([^\s\'\"]+\.md)[\'\"]?$", text)
@@ -680,148 +751,95 @@ class ApprovalCard(DecisionCard):
 
         return f"允许肥鱼{text}吗？"
 
-    def _option(self, text: str, decision: str, tip: str) -> QPushButton:
-        button = background_mod.inline_action(text, APPROVAL_OPTION_OBJECT, self)
-        button.setObjectName(f"assistant-approval-{decision}")
-        button.setProperty("decision", decision)
-        button.setFixedHeight(background_mod.ROW_HEIGHT)
-        button.setToolTip(tip)
-        button.setAccessibleName(text)
-        if decision == "deny":
-            self._deny_confirm = background_mod.InlineConfirm(button, lambda: self._clicked(decision))
-        else:
-            button.clicked.connect(lambda _checked=False: self._clicked(decision))
-        return button
+    @staticmethod
+    def _unified_diff(raw: dict) -> str:
+        import re
+
+        for key in ("diff", "patch"):
+            text = str(raw.get(key) or "")
+            if re.search(r"^@@ -[0-9]+(?:,[0-9]+)? \+[0-9]+(?:,[0-9]+)? @@", text, re.MULTILINE):
+                return text
+        return ""
+
+    def _preview_text(self) -> str:
+        raw = self._request_raw
+        target = self._target(raw)
+        tool = str(raw.get("toolName") or "")
+        sources = dict.fromkeys(str(value) for value in (
+            self._request_summary, raw.get("summary"), raw.get("changeSummary"),
+            raw.get("preview"), raw.get("diff"), raw.get("patch")) if value and value != self._patch)
+        self._original = "\n\n".join(sources)
+        # 仅折叠与两个结构字段逐字相等的标准回显。不同目录、空白与附加参数都保留。
+        if target and tool:
+            for echo in (target, f"{tool} on {target}", f"{tool}: {tool} on {target}"):
+                sources.pop(echo, None)
+        parts = [target] if target else []
+        parts.extend(sources)
+        if not parts and tool:
+            parts.append(tool)
+        preview = "\n".join(parts)
+        if not self._patch:
+            return f"{APPROVAL_SUMMARY_LEAD} · {preview}" if preview else APPROVAL_SUMMARY_LEAD
+        return preview
 
     @staticmethod
-    def _is_real_diff(raw) -> bool:
-        """这一段载荷里到底有没有**统一 diff**（而不是一行操作摘要）。
+    def _fit_reader(display, *, diff=False, expanded=False):
+        floor = APPROVAL_DIFF_MIN_HEIGHT if diff else APPROVAL_SUMMARY_MIN_HEIGHT
+        cap = APPROVAL_DIFF_MAX_HEIGHT if expanded else APPROVAL_SUMMARY_MAX_HEIGHT
+        chrome = display.height() - display.viewport().height()
+        height = int(display.document().size().height()) + chrome
+        display.setFixedHeight(max(floor, min(cap, height)))
 
-        判据只看 diff/patch 正文里有没有 `--- ` / `+++ ` / `@@` 这类统一 diff 的行。
-        `changeSummary`、或者被塞进 `diff` 字段的一行说明都不算：把它们画进等宽灰框里，
-        用户会以为自己看的是完整改动（那是产品不诚实的另一种写法）。
-        """
-        data = raw or {}
-        text = str(
-            (data.get("diff") if isinstance(data, dict) else "")
-            or (data.get("patch") if isinstance(data, dict) else "")
-            or ""
-        )
-        return any(line.startswith(("--- ", "+++ ", "@@")) for line in text.splitlines())
+    def _reveal_reader(self, display) -> None:
+        dock = getattr(self.window(), "decision_dock", None)
+        if dock is not None:
+            dock.reveal_after_layout(display)
 
-    def _summary_line(self) -> str:
-        """无真实 diff 时那一行：`仅操作摘要 · <目标>：<摘要>`（压成一行，永不冒充 diff）。"""
-        raw = dict(self._request_raw or {})
-        body = str(raw.get("changeSummary") or "").strip()
-        if not body:
-            # 服务端把一句说明塞进 diff/patch 时，如实当摘要用——它本来就不是统一 diff
-            body = str(raw.get("diff") or raw.get("patch") or "").strip()
-        if not body:
-            body = str(raw.get("summary") or self._request_summary or "").strip()
-        if not body:
-            body = str(raw.get("toolName") or "").strip()
-        body = " ".join(body.split())
-        if body.startswith(("--- ", "+++ ", "@@")):
-            # 一行摘要里出现 diff 标记就是假 diff（`_is_real_diff` 已判过，这里只兜底）
-            body = ""
-        target = self._extract_target(
-            str(raw.get("summary") or self._request_summary or ""), raw)
-        if target and target not in body:
-            body = f"{target}：{body}" if body else target
-        limit = 200
-        if len(body) > limit:
-            body = body[:limit].rstrip() + "…"
-        return f"{APPROVAL_SUMMARY_LEAD} · {body}" if body else APPROVAL_SUMMARY_LEAD
-
-    def _changes_payload(self) -> tuple[str, bool]:
-        """返回 `(展示文本, 是否是真实 diff)`；没有真实 diff 就只给一行摘要。"""
-        raw = dict(self._request_raw or {})
-        if self._is_real_diff(raw):
-            return str(raw.get("diff") or raw.get("patch") or ""), True
-        return self._summary_line(), False
-
-    @staticmethod
-    def _view_label(has_diff: bool, *, opened: bool) -> str:
-        """「查看改动」只留给真实 diff；一行摘要说的是「查看详情」。"""
-        if has_diff:
-            return "收起改动" if opened else "查看改动"
-        return "收起详情" if opened else "查看详情"
-
-    def _apply_changes_mode(self, has_diff: bool) -> None:
-        """把展开区切成这一条请求真正需要的那一档（不继承上一条的模式）。"""
-        display = self._diff_display
-        if has_diff:
-            display.setStyleSheet(_APPROVAL_DIFF_STYLE)
-            display.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
-            display.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-            display.setMinimumHeight(APPROVAL_DIFF_MIN_HEIGHT)
-            display.setMaximumHeight(APPROVAL_DIFF_MAX_HEIGHT)
-        else:
-            display.setStyleSheet(_APPROVAL_SUMMARY_STYLE)
-            display.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
-            # 一行摘要不该长出一条竖直滚动条（那是"框里还有东西"的假信号）
-            display.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            display.setMinimumHeight(APPROVAL_SUMMARY_MIN_HEIGHT)
-            display.setMaximumHeight(APPROVAL_SUMMARY_MAX_HEIGHT)
-
-    def _fit_changes_height(self, has_diff: bool) -> None:
-        """高度按内容收紧：真实 diff 至少 96px，一行摘要按行高压到 56px 以内。"""
-        display = self._diff_display
-        floor, cap = (
-            (APPROVAL_DIFF_MIN_HEIGHT, APPROVAL_DIFF_MAX_HEIGHT) if has_diff
-            else (APPROVAL_SUMMARY_MIN_HEIGHT, APPROVAL_SUMMARY_MAX_HEIGHT)
-        )
-        document = int(display.document().size().height())
-        display.setFixedHeight(max(floor, min(cap, document + 18)))
-        # 边框与内边距按**当前样式实测**（不猜）：文档还比视口高就补足那一点，
-        # 否则一行摘要会被横向切掉半行字。
-        chrome = max(0, display.height() - display.viewport().height())
-        display.setFixedHeight(max(floor, min(cap, document + chrome + 2)))
+    def _toggle_original(self):
+        opened = self.original_display.isHidden()
+        if opened:
+            self.original_display.set_source(self._original)
+        self.original_display.setVisible(opened)
+        self.view_original.setText("收起原文" if opened else "查看原文")
+        if opened:
+            self._fit_reader(self.original_display, expanded=True)
+            self._reveal_reader(self.original_display)
 
     def _show_changes(self):
-        """展开或收起卡片内的只读改动/摘要区。"""
-        has_diff = self._is_real_diff(self._request_raw)
-        if self._diff_display.isVisible():
-            self._diff_display.hide()
-            self.view_changes.setText(self._view_label(has_diff, opened=False))
-            self._apply_changes_mode(has_diff)
-            self._diff_display.setFixedHeight(
-                APPROVAL_DIFF_MIN_HEIGHT if has_diff else APPROVAL_SUMMARY_MIN_HEIGHT)
-            self.updateGeometry()
-            return
-        text, has_diff = self._changes_payload()
-        self._apply_changes_mode(has_diff)
-        self._diff_display.setPlainText(text)
-        self._diff_display.verticalScrollBar().setValue(0)
-        self._diff_display.setVisible(True)
-        self.view_changes.setText(self._view_label(has_diff, opened=True))
-        self._fit_changes_height(has_diff)
-        self._diff_display.updateGeometry()
-        self.updateGeometry()
+        opened = self._diff_display.isHidden()
+        if opened:
+            self._diff_display.set_source(self._patch)
+        self._diff_display.setVisible(opened)
+        self.view_changes.setText("收起改动" if opened else "查看改动")
+        if opened:
+            self._fit_reader(self._diff_display, diff=True, expanded=True)
+            self._reveal_reader(self._diff_display)
 
     def _clicked(self, decision: str) -> None:
-        if self._resolved or not self._request_id:
+        if self._resolved or self._pending or not self._request_id:
             return
         self.answered.emit(self._request_id, decision)
 
+    def is_pending(self) -> bool:
+        return bool(self._pending)
+
+    def show_pending(self, decision: str = "") -> bool:
+        """答复已交给后台 RPC：锁住按钮并挂一句 pending 回执，等结果落卡。"""
+        if self._resolved or self._pending or not self._request_id:
+            return False
+        self._pending = True
+        what = "允许" if str(decision or "") == "allow" else "拒绝"
+        self.allow_button.setEnabled(False)
+        self.deny_button.setEnabled(False)
+        self.set_hint(f"正在提交「{what}」的答复…")
+        self.updateGeometry()
+        self.live_changed.emit()
+        return True
+
     def note_origin(self, text: str) -> None:
         """写一句"这条审批是谁问的"（空串 = 没有这一行，父回合自己的审批不写）。"""
-        self._origin_text = str(text or "")
-        # 立即更新 info_label 显示来源
-        self._update_info_label()
-
-    def _update_info_label(self):
-        """info_label 只有一句话，完整规则永远在悬浮提示里（与「允许」按钮同一份）。"""
-        if getattr(self, "_origin_text", ""):
-            self.info_label.setText(self._origin_text)
-        else:
-            self.info_label.setText(APPROVAL_SCOPE_FACT)
-        self.info_label.setToolTip(APPROVAL_ALLOW_SCOPE)
-        self.info_label.show()
-
-    def _render_pending_summary(self) -> None:
-        # 新设计：不做额外操作，因为问句已经在 show_request 中设置
-        pass
+        self.info_label.setText(text or APPROVAL_SCOPE_FACT)
+        self._child_scope.setVisible(bool(text))
 
     # ---- 读 -------------------------------------------------------------
     def request_id(self) -> str:
@@ -833,51 +851,44 @@ class ApprovalCard(DecisionCard):
     def show_request(self, request) -> None:
         """把一条审批画上去（`ApprovalRequest`：`summary` / `options` / `request_id`）。"""
         request_id = str(getattr(request, "request_id", "") or "")
-        changed = request_id != self._request_id
-        if changed:
-            if hasattr(self, '_deny_confirm'):
-                self._deny_confirm.reset()
-            # 显示新请求时，隐藏之前的 diff 显示
-            if hasattr(self, '_diff_display'):
-                self._diff_display.setVisible(False)
-        self._request_id = request_id
-        self._request_raw = dict(getattr(request, "raw", None) or {})
+        raw = dict(getattr(request, "raw", None) or {})
         summary = str(getattr(request, "summary", "") or "")
-        self._request_summary = summary
-        # 转换为完整问句（按真实动作与目标）；用骨架的 `set_question`，问句那一行才会
-        # 跟着显示出来（直接 `setText` 只改字，不管可见性）
-        self._question_text = self._format_question(summary, self._request_raw)
-        if self.question_label.text() != self._question_text:
-            self.set_question(self._question_text)
-        raw = self._request_raw
-        has_diff = self._is_real_diff(raw)
-        has_summary_fact = bool(
-            has_diff
-            or raw.get("diff")
-            or raw.get("patch")
-            or raw.get("changeSummary")
-            or raw.get("normalizedTarget")
-            or raw.get("toolName")
-            or summary
-        )
-        # 一句话范围（或来源）+ 完整规则的悬浮提示，两个入口都走同一处
-        self._update_info_label()
-        # v3：一行摘要默认展示（不再把"看清"拆成一次点击）；只有**真实统一 diff**
-        # 才保留「查看改动」这颗开关——大段 diff 默认铺开会把审批卡撑掉对话区。
-        self.view_changes.setText(self._view_label(has_diff, opened=False))
-        if has_diff:
-            self.view_changes.show()
-            self._diff_display.hide()
-        elif has_summary_fact:
-            self.view_changes.hide()
-            self._diff_display.setVisible(False)
-            self._show_changes()
-        else:
-            self.view_changes.hide()
-            self._diff_display.hide()
         options = tuple(getattr(request, "options", ()) or ("allow", "deny"))
         self.allow_button.setVisible("allow" in options)
         self.deny_button.setVisible("deny" in options)
+        if request_id == self._request_id and raw == self._request_raw and summary == self._request_summary:
+            return
+        if request_id != self._request_id:
+            self._deny_confirm.reset()
+            self.note_origin("")
+        self._request_id = request_id
+        self._request_raw = raw
+        self._request_summary = summary
+        self.set_question(self._format_question(summary, raw))
+        self._patch = self._unified_diff(raw)
+        preview = self._preview_text()
+        self.view_original.setVisible(bool(self._original))
+        self.view_original.setText("查看原文")
+        self.original_display.hide()
+        self.view_changes.setVisible(bool(self._patch))
+        self.view_changes.setText("查看改动")
+        self._preview.hide()
+        self._diff_display.hide()
+        self._diff_display.setAccessibleName("完整差异" if self._patch else "操作摘要")
+        self._diff_display.setStyleSheet(_APPROVAL_DIFF_STYLE if self._patch else _APPROVAL_SUMMARY_STYLE)
+        if preview:
+            reader = self._preview if self._patch else self._diff_display
+            reader.set_source(preview)
+            reader.show()
+            self._fit_reader(reader)
+
+    def sizeHint(self):
+        # 决策坞按 sizeHint 分配高度，换行标签应按卡片实际宽度计行。
+        size = super().sizeHint()
+        if self.isVisible() and self.layout().hasHeightForWidth():
+            size.setWidth(self.width())
+            size.setHeight(self.layout().totalHeightForWidth(self.width()))
+        return size
 
     def keyPressEvent(self, event):
         """键盘事件：Esc 不允许。"""
@@ -897,24 +908,57 @@ class ApprovalCard(DecisionCard):
         """
         if self._resolved:
             return
+        self._pending = False
         self._resolved = note or "已答复"
         # 禁用并隐藏所有操作按钮（这一问已经有答案了，再点一次只会变成第二次答复）
         for button in (self.allow_button, self.deny_button):
             button.setEnabled(False)
             button.hide()
-        # 隐藏 diff 显示
-        if hasattr(self, '_diff_display'):
-            self._diff_display.setVisible(False)
+        for widget in (self.view_original, self.view_changes, self.original_display,
+                       self._preview, self._diff_display, self._child_scope):
+            widget.hide()
+        if self.info_label.text() == APPROVAL_SCOPE_FACT:
+            self.info_label.hide()
         self.set_hint(self._resolved)
+        self.updateGeometry()
+        self.live_changed.emit()
+
+
+class LaneUnavailable(RuntimeError):
+    """引擎开着（不是显式关闭），但这一轮**拿不到** Harness 接线。
+
+    只在构造 `HarnessLane` 抛异常时由 :func:`_construct_lane` 抛出。发送路径必须把它
+    当成"这一轮不许派发"，而不是"该换旧引擎":同一句话交给另一个引擎，用户以为在
+    Harness 上跑，实际写的是另一份会话、另一套工具授权。
+    """
+
+
+def _construct_lane(panel):
+    """**唯一**一处构造接线的地方：建不出来就抛 :class:`LaneUnavailable`。
+
+    两个调用方对"建不出来"的处置不同（`lane_for` 吞掉、`send_lane` 报给界面），
+    但"怎么建、建失败算什么"只有这一份。
+    """
+    try:
+        lane = HarnessLane(panel)
+    except Exception as exc:  # noqa: BLE001 - 任何构造异常都是"这一轮不可用"
+        log.warning("Harness 协作对象建不起来（不派发，也不退回旧引擎）", exc_info=True)
+        raise LaneUnavailable(LANE_UNAVAILABLE_TEXT) from exc
+    panel._harness_lane = lane
+    return lane
 
 
 def lane_for(panel):
-    """面板的 Harness 协作对象（懒建；引擎关着时 ``None``）。
+    """面板的 Harness 协作对象（懒建；引擎关着 / 建不出来时 ``None``）。
 
     缓存挂在面板自己的 `_harness_lane` 槽上（面板释放时一起消失），这样面板只需要
     一个字段和四行钩子，不必把这条引擎的接线再写进骨架。
 
-    **关过窗的面板不再建新的**：`close_lane` 会在面板上留下一格墓碑，而迟到的终态/
+    **"没有 lane"在这里有两种意思**，所以这个函数只回答"有没有"，不回答"为什么"：
+    引擎明确关着、面板已收口、构造失败都返回 ``None``。**发送**不能拿它当判据
+    （那正是"构造失败 → 落旧引擎"那条断链），发送走 :func:`send_lane`。
+
+    关过窗的面板不再建新的：`close_lane` 会在面板上留下一格墓碑，而迟到的终态/
     刷新侧栏仍会走到这里（`panel.refresh_sessions` 就是入口之一）——给它们建一份新
     接线，等于把 `pet-harness` 重新拉起来（见 `close_lane`）。
     """
@@ -926,18 +970,158 @@ def lane_for(panel):
     if session_mod.engine_mode(panel.config) == session_mod.ENGINE_OFF:
         return None
     try:
-        lane = HarnessLane(panel)
-    except Exception:  # noqa: BLE001 - 建不出来 = 不可用，界面如实说
-        log.warning("Harness 协作对象建不起来（这一轮不会派发）", exc_info=True)
+        return _construct_lane(panel)
+    except LaneUnavailable:
         return None
-    panel._harness_lane = lane
-    return lane
 
 
-def dispatch_lane_for(panel):
-    if engine_mode(panel.config) == session_mod.ENGINE_OFF:
+def send_lane(panel) -> tuple[object | None, str]:
+    """**发送**路径的判据：``(lane, 拒绝理由)``。三种结果必须分得开。
+
+    * ``(lane, "")`` —— 这一轮走 Harness；
+    * ``(None, "")`` —— 引擎**明确关着**（`ENGINE_OFF`：设置里选的旧引擎、或测试/排障
+      用的覆盖）。这是唯一允许落回旧引擎的情形；
+    * ``(None, 理由)`` —— 引擎开着却拿不到接线（构造异常 / 面板已收口）：这一轮**不许
+      派发**。
+
+    为什么不能用 `lane_for(...) is None` 当判据：那等于把"引擎开着但接不上"读成"用户
+    选了旧引擎"，同一句话会被另一个引擎执行——会话、工具授权、审计全换了一套，而界面上
+    看不出换了。
+    """
+    if session_mod.engine_mode(panel.config) == session_mod.ENGINE_OFF:
+        return None, ""
+    lane = getattr(panel, "_harness_lane", None)
+    if lane is not None:
+        return lane, ""
+    if getattr(panel, "_harness_lane_closed", False):
+        return None, LANE_CLOSED_TEXT
+    try:
+        return _construct_lane(panel), ""
+    except LaneUnavailable as exc:
+        return None, str(exc)
+
+
+def discard_session_aliases(panel, session_id, lane, *, conversation=False):
+    online_id = session_mod.session_token(session_id) if lane is not None else session_id
+    primary = panel._discard_session_attachments(online_id, conversation=conversation)
+    if online_id == session_id:
+        return primary
+    legacy = panel._discard_session_attachments(session_id, conversation=conversation)
+    if primary is None or legacy is None:
+        return primary or legacy
+    from .attachment_store import DiscardResult
+
+    report = DiscardResult(primary.ok and legacy.ok, primary.removed_dirs + legacy.removed_dirs,
+                           primary.freed_bytes + legacy.freed_bytes,
+                           primary.ledger_removed or legacy.ledger_removed,
+                           primary.snapshots_removed or legacy.snapshots_removed,
+                           primary.problems + legacy.problems)
+    panel._last_attachment_discard = report
+    return report
+
+
+class _AttachmentDiscardHop(QObject):
+    """一次后台附件清理的**落地口**：worker 只拿投递口（记号），不拿本对象。
+
+    worker 帧里若握着本对象的信号，"面板先销毁、worker 后收口"时本对象的最后一次释放
+    就落在非 GUI 线程上（`pet/qt_delivery.py` 记的那族）。投递口的强引用在
+    `offthread._REACH` 登记表里（`destroyed` 时摘掉，仍在 GUI 线程）。
+    """
+
+    def __init__(self, panel):
+        super().__init__(panel)
+        self._hop = offthread.ResultPort(self)
+        self._hop.posted.connect(self.deliver)
+
+    def port(self):
+        """worker 线程只拿这个函数（不持有本对象）。"""
+        return self._hop.port()
+
+    def deliver(self, payload):
+        panel = self.parent()
+        if panel is None:
+            return
+        report, problems = payload
+        panel._last_attachment_discard = report
+        for problem in problems:
+            panel._show_attachment_problem(problem)
+        if report is not None and report.ok:
+            panel._flash_attachment_notice("附件清理完成。")
+        self.deleteLater()
+
+
+def discard_attachment_work(panel, worker, session_id):
+    from . import attachment_store
+
+    config = panel.config
+    attachment_store.invalidate_session(config, session_id)
+    if prepare_worker_active(panel):
+        from threading import Thread
+
+        hop = _AttachmentDiscardHop(panel)
+        post = hop.port()
+
+        def clean():
+            problems = []
+            report = worker(config, session_id, on_problem=problems.append)
+            if report is None and not problems:
+                problems.append("附件清理未能完成，可能仍留有副本。")
+            offthread.deliver(post, (report, problems), what="附件清理结局")
+
+        Thread(target=clean, name="assistant-attachment-discard", daemon=True).start()
         return None
-    return lane_for(panel)
+    problems = []
+    prepared = panel._run_on_worker(lambda: (worker(
+        config, session_id, on_problem=problems.append),))
+    if not isinstance(prepared.payload, tuple):
+        return None
+    for problem in problems:
+        panel._show_attachment_problem(problem)
+    return prepared.payload[0]
+
+
+def prepare_worker_active(panel):
+    finished = getattr(panel, "_prepare_worker_finished", None)
+    return finished is not None and not finished.is_set()
+
+
+def write_attachment_ledger(panel, ledger, ledger_session, turn_id, text, display_text, paths, staged,
+                            prior_refs=()):
+    def record():
+        return ledger.record(turn_id=turn_id, text=text, display_text=display_text,
+                             paths=paths, staged=staged, prior_refs=prior_refs)
+
+    if ledger_session is None:
+        return record()
+    outcome = panel._run_on_worker(record)
+    if getattr(outcome.payload, "code", "") == "ledger_invalidated" or not ledger.is_current():
+        if staged is not None:
+            from threading import Thread
+
+            Thread(target=lambda: stage_mod.discard(staged.root, (turn_id,)),
+                   name="assistant-attachment-discard", daemon=True).start()
+        return None
+    if isinstance(outcome.payload, Exception):
+        raise outcome.payload
+    return outcome.payload
+
+
+def attachment_ledger_keys(panel) -> tuple:
+    """**没有 lane 时**的两个附件账本键：Harness 的散列写法在前，产品会话 id 在后。
+
+    这条推导只回答"同一个产品会话 id 会落到哪本账上"，它算出的 `session:<token>`
+    是**兼容键**：Harness 真正写账用的键是 `HarnessLane.attachment_ledger_session()`
+    （store 里那条会话的 id），冷开之后它与这里的散列可以不同，所以有 lane 的时候
+    首选键由 lane 自己给（见 `HarnessLane.attachment_ledgers`）。进程内（旧）引擎
+    记在产品会话 id 名下，换引擎之后「重试」仍要读得到对方那本，否则附件会被静默丢掉。
+    """
+    product = str(panel._current_session_id() or "").strip()
+    if not product:
+        return ()
+    harness = session_mod.session_token(product)
+    if session_mod.engine_mode(panel.config) == session_mod.ENGINE_OFF:
+        return tuple(dict.fromkeys((product, harness)))
+    return tuple(dict.fromkeys((harness, product)))
 
 
 def close_lane(panel) -> None:
@@ -986,6 +1170,25 @@ def image_transport_notice(count: int, declared, *, submitted=None,
         degraded=degraded, engine_note=engine_note)
 
 
+def image_declaration(panel):
+    """这一轮交给 Harness 的图片能力声明 → ``True`` / ``False`` / ``None``。
+
+    唯一来源是 `harness_session.image_input_declared`（用户对这条模型的视觉路由/模型
+    事实）；这里只做"读不出设置就按未声明说"的那一层，不猜能力。三种结果对图片的
+    意思是：``True`` 真的作为图片送出；``False`` 明确不发；``None`` 未声明，Harness 的
+    缺省同样**不发**（`capability_args` 的说明）。所以只有 ``True`` 是原生视觉，
+    另外两种都要走本机 OCR 降级（见 `HarnessLane._prepare_image_degradation`）。
+    """
+    try:
+        from .harness_session import image_input_declared
+
+        settings = panel.config.chat_settings()
+        provider = getattr(settings, "active_config", None)
+        return image_input_declared(provider, config=panel.config)
+    except Exception:  # noqa: BLE001 - 读不出设置 = 不替用户下结论
+        return None
+
+
 def tool_output_preview(row, *, reader=None, page_bytes: int = 8192,
                         pages: int = 2) -> str:
     """工具行的完整输出**分页**读一段（H0-B19）。
@@ -1017,6 +1220,248 @@ def _cancel_refusal_text(error) -> str:
     return f"没有取消：{message}"
 
 
+class _ChildWorkerPlan:
+    """子任务视图递给工作线程的三个口之一：**计划器**，不是被 worker 调用的对象。
+
+    面板在 GUI 线程调 `plan(task_id)`，拿到的是 `functools.partial(模块级函数, 客户端,
+    身份, 原父回合, task id)`——一份**纯数据**。本对象（持有接线层 → 面板）一步也不进工作
+    线程；它自己也**不是 callable**，所以哪一处漏了 `plan`，只会在视图侧得到"没有通道"，
+    而不是在工作线程的帧里跑到接线层（`pet/qt_delivery.py` 记的那族堆腐蚀）。
+    """
+
+    __slots__ = ("_build",)
+
+    def __init__(self, build) -> None:
+        self._build = build
+
+    def plan(self, task_id: str):
+        return self._build(str(task_id or ""))
+
+
+class _ChildLiveState:
+    """一次子任务实时订阅的纯 Python 状态（attach worker 与 teardown 共用，不持有 Qt 对象）。
+
+    收起早于 attach 完成时先 `retire()`：worker 拿到 subscription 后 `publish()` 返回
+    False，当场在工作线程退订并 detach，不让订阅悬挂；attach 完成后收起则由 `retire()`
+    交出订阅标识，由 detach worker 在后台释放。
+    """
+
+    __slots__ = ("_lock", "_retired", "_unsubscribe", "_subscription")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._retired = False
+        self._unsubscribe = None
+        self._subscription = ""
+
+    def active(self) -> bool:
+        with self._lock:
+            return not self._retired
+
+    def publish(self, unsubscribe, subscription: str) -> bool:
+        with self._lock:
+            if self._retired:
+                return False
+            self._unsubscribe = unsubscribe
+            self._subscription = str(subscription or "")
+            return True
+
+    def retire(self):
+        with self._lock:
+            if self._retired:
+                return None
+            self._retired = True
+            unsubscribe, self._unsubscribe = self._unsubscribe, None
+            subscription, self._subscription = self._subscription, ""
+            return unsubscribe, subscription
+
+
+def _child_live_detach_offthread(client, subscription: str) -> None:
+    """工作线程：退订一个 child 实时订阅（纯数据；失败只记一句）。"""
+    if not str(subscription or ""):
+        return
+    try:
+        client.detach(subscription, reason="idle")
+    except Exception:  # noqa: BLE001 - 连接已经没了：退订本来就无从谈起
+        log.info("子任务实时订阅退订失败（已忽略）", exc_info=True)
+
+
+def _child_live_matches(item, child_identity) -> bool:
+    """这条连接帧是否属于本 child 的 (profile, backend, session, branch) 身份。"""
+    identity = getattr(item, "identity", None)
+    if identity is None:
+        return False
+    return all(
+        str(getattr(identity, field, "") or "") == str(getattr(child_identity, field, "") or "")
+        for field in ("profile_id", "backend_id", "session_id", "branch_id"))
+
+
+def _child_live_attach_offthread(client, child_identity, on_text, state) -> None:
+    """工作线程：attach + subscribe 一条 child 的实时流；不持有接线层与任何控件。"""
+    def on_event(item) -> None:
+        if not state.active() or not _child_live_matches(item, child_identity):
+            return
+        try:
+            text = live_line(item)
+        except Exception:  # noqa: BLE001 - 一条读不懂的事件不打断订阅
+            return
+        if not text or not state.active():
+            return
+        try:
+            on_text(text)
+        except Exception:  # noqa: BLE001 - 行已经不在/投递口没了：丢掉这一行
+            pass
+
+    try:
+        attached = client.attach(child_identity, want_display=True)
+        unsubscribe = client.subscribe(on_event)
+    except Exception as error:  # noqa: BLE001 - 订不上只是没有实时进度，不能把这一行打死
+        log.info("订阅子任务实时进度失败（%s）", error, exc_info=True)
+        return
+    subscription = str(getattr(attached, "subscription_id", "") or "")
+    if state.publish(unsubscribe, subscription):
+        return
+    try:
+        unsubscribe()
+    except Exception:  # noqa: BLE001 - 退订失败不许冒到界面
+        pass
+    _child_live_detach_offthread(client, subscription)
+
+
+def _child_read_offthread(client, identity, turn_id: str, task_id: str):
+    """工作线程：读一条 child（模块级函数 + 纯数据；不持有接线层与面板）。"""
+    if identity is None or not turn_id:
+        raise RuntimeError("这一条子任务没有可核对的原父回合")
+    if client is None:
+        # 关过窗（或引擎不可用）：没有连接就没有只读口，如实说清楚而不是炸在 None 上。
+        raise RuntimeError("这一条子任务现在读不到：已断开执行引擎")
+    return client.read_child(identity, task_id, turn_id=turn_id)
+
+
+def _task_rows_offthread(epoch: int, clock: int, readings):
+    """工作线程：按 `(回合, 身份)` 逐个问 `task.list`，只回**纯数据**。
+
+    `readings` 是 `((turnId, identity, client), …)`：回合与身份都在 GUI 线程定格（原父回合
+    不随新回合变），worker 不持有接线层、面板或任何 QObject。每个回合各自捕获失败——一个
+    回合读不到（连接断了 / 权限变了）不许把同一批里别的回合的行一起判成"没有 child"。
+
+    结局是 `(epoch, clock, ((turnId, identity, 行|None, 失败原文), …))`：`epoch` 判"这一次
+    早就作废了"（切会话 / 换引擎 / 关窗），`clock` 判"读它之后某条 child 又来过新帧事实"，
+    `identity` 让"只从列表里认识的 child"也能记下自己出生那一回合的身份。
+    """
+    results = []
+    for turn_id, identity, client in readings:
+        try:
+            listing = client.list_tasks(identity, turn_id=turn_id)
+        except Exception as error:  # noqa: BLE001 - 读不到要说，不许当成"没有子任务"
+            results.append((turn_id, identity, None, f"{type(error).__name__}: {error}"))
+            continue
+        results.append((turn_id, identity, tuple(getattr(listing, "children", ()) or ()), ""))
+    return (int(epoch), int(clock), tuple(results))
+
+
+def _child_cancel_offthread(client, identity, turn_id: str, task_id: str):
+    """工作线程：只停这一条 child（`task.cancel` 的唯一实现，同步调用口也走它）。"""
+    if not str(task_id or "").strip():
+        return task_tree_mod.CancelOutcome(
+            task_id="", accepted=False, reason="",
+            note="这一行没有 task id（是派出被拒的记录），没有可停的 child")
+    if identity is None or not str(turn_id or "").strip():
+        return task_tree_mod.CancelOutcome(
+            task_id=task_id, accepted=False, reason="",
+            note="这一轮已经结束，没有可停止的子任务")
+    if client is None:
+        return task_tree_mod.CancelOutcome(
+            task_id=task_id, accepted=False, reason="",
+            note="没有取消：已经断开执行引擎")
+    try:
+        result = client.cancel_child(
+            identity, task_id, turn_id=turn_id, reason="user_stop_child")
+    except Exception as error:  # noqa: BLE001 - 拒绝原因必须上屏
+        log.info("子任务单停被拒（%s）", error, exc_info=True)
+        return task_tree_mod.CancelOutcome(
+            task_id=task_id, accepted=False, reason="", note=_cancel_refusal_text(error))
+    return task_tree_mod.CancelOutcome(
+        task_id=result.task_id or task_id,
+        accepted=result.accepted,
+        reason=result.reason,
+        phase=result.phase,
+        phase_before=result.phase_before,
+        settled=result.settled,
+        drained=result.drained,
+        quiescent=result.quiescent,
+        note=result.note,
+    )
+
+
+def _child_resume_offthread(client, identity, parent_turn: str, live_turn: str,
+                            flight, task_id: str):
+    """工作线程：续跑一条 child（判据/单飞/信封翻译都在 `task_resume.run`，这里只给事实）。"""
+    return task_resume_mod.run(
+        str(task_id or "").strip(), identity=identity,
+        parent_turn=str(parent_turn or ""), live_turn=live_turn,
+        client=client, flight=flight)
+
+
+def _background_context(identity) -> tuple[str, str]:
+    return (str(getattr(identity, "session_id", "") or ""),
+            str(getattr(identity, "branch_id", "") or ""))
+
+
+def _background_identity_ready(identity) -> bool:
+    return identity is not None and all(
+        str(getattr(identity, name, "") or "")
+        for name in ("profile_id", "backend_id", "session_id", "branch_id"))
+
+
+class _BackgroundRefreshOutcome:
+    """工作线程交回 GUI 的纯数据：代次 + 实际使用的 SessionIdentity + 列表结局。"""
+
+    __slots__ = ("generation", "identity", "result", "error")
+
+    def __init__(self, generation: int, identity, result, error: str) -> None:
+        self.generation = int(generation)
+        self.identity = identity
+        self.result = result
+        self.error = str(error or "")
+
+
+def _background_refresh_offthread(client, assistant, session, known_identity, generation):
+    """工作线程：解析身份并读后台列表；身份未知时不在 GUI 线程问引擎。"""
+    identity = known_identity if _background_identity_ready(known_identity) else None
+    result = None
+    error = ""
+    try:
+        if identity is None:
+            identity = assistant.identity(session) if assistant is not None else None
+        if not _background_identity_ready(identity):
+            identity = None
+            error = "无法核对当前会话或分支"
+        else:
+            result = client.background_list(identity)
+    except Exception as failure:  # noqa: BLE001 - 回执必须带回 GUI，不许静默
+        error = str(failure) or type(failure).__name__
+    return _BackgroundRefreshOutcome(generation, identity, result, error)
+
+
+def _background_action_offthread(client, assistant, session, ticket, identity,
+                                 action: str, task_id: str, expected):
+    """身份解析也可能失败，发起票据独立于解析结果。"""
+    generation, owner = ticket
+    try:
+        resolved = identity if identity is not None else assistant.identity(session)
+        if not _background_identity_ready(resolved) or resolved != owner:
+            return generation, owner, False, None, ""
+    except Exception as exc:  # noqa: BLE001 - 当前列表已无法验权
+        return generation, owner, False, None, str(exc) or type(exc).__name__
+    try:
+        request = client.background_retain if action == "retain" else client.background_stop
+        control = request(resolved, task_id, expected_revision=expected)
+        return generation, owner, True, control, ""
+    except Exception as exc:  # noqa: BLE001 - 归属已确认，错误只落到原行
+        return generation, owner, True, None, str(exc) or type(exc).__name__
+
+
 def turn_identity(turn, fallback_session_id: str = "") -> tuple[str, str]:
     """一次提交的 `(线上 sessionId, 回执真实 turnId)`；拿不到就是空串（不猜）。
 
@@ -1030,6 +1475,16 @@ def turn_identity(turn, fallback_session_id: str = "") -> tuple[str, str]:
     if not session_id and fallback_session_id:
         session_id = session_mod.session_token(fallback_session_id)
     return session_id, str(getattr(turn, "harness_turn_id", "") or "")
+
+
+def wire_turn_id(turn) -> str:
+    """线上回合 id（``turn:…``）；回执未到或不是线上身份时给空串，不拿产品 `turn_id` 顶替。"""
+    return turn_identity(turn)[1]
+
+
+def _terminal_turn_id(view) -> str:
+    return (getattr(view, "terminal_turn_id", "") or memory_terminal_key(view)
+            or getattr(view, "turn_id", ""))
 
 
 def memory_terminal_key(view) -> str:
@@ -1054,6 +1509,133 @@ def has_history_pager(panel) -> bool:
     return pager is not None and not pager.button.isHidden()
 
 
+PENDING_KIND_SUBMISSION = "submission"
+PENDING_KIND_STEERING = "steering"
+STEERING_RECEIPT_CATEGORY = "steering_receipt"
+STEERING_UNDELIVERED = "undelivered"
+_PENDING_HISTORY_STATUS = '历史中尚未核对到原提交，请稍后重新打开会话。'
+
+
+class PendingStatus(str):
+    """命令结果和状态行共用的提示，绑定生成它的提交。"""
+
+    def __new__(cls, text, entries):
+        obj = super().__new__(cls, text)
+        obj.entries = tuple(entries)
+        return obj
+
+    def unresolved(self, panel):
+        pending = getattr(panel, '_pending_submissions', {})
+        return any(pending.get(key) == record for key, record in self.entries)
+
+
+class PendingSubmission(str):
+    """pending 提交号 + 核对契约（普通提交 / 插话与目标回合）。
+
+    继承 ``str`` 是为了兼容既有面板状态和测试：旧记录就是裸字符串，按普通提交读取；
+    旧测试里的 ``pending[identity] == submission_id`` 也保持成立，不需要迁移已有字典。
+    """
+
+    def __new__(cls, submission_id, *, kind: str = PENDING_KIND_SUBMISSION,
+                target_turn_id: str = ""):
+        obj = super().__new__(cls, str(submission_id))
+        obj.kind = str(kind or PENDING_KIND_SUBMISSION)
+        obj.target_turn_id = str(target_turn_id or "")
+        return obj
+
+    @property
+    def submission_id(self) -> str:
+        return str(self)
+
+
+def pending_submission_record(value) -> PendingSubmission:
+    """兼容读取旧字符串记录与结构记录；不修改/迁移面板现有字典。"""
+    if isinstance(value, PendingSubmission):
+        return value
+    return PendingSubmission(value)
+
+
+def _is_matching_steering_undelivered(identity, record: PendingSubmission, event) -> bool:
+    if record.kind != PENDING_KIND_STEERING:
+        return False
+    if getattr(event, "category", "") != STEERING_RECEIPT_CATEGORY:
+        return False
+    event_identity = getattr(event, "identity", None)
+    if event_identity is None or event_identity.session() != identity:
+        return False
+    payload = getattr(event, "payload", None)
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("status") != STEERING_UNDELIVERED:
+        return False
+    if payload.get("submissionId") != str(record):
+        return False
+    target = str(payload.get("targetTurnId") or "").strip()
+    return bool(target and record.target_turn_id and target == record.target_turn_id)
+
+
+def _submission_outcome_uncertain(error: BaseException) -> bool:
+    """提交异常是否属于"已写出、回执未确认"（普通提交与插话共用同一判据）。
+
+    `HarnessRpcError`（服务端明确拒绝）、`SubmitNotSent`（客户端按是否进入
+    `transport.write` 的结构事实给出的写前失败，没有字节写出）与
+    `HarnessUnavailable`（本地写前拒绝，例如回合已关闭）都是**明确未受理**，可以重试；
+    其余异常（写后 `HarnessTimeout` / `HarnessTransportClosed` 等）可能已经被服务端受理，
+    必须按原 `submissionId` 记入 pending 并等 durable `user_intent` 核对，不能鼓动用户
+    重发。
+    """
+    return not isinstance(
+        error, (HarnessRpcError, harness_client_mod.SubmitNotSent,
+                session_mod.HarnessUnavailable))
+
+
+@dataclass(frozen=True)
+class _UsageTicket:
+    """仅 GUI 保管。worker 只拿 client、identity 和线上 turn_id。"""
+
+    client: object
+    identity: SessionIdentity
+    turn_id: str
+    generation: tuple
+    bubble: object
+    state: str
+    kind: str
+    tooltip: str
+    silent: bool
+
+
+def _turn_cancel_offthread(client, identity, reason: str, turn_id: str):
+    """工作线程：只发一次 `turn.cancel`（纯数据，不碰接线层或控件）。"""
+    return client.cancel(identity, reason=reason, turn_id=turn_id)
+
+
+def _approval_respond_offthread(client, request, decision: str):
+    """工作线程：审批第二跳（请求对象在 GUI 线程取自那一条待批请求）。"""
+    return client.respond_approval(request, decision)
+
+
+def _approval_turn_offthread(turn, request_id: str, decision: str):
+    """工作线程：回合替身/旧接口的 `approve`（测试替身与兼容路径）。"""
+    return turn.approve(request_id, decision)
+
+
+def _rewind_approval_offthread(sink, request_id: str, decision: str):
+    """工作线程：撤销回合的审批第二跳。"""
+    return sink.approve(request_id, decision)
+
+
+def _question_respond_offthread(client, method: str, params):
+    """工作线程：只发 `question.respond`（参数在 GUI 线程由卡拼好）。"""
+    if method != question_mod.METHOD_RESPOND:
+        raise ValueError(f"unexpected question method {method!r}")
+    return client.respond_question(dict(params or {}))
+
+
+def _question_send_offthread(send, method: str, params):
+    """工作线程：调用注入的答复发送口（测试/自定义接线）。"""
+    return send(method, params)
+
+
 class HarnessLane:
     """一个面板一份的 Harness 接线（懒建；引擎关着时根本不存在）。
 
@@ -1071,13 +1653,45 @@ class HarnessLane:
     def __init__(self, panel):
         self.panel = panel
         self._assistant = None
+        self._connection = None
+        self._refresh_rail_on_connection = False
+        self._connected_rail = None
+        self._connected_rail_call = None
         #: `用户气泡 → (会话, 分支, turn:…)`（提交那一刻记下；长消息在投影里没有 preview
         #: 时靠它绑）。**弱键**：气泡被销毁就自动消失，不替 Qt 拉着控件不放。
         self._turn_bubbles: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+        #: 撤回 fork 成功后记下 `(线上会话, 被撤回的旧 turn:…, 新分支)`：旧回合对象还没走
+        #: 终态时，编辑归属的 `_selected_branch` 不能拿它的旧分支覆盖刚刚 fork 的新分支。
+        self._recalled_branch: tuple[str, str, str] = ()
+        self._recall_projection_owner = None
         #: 这份接线已经为用户关窗收口了（`close`）。之后**不再建任何连接**：关窗取消的
         #: 终态是迟到的那一条（收口之后才到），懒建一份新接线就是重新拉起 `pet-harness`。
         self._closed = False
+        self._active_dispatch = None
+        self._navigation_serial = 0
+        self._navigation_depth = 0
+        self._nested_rpc_depth = 0
+        self._queue_after_rpc = False
         self._hop = None
+        #: 关窗那一刻还在飞的那一轮：它的终态/故障到了之后跳板才允许收回
+        #: （`_retire_relays`）。空串 = 关窗时没有在途回合。
+        self._retire_turn_id = ""
+        #: 审批 / 提问 / 取消的异步 RPC：令牌 → GUI 回调。worker 只拿令牌和纯数据。
+        self._rpc_serial = 0
+        self._rpc_callbacks: dict = {}
+        #: 正在飞的「按停止」：同一回合重复点击不再发第二次。
+        self._cancel_token = None
+        self._cancel_turn = None
+        #: 正在飞的审批答复票据 `(generation, request_id, decision, card, turn, sink)`。
+        self._approval_generation = 0
+        self._approval_ticket = None
+        #: 关窗时该回合的取消回执还没回来：先留住 assistant/hop，迟到末帧仍能回收。
+        self._close_cancel_token = None
+        self._closing_assistant = None
+        self._retire_wanted = False
+        #: 提问答复的输入框归属：questionId → 输入框提交时的 AnswerOrigin
+        #: （来源 / 文档 revision / owner / epoch）。卡片来源不登记，成功回执只按它清输入框。
+        self._question_input_marks: dict = {}
         self.turn = None
         #: 最近一次的终态视图（重试/继续要读它；回合把手在同一刻摘掉，两件事分开）。
         self.last_view = None
@@ -1093,12 +1707,14 @@ class HarnessLane:
         #: 这里只记"已经插进消息流的是哪几张"，免得重连重投把同一张插两遍。
         self._question_host = None
         self._question_cards: dict = {}
+        self._early_questions: list = []
         #: 读线程 → GUI 线程的跳板（只在 GUI 线程建：它的线程归属决定槽在哪跑）。
         self._question_hop = None
         #: 已经订阅过的连接（`(client, unsubscribe)`）：共享连接换了一条要重新订。
         self._question_watch = None
         #: 「结果没核对」那张卡（与恢复卡分开：它记录事实，不发新回合）。
         self._reconcile_card = None
+        self._reconciling = False
         #: 已经受理的**追加预算**（D3；`budget_top_up.Granted`，None = 没追加过）。
         #: 它决定两件事：这一条链还愿不愿意给"再追加"的入口，以及状态行上那句
         #: 「本轮已追加 1 次：+N 请求」。只在这一轮真的被受理之后才记。
@@ -1107,12 +1723,23 @@ class HarnessLane:
         self._top_up_card = None
         #: 输入栏上方活动坞里的那块**子任务视图**（D1；懒建，一个子任务都没有时整块收起）。
         self._task_tree = None
+        #: 子任务视图交给工作线程的三个口：**计划器**（GUI 线程现算"模块级函数 + 纯数据"）。
+        #: worker 拿到的是 `plan(task_id)` 的那份 `partial`；这三个对象自己不进线程。
+        self._child_read_channel = _ChildWorkerPlan(self._child_read_plan)
+        self._child_cancel_channel = _ChildWorkerPlan(self._child_cancel_plan)
+        self._child_resume_channel = _ChildWorkerPlan(self._child_resume_plan)
         #: 同一座坞里的**后台服务一栏**（L1 产品侧；懒建，没有服务时整块收起）。
         self._background_panel = None
         #: `background.*` 异步回音的跳板（只在 GUI 线程建；没有它就得在 GUI 线程等 20 s）。
         self._background_bridge = None
-        #: 有没有一次读取在飞（同一时刻只派一次列表读取，避免连点堆请求）。
-        self._background_busy = False
+        #: 在飞的后台刷新票据 `(generation, SessionIdentity|None, session)`；None = 没有在飞。
+        #: `_background_busy` 只是它的只读投影（不另存一份状态）。
+        self._background_ticket = None
+        self._background_generation = 0
+        #: 已上屏后台列表所属的 owner identity（动作必须与行同 owner）。
+        self._background_owner = None
+        #: owner 所属的本地会话 token（切换后即使身份未知也先退掉旧行）。
+        self._background_owner_session = ""
         #: 已经据以刷过后台服务的那些 `exec.start` 操作（`(turnId, operationId)`）。帧级
         #: 限流用它判"这一帧有没有新事实"：同一个工具行在后续每一帧里都会重投一遍，按帧
         #: 计数就会一帧一次 RPC。换一轮就清空（OperationId 只在它自己那一轮里唯一）。
@@ -1123,10 +1750,51 @@ class HarnessLane:
         #: 上一次由 `task.list` 给出的行（结构化缓存）。摘要折出来的行永远不许覆盖它们。
         self._task_canonical: dict = {}
         self._child_parents: dict = {}
+        #: 每个父回合最近一次 `task.list` 的答案（回合 → `task_carryover.Snapshot`）。
+        #: 读取是后台的：帧里只读这份缓存，读不到就沿用上一份（读不到 ≠ 没有 child）。
+        self._task_lists: dict = {}
+        #: `turnId -> identity`：**不可覆盖**的回合身份映射（出生回合的身份只补不换）。
+        #: 历史/迟到视图（view 的回合 != 当前回合）靠它拿到那一回合自己的读身份；拿当前
+        #: 回合的身份去顶会被服务端按所有权拒（`-32042`）。
+        self._task_turn_ids: dict = {}
+        #: 每个 child 的**帧事实代次**：这一帧带来了它的一条新 `task.*` 事实就 +1。
+        #: 一份列表答案只在"派发之后它没有新事实"时说得上话——当前帧事实优先。
+        self._task_fact_seq: dict = {}
+        #: 全局事实代次：每次新事实 +1，列表答案记下派发那一刻的值。
+        self._task_fact_clock = 0
+        #: 每个 child 最近一条已记账的事实（去重：同一行在后续每一帧都会重投一遍）。
+        self._task_fact_last: dict = {}
+        #: 子任务列表读取：同一时刻至多一条在飞；结局经 `OffThreadCall` 回到 GUI 线程。
+        self._task_read_call = None
+        self._task_read_busy = False
+        self._task_read_dirty = True
+        self._task_read_retry = False
+        self._task_read_at = 0.0
+        self._task_read_seen: dict = {}
+        self._task_read_signature: tuple = ()
+        self._task_read_live_turn = ""
+        self._task_read_session = ""
+        #: 当前任务树所属的线上分支：同 session fork 换分支时与换会话一样重置整棵缓存树。
+        self._task_read_branch = ""
+        #: 切会话 / 换引擎 / 关窗：迟到结果按这个代次作废（`_invalidate_task_reads`）。
+        self._task_read_epoch = 0
+        #: 合并窗（秒）：还在跑的行隔这么久才换一次列表读取。测试可以调小它，生产不读配置。
+        self._task_read_interval = TASK_LIST_COALESCE_S
+        #: 最近一帧的子任务视图：后台答案回来时按它重画（没有新帧就不等下一帧）。
+        self._task_view = None
+        #: 同一个 child 只许一条 `task.resume` 在飞（视图上那枚按钮的单飞只管一个控件）。
+        self._resume_flight = task_resume_mod.SingleFlight()
         self._retry_count = 0
         #: 这一轮"图片这件事"的构造事实（`HarnessContext`）；提交结果与终态到达时
         #: 用同一份重说（H0-F04）。没有图片的轮次是 ``None``。
         self._image_context = None
+        #: 这一轮图片的**总数**与**没能变成可发送引用的张数**（坏图那一档的判据），
+        #: 在发送那一刻从副本算一次；提交结果/终态重说时沿用，不在幸存者里重算。
+        self._image_total = 0
+        self._image_refused = 0
+        #: 这一轮图片降级的真实事实 `(state, engine_note)`：原生视觉是
+        #: `(DEGRADE_NATIVE, "")`，没跑识别是 ``None``（届时按探针回答）。
+        self._image_degradation = None
         #: 「需要确认」那条顶部常显带（懒建；没有待确认时整条收起）。
         self._need_confirm = None
         #: 最近一次连接/消费故障（`harness_session.TurnFault`）；有值说明这一轮的
@@ -1134,19 +1802,49 @@ class HarnessLane:
         self.fault = None
         #: 上一次提交的请求快照：重试要"用原来那句话"，就靠这一份（不进磁盘）。
         self._last: dict | None = None
+        #: 这一份回合现场（`_last` / 终态卡 / 派发动作）所属的上下文身份：
+        #: `(代次, 线上会话 id)`。上下文切换时 `clear_turn_context` 把代次 +1 并清空
+        #: 现场；旧卡排队的回调与派发边界都拿这份身份核对，不只看 UI 是否还在。
+        self._context_epoch = 0
+        self._clearing_sessions: set[str] = set()
+        self._usage_call = None
+        self._usage_ticket = None
+        self._last_origin: tuple | None = None
         #: 这一面板**此刻**的回合（记忆页来问；只读内存，不查库、不广播）。
         #: `session_id` 是线上那个（`session:<…>`），`turn_id` 是**回执里的真实 id**。
         self._memory_turn = memory_page_mod.TurnContext()
         #: 最近一次**属于当前那一轮**的终态（`(sessionId, turnId)`）。旧终态写不进来：
         #: 键对不上就什么都不做——那是"旧终态误作废新一轮"的正解。
         self._memory_finished = ("", "")
+        #: 这一轮**第一次**转向被受理那一刻**在用的计划**（`harness_steer_plan.SteerMark`）。
+        #: ``None`` = 这一轮没有被转向过；终态那一拍由 `_settle_steer_plan` 结算并清空。
+        #: 同一轮里的第二次转向**不覆盖**它（对照永远是第一次转向之前那份计划）。
+        #: 转向 = 改写计划：旧计划里没做完的步骤必须被作废或改写，不能只是把新要求
+        #: 叠在上面（`steer_cancel` R3 的缺陷形态）。
+        self._steer_mark = None
+        #: 引擎在 `submitResult.receipt.planRevision` 上**报过**的计划版本（结构化事实）。
+        #: 只由 `note_plan_revision` 写：产品不自己数 `plan.update` 次数、也不比对文本。
+        #: 与它属于哪条会话一起存：换了会话，旧版本号不是"这条会话的计划版本"。
+        self._plan_revision = None
+        self._plan_revision_session = ""
+        #: 转向的送达留痕行（`StepBar(action_receipt=True)`）。它们不是消息：换会话时
+        #: 面板只清气泡，所以这一份由 `clear_steer_receipts()` 跟着同一条时机摘掉。
+        self._steer_receipts = []
+        #: 还停在"排队"（`deferred`）的插话：`{row, delivery}`。回合收尾必须对账成
+        #: 已送达/未送达，否则界面永远停在"排队"，没人告诉用户那句话到底进没进。
+        self._queued_steers = []
 
         #: 这一轮提交的验证档（`""` = 没有 spec，`command` / `artifacts` 见
         #: `harness_session.verification_default`）。终态那句结论按它说。
         self._verify_mode = ""
+        #: 最近一次进入 `_dispatch` 的派发尝试（turn_id）：恢复 stale 拒发现场时
+        #: 据此判断自己是否还拥有面板状态（新回合已接手就一个字都不动）。
+        self._ui_claim_turn_id = ""
         #: 已提交或已打开的 Harness 会话，以及绑定时面板的产品会话 id。
         self.session_id = ""
         self._bound_panel_session_id = None
+        #: 侧栏当前真正可见的线上会话行（显式打开线上会话时记录，选回本地会话即清）。
+        self._online_visible = ""
         #: 当前历史页的只读对话，不作为提交上下文。
         self.history: tuple = ()
         self._history_pager = None
@@ -1160,12 +1858,35 @@ class HarnessLane:
 
         运行中用**当前那一轮**（回执里的真实 id），结束之后用刚落定的那一轮。只保留
         最近一轮是有意的：产品侧的 Harness 气泡不落产品会话库，历史轮在翻页/重启之后
-        没有 id 可认——那时宁可**没有**撤回入口，也不猜一条去撤别人的轮。
+        没有 id 可认——那时宁可**没有**撤回入口，也不猜一条去撤别人的轮。回执还没带回
+        线上 turnId 时同样是不可用（空串），绝不拿产品侧的提交标签 `turn_id` 代替。
         """
-        live = str(getattr(self.turn, "turn_id", "") or "")
-        if live:
-            return live
+        if self.turn is not None:
+            return wire_turn_id(self.turn)
         return str(getattr(self.last_view, "turn_id", "") or "")
+
+    def note_recalled_branch(self, session_id, turn_id, branch_id) -> None:
+        """撤回成功 fork：把旧回合的编辑归属切到新分支（旧回合对象仍在场时也生效）。"""
+        session = str(session_id or "")
+        turn = str(turn_id or "")
+        branch = str(branch_id or "")
+        if not (session and turn and branch):
+            return
+        self._recalled_branch = (session, turn, branch)
+        target = session_mod.session_token(session)
+        if not target or self._task_read_session != target:
+            return
+        current = self._task_read_branch
+        has_tasks = bool(
+            self._task_rows or self._child_parents or self._task_lists
+            or self._task_tree is not None)
+        if branch != current and (current or has_tasks):
+            self._task_read_branch = branch
+            self._task_view = None
+            self._reset_task_state()
+            self._invalidate_task_reads()
+        elif not current:
+            self._task_read_branch = branch
 
     def _remember_turn_bubble(self, bubble, turn) -> None:
         """记下"这一格用户气泡提交时的 `(会话, 分支, turn:…)`"。
@@ -1174,14 +1895,19 @@ class HarnessLane:
         只记 turn id 是不够的：切会话/换分支之后，旧气泡仍能被问到，而那时的投影已经是
         别人的——拿旧 turn 去解释新投影就是串会话（复审 P1）。
         """
-        turn_id = str(getattr(turn, "turn_id", "")
-                      or getattr(turn, "harness_turn_id", "") or "")
+        turn_id = wire_turn_id(turn)
         if bubble is None or not turn_id:
             return
         identity = getattr(turn, "identity", None)
         session = str(getattr(identity, "session_id", "") or "")
         branch = str(getattr(identity, "branch_id", "") or "")
         self._turn_bubbles[bubble] = (session, branch, turn_id)
+        client = getattr(turn, 'client', None)
+        if client is not None and _background_identity_ready(identity):
+            try:
+                self._recall_projection_owner = weakref.ref(client), identity
+            except TypeError:
+                self._recall_projection_owner = None
         overflow = len(self._turn_bubbles) - MAX_TURN_BUBBLES
         if overflow > 0:
             # 先落成 list 再删：弱字典的迭代在 GC 刚好回收一个键时会被打断（RuntimeError）。
@@ -1195,15 +1921,12 @@ class HarnessLane:
         except TypeError:                      # 不可哈希/已失效的包装
             return ()
 
-    def _current_recall_branch(self) -> str:
-        """此刻**这一窗**该用的分支（撤回登记表是唯一真源，与 `identity()` 同一条）。"""
+    def _current_recall_branch(self) -> str | None:
+        """空串代表缺失，None 代表未知。"""
         try:
-            from . import message_recall as recall_mod
-
-            return str(recall_mod.current_branch(self.panel.config,
-                                                 self.harness_session_id()) or "")
-        except Exception:                      # noqa: BLE001 - 读不到就当作"核不准"
-            return ""
+            return self._selected_branch(self.harness_session_id())
+        except Exception:  # noqa: BLE001 - 无法核对时拒绝撤回
+            return None
 
     def recall_turn_for(self, bubble) -> str:
         """这一格的 `turn:…`：**只有**它属于现在的 (会话, 分支) 才给，否则空串。
@@ -1223,8 +1946,9 @@ class HarnessLane:
             return ""
         # 分支：登记表里"没有记录"就是默认分支（与 `identity()` 同一条口径），所以两边都
         # 归一成默认值再比——空串不当作"随便哪个分支"。
-        current_branch = self._current_recall_branch() or session_mod.BRANCH_DEFAULT
-        if (branch or session_mod.BRANCH_DEFAULT) != current_branch:
+        current_branch = self._current_recall_branch()
+        if current_branch is None or (branch or session_mod.BRANCH_DEFAULT) != (
+                current_branch or session_mod.BRANCH_DEFAULT):
             return ""
         return str(turn_id)
 
@@ -1242,7 +1966,15 @@ class HarnessLane:
         try:
             from . import message_recall as recall_mod
 
-            identity = assistant.identity(self.harness_session_id())
+            session = self.harness_session_id()
+            identity = self._background_local_identity(session, client=client)
+            if identity is None and self.turn is None and self._recall_projection_owner:
+                connection, cached = self._recall_projection_owner
+                if connection() is client and cached.session_id == session:
+                    identity = cached
+            if identity is None or identity.branch_id != (
+                    self._selected_branch(session) or session_mod.BRANCH_DEFAULT):
+                return ()
             return recall_mod.intents(tuple(client.projection(identity).events))
         except Exception:  # noqa: BLE001 - 读不到就是没有（不猜，也不抛到界面）
             log.info("读撤回身份失败（这一格不给入口）", exc_info=True)
@@ -1252,17 +1984,22 @@ class HarnessLane:
         session = self.harness_session_id()
         if not turn_id.startswith("turn:") or not session:
             return None
-        assistant = self.assistant()
-        if assistant is None:
+        client = gui_identity.existing_client(self._assistant, self._connection)
+        if self._closed or client is None:
+            return None
+        identity = self._local_owner(session, client=client)
+        if identity is None:
             return None
         hop = self._hop_instance()
-        return rewind_mod.ExecutionRewind(assistant.client(), assistant.identity(session),
-                                          turn_id, hop.rewind_approvals.emit)
+        return rewind_mod.ExecutionRewind(client, identity, turn_id,
+                                          qt_delivery.channel(hop, "rewind_approvals"))
 
     def latest_rewind_turn(self):
         return self.rewind_turn if self._rewind_session == self.harness_session_id() else ""
 
     def _rewind_approvals(self, sink, pending):
+        if self._panel_destroyed():
+            return
         job = self.panel._undo_job
         if job is not None and job.get("sink") is sink:
             self._sync_approval_card(types.SimpleNamespace(pending_approvals=pending))
@@ -1284,7 +2021,8 @@ class HarnessLane:
 
         live = str(getattr(self._assistant, "engine", "") or "")
         if not live:
-            return False
+            connection = getattr(self, "_connection", None)
+            return connection is not None and connection.pending()
         try:
             wanted = session_mod.engine_mode(self.panel.config)
             if live != wanted:
@@ -1310,60 +2048,133 @@ class HarnessLane:
             self.panel._set_state(
                 "这一轮还在跑：等它跑完再换引擎（草稿都还在，不用重启应用）")
             return False
+        connection = getattr(self, "_connection", None)
+        if connection is not None:
+            connection.retire_pending()
         assistant, self._assistant = self._assistant, None
+        # 换了引擎：旧引擎的列表答案与由它派生的行一律不许画；在飞的那次读取也作废。
+        self._drop_task_list_state()
+        self._invalidate_task_reads()
         try:
             close = getattr(assistant, "close", None)
             if callable(close):
                 close()
         except Exception:  # noqa: BLE001 - 收口失败要说，但不把面板卡住
             log.warning("换引擎时收口旧接线失败（继续）", exc_info=True)
+        from .harness_records import refresh_after_engine_apply
+
+        refresh_after_engine_apply(self.panel)
         self.panel._set_state("已切换执行引擎 · 下一条提问起生效（草稿都还在）")
         return True
 
-    def assistant(self):
-        """这一面板的那一份接线（懒建）。建不出来返回 ``None``（调用方判失败）。
-
-        **收口之后就不再建**：关窗取消的终态是迟到的那一条（`close` 之后才到），它走的
-        仍是既有的 `on_terminal` / `refresh_sessions` 那条路；在这里懒建一份新接线，就
-        等于把 `pet-harness` 重新拉起来——stdio 形态下"关窗即停"于是漏了一个生命周期。
-        收口之后每条要连接才能做事的路都按"接线不可用"早退（终态本身照常记账，落盘与
-        视图都不经过这里）。
-        """
+    def connection_ticket(self, current):
         if self._closed:
             return None
-        if self._assistant is None:
-            self._assistant = self._reuse_kept()
-        if self._assistant is None:
-            try:
-                self._assistant = session_mod.HarnessAssistant(self.panel.config)
-            except Exception:  # noqa: BLE001 - 建不出来就是不可用，界面如实说
-                log.warning("Harness 接线建不起来（这一轮不会派发）", exc_info=True)
-                return None
+        assistant = self._assistant
+        if assistant is not None:
+            return lambda _cancel: assistant
+        sid = session_mod.session_token(current) if current else ""
+        if self._connection is None:
+            self._connection = LaneConnection(self.panel, self._connection_ready)
+        return self._connection.acquire(self.panel.config, sid)
+
+    def assistant(self):
+        # Synchronous callers can borrow a ready connection but must not wait on a kept ping.
+        if self._closed:
+            return None
+        if self._assistant is not None:
+            return self._assistant
+        if self._connection_pending():
+            return None
+        current = self._selected_session_id()
+        if current and sessions_mod.has_kept(self.panel.config, session_mod.session_token(current)):
+            self.connection_ticket(current)
+            return None
+        try:
+            self._assistant = session_mod.HarnessAssistant(self.panel.config)
+        except Exception:  # noqa: BLE001 - construction failure is reported by the caller
+            log.warning("Harness 接线建不起来（这一轮不会派发）", exc_info=True)
         return self._assistant
 
-    def _reuse_kept(self):
-        """重开面板：先接回关窗时留下的那条连接，接不到才新建。
+    def restore_recent_on_startup(self) -> bool:
+        """启动恢复最近会话；真实 Harness 的读回等事件循环，不在构造期阻塞连线。
 
-        用户选了「关窗继续跑」之后，那一轮还在 `pet-harness` 里跑、连接也还在
-        （`HarnessLane.close` → `_detach_and_keep` 把它登记进了 `harness_sessions._KEPT`）。
-        新建一条连接意味着**另起一个服务**：stdio 形态下第二个实例还会被 store lease
-        直接拒，而上一轮的进度就读不回来了。所以懒建的第一件事是去登记处取。
-
-        键是那条会话的线上 id（`harness_session_id` 的口径），条目自己还带配置目录，
-        所以只在"同一条会话 + 同一个 profile/工作区"里接回；取到就跳过创建。
-        探不通的登记由 `take` 丢弃并给出一句话，这里把它挂到页内提示行（不弹窗）。
+        返回真表示这条路径已接手（含已排到事件循环）；面板只在没有 lane 时自己调
+        `session_navigation.maybe_restore_recent`。
         """
-        product_session = self._selected_session_id().strip()
-        if not product_session:
-            return None
-        kept = sessions_mod.take(
-            self.panel.config, session_mod.session_token(product_session))
-        if kept.assistant is not None:
-            log.info("接回关窗时留下的那条 Harness 连接（%s）", product_session)
-            return kept.assistant
-        if kept.notice:
-            self._note_kept_notice(kept.notice)
-        return None
+        panel = self.panel
+        if self._starts_with_real_harness():
+            target = session_navigation.recent_session_id(panel)
+            meta = next((m for m in getattr(panel, "_session_metas", ())
+                         if str(getattr(m, "session_id", "")) == target), None)
+            if meta is not None and hasattr(meta, "branch_id"):
+                panel._session_restore_pending = True
+                QTimer.singleShot(0, panel, self._deferred_restore_recent)
+                return True
+        session_navigation.maybe_restore_recent(panel)
+        return True
+
+    def _starts_with_real_harness(self) -> bool:
+        return _is_harness_assistant(getattr(self, "_assistant", None))
+
+    def _deferred_restore_recent(self) -> None:
+        panel = self.panel
+        if not getattr(panel, "_session_restore_pending", False):
+            return
+        if not getattr(panel, "_first_paint_done", False):
+            # 首帧之前不自动开线上会话：避免与用户的首次导航/历史读回抢占。
+            if panel.isVisible() and not self._closed:
+                QTimer.singleShot(50, panel, self._deferred_restore_recent)
+            return
+        panel._session_restore_pending = False
+        if (panel.page_stack.currentWidget() is not panel.conversation_page
+                or panel.session_query()):
+            return
+        session_navigation.maybe_restore_recent(panel)
+
+    def _connection_pending(self):
+        connection = getattr(self, '_connection', None)
+        return connection is not None and connection.pending()
+
+    def _show_connection_pending(self, on_failure=None):
+        if on_failure is None:
+            self.panel._set_state(CONNECTION_PENDING_TEXT, kind=STATE_BUSY)
+        else:
+            on_failure(CONNECTION_PENDING_TEXT)
+        return False
+
+    def _connection_ready(self, ticket):
+        if self._closed or self._panel_destroyed():
+            return
+        self._assistant = ticket.assistant
+        # 接上的是另一条连线：旧连接给出的列表答案与派生状态不许画，在飞的那次读取
+        # 迟到回来也不许写回（代次作废）。
+        self._drop_task_list_state()
+        self._invalidate_task_reads()
+        if self.panel.state_text() == CONNECTION_PENDING_TEXT:
+            if ticket.assistant is None:
+                self.panel._set_state("执行引擎无法连接，请重试", kind=STATE_FAILED)
+            else:
+                self.panel._set_state("", kind="")
+        if ticket.notice:
+            self._note_kept_notice(ticket.notice)
+        refresh, self._refresh_rail_on_connection = self._refresh_rail_on_connection, False
+        assistant = ticket.assistant
+        if refresh and assistant is not None:
+            config = self.panel.config
+            if self._connected_rail_call is None:
+                self._connected_rail_call = OffThreadCall(self.panel)
+                self._connected_rail_call.settled.connect(self._cold_rail_ready)
+            self._connected_rail_call.start(lambda: (assistant, sessions_mod.discover(config, assistant)))
+
+    def _cold_rail_ready(self, result, _failure, _token):
+        if result is None or self._closed or self._panel_destroyed() or self._assistant is not result[0]:
+            return
+        self._connected_rail = result[1]
+        try:
+            self.panel.refresh_sessions()
+        finally:
+            self._connected_rail = None
 
     def _note_kept_notice(self, text: str) -> None:
         """把那句"没接回"挂到页内提示行上，**排到下一拍**。
@@ -1395,15 +2206,20 @@ class HarnessLane:
         """这一轮派不出去的原因（连不上，或没有模型服务商）。空串 = 可以派。"""
         assistant = self.assistant()
         if assistant is None:
-            return "执行引擎无法连接"
+            return CONNECTION_PENDING_TEXT if self._connection_pending() else "执行引擎无法连接"
         return assistant.unavailable_reason() or assistant.submit_refusal()
 
-    def _payload_extra(self, budget_top_up) -> dict | None:
-        """本轮提交里除上下文以外的两个事实：追加预算（D3）与计划模式（H0-W76）。
+    def _payload_extra(self, budget_top_up, goal_continuation=None) -> dict | None:
+        """本轮提交的额外声明；目标续作只交身份与版本，由引擎读判据。
 
         计划模式**只在「规划中 / 等批准」两态**声明：`executing` 是用户已经批准，
         闸门必须打开；`off` 一个键都不带，所以没有计划模式的回合载荷逐字节不变
         （`payloadDigest` 也不变）。
+
+        **读不懂的计划产物也声明**（`STATE_UNREADABLE`）：那一格说的是"不知道现在是不是
+        只读期"，不声明就等于按"没开"放行——坏文件会变成绕过闸门的第二条路。闸门是
+        **层 A** 的，产品这边 `plan_mode_refusal` 到不了 Rust 进程，所以这里不声明就是
+        真的没闸。
 
         为什么由产品声明而不是产品自己拦：默认引擎的工具在 Rust 进程里跑，产品这边的
         `plan_mode_refusal` 那一道闸**到不了**那边（`H0-W75-G5-LEGACY-14` §3.1 实测
@@ -1411,6 +2227,8 @@ class HarnessLane:
         Harness 把它落进**既有的**权限判据（`HG-PLAN-READONLY`，层 A 拒绝），不另造一套。
         """
         extra: dict = {}
+        if goal_continuation is not None:
+            extra["goalContinuation"] = goal_continuation
         if budget_top_up:
             extra["budgetTopUp"] = dict(budget_top_up)
         # 谁来路（P1-1）：同一个 Harness 进程服务多个入口，所以「这一轮是谁的路子」必须是
@@ -1425,7 +2243,8 @@ class HarnessLane:
             # 函数级 import：计划模式的状态词表只有 `plan_mode` 一处，不在本模块复制一份。
             from . import plan_mode as plan_mode_mod
 
-            readonly = (plan_mode_mod.STATE_PLANNING, plan_mode_mod.STATE_AWAITING_APPROVAL)
+            readonly = (plan_mode_mod.STATE_PLANNING, plan_mode_mod.STATE_AWAITING_APPROVAL,
+                        plan_mode_mod.STATE_UNREADABLE)
             if str(self.panel.plan_state() or "") in readonly:
                 extra["planMode"] = True
         except Exception:  # noqa: BLE001 - 读不到状态 = 本轮不声明（旧行为）
@@ -1434,22 +2253,82 @@ class HarnessLane:
 
     def _hop_instance(self):
         if self._hop is None:
-            hop = _Hop()
+            hop = _Hop(_qt_host())
             hop.changed.connect(self.on_view, Qt.ConnectionType.QueuedConnection)
             hop.finished.connect(self.on_terminal, Qt.ConnectionType.QueuedConnection)
             hop.fault.connect(self.on_fault, Qt.ConnectionType.QueuedConnection)
             hop.rewind_approvals.connect(self._rewind_approvals, Qt.ConnectionType.QueuedConnection)
+            hop.consumer_exited.connect(self._retire_relays, Qt.ConnectionType.QueuedConnection)
+            hop.rpc_port.posted.connect(self._on_rpc_posted)
             self._hop = hop
         return self._hop
+
+    # ------------------------------------------------------------ 异步 RPC（审批 / 提问 / 取消）
+    def _start_async_rpc(self, work, on_done, what: str) -> int:
+        """把一次会阻塞的 RPC 交给 daemon worker；回执经跳板按令牌回 GUI 线程。
+
+        返回 0 = 没有投递口（非 GUI 线程 / 跳板不可用），调用方按可见失败处理。
+        worker 帧里只有纯数据 `work`、令牌与投递口，不持有接线层、面板或任何控件。
+        """
+        self._rpc_serial += 1
+        token = self._rpc_serial
+        self._rpc_callbacks[token] = on_done
+        try:
+            hop = self._hop_instance()
+            post = hop.rpc_port.port()
+        except Exception:  # noqa: BLE001 - 跳板建不起来等同没有投递口
+            post = None
+        if post is None:
+            self._rpc_callbacks.pop(token, None)
+            return 0
+
+        def run() -> None:
+            result = None
+            error = None
+            try:
+                result = work()
+            except Exception as exc:  # noqa: BLE001 - 回执失败必须回 GUI 线程
+                error = exc
+            offthread.deliver(post, ("rpc", token, result, error), what=what)
+
+        threading.Thread(target=run, name="assistant-harness-rpc", daemon=True).start()
+        return token
+
+    def _on_rpc_posted(self, payload) -> None:
+        try:
+            kind, token, result, error = payload
+        except (TypeError, ValueError):
+            return
+        if kind != "rpc":
+            return
+        callback = self._rpc_callbacks.pop(int(token), None)
+        if callback is None:
+            return
+        try:
+            callback(int(token), result, error)
+        except Exception:  # noqa: BLE001 - 回调坏了不许打断 GUI 事件循环
+            log.warning("Harness 异步回执落地面失败（已忽略）", exc_info=True)
 
     # ------------------------------------------------------------ 记忆页的回合上下文
     def turn_context(self) -> "memory_page_mod.TurnContext":
         """这一面板此刻的回合（记忆页按归属来问；`finished` 只对当前那一轮成立）。"""
         turn = self._memory_turn
-        finished = bool(turn.turn_id) and (
-            (turn.session_id, turn.turn_id) == self._memory_finished)
+        if not turn.session_id:
+            return memory_page_mod.TurnContext()
+        owner = self._visible_owner_session()
+        if owner and turn.session_id != owner:
+            return memory_page_mod.TurnContext()
+        if not turn.turn_id:
+            return memory_page_mod.TurnContext(turn.session_id, "")
+        finished = (turn.session_id, turn.turn_id) == self._memory_finished
         return memory_page_mod.TurnContext(turn.session_id, turn.turn_id,
                                            finished=finished)
+
+    def _visible_owner_session(self) -> str:
+        try:
+            return session_mod.session_token(self.visible_row_id())
+        except Exception:  # noqa: BLE001 - 无界面宿主没有可见会话：不做归属比对
+            return ""
 
     def _note_memory_terminal(self, view) -> None:
         """终态：只把**产生这份终态的那一轮**标成已结束（不改身份、不碰别的面板）。"""
@@ -1458,8 +2337,8 @@ class HarnessLane:
             return
         self._memory_finished = (self._memory_turn.session_id, key)
 
-    def _refresh_memory_page(self) -> None:
-        """一次终态通知：**这一个面板**的记忆页开着才重画（重画才读库）。
+    def _refresh_memory_page(self, *, facts_changed=False) -> None:
+        """终态或匹配的事实失效：只通知这一个面板。
 
         复用已有的对象链（面板 → 页内宿主 → 六页 → 记忆页壳），不走进程级广播：
         别的面板、别的 store 的页面碰不到。页面关着就什么都不做——下次打开时 `load()`
@@ -1468,13 +2347,17 @@ class HarnessLane:
         host = getattr(self.panel, "settings_host", None)
         window = getattr(host, "_ai_window", None)
         widget = getattr(window, "memory_widget", None)
-        freshen = getattr(widget, "refresh_if_visible", None)
+        name = "refresh_facts_if_visible" if facts_changed else "refresh_if_visible"
+        freshen = getattr(widget, name, None)
         if callable(freshen):
             freshen()
 
     # ------------------------------------------------------------ 发送
     def send_text(self, text: str, *, display_text: str = "", attachment=None,
-                  clear_input: bool = False, attachment_paths=None) -> bool:
+                  clear_input: bool = False, attachment_paths=None,
+                  goal_continuation=None, on_goal_accepted=None, on_goal_rejected=None,
+                  automatic_goal_number=0, original_user_text=None, composer_revision=None,
+                  approved_plan=None, prior_refs=(), queue_owner=None) -> bool:
         """一次发送：附件进工作区 → 上屏 → 装上下文 → 提交 → 开始消费投影。
 
         返回值表示提交是否受理，供队列判断是否需要放回；消费失败另行显示。
@@ -1496,46 +2379,96 @@ class HarnessLane:
                 return False
             body = "请分析这些附件。"
         panel = self.panel
+        if self._recovery_submit_blocked():
+            return False
         shown = str(display_text or "").strip() or body
+        origin = self._context_token()
         assistant = self.assistant()
+        if assistant is None and self._connection_pending():
+            # This click is not accepted. Leave the composer intact for an explicit resend.
+            return self._show_connection_pending()
         refusal = self._unavailable_text(assistant)
         turn_id = uuid.uuid4().hex
         staged = None
+        ledger = panel._attachment_ledger(self.attachment_ledger_session())
         if not refusal:
             # 附件先落进工作区：正文里写的路径必须真的指向一份能与源文件逐字节比对的
             # 文件，所以复制失败时**这一句根本不发**（原因贴在持久问题行上）。
-            staged = self._stage_attachments(assistant, turn_id, attachment_paths)
+            staged = self._stage_attachments(assistant, turn_id, attachment_paths, ledger=ledger)
             if staged is None:
                 return False
-        context = context_mod.build(
-            panel.config,
-            session=panel.session,
-            user_text=body,
-            display_text=shown,
-            attachment=attachment,
-            files_text=staged.text_block() if staged is not None else "",
-            files=staged.relative_paths() if staged is not None else (),
-            # 图片交给 Harness 按**模型声明**决定发不发（D4.5-A9）。产品只交副本引用，
-            # 不在这里判能力，也不读图片字节。
-            images=stage_mod.image_candidates(
-                staged.files if staged is not None else ()),
-            plan=self._plan_for_context(),
-            plan_mode_text=plan_mode_mod.harness_instruction(self.panel.plan_state()),
-        )
-        self._last = {"user_text": body, "display_text": shown}
+        config, session = panel.config, panel.session
+        original = original_user_text if goal_continuation is None and self.source in ("panel", "import") else None
+        plan_args = self._plan_context_args(approved_plan)
+        # 图片这一轮的事实：候选（副本里看上去是图片的那几份）与交给 Harness 的能力声明。
+        # 两个都在 GUI 线程上读，OCR 本身在准备 worker 上跑（`_prepare_image_degradation`）。
+        candidates = stage_mod.image_candidates(staged.files if staged is not None else ())
+        declared = image_declaration(panel) if candidates else None
+        self._forget_image_facts()
+        self._image_total = len(candidates)
+        # 坏图那一档的判据：候选里**拿不出**可发送引用（相对路径 + 摘要）的那几份。
+        # 必须在候选上算，别在 `attachmentImages` 的幸存者里算——那永远算出 0，
+        # 于是"3 张里 1 张没送出"会被说成"2 张全部送出"（静默丢图）。
+        self._image_refused = sum(
+            1 for item in candidates
+            if not (str(getattr(item, "relative", "") or "").strip()
+                    and str(getattr(item, "digest", "") or "").strip()))
+        prepared_state: dict = {}
+
+        def assemble():
+            degradation = (self._prepare_image_degradation(candidates, declared)
+                           if candidates else None)
+            prepared_state["degradation"] = degradation
+            return context_mod.build(
+                config, session=session, user_text=body, original_user_text=original,
+                history=session_view.model_history(config, session),
+                display_text=shown, attachment=attachment,
+                files_text=staged.text_block() if staged is not None else "",
+                files=staged.relative_paths() if staged is not None else (),
+                images=candidates,
+                image_text=(degradation.text if degradation is not None else ""),
+                **plan_args)
+
+        prepared = panel._run_on_worker(assemble)
+        if not isinstance(prepared.payload, context_mod.HarnessContext):
+            if not prepared.stale:
+                panel._report_prepare_abort(prepared)
+            panel._settle_prepare_release()
+            self._forget_image_facts()
+            return False
+        context = prepared.payload
+        if approved_plan is not None and not context.explicit_approval:
+            panel._set_state("无法核对已批准计划的执行说明，这一轮没有发出去。", kind=STATE_FAILED)
+            panel._settle_prepare_release()
+            self._forget_image_facts()
+            return False
+        degradation = prepared_state.get("degradation")
+        from . import image_degrade as degrade_mod
+
+        if candidates:
+            # 有降级结果就是这一轮真的跑过本机识别；没有（原生视觉）就记 `native`，
+            # 别让提交结果/终态那两次重说退回去按探针猜一遍。
+            self._image_degradation = (
+                (degradation.state, degradation.note) if degradation is not None
+                else (degrade_mod.DEGRADE_NATIVE, ""))
+        last = {"user_text": body, "display_text": shown, "original_user_text": original}
+        if approved_plan is not None:
+            last['approved_plan'] = approved_plan
+        if goal_continuation is None:
+            self._last = last
+            self._last_origin = origin
         panel._mirror_publish(MIRROR_WORKING)
-        if clear_input and panel.input_text().strip() == body:
-            panel.set_input_text("")
-        user_bubble = panel._add_bubble(ROLE_USER, shown)
-        bubble = panel._add_bubble(ROLE_ASSISTANT)
-        bubble.set_state(STATE_STREAMING)
-        # 用户亲手展开/收起思考 → 记住这一偏好（下一轮重建投影时仍是这一档）。
-        bubble.thinking_preference.connect(self._remember_reasoning_preference)
-        # 工具步骤的展开态与思考**成对**接在这一处：两块折叠区是同一类偏好，只接一个
-        # 就会出现"思考记得住、步骤记不住"（`cards.StepBar.expansion_preference`）。
-        bubble.steps_preference.connect(self._remember_steps_preference)
+        composer = panel._prepare_context(), panel.input_text()
+        def show_accepted():
+            user = panel._add_bubble(ROLE_USER, shown) if goal_continuation is None else None
+            bubble = panel._add_bubble(ROLE_ASSISTANT)
+            bubble.set_state(STATE_STREAMING)
+            bubble.steps_preference.connect(self._remember_steps_preference)
+            return user
         # 交出去之前不写「正在等模型」：这一句此刻还不是事实（P2-2）。受理在同一处
         # `_dispatch` 里换成 `BUSY_STATE_TEXT`。
+        self._ui_claim_turn_id = turn_id
+        ticket = self._begin_dispatch_ticket(turn_id, origin)
         panel._set_state(SUBMIT_STATE_TEXT, kind=STATE_BUSY)
         panel._set_busy(True)
         panel._sync_header_title()
@@ -1545,11 +2478,31 @@ class HarnessLane:
         self._report_image_transport(context, assistant)
         if refusal:
             self._note_image_outcome(submitted=False)
-            self._fail(f"执行引擎不可用：{refusal}；这一句没有发出去")
+            self._fail(f"执行引擎不可用：{refusal}；这一句没有发出去", mark_bubble=False)
+            self._settle_dispatch(ticket)
             return False
-        return self._dispatch(context, shown, assistant=assistant, turn_id=turn_id,
-                              attachment_paths=attachment_paths or (), staged=staged,
-                              user_bubble=user_bubble)
+        accepted = self._dispatch(context, shown, assistant=assistant, turn_id=turn_id,
+                                  attachment_paths=attachment_paths or (), staged=staged, ledger=ledger,
+                                  show_accepted=show_accepted, goal_continuation=goal_continuation,
+                                  on_goal_accepted=on_goal_accepted, on_goal_rejected=on_goal_rejected,
+                                  automatic_goal_number=automatic_goal_number, approved_plan=approved_plan,
+                                  prior_refs=prior_refs, context_origin=origin, queue_owner=queue_owner,
+                                  ticket=ticket)
+        if accepted and goal_continuation is not None and not self._closed:
+            # 续作回合不覆盖用户上一轮：`_last` 是「继续 / 重试 / 追加预算」的事实来源，
+            # 它必须留着用户真正打的那句话（含 `originalUserText`），否则下一轮只能拿
+            # 合成提示当原话——既开不了新目标，也说不清是哪一个用户回合的续作。
+            previous = self._last
+            self._last = {**(previous or last), "goal_id": goal_continuation["goalId"]}
+            if previous is None or self._last_origin is None:
+                self._last_origin = origin
+        if (accepted and clear_input and not self._closed
+                and (composer_revision is None or panel.input.document().revision() == composer_revision)
+                and (panel._prepare_context(), panel.input_text()) == composer
+                and composer[1] == (original_user_text if original_user_text is not None else body)):
+            panel.set_input_text("")
+            panel._stash_draft()
+        return accepted
 
     def _unavailable_text(self, assistant) -> str:
         """这一轮派不出去的原因（空串 = 可以派）；**只算一次**，发送口与派发口同源。"""
@@ -1557,7 +2510,7 @@ class HarnessLane:
             return "执行引擎无法连接"
         return assistant.unavailable_reason() or ""
 
-    def _stage_attachments(self, assistant, turn_id, paths):
+    def _stage_attachments(self, assistant, turn_id, paths, *, ledger=None):
         """把这一轮的附件复制进工作区 → `StageResult`；失败返回 ``None``（并已说清）。"""
         snapshot = tuple(paths or ())
         if not snapshot:
@@ -1566,8 +2519,24 @@ class HarnessLane:
         # X6：`stage()` 内部会顺手按条数清一次旧回合目录。账本里还引用着的回合是
         # "重试还要用的那一份"——先把它们 pin 上，否则这次清理可能把它当旧副本收走
         # （`prune` 只看 pin 与副本身份，不看界面有没有正在显示）。
-        self._pin_ledger_turns(workspace)
-        result = stage_mod.stage(workspace, turn_id, snapshot)
+        def stage():
+            pinned, problems = self._renew_attachment_pins(ledger, workspace)
+            result = stage_mod.stage(workspace, turn_id, snapshot, protect=True, collect=pinned,
+                                     pin_owner=str(getattr(ledger, "session_id", "") or ""),
+                                     cancel=(lambda: not ledger.is_current()) if ledger else None)
+            if ledger is not None and not ledger.is_current():
+                stage_mod.discard(workspace, (turn_id,))
+            return result, problems
+
+        prepared = self.panel._run_on_worker(stage)
+        result, problems = prepared.payload if isinstance(prepared.payload, tuple) else (None, ())
+        for problem in problems:
+            self.panel._show_attachment_problem(problem)
+        if not isinstance(result, stage_mod.StageResult) or (ledger is not None and not ledger.is_current()):
+            if not prepared.stale:
+                self.panel._report_prepare_abort(prepared)
+            self.panel._settle_prepare_release()
+            return None
         self._report_prune_problems(getattr(result, "prune", None))
         if result.ok:
             return result
@@ -1580,75 +2549,74 @@ class HarnessLane:
             tooltip="\n".join(result.problems))
         return None
 
-    def _ledger_turn_ids(self) -> tuple:
-        """附件账本里还引用着的回合 id（读不出来就是空：清理会因此更保守）。
+    def attachment_ledger_session(self) -> str:
+        # 旧引擎（`engine=off`）的回合记在产品会话 id 名下；lane 对象可能还挂着
+        # （刚切回旧引擎），写侧不能因此把旧引擎的账记进 Harness 那本。
+        if session_mod.engine_mode(self.panel.config) == session_mod.ENGINE_OFF:
+            return self.panel._current_session_id()
+        assistant = self._assistant
+        if assistant is not None and callable(getattr(assistant, "identity", None)):
+            return self.harness_session_id()
+        return self.panel._current_session_id()
 
-        判据只有一处：账本是 `panel._attachment_ledger()` 那一份（每会话一份、与旧引擎
-        同一个 `AttachmentLedger`）。这里**不解析磁盘现状**——账本说没有就是没有，
-        说读不出来也不拿目录名猜（猜错就是删用户还要用的那份）。
+    def attachment_ledgers(self) -> tuple:
+        """这一**会话**可能记在哪几本账上：真正记账的那本在前，旧写法在后。
+
+        首选键是**写侧用的那一个**（`attachment_ledger_session`），不是拿面板当前的
+        产品会话 id 反推出来的散列：冷开之后 `lane.session_id` 已经是 store 里那条会话
+        的 id，而面板当前的产品会话 id 可能是一条**新草稿**，两者散列不同——按产品 id
+        反推会指向一本不存在的账，冷开后的重试于是读不到自己发过的附件。
+
+        旧键仍留在后面：换引擎之前那些账记在产品会话 id 名下（`attachment_ledger_keys`
+        那条兼容推导），换引擎之后也要读得到。兼容的是"这份账以前记在哪个键下"，不是
+        "把别人会话的账读进来"：每一行的归属仍由它所在那本账（以及行上的
+        `harness_anchor`）决定。
         """
-        try:
-            ledger = self.panel._attachment_ledger()
-        except Exception:  # noqa: BLE001 - 读不出账本 = 没有可引用的回合
-            log.warning("附件账本读不出来（这一轮不据它保留副本）", exc_info=True)
-            return ()
-        if ledger is None or not getattr(ledger, "enabled", False):
-            return ()
-        try:
-            return tuple(str(getattr(turn, "turn_id", "") or "") for turn in ledger.turns())
-        except Exception:  # noqa: BLE001 - 同上
-            log.warning("附件账本解析不出回合 id（这一轮不据它保留副本）", exc_info=True)
-            return ()
+        keys = (self.attachment_ledger_session(), *attachment_ledger_keys(self.panel))
+        return tuple(ledger for ledger in
+                     (self.panel._attachment_ledger(key) for key in dict.fromkeys(keys) if key)
+                     if ledger is not None)
 
-    def _pin_ledger_turns(self, workspace) -> None:
-        """把账本仍引用着的回合**声明**成活着（清理时永不收），并释放已不再引用的那些。
+    @staticmethod
+    def _renew_attachment_pins(ledger, workspace):
+        """把**这本账**还引用着的回合 pin 上，并撤掉**这本账**自己已经不要的那些。
 
-        **pin 的语义就是"还引用着"**：账本只留最近 `MAX_TURN_RECORDS` 轮，被它淘汰掉的
-        回合如果继续 pin 着，那一份副本就再也不会有谁来收——工作区会为一个已经没人记得
-        的回合永久留一份附件。所以这里按**当前账本**重算一次引用集合：缺的补上，
-        不在集合里的撤掉（`unpin` 幂等；撤掉之后那份副本就回到正常的上界清理里）。
+        `owner` 必须是这本账的键（= 会话 id）：pin 是工作区级的，只带"声明者"才分得清
+        哪些是别人的引用声明（见 `harness_attachments.release_stale_pins`）。
         """
-        # 名字必须与 `pin()`/`unpin()` 用的是**同一套**清洗（`_turn_name`），否则撤掉的
-        # 是另一个名字：这一对入口的对称性比"不碰别的模块的私有函数"更重要。
-        live_names = {name for name in
-                      (stage_mod._turn_name(turn) for turn in self._ledger_turn_ids())
-                      if name}
-        try:
-            pinned = set(stage_mod.pinned_turns(workspace))
-        except Exception:  # noqa: BLE001 - 读不出已 pin 的清单就只补不撤（宁可多留）
-            log.warning("已 pin 的回合读不出来（这一次只补不撤）", exc_info=True)
-            pinned = set()
-        for name in pinned - live_names:
-            try:
-                stage_mod.unpin(workspace, name)
-            except Exception:  # noqa: BLE001 - 撤不掉只会多留一份，不拦这一轮
-                log.warning("附件副本的旧引用没能撤销（%s）", name, exc_info=True)
-        for name in self._ledger_turn_ids():
-            if not name:
-                continue
-            try:
-                pinned_ok = stage_mod.pin(workspace, name, reason="附件账本仍引用这一轮")
-            except Exception:  # noqa: BLE001 - pin 失败本身是一件要看见的事实
-                log.warning("附件副本的引用没能记下（%s）", name, exc_info=True)
-                pinned_ok = False
-            if not pinned_ok:
-                self.panel._show_attachment_problem(
-                    f"附件副本的引用关系没能记下来（{name}）：下一次清理有可能把它当成"
-                    "旧副本收回；重试之前请先确认工作区的 .dsh-attachments 里那份还在。")
+        if ledger is None:
+            return False, ("附件账本不可确认，本次不清理旧副本。",)
+        rows, _ = ledger._load()
+        if rows is None or not ledger.is_current():
+            return False, ("附件账本不可确认，本次不清理旧副本。",)
+        live = [str(row.turn_id) for row in rows if row.refs]
+        owner = str(getattr(ledger, "session_id", "") or "")
+        # 先把**这本账**已经不要的回合松手（pin 的语义是"还引用着"），再给账本里的上 pin。
+        # 只加不撤的话，账本淘汰掉的那一轮永远 pin 着，它那份副本也就永远收不回来；
+        # 撤别人的则会把同工作区另一个会话还引用着的副本撤掉（那是跨会话误删）。
+        _released, stale = stage_mod.release_stale_pins(workspace, live, owner=owner)
+        failed = [name for name in live if not stage_mod.pin(
+            workspace, name, owner=owner, reason="附件账本仍引用这一轮")]
+        problems = (*stale, *(f"附件回合 {name} 无法保护，本次不清理旧副本。" for name in failed))
+        return not problems, problems
 
-    def _prune_staged(self, workspace, *, turn_id: str = "") -> None:
+    def _prune_staged(self, workspace, *, turn_id: str = "") -> bool:
         """按**账本里还活着的回合**清一次旧副本，并把删不掉的如实说出来（X6）。"""
-        live = self._ledger_turn_ids()
-        if turn_id:
-            live = live + (str(turn_id),)
-        try:
-            outcome = stage_mod.prune(workspace, live_turns=live)
-        except Exception as error:  # noqa: BLE001 - 清理失败不许弄坏这一轮
-            log.warning("附件副本清理失败（这一轮照常）", exc_info=True)
-            self.panel._show_attachment_problem(
-                f"旧附件副本没能清理（{type(error).__name__}）：工作区会继续占着磁盘空间。")
-            return
+        ledger = self.panel._attachment_ledger(self.attachment_ledger_session())
+
+        def prune():
+            pinned, problems = self._renew_attachment_pins(ledger, workspace)
+            outcome = stage_mod.prune(workspace, live_turns=(turn_id,)) if pinned else None
+            return outcome, problems
+
+        prepared = self.panel._run_on_worker(prune)
+        if not isinstance(prepared.payload, tuple):
+            return False
+        outcome, problems = prepared.payload
+        for problem in problems:
+            self.panel._show_attachment_problem(problem)
         self._report_prune_problems(outcome)
+        return True
 
     def _report_prune_problems(self, outcome) -> None:
         """`PruneOutcome.problems` → **持续可见**的问题行（删不掉不是"上界成立"）。"""
@@ -1669,12 +2637,42 @@ class HarnessLane:
             f"这一轮有 {len(unmapped)} 类内容无法送进执行引擎（{reasons}）："
             "已如实告知，没有假装它被模型看过")
 
+    def _prepare_image_degradation(self, candidates, declared):
+        """图片不走原生视觉时跑一次本机 OCR（在准备 worker 上）→ `Degradation` 或 None。
+
+        放在这里而不是 UI 线程：一次识别是"起子进程 + 加载模型"的秒级动作，直接跑在
+        发送按钮那一下就是面板卡死。准备 worker 本来就在读附件，多这一段不新增等待面。
+
+        判据只有一条：`declared is True` 才是原生视觉——那一档一个字节都不读（模型真的
+        拿到了图，再给它一段"从图里认出来的字"会让它以为图没送到）。其余两档
+        （明确不支持 / 未声明）都是"图片不发"，所以走降级。
+        """
+        if declared is True:
+            return None
+        from . import image_degrade as degrade_mod
+        from . import image_ocr
+
+        try:
+            return image_ocr.degrade(candidates)
+        except Exception as error:  # noqa: BLE001 - 备援失败只能降级成"没有文字"
+            log.warning("图片 OCR 降级失败（按没有文字处理）：%s", error)
+            return image_ocr.Degradation(
+                state=degrade_mod.DEGRADE_UNAVAILABLE,
+                note=f"本地 OCR 没能完成（{type(error).__name__}）")
+
+    def _forget_image_facts(self) -> None:
+        """这一轮没有图片（或已经收口）：不要把上一轮的图片事实当成这一轮重说。"""
+        self._image_context = None
+        self._image_total = 0
+        self._image_refused = 0
+        self._image_degradation = None
+
     def _report_image_transport(self, context, assistant=None, *, submitted=None,
                                 over_budget: bool = False) -> None:
-        """图片到底发了没有，**当面说清**（D4.5-A9 / H0-F04）。
+        """图片到底发了没有，**当面说清**（D4.5-A9 / H0-F04 / 2026-12-10 降级）。
 
         判据与交给 Harness 的那份声明同源（`harness_session.image_input_declared` →
-        `chat.agent_screen.vision_route`）。两条纪律（F04 修的就是这两处）：
+        `chat.agent_screen.vision_route`）。三条纪律（F04 修的就是前两条）：
 
         1. **声明读真值，不读"参数在不在"**。修前判据是
            `"--capabilities" in " ".join(capability_args(provider))`：另一配视觉端点
@@ -1683,37 +2681,34 @@ class HarnessLane:
         2. **提交之前只说"计划"**。这句话的调用点在 `_dispatch` 之前，那时还不知道
            这一句会不会被受理；`submitted=None` 因此落在「计划」那一档。真的发没发由
            提交结果（`submitted=True/False`）与终态（`over_budget`）决定。
+        3. **降级说的是这一轮真的发生了什么**。`ocr_text` 来自发送前那次本机识别
+           （`_image_degradation`，由 `_prepare_image_degradation` 产出）；没有那次
+           事实时才按探针说 `not_wired`/`unavailable`。原生视觉那一档没有降级句。
 
-        六分支见 `harness_context.image_transport_state`：支持 / 不支持 / 未声明 /
-        坏图 / 超预算 / 提交失败。
+        七分支见 `harness_context.image_transport_state`：计划 / 支持 / 不支持 /
+        未声明 / 坏图 / 超预算 / 提交失败。
         """
         images = list((getattr(context, "structured", {}) or {}).get("attachmentImages") or ())
-        if not images:
-            self._image_context = None
+        if not images and not self._image_total:
+            self._forget_image_facts()
             return
         # 记下这一轮"图片这件事"的构造事实：提交结果与终态到达时要用同一份重算，
         # 不许在别处再拼一遍。
         self._image_context = context
-        count = len(images)
-        declared = None
-        try:
-            from .harness_session import image_input_declared
-
-            settings = self.panel.config.chat_settings()
-            provider = getattr(settings, "active_config", None)
-            declared = image_input_declared(provider, config=self.panel.config)
-        except Exception:  # noqa: BLE001 - 读不出设置就按"未声明"说（不替用户下结论）
-            declared = None
-        # 坏图那一档：候选里有几份**没能变成** `payload.attachments` 的一项
-        # （副本拿不出相对路径或摘要）——那几份确定没送出。
-        usable = sum(1 for item in images if str(item.get("sha256") or "").strip())
-        refused = max(0, count - usable)
-        # H0-W5b①：图片没以原生视觉送出时，模型到底拿到了什么。判据是**真实探针**
-        # （本机有没有可用的本地 OCR），不是"参数在不在"——`unavailable` 与
-        # `not_wired` 是两句不同的话，用户要做的下一步也不同。
+        count, refused = context_mod.image_facts(
+            images, total=self._image_total or None)
+        if self._image_refused:
+            refused = max(refused, int(self._image_refused))
+        declared = image_declaration(self.panel)
         from . import image_degrade as degrade_mod
 
-        degrade_state, engine_note = degrade_mod.fallback_fact()
+        if declared is True:
+            degrade_state, engine_note = degrade_mod.DEGRADE_NATIVE, ""
+        elif self._image_degradation is None:
+            # 没有发送前那次识别的事实（例如上下文不是本 lane 装的）：按真实探针说。
+            degrade_state, engine_note = degrade_mod.fallback_fact()
+        else:
+            degrade_state, engine_note = self._image_degradation
         self.panel._flash_attachment_notice(image_transport_notice(
             count, declared, submitted=submitted, refused=refused,
             over_budget=over_budget, degraded=degrade_state,
@@ -1726,31 +2721,418 @@ class HarnessLane:
             return
         self._report_image_transport(context, submitted=submitted, over_budget=over_budget)
 
-    def _dispatch(self, context, display_text: str, *, recovery_text: str = "",
+    def _prepare_history_context(self, context, assistant, session_id, *,
+                                 turn_id: str = "", ticket=None):
+        panel = self.panel
+        config = panel.config
+
+        def review():
+            client, identity = assistant.client(), assistant.identity(session_id)
+            fixed = types.SimpleNamespace(client=lambda: client, identity=lambda _session: identity)
+            reviewed = context_mod.with_history_memory(context, config, fixed, session_id)
+            return reviewed, (client, identity, context)
+
+        prepared = panel._run_on_worker(review)
+        if prepared.payload is None:
+            if ticket is not None and (
+                    self._closed or self._panel_destroyed() or ticket.closing):
+                return None
+            if prepared.stale:
+                self._settle_stale_dispatch(turn_id)
+                return None
+            panel._report_prepare_abort(prepared)
+            panel._active_request_id = None
+            panel._set_busy(False)
+            panel._settle_prepare_release()
+            return None
+        return prepared.payload if isinstance(prepared.payload, tuple) else (context, None)
+
+    def _settle_stale_dispatch(self, turn_id: str, *, pending: bool = False) -> None:
+        """上下文切换或提交归属待核对导致拒发：把**这一次**派发尝试的界面状态收干净。
+
+        调用方已经拦截提交，这里只做对称收尾：
+        只在本尝试仍拥有面板状态时清 `_active_request_id` / busy、结算准备释放屏障、
+        保留输入与草稿，并按拒发原因提示重新发送或先核对。新回合已经接手的现场不动。
+        """
+        panel = self.panel
+        if not turn_id or getattr(self, "_ui_claim_turn_id", "") != turn_id:
+            log.info("stale dispatch %s: newer attempt owns the panel; UI left untouched", turn_id)
+            panel._settle_prepare_release()
+            return
+        if self.turn is not None or panel._active_request_id not in (None, turn_id):
+            log.info("stale dispatch %s: newer turn owns the panel; UI left untouched", turn_id)
+            panel._settle_prepare_release()
+            return
+        self._note_image_outcome(submitted=False)
+        if panel._active_request_id == turn_id:
+            panel._active_request_id = None
+        panel._set_busy(False)
+        panel._mirror_publish(MIRROR_FAILED)
+        if pending:
+            self._refresh_submit_uncertain(
+                notice='提交记录尚未核对，这一句没有发出去。请重新打开会话核对。', kind=STATE_FAILED)
+        else:
+            panel._set_state(STALE_DISPATCH_STATE_TEXT, kind=STATE_FAILED,
+                             tooltip=STALE_DISPATCH_TOOLTIP)
+        if str(panel.input_text() or "").strip():
+            try:
+                panel._stash_draft()
+            except Exception:  # noqa: BLE001 - 存草稿是旁路，不许盖过拒发提示
+                log.warning("stale dispatch: 保存草稿失败", exc_info=True)
+        panel._settle_prepare_release()
+        self._ui_claim_turn_id = ""
+
+    def has_active_dispatch(self) -> bool:
+        ticket = getattr(self, "_active_dispatch", None)
+        return bool(ticket is not None and not ticket.settled)
+
+    def _begin_dispatch_ticket(self, turn_id: str, context_origin=None) -> DispatchTicket:
+        ticket = DispatchTicket(turn_id, context_origin,
+                                session_id=str(self.harness_session_id() or ""))
+        self._active_dispatch = ticket
+        return ticket
+
+    @staticmethod
+    def _settle_dispatch(ticket) -> None:
+        if ticket is not None:
+            ticket.settle(None)
+
+    def _dispatch_ui_alive(self, ticket, context_origin) -> bool:
+        return (not self._closed and not self._panel_destroyed()
+                and ticket is not None and not ticket.cancelled
+                and self._context_matches(context_origin))
+
+    def _dispatch(self, context, display_text: str, *args, **kwargs) -> bool:
+        self._dispatch_depth = int(getattr(self, "_dispatch_depth", 0)) + 1
+        try:
+            return self._dispatch_inner(context, display_text, *args, **kwargs)
+        finally:
+            self._dispatch_depth = max(0, int(getattr(self, "_dispatch_depth", 1)) - 1)
+            if not self._dispatch_depth:
+                self._flush_deferred_history()
+
+    # ---- 派发票据收口（准备/写出/ACK 各阶段的停止与关窗）
+    def _finish_closed_dispatch(self, ticket) -> None:
+        ticket_id = str(getattr(ticket, "turn_id", "") or "") if ticket is not None else ""
+        if ticket is not None:
+            ticket.settle(self)
+            if ticket_id and self._ui_claim_turn_id == ticket_id:
+                self._ui_claim_turn_id = ""
+        assistant, self._closing_assistant = self._closing_assistant, None
+        if assistant is not None:
+            try:
+                assistant.close()
+            except Exception:  # noqa: BLE001 - 收口路径不许抛
+                log.warning("派发关窗后释放 Harness 连接失败（已忽略）", exc_info=True)
+        if not self._panel_destroyed():
+            if ticket_id:
+                try:
+                    deferred_release_mod.finish_closed_dispatch(self.panel, ticket_id)
+                except Exception:  # noqa: BLE001 - 关窗收口路径不许抛
+                    log.warning("关闭派发后清理面板占用失败（已忽略）", exc_info=True)
+            settle = getattr(self.panel, "_settle_prepare_release", None)
+            if callable(settle):
+                try:
+                    settle()
+                except Exception:  # noqa: BLE001 - 关窗收口路径不许抛
+                    log.warning("关窗派发收口释放准备屏障失败（已忽略）", exc_info=True)
+        if self._close_cancel_token is None:
+            self._retire_relays()
+        else:
+            self._retire_wanted = True
+
+    def _finish_dispatch_if_closing(self, ticket, turn=None) -> bool:
+        closing = (self._closed or self._panel_destroyed()
+                   or (ticket is not None and ticket.closing))
+        if not closing:
+            return False
+        if turn is not None:
+            try:
+                turn.close()
+            except Exception:  # noqa: BLE001
+                log.warning("未写派发关窗收口回合失败（已忽略）", exc_info=True)
+        self._finish_closed_dispatch(ticket)
+        return True
+
+    def _abort_unclosed_error(self, ticket, turn, exc) -> bool:
+        log.warning("已关闭/切走上下文的提交错误：不触碰面板（%s）", exc)
+        if turn is not None:
+            try:
+                turn.close()
+            except Exception:  # noqa: BLE001
+                log.warning("提交错误后关闭回合失败（已忽略）", exc_info=True)
+        self._finish_closed_dispatch(ticket)
+        return False
+
+    def _abort_cancelled_error(self, ticket, turn, context_origin, exc, *,
+                               submission=None, budget_top_up=False) -> bool:
+        log.warning("已停止提交的失败回执：收口且不启动回合（%s）", exc)
+        if self._closed or self._panel_destroyed():
+            if turn is not None:
+                try:
+                    turn.close()
+                except Exception:  # noqa: BLE001
+                    log.warning("提交错误后关闭回合失败（已忽略）", exc_info=True)
+            self._finish_closed_dispatch(ticket)
+            return False
+        if turn is not None:
+            try:
+                turn.close()
+            except Exception:  # noqa: BLE001
+                log.warning("停止后提交错误关闭回合失败（已忽略）", exc_info=True)
+        panel = self.panel
+        if self._context_matches(context_origin) and self.turn is None:
+            panel._active_request_id = None
+            panel._set_busy(False, rail_async=True)
+            if submission is not None and _submission_outcome_uncertain(exc):
+                message = self._note_pending_submission(
+                    submission, subject='追加预算' if budget_top_up else '提交')
+                panel._mirror_publish(MIRROR_FAILED)
+                panel._set_state(message, kind=STATE_FAILED)
+            else:
+                panel._mirror_publish(MIRROR_FAILED)
+                panel._set_state(human_error.text(exc), kind=STATE_FAILED)
+            self._ui_claim_turn_id = ""
+        ticket.settle(self)
+        return False
+
+    def _abort_unissued_dispatch(self, ticket, turn, context_origin) -> bool:
+        if turn is not None:
+            try:
+                turn.close()
+            except Exception:  # noqa: BLE001
+                log.warning("未写提交收口失败（已忽略）", exc_info=True)
+        if self._closed or self._panel_destroyed() or ticket.closing:
+            self._finish_closed_dispatch(ticket)
+            return False
+        panel = self.panel
+        if ticket.cancelled:
+            if (not self._closed and not self._panel_destroyed()
+                    and self._context_matches(context_origin)
+                    and self.turn is None
+                    and self._ui_claim_turn_id == ticket.turn_id):
+                if panel._active_request_id == ticket.turn_id:
+                    panel._active_request_id = None
+                panel._set_busy(False, rail_async=True)
+                panel._mirror_publish(MIRROR_STOPPED)
+                panel._set_state("已停止，这一句没有发出去。", kind="stopped")
+                self._ui_claim_turn_id = ""
+                try:
+                    panel._settle_prepare_release()
+                except Exception:  # noqa: BLE001
+                    pass
+        else:
+            self._settle_stale_dispatch(ticket.turn_id)
+        ticket.settle(self)
+        return False
+
+    def _cancel_written_turn_for_close(self, ticket, turn) -> bool:
+        ticket.mark_accepted()
+        if self._closing_assistant is None:
+            self._closing_assistant = self._assistant
+        self._retire_wanted = True
+        self._hop_instance()
+        try:
+            work = self._cancel_work(turn)
+        except Exception:  # noqa: BLE001 - 收口路径不许抛
+            log.warning("关窗时准备取消未认领回合失败（已忽略）", exc_info=True)
+            self._finish_close_cancel(turn, None)
+            ticket.settle(self)
+            return False
+        token = self._start_async_rpc(
+            work,
+            lambda tok, result, error: self._on_closed_dispatch_cancel(
+                tok, turn, ticket, result, error),
+            "关窗取消")
+        if token:
+            ticket.mark_cancelling(token)
+            self._close_cancel_token = token
+            self._cancel_token = token
+            self._cancel_turn = turn
+        else:
+            self._finish_close_cancel(turn, None)
+            ticket.settle(self)
+        return False
+
+    def _on_closed_dispatch_cancel(self, token, turn, ticket, result, error) -> None:
+        if self._close_cancel_token == token:
+            self._finish_close_cancel(turn, error)
+        else:
+            if error is not None:
+                log.warning("已写待 ACK 回合取消失败（已忽略）", exc_info=error)
+            try:
+                turn.close()
+            except Exception:  # noqa: BLE001
+                log.warning("已写待 ACK 回合收口失败（已忽略）", exc_info=True)
+            if self._close_cancel_token is None and self._retire_wanted:
+                self._retire_relays()
+        ticket.settle(self)
+
+    def _discard_written_turn(self, ticket, turn, context_origin) -> bool:
+        ticket.mark_accepted()
+        self._hop_instance()
+        try:
+            work = self._cancel_work(turn)
+        except Exception:  # noqa: BLE001
+            work = None
+        if work is None:
+            try:
+                turn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            if self._closed or self._panel_destroyed() or ticket.closing:
+                self._finish_closed_dispatch(ticket)
+            else:
+                ticket.settle(self)
+            return False
+
+        def done(tok, result, error):
+            if self._cancel_token == tok:
+                self._cancel_token = None
+                self._cancel_turn = None
+            if error is not None:
+                self._cancel_work_failed(turn)
+                log.warning("上下文已切换的已写回合取消失败（已忽略）", exc_info=error)
+            if self._close_cancel_token == tok:
+                self._finish_close_cancel(turn, error)
+                ticket.settle(self)
+                return
+            if self._closed or self._panel_destroyed() or ticket.closing:
+                try:
+                    turn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._finish_closed_dispatch(ticket)
+                return
+            try:
+                turn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            ticket.settle(self)
+
+        token = self._start_async_rpc(work, done, "丢弃已写回合")
+        if token:
+            ticket.mark_cancelling(token)
+            self._cancel_token = token
+            self._cancel_turn = turn
+        else:
+            done(0, None, None)
+        return False
+
+    def _history_recall_pending(self) -> bool:
+        for bubble in getattr(self.panel, "_bubbles", ()) or ():
+            action = getattr(bubble, "recall_action", None)
+            if getattr(action, "_pending", False):
+                return True
+        return False
+
+    def _history_can_flush(self) -> bool:
+        return (not int(getattr(self, "_dispatch_depth", 0))
+                and not int(getattr(self, "_nested_rpc_depth", 0))
+                and not self._history_recall_pending())
+
+    def _schedule_history_retry(self) -> None:
+        if getattr(self, "_history_retry_scheduled", False):
+            return
+        self._history_retry_scheduled = True
+        try:
+            QTimer.singleShot(25, self._retry_deferred_history)
+        except Exception:  # noqa: BLE001 - 没有事件循环时由下一次派发收口
+            self._history_retry_scheduled = False
+
+    def _retry_deferred_history(self) -> None:
+        self._history_retry_scheduled = False
+        pending = getattr(self, "_deferred_history", None)
+        if not pending:
+            return
+        if not self._history_can_flush():
+            self._schedule_history_retry()
+            return
+        self._flush_deferred_history()
+
+    def _defer_history(self, pager, client, params, *, generation=None, scope_key=None,
+                       kind="boundary") -> None:
+        pending = getattr(self, "_deferred_history", None)
+        if pending is None:
+            pending = self._deferred_history = history_notice_queue.DeferredHistoryQueue()
+        pending.add(pager=pager, client=client, params=params,
+                    generation=int(generation if generation is not None
+                                   else getattr(pager, "generation", 0)),
+                    scope_key=scope_key, kind=str(kind or "boundary"))
+        self._schedule_history_retry()
+
+    def _flush_deferred_history(self) -> None:
+        pending = getattr(self, "_deferred_history", None)
+        if not pending:
+            return
+        if not self._history_can_flush():
+            self._schedule_history_retry()
+            return
+        entries = pending.take()
+        for entry in entries:
+            pager = entry["pager"]
+            if not isValid(pager):
+                continue
+            try:
+                pager._apply_deferred_entry(entry)
+            except Exception:  # noqa: BLE001 - 历史刷新失败不许影响派发结果
+                log.warning("延迟历史刷新失败（已忽略）", exc_info=True)
+
+    def _dispatch_inner(self, context, display_text: str, *, recovery_text: str = "",
                   nonce_suffix: str = "", assistant=None, turn_id: str = "",
-                  attachment_paths=(), staged=None, budget_top_up=None,
-                  user_bubble=None) -> bool:
+                  attachment_paths=(), staged=None, ledger=None, budget_top_up=None,
+                  user_bubble=None, show_accepted=None, goal_continuation=None,
+                  on_goal_accepted=None, on_goal_rejected=None,
+                  automatic_goal_number=0, approved_plan=None,
+                  prior_refs=(), context_origin=None, queue_owner=None,
+                  ticket=None) -> bool:
+        explicit_turn_id = str(turn_id or "").strip()
+        if ticket is None:
+            turn_id = explicit_turn_id or uuid.uuid4().hex
+            ticket = self._begin_dispatch_ticket(turn_id, context_origin)
+        else:
+            ticket_id = str(ticket.turn_id or "").strip()
+            if explicit_turn_id and ticket_id and explicit_turn_id != ticket_id:
+                log.warning("派发回合 ID 与票据不一致：显式 %s ≠ 票据 %s，拒绝本轮",
+                            explicit_turn_id, ticket_id)
+                ticket.settle(self)
+                return False
+            turn_id = ticket_id or explicit_turn_id or uuid.uuid4().hex
+            if not ticket.turn_id:
+                ticket.turn_id = turn_id
+        if not self._context_matches(context_origin):
+            log.info("派发身份已切换（%r ≠ %r）：这一轮不提交",
+                     context_origin, self._context_token())
+            if self._finish_dispatch_if_closing(ticket):
+                return False
+            # 只有发送准备已认领的忙态才需收尾。过期的卡片动作不能接管新会话。
+            if turn_id and self._ui_claim_turn_id == turn_id:
+                self._settle_stale_dispatch(turn_id)
+            ticket.settle(self)
+            return False
+        self._ui_claim_turn_id = turn_id
         assistant = assistant if assistant is not None else self.assistant()
         reason = self._unavailable_text(assistant)
         if assistant is None or reason:
+            if self._finish_dispatch_if_closing(ticket):
+                return False
             self._note_image_outcome(submitted=False)
             self._fail(f"执行引擎不可用：{reason}；这一句没有发出去")
+            ticket.settle(self)
             return False
         panel = self.panel
+        if self._submit_blocked():
+            if self._finish_dispatch_if_closing(ticket):
+                return False
+            self._settle_stale_dispatch(turn_id, pending=True)
+            ticket.settle(self)
+            return False
         # 上一轮要是"跟丢了"（故障后 turn 还在），这里先收口再开新的——否则那条连接
         # 占用与消费线程会留在原地，而面板已经开始下一轮（H0-F06 之后 `_busy` 为
         # False，用户可以直接再发一句）。故障那条问题行**不撤**：上一轮的结果仍未确认
         # 这件事要留着，谁也没核对过。
-        stale, self.turn = self.turn, None
-        if stale is not None:
-            try:
-                stale.close()
-            except Exception:  # noqa: BLE001 - 收口旧回合失败不影响新的一轮
-                log.info("收口上一轮失败（已忽略）", exc_info=True)
-        # 上一轮还挂着的提问卡随它一起作废：那一问的等待者已经不在了。
-        self._drop_question_cards()
+        self._retire_previous_turn()
         session_id = self._selected_session_id(bind=True)
-        turn_id = str(turn_id or "") or uuid.uuid4().hex
         panel._turn_serial += 1
         panel._active_request_id = turn_id
         panel._active_runtime = None
@@ -1765,18 +3147,21 @@ class HarnessLane:
         from .problem_notice import PROBLEM_VERIFICATION
 
         self.panel._clear_problem(PROBLEM_VERIFICATION)
-        self._register_job(turn_id, display_text)
         try:
-            verification = session_mod.verification_default(panel.config, assistant.workspace)
+            verification = (session_mod.verification_default(panel.config, assistant.workspace)
+                            if goal_continuation is None else None)
         except session_mod.VerifyConfigError as exc:
             # 写坏了的判据是一条**配置错误**，不是"这一轮没有判据"（W30-N07 裁决 §4/§6）。
             # 交上去会被 Harness 收成中性第五态，等于让那个终态替用户吞掉一个错，
             # 而且表面上"没有判据"的用例全都照样通过。所以在提交之前就停下并说清哪里坏了。
             log.warning("Harness 回合的验证判据写坏了：这一轮不提交", exc_info=True)
-            self._fail(str(exc))
+            if self._finish_dispatch_if_closing(ticket):
+                return False
+            self._note_image_outcome(submitted=False)
+            self._fail(str(exc), mark_bubble=show_accepted is None)
+            ticket.settle(self)
             return False
-        # 这一轮"怎么算做成"只有一处来源：`assistant_harness_verify`（三态见
-        # `verification_default`：显式命令 / 缺省·空白·off → 不声明 / 写坏了 → 被拒）。
+        # 普通轮读 `assistant_harness_verify`；目标续作的判据由引擎按目标版本读取。
         # 档位记下来是为了终态那句结论：产物档要如实说"核对的是产物、没做功能检查"。
         # 没有 `mode` 键的命令 spec 在 Rust 那边就是 command 档（缺省值），这里按同一
         # 口径归一，不另判一套。
@@ -1786,37 +3171,148 @@ class HarnessLane:
             self._verify_mode = str(verification.get("mode") or "command")
         # 账本先记（与旧引擎同一条时机）：提交被拒/进程崩了也能按原附件重试；
         # 清场要等**真的派出去**之后（见下）。
-        self._record_attachments(turn_id, context, display_text, attachment_paths,
-                                 staged=staged,
-                                 workspace=str(getattr(assistant, "workspace", "") or ""))
+        if self._record_attachments(turn_id, context, display_text, attachment_paths,
+                                    staged=staged, ledger=ledger,
+                                    workspace=str(getattr(assistant, "workspace", "") or ""),
+                                    prior_refs=prior_refs) is False:
+            if self._finish_dispatch_if_closing(ticket):
+                return False
+            if session_id == self._selected_session_id():
+                panel._active_request_id = None
+                panel._set_busy(False)
+            panel._settle_prepare_release()
+            self._note_image_outcome(submitted=False)
+            ticket.settle(self)
+            return False
+        history_ticket = None
+        if context_mod.history_memory_enabled(panel.config) and callable(getattr(assistant, "client", None)):
+            prepared = self._prepare_history_context(
+                context, assistant, session_id, turn_id=turn_id, ticket=ticket)
+            if prepared is None:
+                if self._finish_dispatch_if_closing(ticket):
+                    return False
+                self._note_image_outcome(submitted=False)
+                ticket.settle(self)
+                return False
+            context, history_ticket = prepared
+        if ledger is not None and not ledger.is_current():
+            if self._finish_dispatch_if_closing(ticket):
+                return False
+            self._note_image_outcome(submitted=False)
+            self._fail("附件已被删除或清空，这一句没有发出去。", mark_bubble=show_accepted is None)
+            ticket.settle(self)
+            return False
+        plan_owner = getattr(context, 'plan_owner', None)
+        if approved_plan is not None and (
+                plan_owner is None or not context.explicit_approval
+                or not plan_mode_mod.same_approved_revision(approved_plan, panel._plan_snapshot())):
+            if self._finish_dispatch_if_closing(ticket):
+                return False
+            self._note_image_outcome(submitted=False)
+            self._fail("刚批准的计划已变更，这一轮没有发出去。", mark_bubble=show_accepted is None)
+            ticket.settle(self)
+            return False
+        if not self._dispatch_ui_alive(ticket, context_origin):
+            log.info("派发身份已切换（%r ≠ %r）：提交前复核不通过，这一轮不提交",
+                     context_origin, self._context_token())
+            return self._abort_unissued_dispatch(ticket, None, context_origin)
         hop = self._hop_instance()
         turn = None
+        submission = None
+        stop_after_accept = False
         try:
-            turn = assistant.submit_turn(
-                str(getattr(context, "structured", {}).get("userText", "") or ""),
-                session_id=session_id,
-                turn_id=turn_id,
-                nonce=f"{turn_id}{nonce_suffix}",
-                verification=verification,
-                context=context,
-                recovery_text=recovery_text,
-                # 追加预算（D3）走载荷里那一个字段：`payload_extra` 是
-                # `harness_context.payload_for` 的既有入口，所以这里只多传一份数据，
-                # 不新造第二条提交路径。计划模式（H0-W76）走**同一个**入口，理由相同。
-                payload_extra=self._payload_extra(budget_top_up),
-                on_view=hop.changed.emit,
-                on_terminal=hop.finished.emit,
-                on_fault=hop.fault.emit,
-            )
-            turn.submit()
+            submit_kwargs = {
+                "session_id": session_id,
+                "turn_id": turn_id,
+                "nonce": f"{turn_id}{nonce_suffix}",
+                "verification": verification,
+                "context": context,
+                "recovery_text": recovery_text,
+                "payload_extra": self._payload_extra(budget_top_up, goal_continuation),
+                "on_view": qt_delivery.channel(hop, "changed"),
+                "on_terminal": qt_delivery.channel(hop, "finished"),
+                "on_fault": qt_delivery.channel(hop, "fault"),
+            }
+            if history_ticket is not None:
+                submit_kwargs["history_ticket"] = history_ticket
+            if _is_harness_assistant(assistant):
+                submit_kwargs["bind_schedule"] = False
+            user_text = str(getattr(context, "structured", {}).get("userText", "") or "")
+            turn = self._run_off_gui(
+                lambda: assistant.submit_turn(user_text, **submit_kwargs),
+                name="assistant-submit-turn")
+            ticket.attach_turn(turn)
+            if self._closed or self._panel_destroyed() or ticket.closing:
+                return self._abort_unissued_dispatch(ticket, turn, context_origin)
+            if ticket.cancelled or not self._context_matches(context_origin):
+                log.info("派发身份在准备提交期间切换/被取消：这一轮不提交")
+                return self._abort_unissued_dispatch(ticket, turn, context_origin)
+            if _is_harness_assistant(assistant):
+                bind_schedule = getattr(assistant, "bind_schedule_binding", None)
+                if callable(bind_schedule):
+                    bind_schedule(turn)
+            if automatic_goal_number:
+                from .goal_continue import tag_automatic_submission
+
+                turn.submission = tag_automatic_submission(turn.submission, automatic_goal_number)
+            # 先保全旧编辑，再采纳线上头。拒发、订阅失败也必须与新头的输入区一致。
+            switched_editor = False
+            if _is_harness_assistant(assistant):
+                switched_editor = self._adopt_editor_head(assistant, turn.identity)
+            if plan_owner is not None and not plan_owner.matches(turn.identity):
+                raise harness_client_mod.SubmitNotSent("计划所属的会话或分支已切换，请重新核对。")
+            if queue_owner is not None and not queue_owner.matches(turn.identity):
+                raise harness_client_mod.SubmitNotSent("排队消息所属的会话或分支已切换")
+            self.watch_questions(turn.client)
+            if not self._dispatch_ui_alive(ticket, context_origin):
+                return self._abort_unissued_dispatch(ticket, turn, context_origin)
+            # 装配和订阅都在提交之前，只有进入 submit 才可能丢回执。
+            submission = getattr(turn, 'submission', None)
+            ticket.mark_submit_started()
+            receipt = self._run_off_gui(turn.submit, name="assistant-turn-submit")
+            ticket.mark_accepted()
+            if self._closed or self._panel_destroyed() or ticket.closing:
+                log.info("派发关窗发生在提交等待期间：交给关窗票据真实取消")
+                return self._cancel_written_turn_for_close(ticket, turn)
+            if ticket.cancelled:
+                if not self._context_matches(context_origin):
+                    return self._discard_written_turn(ticket, turn, context_origin)
+                log.info("停止发生在提交等待期间：保留已写回合与终态跟踪")
+                stop_after_accept = True
+            elif not self._context_matches(context_origin):
+                log.info("派发身份在提交等待期间切换：对已写回合真实取消且不写进新会话")
+                return self._discard_written_turn(ticket, turn, context_origin)
+            # 回执上那两格结构化事实（Astra §4）：计划版本读来给面板/判定用，
+            # 送达状态只有插话那条路消费。回执可能没有这两格（老引擎）——不猜。
+            self.note_plan_revision(getattr(receipt, "receipt", None))
         except Exception as exc:  # noqa: BLE001 - 提交失败必须当场说，且不留"运行中"
             log.warning("Harness 回合提交失败：%s", exc)
-            # 图片那一句此时「提交失败」是确定的事实（H0-F04）。
-            self._note_image_outcome(submitted=False)
+            if self._closed or self._panel_destroyed() or ticket.closing:
+                return self._abort_unclosed_error(ticket, turn, exc)
+            if ticket.cancelled:
+                return self._abort_cancelled_error(
+                    ticket, turn, context_origin, exc,
+                    submission=submission, budget_top_up=bool(budget_top_up))
             if turn is not None:
                 # 这一轮已经占住了连接（stdio 共享连接从提交起就占用）：失败也必须还回去，
                 # 否则之后每一次提交都会被自己上一轮的残留占用挡掉。
                 turn.close()
+            if submission is not None and _submission_outcome_uncertain(exc):
+                message = self._note_pending_submission(
+                    submission, subject='追加预算' if budget_top_up else '提交')
+                if self._context_matches(context_origin) and not self._panel_destroyed():
+                    panel._active_request_id = None
+                    panel._set_busy(False, rail_async=True)
+                    panel._set_state(message, kind=STATE_FAILED)
+                else:
+                    log.warning("未确认提交发生在已切换的上下文：保留待核对记录，不触碰当前界面")
+                    self._ui_claim_turn_id = ""
+                ticket.settle(self)
+                return False
+            self._note_image_outcome(submitted=False)
+            if not self._context_matches(context_origin) or self._panel_destroyed():
+                ticket.settle(self)
+                return False
             if budget_top_up:
                 # 追加被拒（D3）：Harness 的理由要**原样**让用户读到——"已经追加过一次"
                 # 与"这一轮不是预算停的"是两件不同的事，而两者都要给出下一步。
@@ -1824,10 +3320,37 @@ class HarnessLane:
                     top_up_mod.refusal_code_from_error(exc))
                 self._fail(sentence)
                 self.panel._set_state(sentence, kind=STATE_FAILED, tooltip=str(exc))
+                ticket.settle(self)
                 return False
-            self._fail(human_error.text(exc, hint="点「重试」把这一句再发一次"))
+            if on_goal_rejected is not None:
+                on_goal_rejected(exc)
+            self._fail(human_error.text(exc), mark_bubble=show_accepted is None)
+            ticket.settle(self)
             return False
         self.turn = turn
+        ticket.mark_accepted()
+        ticket.settle(self)
+        self._recalled_branch = ()
+        # 新的一轮从"没被转向过"开始：上一轮那份转向基准不属于它（上一轮若真的被转向过，
+        # 它的终态那一拍已经把结论说完了；没等到终态就重发，那是那一轮自己的事）。
+        self._steer_mark = None
+        # 上一轮没等到终态就重发：还挂着"排队"的插话这一拍落成"未送达"（没拿到终态
+        # 确认就是没确认），不许跟着新的一轮继续显示排队。
+        self._settle_queued_steers()
+        if show_accepted is not None:
+            user_bubble = show_accepted()
+        self._register_job(turn_id, display_text)
+        anchor = self._attachment_anchor(getattr(turn, "identity", None), turn_identity(turn, session_id)[1])
+        if self._last is not None and user_bubble is not None:
+            self._last["anchor"] = anchor
+            self._last["has_attachments"] = bool(attachment_paths)
+        if anchor:
+            ledger = ledger or panel._attachment_ledger(self.attachment_ledger_session())
+            if ledger is not None and not ledger.bind_harness(
+                    turn_id, anchor, confirmed_empty=not attachment_paths):
+                log.warning("Harness attachment provenance binding failed")
+        panel.goal_autocontinue.turn_accepted(turn)
+        close_confirm_mod.sync_close_tooltip(panel)
         # 到这里 `turn.submit()` 已经不带异常返回：Harness 收下了这一轮，所以状态行可以
         # 从「正在提交」换成「正在等模型」——这才是那句话成立的时刻（P2-2）。放在这里而
         # 不是发送口，是因为受理发生在这一格；放在 `turn.start()` 之前，是因为受理与
@@ -1836,8 +3359,11 @@ class HarnessLane:
         # 撤回身份：**提交这一格的那一刻**就知道它是哪个 `turn:…`（不靠正文猜）。
         # 它是长消息（投影里没有 preview）时唯一的绑定证据，见 `recall_action`。
         self._remember_turn_bubble(user_bubble, turn)
+        if on_goal_accepted is not None:
+            on_goal_accepted(turn)
         self._rewind_session, self.rewind_turn = turn_identity(turn, session_id)
-        self._release_attachments(attachment_paths)
+        if not switched_editor:
+            self._release_attachments(attachment_paths)
         sessions_mod.note_session(
             panel.config, session_mod.session_token(session_id),
             title=display_text or "", state=sessions_mod.STATE_RUNNING,
@@ -1850,8 +3376,9 @@ class HarnessLane:
             self._handle_consumer_start_failure(turn, session_id, exc)
             # 服务端已经受理，队列不能按「未派发」把这条重新排回去。
             return True
-        # 消费启动后才在本轮连接挂提问订阅（读线程只排队，卡在 GUI 线程建）。
-        self.watch_questions(turn.client)
+        self._flush_early_questions(turn)
+        if isinstance(turn.client, harness_client_mod.HarnessClient):
+            self._history_surface().watch_turn(turn.client, turn.identity)
         self._note_image_outcome(submitted=True)
         # 记忆页认的"这一轮"是**回执里的真实 turnId**（Harness 铸的 `turn:…`，审计里写的
         # 就是它）。记在**这一面板**上，不广播：拿不到就把这一格记成"没有可核对的回合"，
@@ -1863,10 +3390,13 @@ class HarnessLane:
         self._drop_budget_top_up_card()
         if not budget_top_up:
             self._top_up = None
+        if stop_after_accept:
+            self.cancel()
         return True
 
     def _record_attachments(self, turn_id: str, context, display_text: str, paths,
-                            *, staged=None, workspace=None) -> None:
+                            *, staged=None, workspace=None, ledger=None,
+                            prior_refs=()) -> bool | None:
         """这一轮的附件落成账本（**与旧引擎同一份** `AttachmentLedger`，失败只报不拦）。
 
         为什么 Harness 分支也要记：重试的判据是"这一轮发过哪些附件、它们现在还是不是
@@ -1881,21 +3411,25 @@ class HarnessLane:
             return          # 纯文字轮：不建账本文件（与旧引擎同一条）
         root = str(workspace or getattr(staged, "root", "") or "")
         try:
-            self.panel._record_turn_attachments(
+            recorded = self.panel._record_turn_attachments(
                 turn_id=turn_id,
                 text=str(getattr(context, "structured", {}).get("userText", "") or ""),
                 display_text=display_text,
                 paths=list(paths),
+                ledger_session=self.attachment_ledger_session(), ledger=ledger,
                 # D4.5-A11：副本那份事实（工作区相对路径/副本 digest/size/根）一起落账，
                 # 否则"模型到底收到哪一份"事后不可查。
                 staged=staged,
+                prior_refs=prior_refs,
             )
         except Exception:  # noqa: BLE001 - 记账是旁路，炸了也不许吞掉这一轮
             log.warning("Harness 回合的附件记账失败（这一轮照常发送）", exc_info=True)
             return
-        if root:
-            self._pin_ledger_turns(root)
-            self._prune_staged(root, turn_id=turn_id)
+        if recorded is False:
+            return False
+        if root and not self._prune_staged(root, turn_id=turn_id):
+            return False
+        return None
 
     def _release_attachments(self, paths) -> None:
         """派发成功 → 收走**这一轮真的发出去的那几份**附件（快照判据在 `send_prep`）。"""
@@ -1935,9 +3469,9 @@ class HarnessLane:
         )
         return self.panel._register_turn_job(plan)
 
-    def _fail(self, message: str) -> None:
+    def _fail(self, message: str, *, mark_bubble=True) -> None:
         panel = self.panel
-        bubble = panel._active_bubble()
+        bubble = panel._active_bubble() if mark_bubble else None
         if bubble is not None:
             bubble.fail(message)
         panel._settle_turn_job("failed", error=message)
@@ -1948,6 +3482,69 @@ class HarnessLane:
         panel._set_state("失败", kind=STATE_FAILED, tooltip=message)
 
     # ------------------------------------------------------------ 重试 / 继续
+    @staticmethod
+    def _attachment_anchor(identity, turn_id) -> tuple[str, ...]:
+        from .attachment_store import harness_anchor
+
+        return harness_anchor(identity, turn_id)
+
+    def _recovery_submit_blocked(self) -> bool:
+        """重试 / 继续 / 追加预算的统一前置闸：pending 未核对时拒绝，且不制造界面副作用。
+
+        这些入口在 `_dispatch` 之前会先造 streaming 气泡、置忙、掉卡，受理成功后还会记
+        预算授权；`_dispatch` 里的最后防线挡不住已经发生的这些前置副作用。因此它们必须
+        先问同一份 pending 判据（`_submit_blocked()`），被挡住时只更新状态行。
+        """
+        if self._clearing_sessions and self.harness_session_id() in self._clearing_sessions:
+            return True
+        return self._refresh_submit_uncertain(
+            notice='上一轮提交未确认，请重新打开会话核对。', kind=STATE_FAILED)
+
+    def retry_from_history(self) -> bool | None:
+        if self._recovery_submit_blocked():
+            return False
+        panel = self.panel
+        bubble = next((item for item in reversed(panel._bubbles)
+                       if item.role == ROLE_USER
+                       and str(item.property("origin") or "")
+                       != session_view.ORIGIN_COMMAND), None)
+        key = bubble.property("harnessMessageId") if bubble is not None else None
+        if not key:
+            if bubble is not None and self._last and self._last.get("anchor"):
+                if self._last["anchor"][2] == self.harness_session_id():
+                    return self.retry_turn()
+                return False
+            return None
+        source = next((item.user_event for item in self.history if item.user_event is not None
+                       and sessions_mod.event_message_id(item.user_event) == key), None)
+        pager = self._history_pager
+        if source is None or pager is None or pager.client is None or pager.identity is None:
+            panel._show_attachment_problem("历史回合原话不可核对，不能安全重试。")
+            return False
+        client, identity = pager.client, pager.identity
+        session = self.harness_session_id()
+        ticket = pager.retry_ticket()
+        if ticket is None:
+            return False
+        anchor = self._attachment_anchor(source.identity, source.identity.turn_id)
+        ledgers = panel._attachment_ledgers()
+        prepared = panel._run_on_worker(lambda: sessions_mod.prepare_history_retry(
+            client, identity, key, anchor, ledgers))
+        panel._settle_prepare_release()
+        if (prepared.stale or self._closed or self.turn is not None or session != self.harness_session_id()
+                or ticket != pager.retry_ticket()):
+            return False
+        if prepared.payload is None or isinstance(prepared.payload, Exception):
+            panel._show_attachment_problem(prepared.reason or "历史回合原话不可核对，不能安全重试。")
+            return False
+        original, record, problem = prepared.payload
+        if problem:
+            panel._show_attachment_problem(problem)
+            return False
+        if record.refs:
+            return panel._retry_with_original_attachments(record, original_user_text=original)
+        return panel._send_text(original, parse_commands=False, attachment_paths=(), original_user_text=original)
+
     def retry_turn(self) -> bool:
         """「重试」：同一会话/分支上把**原来那句话**重新提交一次（新的 nonce）。
 
@@ -1964,61 +3561,109 @@ class HarnessLane:
         last = self._last
         if not last:
             return False
+        origin = self._last_origin or self._context_token()
+        if not self._recovery_action_matches(origin):
+            return False      # 这张恢复卡属于已经切走/正在切走的上下文
         if self.turn is not None:
             return False      # 还有一轮在跑：不叠第二个回合
-        turn, refusal = self.panel._retry_attachment_turn(last["display_text"])
-        if refusal:
-            self.panel._show_attachment_problem(refusal)
+        if self._recovery_submit_blocked():
             return False
+        if last.get("goal_id"):
+            return self._resume_last_goal(last["goal_id"])
+        turn = None
+        if last.get("has_attachments"):
+            ledger = self.panel._attachment_ledger(self.attachment_ledger_session())
+            if ledger is not None and last.get("anchor"):
+                turn, _ = ledger.lookup_harness(last["anchor"])
+            if turn is None:
+                self.panel._show_attachment_problem("找不到原回合的已核对附件，不能安全重试。")
+                return False
         self._retry_count += 1
         if turn is not None:
-            # 账本里有这份记录：面板那条入口会把原附件重新挂上，并走同一条发送路径
-            # （`_send_text` → 本协作对象的 `send_text`），所以复制/记账/清场只有一份实现。
-            return self.panel._retry_with_original_attachments(turn)
+            return self.panel._retry_with_original_attachments(
+                turn, original_user_text=last.get("original_user_text"))
         context = context_mod.build(
             self.panel.config,
             session=self.panel.session,
+            history=session_view.model_history(self.panel.config, self.panel.session),
             user_text=last["user_text"],
+            original_user_text=last.get("original_user_text"),
             display_text=last["display_text"],
-            plan=self._plan_for_context(),
-            plan_mode_text=plan_mode_mod.harness_instruction(self.panel.plan_state()),
+            **self._plan_context_args(last.get('approved_plan')),
         )
+        # 重试的上下文里没有新的图片（带附件的那条走 `_retry_with_original_attachments`
+        # 的发送路径）：上一轮的图片事实不能拿来当这一轮的。
+        self._forget_image_facts()
         self.panel._add_bubble(ROLE_ASSISTANT).set_state(STATE_STREAMING)
+        ticket = self._begin_dispatch_ticket(uuid.uuid4().hex, origin)
         self.panel._set_state("正在重试…", kind=STATE_BUSY)
         self.panel._set_busy(True)
         self._drop_recovery_card()
         self._drop_reconcile_card()
         return self._dispatch(context, last["display_text"],
-                              nonce_suffix=f":retry{self._retry_count}")
+                              approved_plan=last.get('approved_plan'),
+                              nonce_suffix=f":retry{self._retry_count}",
+                              context_origin=origin, turn_id=ticket.turn_id,
+                              ticket=ticket)
+
+    def _resume_last_goal(self, goal_id) -> bool:
+        from .goal_continue import resume_goal
+
+        accepted, reason = resume_goal(self.panel, goal_id)
+        if not accepted and reason:
+            self.panel._set_state(reason, kind=STATE_FAILED)
+        return accepted
 
     def continue_turn(self) -> bool:
         """「继续」：同一会话/分支上新开一轮，把上一轮的事实带进去（不重放旧动作）。"""
+        return self._continue_from_last(keep_goal=True)
+
+    def keep_without_budget(self) -> bool:
+        """「不加预算，新开一轮」：从用户原话重开普通一轮，不碰已经耗尽的续作额度。
+
+        与 :meth:`continue_turn` 只差一件事：不把 `_last.goal_id` 当成这一拍的目标。
+        预算耗尽时卡片给的是"不加预算，新开一轮"——那一下必须真的新开，而不是再撞
+        一次 `goal.resume`/续作受理（引擎会以同一个预算理由拒绝）。
+        """
+        return self._continue_from_last(keep_goal=False)
+
+    def _continue_from_last(self, *, keep_goal: bool) -> bool:
         last = self._last
         view = self.last_view
         if not last or view is None or not view.is_terminal or self.turn is not None:
             return False
+        origin = self._last_origin or self._context_token()
+        if not self._recovery_action_matches(origin):
+            return False      # 这张卡属于已经切走/正在切走的上下文
+        if self._recovery_submit_blocked():
+            return False
+        if keep_goal and last.get("goal_id"):
+            return self._resume_last_goal(last["goal_id"])
         recovery = context_mod.continuation_text(view)
         context = context_mod.build(
             self.panel.config,
             session=self.panel.session,
+            history=session_view.model_history(self.panel.config, self.panel.session),
             user_text=last["user_text"],
+            original_user_text=last.get("original_user_text"),
             display_text=last["display_text"],
             recovery_text=recovery,
-            plan=self._plan_for_context(),
-            plan_mode_text=plan_mode_mod.harness_instruction(self.panel.plan_state()),
+            **self._plan_context_args(last.get('approved_plan')),
         )
+        # 续作/追加预算的上下文里没有新的图片：不要把上一轮的图片事实重说一遍。
+        self._forget_image_facts()
         self.panel._add_bubble(ROLE_ASSISTANT).set_state(STATE_STREAMING)
+        ticket = self._begin_dispatch_ticket(uuid.uuid4().hex, origin)
         self.panel._set_state("正在接着做…", kind=STATE_BUSY)
         self.panel._set_busy(True)
         self._drop_recovery_card()
         self._drop_reconcile_card()
         return self._dispatch(context, last["display_text"],
+                              approved_plan=last.get('approved_plan'),
                               recovery_text=recovery,
-                              nonce_suffix=f":continue{self._retry_count + 1}")
-
-    def _remember_reasoning_preference(self, expanded: bool) -> None:
-        """思考展开偏好落进配置（界面状态，不是会话事实）。"""
-        session_mod.set_reasoning_preference(self.panel.config, bool(expanded))
+                              nonce_suffix=f":continue{self._retry_count + 1}",
+                              context_origin=origin, turn_id=ticket.turn_id,
+                              ticket=ticket)
 
     def _remember_steps_preference(self, expanded: bool) -> None:
         """工具步骤展开偏好落进配置（与上一条同一条口径、同一个落点）。
@@ -2049,35 +3694,47 @@ class HarnessLane:
         2. **追加不是"再开一轮"**。载荷里带 `budgetTopUp{stoppedTurnId, requestedBy,
            requests, wallClockMs}`，`stoppedTurnId` 就是**这一轮**在 Harness 里的回合 id
            （`view.turn_id`，不是产品侧那个 nonce）。能不能给、给多少由 Harness 按它自己
-           的 durable 记录判（一次一轮），产品这边不预判也不吞理由。
+           的 durable 记录判（一次一轮）；引擎明确不适用的 token 追加不展示入口。
         3. **被拒不许记成已追加**。只有 `_dispatch` 返回 True（提交被受理）才记下这次
            追加；被拒时把 Harness 的理由上状态行，并保持"没追加过"。
         """
         offer = self._top_up_offer()
         last = self._last
-        if offer is None or not last or self.turn is not None:
+        if (offer is None or not last or self.turn is not None or self.panel._busy
+                or self.panel.preparing_attachments()):
             # 没有可追加的一轮 / 上一轮还在跑：一个回合都不提交（叠第二个回合是另一种故障）。
+            return False
+        origin = self._last_origin or self._context_token()
+        if not self._recovery_action_matches(origin):
+            return False      # 这张预算卡属于已经切走/正在切走的上下文
+        if self._recovery_submit_blocked():
             return False
         recovery = context_mod.continuation_text(self.last_view)
         context = context_mod.build(
             self.panel.config,
             session=self.panel.session,
+            history=session_view.model_history(self.panel.config, self.panel.session),
             user_text=last["user_text"],
+            original_user_text=last.get("original_user_text"),
             display_text=last["display_text"],
             recovery_text=recovery,
-            plan=self._plan_for_context(),
-            plan_mode_text=plan_mode_mod.harness_instruction(self.panel.plan_state()),
+            **self._plan_context_args(last.get('approved_plan')),
         )
+        # 追加预算的上下文里没有新的图片：上一轮的图片事实不能拿来当这一轮的。
+        self._forget_image_facts()
         self.panel._add_bubble(ROLE_ASSISTANT).set_state(STATE_STREAMING)
+        ticket = self._begin_dispatch_ticket(uuid.uuid4().hex, origin)
         self.panel._set_state("正在接着做…", kind=STATE_BUSY)
         self.panel._set_busy(True)
         self._drop_recovery_card()
         self._drop_reconcile_card()
         accepted = self._dispatch(
             context, last["display_text"],
+            approved_plan=last.get('approved_plan'),
             recovery_text=recovery,
             nonce_suffix=f":topup{self._retry_count + 1}",
             budget_top_up=top_up_mod.ask_payload(offer),
+            context_origin=origin, turn_id=ticket.turn_id, ticket=ticket,
         )
         if not accepted:
             return False
@@ -2103,17 +3760,19 @@ class HarnessLane:
                 stale.deleteLater()
             return
         current = self._top_up_card
-        if current is not None and current.action_button.text() == offer.action_text:
+        if (current is not None and current.action_button.text() == offer.action_text
+                and current.title_label.text() == offer.title and current.detail_label.text() == offer.detail):
             current.setVisible(True)
-            return      # 同一张卡、同一句话：不重建（重建会把焦点与滚动位置抖一下）
+            return
         self._drop_budget_top_up_card()
+        token = self._context_token()
         card = BudgetTopUpCard(
             self.panel.conversation_body,
             offer=offer,
-            on_top_up=self.grant_budget_top_up,
-            # 「不加预算，新开一轮」走的是既有的「继续」：那条路径从没有变过，
-            # 也不该因为多了这一次追加就少掉一个出口。
-            on_keep=self.continue_turn,
+            on_top_up=self._bound_action(self.grant_budget_top_up, token),
+            # 「不加预算，新开一轮」是新开一条普通回合：不能复用「继续」的目标分支，
+            # 否则它会再撞一次已经耗尽的续作额度（同一个预算理由必然被拒）。
+            on_keep=self._bound_action(self.keep_without_budget, token),
         )
         self.panel.conversation_layout.insertWidget(
             self.panel.conversation_layout.count() - 1, card)
@@ -2153,7 +3812,9 @@ class HarnessLane:
 
         判据是 **(会话, 分支) 与"现在该用的那一个"逐维比**：
         * **会话不同 ⇒ 无条件丢弃**（分支空不空都一样，默认分支也是别人家的）；
-        * 会话相同再看分支：登记表里有撤回记录才比分支。
+        * 会话相同再看分支：**已受理回合**的线上分支优先（服务端当前头），没有
+          在途回合才看登记表里的撤回记录。登记表可能落后（撤回写盘失败后重启），
+          本地提示不许否决引擎已经受理的分支。
         """
         branch = str(getattr(view, "branch_id", "") or "")
         session = str(getattr(view, "session_id", "") or "")
@@ -2167,19 +3828,92 @@ class HarnessLane:
         if not branch:
             return False
         try:
-            from . import message_recall
-
-            current = message_recall.current_branch(self.panel.config, session or
-                                                    self.harness_session_id())
-        except Exception:  # noqa: BLE001 - 读不到登记表 = 没有撤回记录，按原样处理
-            return False
+            current = self._selected_branch(current_session)
+        except Exception:  # noqa: BLE001 - 分支未知时不能认领迟到帧
+            return True
         return bool(current) and branch != current
+
+    def _selected_branch(self, session):
+        from . import message_recall
+
+        identity = getattr(self.turn, 'identity', None)
+        accepted = ''
+        if getattr(identity, 'session_id', '') == session:
+            accepted = getattr(identity, 'branch_id', '')
+            recalled = getattr(self, '_recalled_branch', ())
+            if (recalled and len(recalled) == 3
+                    and recalled[0] == session
+                    and recalled[1] == wire_turn_id(self.turn)
+                    and recalled[2]):
+                accepted = recalled[2]
+        return message_recall.attribution_branch(self.panel.config, session, accepted)
+
+    def composer_owner(self):
+        from .turn_queue import ComposerOwner
+
+        if session_mod.engine_mode(self.panel.config) == session_mod.ENGINE_OFF:
+            return ComposerOwner(self.panel._current_session_id())
+        session = self.harness_session_id()
+        from . import message_recall
+
+        try:
+            branch = self._selected_branch(session)
+        except message_recall.BranchRegistryError:
+            return ComposerOwner(session)
+        return ComposerOwner(session, branch or session_mod.BRANCH_DEFAULT)
+
+    def _adopt_editor_head(self, assistant, identity):
+        panel = self.panel
+        owner = self.composer_owner()
+        store = panel._draft_store()
+        if owner.session_id != identity.session_id:
+            raise harness_client_mod.SubmitNotSent('会话已切换')
+        if store is not None and store.branch_id == identity.branch_id:
+            if not owner.matches(identity):
+                assistant._adopt_accepted_head(identity)
+            return False
+        if store is not None and not panel._stash_draft():
+            raise harness_client_mod.SubmitNotSent('旧分支草稿无法保存，请先保留输入')
+        assistant._adopt_accepted_head(identity)
+        panel._composer_epoch += 1
+        panel._session_generation = getattr(panel, "_session_generation", 0) + 1
+        panel._restore_draft()
+        panel._sync_queue_strip()
+        return True
+
+    def _panel_destroyed(self) -> bool:
+        if isValid(self.panel):
+            return False
+        log.debug("丢弃助手面板销毁后到达的 Harness 界面回调")
+        return True
+
+    def _owns_terminal_ui(self, view) -> bool:
+        turn = self.turn
+        terminal_id = _terminal_turn_id(view)
+        if turn is None:
+            previous = self.last_view
+            if previous is None:
+                return True
+            previous_id = _terminal_turn_id(previous)
+            if terminal_id == previous_id:
+                return True
+            return (getattr(view, "turn_generation", -1) > getattr(previous, "turn_generation", -1))
+        active_id = turn_identity(turn)[1]
+        if active_id:
+            return terminal_id == active_id
+        owns = getattr(turn, "_own_terminal", None)
+        return owns(view) if owns is not None else not terminal_id
 
     def on_view(self, view) -> None:
         """投影变化 → 气泡（正文/思考/工具行）、任务进展与审批卡（GUI 线程）。"""
-        if view is None:
+        if view is None or self._panel_destroyed():
             return
         if self._view_belongs_elsewhere(view):
+            return
+        if getattr(view, "terminal_state", "") and not self._owns_terminal_ui(view):
+            self._note_memory_terminal(view)
+            return
+        if not self._permits_history_view(view):
             return
         panel = self.panel
         bubble = panel._active_bubble()
@@ -2372,6 +4106,19 @@ class HarnessLane:
             f"{detail}",
             detail=detail)
 
+    def _plan_context_args(self, approved_plan=None):
+        """在 GUI 线程固定投影和线上归属，装配线程只用本地会话定位计划文件。"""
+        if approved_plan is not None:
+            return dict(plan_owner=self.composer_owner(),
+                        plan_mode_text=plan_mode_mod.render_for_prompt(approved_plan, harness=True))
+        view = self.last_view
+        plan = self._plan_for_context()
+        state = self.panel.plan_state()
+        owner = self.composer_owner() if plan is not None else None
+        if plan is not None and getattr(view, 'branch_id', '') and not owner.matches(view):
+            plan = None
+        return dict(plan=plan, plan_owner=owner, plan_mode_text=plan_mode_mod.harness_instruction(state))
+
     def _plan_for_context(self):
         """本分支日志里最后一次 `plan.update` 的输出 → 计划快照（X12）。
 
@@ -2381,14 +4128,64 @@ class HarnessLane:
         """
         return self.plan_snapshot()
 
+    def _release_terminal(self, view, mirror, *, recalled=False, release_busy=True) -> None:
+        panel = self.panel
+        self._drop_approval_card()
+        self.unwatch_questions()
+        self._conclude_question_cards()
+        self.turn = None
+        self.last_view = None if recalled else view
+        sessions_mod.note_session(
+            panel.config, self.harness_session_id(),
+            terminal=view.terminal_state, state=sessions_mod.STATE_IDLE, turns=1,
+            workspace=str(getattr(self._assistant, "workspace", "") or panel.live_harness_workspace()),
+        )
+        self.text = ""
+        self.reasoning = ""
+        panel._active_request_id = None
+        if not recalled:
+            self._note_top_up_turn(view)
+        panel._mirror_publish(mirror)
+        if release_busy:
+            panel._set_busy(False, rail_async=True)
+
+    def _settle_recalled_turn(self, view) -> None:
+        """fork 后只释放仍由原轮持有的运行状态，旧投影不能成为新分支的 last_view。"""
+        panel = self.panel
+        session, wire = turn_identity(self.turn)
+        if (not wire or self._recalled_branch[:2] != (session, wire)
+                or session != self.harness_session_id() or getattr(view, 'session_id', '') != session
+                or getattr(view, 'branch_id', '') != self.turn.identity.branch_id
+                or not self._owns_terminal_ui(view) or not getattr(view, 'terminal_state', '')
+                or panel._active_request_id != self.turn.turn_id):
+            return
+        self._note_memory_terminal(view)
+        panel.hold_queue()
+        panel._drop_pending_plan_start()
+        panel._settle_turn_job(view.job_view()['status'])
+        panel._set_state('')
+        self._release_terminal(view, MIRROR_STOPPED, recalled=True)
+
     def on_terminal(self, view) -> None:
         """终态：气泡收口 + 任务结算 + 失败/预算给重试或继续（全部来自同一份投影）。"""
-        if view is None:
+        self._maybe_retire_relays(view)
+        if view is None or self._panel_destroyed():
             return
         if self._view_belongs_elsewhere(view):
+            self._settle_recalled_turn(view)
+            return
+        if not self._owns_terminal_ui(view):
+            self._note_memory_terminal(view)
             return
         panel = self.panel
+        owner_ticket = delivery_context.capture_owner(panel, self)
+
+        def owner_current() -> bool:
+            return delivery_context.owner_matches(
+                owner_ticket, panel, self, allow_closed=True)
         # 真终态到了：此前那条"连接中断/等不到终态"的故障不再成立（H0-F06）。
+        if self.fault is not None:
+            self._clear_need_confirm()
         self.fault = None
         panel._clear_problem(PROBLEM_FAULT)
         # 这一轮结束了：**只**结束自己那一轮（旧终态不碰新的），再通知本面板那一页
@@ -2396,7 +4193,10 @@ class HarnessLane:
         self._note_memory_terminal(view)
         job = view.job_view()
         bubble = panel._active_bubble()
-        usage = self._turn_usage(view)
+        # _release_terminal 会摘掉 turn，只在这里留本地归属，清 busy 后才读账。
+        usage_client = getattr(self._assistant, '_client', None)
+        usage_identity = self._background_local_identity(view.session_id, client=usage_client)
+        usage_generation = self._usage_generation()
         # 模型额度：这一次接线上"补了/裁了什么"的事实（`HarnessAssistant.model_limits`）。
         # 读这一格而不是解析 argv——那份数字只有一处出处（`harness_session`）。这里不调
         # `self.assistant()`：终态不该为一个只用来读一格事实的东西再懒建一次接线。
@@ -2410,16 +4210,14 @@ class HarnessLane:
                 code = (view.reason_codes or ("",))[0]
                 bubble.inconclusive(report_mod.headline_for(code) or view.summary,
                                     view.summary_detail, state=view.summary)
+            elif verb == "conclude":
+                bubble.conclude(view.summary, view.summary_detail)
             elif verb == "fail":
                 bubble.fail(job["error"] or view.summary or "这一轮没有做成")
             else:
                 bubble.finish(view.answer_text)
-            # 逐请求明细挂在同一格气泡的悬停上：一行汇总在状态行，明细在 hover，
-            # 两者都来自刚取的这一回合的账（`usage.query`），不从事件流里另拼一份。
-            # 模型额度那段（`notes` 原文 + 真的交给 Harness 的输出额度）接在同一处：
-            # 它也是"这一轮的数字到底是多少"的诊断，不该另开一个面。
-            detail = "\n\n".join(part for part in (
-                usage_mod.tooltip(usage), report_mod.model_limit_detail(limits)) if part)
+            # 模型额度立即可见，用量明细稍后补到同一格气泡。
+            detail = report_mod.model_limit_detail(limits)
             if detail:
                 bubble.setToolTip(detail)
         if view.terminal_state == "cancelled":
@@ -2427,6 +4225,11 @@ class HarnessLane:
             mirror = MIRROR_STOPPED
             # W9-UX：这一轮是停下来的 → 回合队列保留但**不自动派发**（停止优先于队列）。
             panel.hold_queue()
+            # 引擎侧取消（不经过 `stop_message`）同样撤掉待派发的批准：收口那一拍
+            # `_set_busy(False)` 之前槽位必须已经是空的。
+            drop = getattr(panel, "_drop_pending_plan_start", None)
+            if drop is not None:
+                drop()
         elif job["status"] == jobs_mod.STATUS_DELIVERED_UNVERIFIED:
             # 第五态（W30-N07）：结算成 job 自己的**中性终止**状态——不是 `done`、也不是
             # `failed`。漏掉这一支就会落到下面的 `else`，把"已答复、未核验"记成失败。
@@ -2453,154 +4256,264 @@ class HarnessLane:
         # L1 产品侧：回合结束是"后台服务状态变了"的唯一确定时刻（本轮的可能刚被停、
         # 用户保留过的仍在跑）。**读一次**，不轮询。
         self.refresh_background_services()
-        self._drop_approval_card()
-        self._conclude_question_cards()
-        self.turn = None
-        self.last_view = view
-        sessions_mod.note_session(
-            self.panel.config, self.harness_session_id(),
-            terminal=view.terminal_state, state=sessions_mod.STATE_IDLE,
-            turns=max(1, len(view.tools) and 1 or 1),
-            workspace=str(getattr(self._assistant, "workspace", "") or self.panel.live_harness_workspace()),
-        )
-        self.text = ""
-        self.reasoning = ""
-        panel._active_request_id = None
-        # 追加花在哪一轮上：追加之后的第一条视图/终态到达时才拿得到这个 id。
-        self._note_top_up_turn(view)
-        panel._mirror_publish(mirror)
-        panel._set_busy(False)
-        # 状态行 = 结论 + 这一回合的用量汇总 + 模型额度被补/被裁的那一句（同一行，
-        # 每一项取不到就不加）。用量与额度都是旁路：`_turn_usage` 与
-        # `model_limit_state` 永不抛，两样都没有时这一行与改造前逐字相同。
-        # 第五终态（`delivered_unverified`）：正文就是答复，这一行**什么都不说**。
-        # 不能说「完成」——这一轮没有任何判据；也不能贴「已答复，未独立核验」——那是
-        # 内核词汇。用量已经在输入框下面那行小字里（用户口径：`本对话 12k tokens`），
-        # 在这里再报一遍就是同一件事说两个地方。整行收起，高度还给内容。
+        if not owner_current():
+            return
+        self._release_terminal(view, mirror, release_busy=False)
+        if not owner_current():
+            return
+        # 先显示结论与模型额度。用量回执只能补充仍由这一轮持有的状态行。
+        # 第五终态（`delivered_unverified`）：正文就是答复，这一行**什么都不说**——
+        # 内核词汇不上用户屏。用量已经在输入框下面那行小字里（用户口径：
+        # `本对话 12k tokens`），在这里再报一遍就是同一件事说两个地方。
+        # 整行收起，高度还给内容。
         silent_state = outcome == jobs_mod.STATUS_DELIVERED_UNVERIFIED
         state = "" if silent_state else (conclusion or "完成")
-        usage_line = "" if silent_state else usage_mod.summary_line(usage)
         # 额度那一句**留着**：它说的是"你要的输出上限被裁了"，是一条可得可查的事实，
         # 不是对结果的评价。吞掉它就等于让用户以为自己拿到的是满额。
         limit_line = report_mod.model_limit_state(limits)
-        # 结论行的依据（tooltip）由投影给（`summary_detail`），目前两种事实会填它：
-        # ①"原因码认不出"（D4.5-A8 开口-1，带原始码与"怎么查"）；②第五终态
-        # 「已答复，未独立核验」（W30-N07，点明本轮未设置独立判据 + Harness 原话）。
+        blocked_top_up = top_up_mod.blocked_text(getattr(view, "token_top_up_block", None))
         # W9-UX §3.10：配色档也由投影给（`summary_kind`）——「没人判过」是中性档，
         # 面板不再从原因码自己推一遍（推一遍就是第二个真相）。
+        state_detail = str(getattr(view, "summary_detail", "") or "")
         panel._set_state(
             # 追加过就带上「本轮已追加 1 次：+N 请求」（D3 第③条：这一句必须如实出现在
             # 状态行上）。没追加过时 `with_top_up` 原样返回，这一行与改造前逐字相同。
             state_row_mod.with_top_up(
-                " · ".join(part for part in (state, usage_line, limit_line) if part),
+                " · ".join(part for part in (state, blocked_top_up, limit_line) if part),
                 self._top_up),
             kind=str(getattr(view, "summary_kind", "") or ""),
-            tooltip=str(getattr(view, "summary_detail", "") or ""))
+            tooltip=state_detail)
+        if state_detail and view.terminal_state == projection_mod.TERMINAL_BUDGET:
+            panel.state_label.setToolTip(state_detail)
+        self._start_turn_usage(view, usage_client, usage_identity, usage_generation, bubble, silent_state)
         self._show_recovery_card(view)
         # H0-W76 ④：把 harness 交出来的计划稿交给产品状态机，并刷一次计划 UI——
         # 默认引擎上"计划卡始终不出现"就是从这一格断的（没有 `submit_plan` 工具，
         # 却没有第二条把计划交上去的路）。
-        self._adopt_harness_plan()
-        panel.refresh_sessions()
+        self._adopt_harness_plan(view.turn_id, expects_plan=self._turn_wrote_plan(view))
+        # 转向 = 改写计划：这一轮被转向过的话，旧步骤必须被作废或改写——没改写就当场
+        # 说出来（`steer_cancel` R3：两套产物并存的根在这里）。
+        self._settle_steer_plan(view)
+        # 排队（`deferred`）的插话在这一拍必须落成已送达/未送达：回合都结束了还挂着
+        # "排队"，用户就永远不知道那句话进没进（Astra §4 的终态核对）。
+        self._settle_steer_deliveries(view)
+        if not owner_current():
+            return
+        was_busy = bool(getattr(panel, "_busy", False))
+        panel._set_busy(False, rail_async=True)
+        if not was_busy:
+            session_rail_refresh.refresh_after_terminal(panel, self, owner_ticket)
+        if not owner_current():
+            return
         panel._scroll_to_bottom_soon()
+        if not owner_current():
+            return
         # 记忆页唯一的一次通知：这一轮结束了，**本面板**那一页开着才重画（重画才读库）。
         self._refresh_memory_page()
+        if not owner_current():
+            return
+        panel._notify_harness_terminal(view)
+        if not owner_current():
+            return
+        panel.goal_autocontinue.terminal(self, view)
 
-    def _adopt_harness_plan(self) -> None:
-        """把 harness 的 `plan.update` 快照交给产品状态机（**只在规划态**，因此只交一次）。
+    @staticmethod
+    def _turn_wrote_plan(view) -> bool:
+        """本轮的展示窗口里有没有 `plan.update`（`ToolRow.tool_name`）。
 
-        为什么需要这一格（H0-W76 ④）：默认引擎的工具面里**没有** `submit_plan`——那是产品
-        自己的工具，只在旧引擎上。于是 `/plan` 之后 `plan-mode/<sid>.json` 永远是空稿，
-        `plan_card.card_visible` 要求"有步骤"，计划卡自然一次都不出现（W75 §3.1 第 2 点）。
+        这是"要不要采纳、丢了要不要报"的唯一终态证据：**没有这一行 = 这一轮本来没写
+        计划**，普通计划模式回合完全可以只调研不改计划，那不该报错（F2 的假警报就是
+        把"没有"读成了"丢了"）。反过来，有这一行而投影里那份仍是别的回合，才是真丢失。
 
-        交法不是"再存一份计划"，而是**喂同一个出口**：`plan_mode.submit` 是"提交计划"
-        的唯一函数（旧引擎由 `submit_plan` 工具调它），提交后状态是
-        `awaiting_approval`——所以下一次回合不会再提交一遍（判据就是状态本身），用户点
-        「开始执行」走的也是同一个 `approve`。计划正文只有一份落点
-        （`plan-mode/<sid>.json`），harness 的 `plan.update` 在这台引擎上只是它的喂料。
-
-        失败不阻断任何东西：计划稿采纳是旁路，卡晚一拍出现也不会让文件被写掉。
+        边界：`view.tools` 是**展示窗口**（最近 `MAX_TOOL_ROWS` 行），一轮里工具多到把
+        `plan.update` 挤出窗口时这里会给 False——那种情形下 adopt 仍然按"投影里最新一份
+        的 `turn_id` 是不是本轮"判，认得出就照常采纳；只有"挤出了窗口 ∧ 投影也丢了"
+        才会退回静默跳过（修前的行为），不制造假警报。
         """
-        try:
-            from . import plan_mode as plan_mode_mod
+        turn_id = str(getattr(view, "turn_id", "") or "")
+        for row in (getattr(view, "tools", ()) or ()):
+            if str(getattr(row, "tool_name", "") or "") != projection_mod.PLAN_TOOL:
+                continue
+            owner = str(getattr(row, "turn_id", "") or "")
+            if not turn_id or not owner or owner == turn_id:
+                return True
+        return False
 
-            panel = self.panel
+    def _adopt_harness_plan(self, turn_id: str = "", *, expects_plan: bool = False,
+                            _retry: bool = True) -> None:
+        """把本轮的 `plan.update` 交给产品状态机，不重交分支历史里的旧计划。
+
+        三种结局必须分开（`expects_plan` 由终态给出：本轮的 `view.tools` 里有没有
+        `plan.update`，见 :meth:`_turn_wrote_plan`）：
+
+        * `expects_plan is False` —— **本轮本来没写计划**（分支里没有计划，或最新一份还是
+          上一轮的）：不重读、不挂新的问题行，并且把**上一轮**留下的那条问题行收掉——它
+          说的是上一轮的事，本轮一个字都没写过计划，常驻在屏上就是"常显问题行"；
+        * `expects_plan is True` —— 本轮确实写了，投影里那份却仍是别的回合：终态那一拍剩下
+          的 `changed` 帧正是在同一个事件循环里折进投影的，所以先排**一拍零延时重读**；
+          重读仍认不出本轮才 WARNING + 常显问题行（真实丢失必须看得见）；
+        默认 `expects_plan=False` 就是"没有证据就不指控"：只有终态（
+        :meth:`_turn_wrote_plan`）说本轮写过计划时才会重读与报警，调用方不该靠猜。
+        生产调用点只有一个（`on_terminal`），它必须把这个事实传进来。
+
+        这条函数**永不抛**：它跑在 `on_terminal` 的尾部之前，一次读盘/读状态的异常不许把
+        终态收口（`refresh_sessions` / 记忆页 / `goal_autocontinue.terminal`）一起打断（F4）。
+        已关闭的接线连入口都不进：`close()` 之前排进去的那一拍重读必须变成空操作（F3）。
+        """
+        panel = self.panel
+        #: 走到"真的要把这份计划交给状态机"那一步没有：失败要不要报，取决于它。
+        #: 卡在"投影还没认领本轮"那一关时只有终态证据能说话（F2）；一旦开始采纳，任何
+        #: 失败（例如状态机拒了凭据步骤）都是**已经发生的事实**，必须照样说出来。
+        adopting = False
+        try:
+            if getattr(self, "_closed", False):
+                return
+            if not expects_plan:
+                # 没有 `plan.update` 证据的回合：上一轮那条「计划没能上卡」到此为止。
+                # 只在**没有证据**时收口——终态说本轮写过计划（`expects_plan=True`）时，
+                # 下面照旧"重读一次、仍认不出才报"，真丢失一个字都不许被这条洗掉。
+                clear = getattr(panel, "_clear_problem", None)
+                if clear is not None:
+                    clear(PROBLEM_PLAN_ADOPT)
             session_id = panel._current_session_id()
-            if not session_id or panel.plan_state() != plan_mode_mod.STATE_PLANNING:
+            if not session_id or panel.plan_state() not in (
+                    plan_mode_mod.STATE_PLANNING, plan_mode_mod.STATE_AWAITING_APPROVAL):
                 return
             snapshot = self.plan_snapshot()
+            owner = str(getattr(snapshot, "turn_id", "") or "")
+            if turn_id and owner != turn_id:
+                self._plan_not_this_turn(panel, turn_id, owner,
+                                         expects_plan=expects_plan, retry=_retry)
+                return
             steps = [str(getattr(item, "text", "") or "").strip()
                      for item in (getattr(snapshot, "items", ()) or ())]
             steps = [step for step in steps if step]
             if not steps:
                 return
-            plan_mode_mod.submit(panel.config, session_id, steps)
-        except Exception:  # noqa: BLE001 - 旁路：失败只让计划卡晚一拍出现
+            # 界由引擎声明（`plan.update` 答案里的 `limits`）：原样交给状态机，产品不另存
+            # 一份数字。旧引擎没声明时这里是 `None`——不猜、也不拿表单的 12/120 顶替。
+            adopting = True
+            plan_mode_mod.submit(panel.config, session_id, steps, editing=False,
+                                 limits=getattr(snapshot, "limits", None))
+        except Exception as error:  # noqa: BLE001 - 旁路：失败不许打断终态收口
             log.warning("Harness 计划稿没有交给状态机（本轮计划卡不出现）", exc_info=True)
+            if adopting or expects_plan:
+                report = getattr(panel, "_set_problem", None)
+                if report is not None:
+                    report(PROBLEM_PLAN_ADOPT, "这一轮的计划没能上卡。",
+                           detail=str(error) or type(error).__name__)
+        else:
+            clear = getattr(panel, "_clear_problem", None)
+            if clear is not None:
+                clear(PROBLEM_PLAN_ADOPT)
         try:
-            self.panel._refresh_plan_ui()
+            panel._refresh_plan_ui()
         except Exception:  # noqa: BLE001 - 界面刷不动不该影响终态收口
             log.debug("计划 UI 刷新失败（已忽略）", exc_info=True)
 
-    def _note_pending_items(self, view) -> None:
-        """终态点名的 `pendingItems` 上屏（D4.5-A8 + H0-F13）。
+    def _plan_not_this_turn(self, panel, turn_id: str, owner: str, *,
+                            expects_plan: bool, retry: bool) -> None:
+        """本轮的 `plan.update` 还没被投影认领：按有没有终态证据决定"沉默 / 重读 / 报出来"。
 
-        修前只认 `verification_inconclusive` 这一档，于是**预算耗尽**与**验证失败**
-        的未完成项被主动清掉——那正是用户最需要知道"还差什么"的两种结局。
-
-        现在的判据只有一条：**终态自己点名了 `pendingItems` 就摆出来**。措辞仍分两档
-        （结论与"要补什么"不许混成一句）：
-
-        * `verification_inconclusive` / `delivered_without_criteria`（没人判过）→
-          `INCONCLUSIVE_NOTICE`；
-        * 其余带未完成项的终态（预算耗尽 / 验证失败 / 取消时仍有缺口）→
-          `PENDING_ITEMS_NOTICE`，说的是"这一轮明确没有做完这些"，不冒充"没人判过"。
-
-        `pending_items` 已是投影字段（`harness_projection.Projection.pending_items`）；
-        这里只负责**让它出现在用户眼前**。
-
-        W30-N07（2026-11-17）：第五态 `delivered_without_criteria` 必须归到第一档。
-        修前它落到第二档，于是同一屏的状态行说「已答复，未独立核验」、问题行却说
-        「这一轮还有没做完的项（下面逐条列出，**不是**「没人判过」）」——两句话互相
-        否定，而事实是这一轮压根没有任何判据。
+        重读是**一拍零延时**的排队重跑（不是定时轮询，也不改任何状态）。已关闭的接线
+        既不重读也不报：那一刻谁也不会再画这张卡（F3）。
         """
-        # 延迟导入：键表在 `problem_notice`（它自己不带 panel 依赖），而面板是 Qt 面，
-        # 本模块在 headless 一侧也要能导入。
+        if getattr(self, "_closed", False):
+            return
+        if expects_plan is False:
+            return
+        if retry:
+            QTimer.singleShot(
+                0, panel,
+                lambda: self._adopt_harness_plan(
+                    turn_id, expects_plan=expects_plan, _retry=False))
+            return
+        # 到这里只剩"终态说本轮写过计划"这一种：那是真丢失，必须看得见。
+        log.warning("本轮的计划稿没进投影（本轮 %s / 最新是 %s），这一轮的计划没有上卡",
+                    turn_id or "（未声明）", owner or "（没有计划）")
+        report = getattr(panel, "_set_problem", None)
+        if report is not None:
+            report(PROBLEM_PLAN_ADOPT, "这一轮的计划没能上卡。",
+                   detail=f"投影里还没有本轮的 plan.update（最新是 {owner or '没有'}）")
+
+    def _note_pending_items(self, view) -> None:
+        """按投影原因解释待处理项。没有待处理项时，让答复自然收尾。"""
         from .problem_notice import PROBLEM_VERIFICATION
 
-        codes = {str(dict(entry).get("code") or "")
-                 for entry in (getattr(view, "harness_reason_codes", ()) or ())}
-        items = tuple(str(item) for item in (getattr(view, "pending_items", ()) or ()))
+        items = tuple(str(item) for item in (getattr(view, "pending_items", ()) or ())
+                      if str(item or "").strip())
         if not items:
             self.panel._clear_problem(PROBLEM_VERIFICATION)
             return
-        inconclusive = bool(codes & {"verification_inconclusive",
-                                     "delivered_without_criteria"})
-        notice = INCONCLUSIVE_NOTICE if inconclusive else PENDING_ITEMS_NOTICE
-        detail = (report_mod.delivered_unverified_detail(
-                      getattr(view, "harness_reason_codes", ()) or ())
-                  if "delivered_without_criteria" in codes
-                  else report_mod.pending_items_detail(items))
+        reasons = tuple(dict(entry) for entry in (getattr(view, "harness_reason_codes", ()) or ()))
+        codes = {entry.get("code") for entry in reasons}
+        if codes.intersection({"delivered_without_criteria", "verification_inconclusive"}):
+            self.panel._clear_problem(PROBLEM_VERIFICATION)
+            return
+        notice = PENDING_ITEMS_NOTICE.format(count=len(items))
+        detail = "\n".join(["待处理项：", *items])
         self.panel._set_problem(PROBLEM_VERIFICATION, notice, detail=detail)
 
-    def _turn_usage(self, view):
-        """这一回合的逐请求用量账（`usage.query`），取不到就 `None`。
+    def _cancel_turn_usage(self):
+        self._usage_ticket = None
+        if self._usage_call is not None and isValid(self._usage_call):
+            self._usage_call.cancel()
 
-        为什么不在投影里顺手从 `turn_terminal` 载荷里读：那条载荷只在这条连接**收到**
-        该事件时才有，而面板可能是在回合结束后才接上的（历史会话、重连）。读口必须
-        是"按回合问一次服务端"，也就是面板真正用的那条只读面。
-        """
-        turn_id = str(getattr(view, "turn_id", "") or "")
-        if not turn_id:
-            return None
+    def _usage_generation(self):
+        return (self._context_token(), self.panel._turn_serial, self.panel._composer_epoch,
+                getattr(self._history_pager, 'generation', None), self._recalled_branch)
+
+    def _start_turn_usage(self, view, client, identity, generation, bubble, silent):
+        if self._closed or self.last_view is not view or self.turn is not None:
+            return
+        self._usage_ticket = None
+        turn_id = _terminal_turn_id(view)
+        if (not turn_id or client is None or identity is None
+                or _background_context(identity) != _background_context(view)
+                or generation != self._usage_generation()):
+            return
         try:
-            assistant = self.assistant()
-            client = assistant.client()
-            identity = assistant.identity(self.harness_session_id())
-        except Exception:  # noqa: BLE001 - 没连上就没用量，不是这一轮的失败
-            log.info("Harness 用量读取跳过（连接不可用）", exc_info=True)
-            return None
-        return usage_mod.read_usage(client, identity, turn_id)
+            if self._usage_call is None:
+                self._usage_call = OffThreadCall(self.panel)
+                self._usage_call.settled.connect(self._on_turn_usage)
+            label = self.panel.state_label
+            self._usage_ticket = _UsageTicket(
+                client, identity, turn_id, generation, weakref.ref(bubble) if bubble is not None else None,
+                label.text(), label.property('state'), label.toolTip(), silent)
+            self._usage_call.start(partial(usage_mod.read_usage, client, identity, turn_id))
+        except Exception:  # noqa: BLE001 - 用量旁路不能打断终态通知
+            self._usage_ticket = None
+            log.info('Harness 用量读取未启动', exc_info=True)
+
+    def _on_turn_usage(self, usage, error, _token):
+        ticket, self._usage_ticket = self._usage_ticket, None
+        if not ticket or error or not usage or self._closed or self._panel_destroyed():
+            return
+        panel, view = self.panel, self.last_view
+        if (self.turn is not None or panel._busy or panel._active_request_id is not None
+                or ticket.generation != self._usage_generation()
+                or ticket.client is not getattr(self._assistant, '_client', None)
+                or ticket.turn_id != usage.get('turnId')
+                or ticket.turn_id != _terminal_turn_id(view)
+                or _background_context(ticket.identity) != _background_context(view)):
+            return
+        known = self._background_local_identity(ticket.identity.session_id)
+        if known is not None and known != ticket.identity:
+            return
+        bubble = ticket.bubble() if ticket.bubble else None
+        if bubble is not panel._active_bubble() or (bubble is not None and not isValid(bubble)):
+            return
+        line = usage_mod.summary_line(usage)
+        if not line:
+            return
+        if bubble is not None:
+            bubble.setToolTip('\n\n'.join(filter(None, (usage_mod.tooltip(usage), bubble.toolTip()))))
+        label = panel.state_label
+        if (not ticket.silent and label.text() == ticket.state
+                and label.property('state') == ticket.kind and label.toolTip() == ticket.tooltip):
+            panel._set_state(f'{ticket.state} · {line}', kind=ticket.kind, tooltip=ticket.tooltip)
+            if ticket.tooltip and not ticket.kind:
+                label.setToolTip(ticket.tooltip)
 
     def _conclusion(self, view, outcome: str) -> str:
         """终态那一条结论行的正文（状态行与任务中心共用同一句）。
@@ -2636,7 +4549,7 @@ class HarnessLane:
         pending = tuple(getattr(view, "pending_approvals", ()) or ())
         card = self._approval_card
         if not pending:
-            if card is not None and card.is_resolved():
+            if card is not None and (card.is_resolved() or card.is_pending()):
                 self._clear_need_confirm()
                 return
             self._drop_approval_card()
@@ -2644,6 +4557,12 @@ class HarnessLane:
             return
         request = pending[0]
         request_id = str(getattr(request, "request_id", "") or "")
+        if card is not None and (request_id != card.request_id() or card.is_resolved()):
+            if card.is_pending():
+                self._approval_ticket = None
+            self._unmount_decision("approval", card)
+            card.deleteLater()
+            card = None
         if card is None:
             card = ApprovalCard()
             card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
@@ -2651,27 +4570,7 @@ class HarnessLane:
             self._mount_decision("approval", card)
             self._approval_card = card
             self.panel._sync_empty_state()
-            # 为新卡片设置页面级 Esc 快捷键
             self._setup_approval_shortcut(request_id)
-        else:
-            # 如果是同一个请求，隐藏之前的 diff 显示
-            if request_id == card.request_id() and not card.is_resolved():
-                if hasattr(card, '_diff_display'):
-                    card._diff_display.setVisible(False)
-            else:
-                # 新请求（或同一请求服务端仍在挂、本地已收尾）：清理旧卡片并创建新卡
-                old_card = card
-                self._unmount_decision("approval", old_card)
-                old_card.deleteLater()
-                # 创建新卡
-                card = ApprovalCard()
-                card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-                card.answered.connect(self._on_approval_answered)
-                self._mount_decision("approval", card)
-                self._approval_card = card
-                self.panel._sync_empty_state()
-                # 为新卡片设置页面级 Esc 快捷键
-                self._setup_approval_shortcut(request_id)
         card.show_request(request)
         # 来自子任务的审批与父回合自己的那条长得一样：按"允许"之前得知道是哪个
         # child 在问（同一个应答通道，不是第二套）。
@@ -2680,23 +4579,34 @@ class HarnessLane:
         self.panel._scroll_to_bottom(force=False)
 
     def _setup_approval_shortcut(self, request_id: str) -> None:
-        """设置页面级 Esc 快捷键，只拒绝当前 requestId。"""
-        # 先清理已有的快捷键
+        """Esc 拒绝当前审批——**作用域只到这张卡**，不是整个面板（终审 F3）。
+
+        改前是 `QShortcut(Qt.Key_Escape, self.panel)`（窗口级）：不管焦点在辅助页的返回
+        按钮、页内确认条还是输入法组合态，都会先被它吃掉、当成"拒绝"。注释写着"仅当审批
+        卡片可见"，回调却只比 `requestId`。现在把快捷键挂到审批卡本身并收窄到卡片子树：
+        只有焦点落在**这一张可见的卡**上时 Esc 才代表拒绝它。焦点在别处（输入区、坞滚动
+        区、面板本身）时由面板 `keyPressEvent` 兜底，同样要求这张卡是**可见的活卡**。
+        """
         self._clear_approval_shortcut()
+        card = self._approval_card
+        if card is None:
+            return
         from PySide6.QtGui import QShortcut
         from PySide6.QtCore import Qt
 
-        # 创建快捷键，绑定到面板
-        shortcut = QShortcut(Qt.Key_Escape, self.panel)
-        # 仅当审批卡片可见时激活
+        shortcut = QShortcut(Qt.Key.Key_Escape, card)
+        shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
         def on_esc():
-            if self._approval_card and self._approval_card.request_id() == request_id:
-                self._approval_card._clicked("deny")
+            if (self._approval_card is card and card.request_id() == request_id
+                    and not card.is_resolved()):
+                card._clicked("deny")
+
         shortcut.activated.connect(on_esc)
         self._approval_shortcut = shortcut
 
     def _clear_approval_shortcut(self) -> None:
-        """清理页面级 Esc 快捷键。"""
+        """清理审批卡作用域的 Esc 快捷键。"""
         if self._approval_shortcut is not None:
             self._approval_shortcut.setEnabled(False)
             self._approval_shortcut.deleteLater()
@@ -2706,27 +4616,116 @@ class HarnessLane:
     def _sync_task_tree(self, view) -> None:
         """子任务行：**结构化行说得算**，durable 工具事实只做兜底与补充。
 
-        每一次视图帧都会走到这里（含重连后的第一帧），所以"订阅/重连后拉同一份 list"不需要
-        另开一条路：拉到了就用它对齐，拉不到就保留上一次折出来的行——读不到不是"没有子任务"。
+        每一次视图帧都会走到这里（含重连后的第一帧）。这一帧**不在 GUI 线程发 RPC**：
+        先用已知的结构化行（后台读取上一次的答案）与这一帧的工具事实对齐，再把"要不要再
+        问一次"交给 `_maybe_read_task_rows`。读不到不是"没有子任务"——缓存里那份照样说得算。
         """
-        tools = tuple(getattr(view, "tools_all", ()) or getattr(view, "tools", ()) or ())
+        if view is None:
+            return
+        session = str(getattr(view, "session_id", "") or "")
+        branch = str(getattr(view, "branch_id", "") or "")
+        reset = False
+        if session and session != self._task_read_session:
+            # 切了会话：上一条会话派出去的读取迟到回来一条都不许写；坞里那几行属于
+            # **另一个会话的回合**，身份也跟着换了，不能拿旧身份继续问（服务端会按
+            # 所有权拒）。清掉身份记账，下一次读取只问新会话自己的回合。
+            self._task_read_session = session
+            reset = True
+        if branch:
+            if self._task_read_branch and branch != self._task_read_branch:
+                # 同一线上会话 fork 到另一分支：旧分支的行、原父身份与列表缓存一条都不留，
+                # 在飞的旧分支读取按代次作废；新分支从自己的身份重新读。
+                reset = True
+            self._task_read_branch = branch
+        elif reset:
+            self._task_read_branch = ""
+        if reset:
+            self._reset_task_state()
+            self._invalidate_task_reads()
+        self._task_view = view
+        self._note_task_facts(self._task_tools(view))
+        self._render_task_tree(view)
+        self._maybe_read_task_rows(view)
+
+    @staticmethod
+    def _task_tools(view) -> tuple:
+        """这一帧的工具行（`tools_all` 优先：历史页可能把当页之外的行也带上）。"""
+        return tuple(getattr(view, "tools_all", ()) or getattr(view, "tools", ()) or ())
+
+    def _reset_task_state(self) -> None:
+        """换会话 / 换分支：这一座坞里的行与原父身份都属于**上一个会话/分支的回合**，一个也不留。"""
+        self._task_rows = {}
+        self._task_canonical = {}
+        self._child_parents = {}
+        self._task_lists = {}
+        self._task_turn_ids = {}
+        self._task_fact_seq = {}
+        self._task_fact_last = {}
+        self._task_read_seen = {}
+        self._drop_task_tree()
+
+    def _drop_task_list_state(self) -> None:
+        """换连线 / 换引擎：旧连接给出的列表答案与由它派生的状态一条也不许再画。
+
+        清的是"从列表来"的那几层（快照 / 结构化缓存 / 显示行 / 出生身份 / 轮转记账）；
+        **这一帧的工具事实（`fold`）不属于任何连接**，所以清完立刻按上一帧重画：派出的
+        那几行当拍回来，不需要等新的列表答案——这不是"清空一切再闪一下"。只有"上一次
+        列表才认识、这一帧的工具事实里没有"的行会真的消失，直到新连接给出答案：那是
+        旧连接的事实，新连接没有证实之前不该继续画。
+        """
+        self._task_lists = {}
+        self._task_canonical = {}
+        self._task_rows = {}
+        self._child_parents = {}
+        self._task_turn_ids = {}
+        self._task_read_seen = {}
+        view = self._task_view
+        if view is not None:
+            self._render_task_tree(view)
+
+    def _render_task_tree(self, view) -> None:
+        """GUI 线程：把"这一帧的工具事实 + 已知的结构化行"画成一棵树。**零 RPC。**"""
+        tools = self._task_tools(view)
         parent_terminal = bool(getattr(view, "is_terminal", False))
-        current_turn = str(getattr(self.turn, "turn_id", "") or "")
+        current_turn = wire_turn_id(self.turn)
         parent_turn = str(getattr(view, "turn_id", "") or "") or current_turn
         folded = task_tree_mod.fold(tools, parent_terminal=parent_terminal)
+        carried = task_carryover.carried(self._task_rows.values())
+        self._prune_task_state(parent_turn, carried, tools)
         canonical = self._task_list_rows(parent_turn)
+        # 后台（`detached`）child 跨回合照旧读：父回合结束之后它不在当前回合那份列表里，
+        # 只能按**它自己出生时那个父回合**的身份再问一次（`task.list` 的所有权判据）。
+        # 这里读的是后台那次读取留下的答案；读不到就退回已知行：读不到 ≠ 没有子任务。
+        extra = self._carried_task_rows(carried, live_turn=parent_turn)
+        if extra:
+            canonical = task_carryover.merge(canonical, extra)
         if canonical is not None:
+            # 这一帧新出现的 child（列表还没轮到它）：它只有摘要事实，先按事实画上；
+            # 列表之后说了它的结局再改口。`reconcile` 只把 `previous` 里"列表没提到"的行
+            # 接住，所以这里把它们并进 `previous`（不并进 canonical：两份行形状不同）。
+            known_rows = tuple(self._task_rows.values())
+            listed_ids = {row.task_id for row in canonical if row.task_id}
+            fresh_rows = tuple(
+                row for row in folded
+                if row.task_id and row.task_id not in listed_ids
+                and row.task_id not in {known.task_id for known in known_rows})
             # 结构化行说得算，并且它们成为下一次的**缓存**：之后 list 断了也不会把状态交回摘要。
             rows = task_tree_mod.reconcile(
                 canonical,
-                previous=tuple(self._task_rows.values()),
+                previous=known_rows + fresh_rows,
                 parent_terminal=parent_terminal)
+            # 列表答案之后又来过新帧事实的那几条 child：状态取**这一帧的事实**，身份、预算
+            # 与后台标记沿用已知行（列表对它们过期了，别的 child 照旧采用列表的结局）。
+            rows = task_carryover.apply_facts(
+                rows, folded, task_ids=self._stale_task_ids())
             self._task_canonical = {
                 row.task_id: row for row in rows if row.task_id}
-        elif parent_terminal and not folded and not self._task_canonical:
+        elif task_carryover.collapse_allowed(
+                self._task_rows.values(), parent_terminal=parent_terminal,
+                folded=folded, canonical=self._task_canonical):
             # 终态的、这一帧连一条子任务事实都没有、也问不到 list 的视图：这个回合就是没有
-            # 子任务（既有规则：整块收起来，不画空壳）。有结构化缓存时不许这样判——那是
-            # 我们已经知道存在的 child。
+            # 子任务（既有规则：整块收起来，不画空壳）。有结构化缓存、或者还有后台活在跑时
+            # 不许这样判——那是我们已经知道存在、只是父回合结束了的 child。
             rows = ()
         else:
             # 摘要只能补结构化行没说过的东西；已知道的状态一个字都不改。
@@ -2745,30 +4744,40 @@ class HarnessLane:
                 self._child_parents = {}
                 self._drop_task_tree()
             return
-        current_identity = getattr(self.turn, "identity", None)
-        current_turn = str(getattr(self.turn, "turn_id", "") or "")
         parent_turn = str(getattr(view, "turn_id", "") or "") or current_turn
         # 一条 child 的**原父回合**只能从它自己那条 `task.spawn` 读出来：切到 T2 之后还要
-        # 读 T1 的 child，拿当前回合去读必然被服务端按所有权拒（`-32042`）。
+        # 读 T1 的 child，拿当前回合去读必然被服务端按所有权拒（`-32042`）。只从列表里
+        # 认识的那几条（重启前派的 / 批量派出没有逐项摘要）：记它**出现在哪个回合那份列表**
+        # 里——那也是它出生的父回合，不许拿当前视图的回合去顶。
         spawn_turns = self._spawn_turns(tools)
+        listed_turns: dict = {}
+        for turn_id, snapshot in self._task_lists.items():
+            for row in snapshot.rows:
+                if row.task_id:
+                    listed_turns[row.task_id] = turn_id
         for row in rows:
             key = row.task_id or f"{parent_turn}:{row.order}"
             self._task_rows[key] = row
             if row.task_id:
-                original = spawn_turns.get(row.task_id) or parent_turn
+                original = (spawn_turns.get(row.task_id) or listed_turns.get(row.task_id)
+                            or parent_turn)
                 self._child_parents[row.task_id] = self._child_parent(
-                    row.task_id, original, current_identity, current_turn)
+                    row.task_id, original, view=view)
 
         panel = self._task_tree
         if panel is None:
             panel = task_tree_view_mod.SubtaskPanel(
                 self.panel.activity_dock,
-                on_cancel=self._on_child_cancel,
+                on_cancel=self._child_cancel_channel,
                 reader=self._read_tool_output,
-                child_reader=self._read_child_task,
+                child_reader=self._child_read_channel,
                 child_live=self._subscribe_child_live,
-                on_cancel_note=self._on_child_cancel_note)
+                on_cancel_note=self._on_child_cancel_note,
+                on_resume=self._child_resume_channel,
+                resume_verdict=self._resume_verdict,
+                on_resume_note=self._on_child_resume_note)
             panel.stopAllResolved.connect(self._on_stop_all_note)
+            panel.resultDropped.connect(self._on_child_result_dropped)
             self.panel.activity_dock.set_widget("subtasks", panel)
             self._task_tree = panel
         refs = {}
@@ -2782,9 +4791,10 @@ class HarnessLane:
             if ref.get("digest"):
                 refs[task_tree_mod._key(row) if turn_id else operation] = ref
         panel.bind_reader(self._read_tool_output)
-        panel.bind_child_reader(self._read_child_task)
+        panel.bind_child_reader(self._child_read_channel)
         panel.bind_child_live(self._subscribe_child_live)
-        panel.bind_canceller(self._on_child_cancel)
+        panel.bind_canceller(self._child_cancel_channel)
+        panel.bind_resumer(self._child_resume_channel)
         panel.bind_task_names(tools)
         panel.show_rows(tuple(self._task_rows.values()), refs=refs,
                         parent_terminal=bool(getattr(view, "is_terminal", False)))
@@ -2804,136 +4814,465 @@ class HarnessLane:
             turns.setdefault(match.group("task"), turn_id)
         return turns
 
-    def _child_parent(self, task_id: str, original: str, current_identity, current_turn: str):
-        """一条 child 的读身份：原父回合不随新回合变，已记下的身份不被空值覆盖。"""
-        previous = self._child_parents.get(task_id)
-        if current_identity is not None and current_turn == original:
-            return (current_identity, original)
-        if previous is not None and previous[1] == original:
-            return previous
-        return (None, original)
+    def _child_parent(self, task_id: str, original: str, *, view=None):
+        """一条 child 的读身份：原父回合不随新回合变，已记下的身份不被空值覆盖。
+
+        `identity` 必须是 **`original` 那个回合自己的身份**：当前的活回合可能是另一轮
+        （旧 view / 迟到帧），拿它的身份给这条 child 当出生身份，服务端会按所有权拒。
+        """
+        identity = self._task_read_identity(original, view=view)
+        return task_carryover.parent_of(
+            self._child_parents.get(task_id), original, identity, original)
+
+    def _task_read_identity(self, turn_id: str, *, view=None):
+        """一个回合的读身份（`SessionIdentity` / 服务端给的等价物）；不知道就是 `None`。
+
+        来源按可信度排：① 已经记下的不可覆盖映射；② 活回合自己的身份；③ 已经落地过的
+        列表答案（那份答案就是用它问出来的）；④ 历史视图自己那一回合：按 view 的
+        session/branch 向接线要一份。**绝不**拿当前活回合的身份给别的回合顶。
+        """
+        turn_id = str(turn_id or "")
+        if not turn_id:
+            return None
+        known = self._task_turn_ids.get(turn_id)
+        if known is not None:
+            return known
+        identity, live = self._child_task_identity()
+        if identity is not None and live == turn_id:
+            self._task_turn_ids[turn_id] = identity
+            return identity
+        snapshot = self._task_lists.get(turn_id)
+        if snapshot is not None and snapshot.identity is not None:
+            self._task_turn_ids[turn_id] = snapshot.identity
+            return snapshot.identity
+        if view is not None and str(getattr(view, "turn_id", "") or "") == turn_id:
+            derived = self._derived_view_identity(view)
+            if derived is not None:
+                self._task_turn_ids[turn_id] = derived
+            return derived
+        return None
+
+    def _derived_view_identity(self, view):
+        """按 view **自己**的 session/branch 要一份身份；接线答不出就是 `None`（不猜）。
+
+        历史帧显式的 main 也要原样保留，不能用在线当前头或撤回登记覆盖。
+        """
+        session = str(getattr(view, "session_id", "") or "")
+        if not session or self._closed or self._assistant is None:
+            return None
+        client = gui_identity.existing_client(self._assistant, self._connection)
+        return self._local_owner(session, client=client, branch_id=getattr(view, 'branch_id', ''))
 
     def _child_task_identity(self):
-        """活回合的读/停身份；历史读由原父映射回答，取消不得借它复活旧回合。"""
+        """活回合的读/停/续身份；旧回合的动作由原父映射回答（见 `_child_read_basis`）。
+
+        只认回执带回的线上 `harness_turn_id`；回执未到时返回 `(None, "")`（不可用），
+        绝不把产品侧的提交标签 `turn_id` 送进 `SessionIdentity.turnId`。身份所属分支必须
+        仍是该会话的 selected branch，撤回 fork 后的旧回合不得再当活身份使用。
+        """
         turn = self.turn
         identity = getattr(turn, "identity", None) if turn is not None else None
-        turn_id = str(getattr(turn, "turn_id", "") or "")
+        turn_id = wire_turn_id(turn)
         if identity is None or not turn_id:
             return None, ""
+        current = self._task_visible_session()
+        if current:
+            try:
+                if session_mod.session_token(identity.session_id) != current:
+                    return None, ""
+            except Exception:  # noqa: BLE001
+                return None, ""
+        verifier = getattr(self, "_selected_branch", None)
+        if callable(verifier):
+            try:
+                selected = verifier(str(getattr(identity, "session_id", "") or ""))
+            except Exception:  # noqa: BLE001 - 取不到配置的轻量宿主沿用活回合身份
+                selected = ""
+            if selected and str(getattr(identity, "branch_id", "") or "") != selected:
+                return None, ""
         return identity, turn_id
 
     def _task_list_rows(self, parent_turn: str):
-        """`task.list` 的结构化行；问不到就返回 `None`。
+        """这一回合已知的 `task.list` 行（**缓存**）；从没读到过就是 `None`。
 
-        只问**当前**回合：老回合没有可用身份（服务端会按所有权拒），而"问不出口"与"没有子
-        任务"在界面上是两件事——所以这里返回 `None` 让调用方保留已知的行，不是空列表。
+        读取本身由 `_maybe_read_task_rows` 在后台派发，这里一次 RPC 都不发。"读到过、但
+        一行都没有"返回空列表——那才是"这个回合没有子任务"；`None` 是"还不知道"，调用方
+        据此保留已知行（读不到 ≠ 没有 child）。
         """
-        identity, turn_id = self._child_task_identity()
-        if identity is None or not turn_id or turn_id != str(parent_turn or ""):
+        snapshot = self._task_lists.get(str(parent_turn or ""))
+        if snapshot is None:
             return None
+        return list(snapshot.fresh(self._task_fact_seq))
+
+    def _carried_task_rows(self, rows, *, live_turn: str):
+        """跨回合行（**缓存读取**）：原父回合的列表，以及"列表先回来、还没被 carried 认出来"的在跑行。
+
+        身份与回合都取它自己出生时那一份（`_child_parents`），拿当前回合去问会被服务端按
+        所有权拒（`-32042`）。问出口在 `_maybe_read_task_rows`；这里只按已经读到的答案合并。
+        """
+        wanted = task_carryover.parents(rows, self._child_parents, live_turn=live_turn)
+        turns = list(wanted)
+        for turn_id, snapshot in self._task_lists.items():
+            if turn_id == str(live_turn or "") or turn_id in turns:
+                continue
+            if any(getattr(row, "is_live", False) or getattr(row, "is_queued", False)
+                   for row in snapshot.fresh(self._task_fact_seq)):
+                turns.append(turn_id)
+        extra: list = []
+        for turn_id in turns:
+            snapshot = self._task_lists.get(turn_id)
+            if snapshot is not None:
+                extra.extend(snapshot.fresh(self._task_fact_seq))
+        return tuple(extra)
+
+    # ------------------------------------------------------------ 列表读取（后台）
+    def _note_task_facts(self, tools) -> None:
+        """这一帧带来**新事实**的 child：它的帧事实代次 +1（同一行重投不算新事实）。
+
+        为什么逐 child 记：一份列表答案只对"读它时已经知道的那几条事实"说得上话。某条
+        child 在读取在飞期间又来了新事实，那一条由**当前帧**说得算；同一次读取里别条
+        child 的结局照旧采用列表（整份作废会把它们一起丢掉）。
+        """
+        for row in tools:
+            name = str(task_tree_mod._field(row, "tool_name") or "")
+            if name not in (task_tree_mod.SPAWN_TOOL, task_tree_mod.READ_TOOL,
+                            task_tree_mod.CANCEL_TOOL):
+                continue
+            summary = str(task_tree_mod._field(row, "summary") or "")
+            task_id = self._task_fact_id(name, summary)
+            if not task_id:
+                continue
+            # 同一行在后续每一帧都会重投一遍：按 `operationId`（没有就按摘要）去重。
+            key = str(task_tree_mod._field(row, "operation_id") or "") or summary
+            if self._task_fact_last.get(task_id) == key:
+                continue
+            self._task_fact_last[task_id] = key
+            self._task_fact_seq[task_id] = int(self._task_fact_seq.get(task_id, 0)) + 1
+            self._task_fact_clock += 1
+            self._task_read_dirty = True
+
+    @staticmethod
+    def _task_fact_id(name: str, summary: str) -> str:
+        """这一行 `task.*` 说的是哪个 child（看不出就是空串，不猜）。"""
+        if name == task_tree_mod.SPAWN_TOOL:
+            match = (task_tree_mod.SPAWN_LINE.match(summary)
+                     or task_tree_mod.QUEUED_SPAWN_LINE.match(summary))
+        else:
+            match = task_tree_mod.TASK_LINE.match(summary)
+        return match.group("task") if match is not None else ""
+
+    def _stale_task_ids(self) -> tuple:
+        """读过之后又来过新帧事实的 child id：列表对它们不再有发言权。"""
+        out: list = []
+        for snapshot in self._task_lists.values():
+            out.extend(snapshot.stale(self._task_fact_seq))
+        return tuple(dict.fromkeys(out))
+
+    def _prune_task_state(self, live_turn: str, carried, tools=()) -> None:
+        """缓存跟着"现在还看得见谁"走：当前视图回合、原父回合、还有在跑行的回合。
+
+        不这么做的话，长会话里每个被派过子的回合都会留一份列表答案（有界读取的另一半）。
+        """
+        keep = {str(live_turn or "")}
+        keep.update(task_carryover.parents(carried, self._child_parents, live_turn=live_turn))
+        for turn_id, snapshot in self._task_lists.items():
+            if any(getattr(row, "is_live", False) or getattr(row, "is_queued", False)
+                   for row in snapshot.fresh(self._task_fact_seq)):
+                keep.add(turn_id)
+        self._task_lists = {turn_id: snapshot
+                            for turn_id, snapshot in self._task_lists.items()
+                            if turn_id in keep}
+        known = {row.task_id for row in self._task_rows.values() if row.task_id}
+        known.update(task_id for task_id in self._child_parents if task_id)
+        for snapshot in self._task_lists.values():
+            known.update(str(getattr(row, "task_id", "") or "") for row in snapshot.rows)
+        # 这一帧刚来的事实也要算"还认识"：第一帧 prune 时 `_task_rows` 还是空的，
+        # 否则刚记下的代次会被自己抹掉（下一帧把它当成新事实，白丢一份列表答案）。
+        for row in tools:
+            name = str(task_tree_mod._field(row, "tool_name") or "")
+            if name in (task_tree_mod.SPAWN_TOOL, task_tree_mod.READ_TOOL,
+                        task_tree_mod.CANCEL_TOOL):
+                known.add(self._task_fact_id(
+                    name, str(task_tree_mod._field(row, "summary") or "")))
+        known.discard("")
+        self._task_fact_last = {key: value for key, value in self._task_fact_last.items()
+                                if key in known}
+        self._task_fact_seq = {key: value for key, value in self._task_fact_seq.items()
+                               if key in known}
+        self._task_read_seen = {turn_id: stamp
+                                for turn_id, stamp in self._task_read_seen.items()
+                                if turn_id in keep}
+
+    def _task_read_turns(self, view, parent_turn: str) -> tuple:
+        """这一帧要问哪几个回合（`(turnId, identity)`，有界；最久没读过的优先）。
+
+        两个来源：**这一帧自己那个回合**（身份取它自己那一回合的，绝不拿当前活回合顶——
+        历史/迟到视图里活回合可能已经是下一轮了），以及还得继续跟的后台 child 的原父回合。
+        超出 `TASK_LIST_MAX_TURNS` 的那几个下一轮再问——按"最久没读过"排，不会有谁被永远跳过。
+        """
+        turns: list = []
+        parent_turn = str(parent_turn or "")
+        identity = self._task_read_identity(parent_turn, view=view) if parent_turn else None
+        if identity is not None:
+            turns.append((parent_turn, identity))
+        wanted = task_carryover.parents(
+            task_carryover.carried(self._task_rows.values()),
+            self._child_parents, live_turn=parent_turn)
+        ranked = sorted(wanted.items(), key=lambda item: self._task_read_seen.get(item[0], 0.0))
+        room = max(0, int(TASK_LIST_MAX_TURNS) - len(turns))
+        for turn_id, parent_identity in ranked[:room]:
+            if turn_id not in {turn for turn, _identity in turns}:
+                turns.append((turn_id, parent_identity))
+        return tuple(turns)
+
+    def _maybe_read_task_rows(self, view) -> None:
+        """为这一帧派一次后台 `task.list`：同一时刻至多一条在飞，**没有定时器**。
+
+        什么时候派：这一帧带来了新的 `task.*` 事实、换了回合、要问的回合集合变了，或者
+        还有"在跑/排队"的行且离上一次派发已经过了合并窗。没有这些就不问——"每一帧都问"
+        正是这条改动要收掉的东西（GUI 线程不等它，答案回来才重画）。
+        """
+        if self._closed:
+            return
+        parent_turn = str(getattr(view, "turn_id", "") or "") or wire_turn_id(self.turn)
+        turns = self._task_read_turns(view, parent_turn)
+        if not turns:
+            return
+        now = time.monotonic()
+        signature = tuple(turn_id for turn_id, _identity in turns)
+        fresh = (self._task_read_dirty or signature != self._task_read_signature
+                 or parent_turn != self._task_read_live_turn)
+        tracked = any(getattr(row, "is_live", False) or getattr(row, "is_queued", False)
+                      for row in self._task_rows.values())
+        if not (fresh or tracked or self._task_read_retry):
+            return
+        if self._task_read_busy:
+            return                       # 一次在飞就够：这一帧用已知行，不叠请求
+        if not fresh and (now - self._task_read_at) < float(self._task_read_interval):
+            return                       # 合并窗：同一批事实只换一次读取
         assistant = self.assistant()
         if assistant is None:
-            return None
+            self._task_read_retry = True
+            return
         try:
-            listing = assistant.client().list_tasks(identity, turn_id=turn_id)
-        except Exception:  # noqa: BLE001 - 读不到 = 保留已知行，下一帧再问
-            return None
-        return list(listing.children)
+            client = assistant.client()
+        except Exception:  # noqa: BLE001 - 拿不到客户端＝没有连上，下一帧再试
+            log.info("子任务列表读取拿不到客户端（按未连接处理）", exc_info=True)
+            self._task_read_retry = True
+            return
+        readings = tuple((turn_id, identity, client) for turn_id, identity in turns)
+        self._task_read_busy = True
+        self._task_read_dirty = False
+        self._task_read_retry = False
+        self._task_read_at = now
+        self._task_read_signature = signature
+        self._task_read_live_turn = parent_turn
+        for turn_id, _identity in turns:
+            self._task_read_seen[turn_id] = now
+        self._task_read_surface().start(
+            partial(_task_rows_offthread, self._task_read_epoch,
+                    self._task_fact_clock, readings))
 
-    def _read_child_task(self, task_id: str):
-        """只读 child；即使父回合已结束，也使用它出生时记录的原父身份。"""
+    def _task_read_surface(self):
+        """列表读取的结局落点（GUI 线程懒建；worker 只拿它的投递口，不持有本对象）。
+
+        宿主不一定是 QWidget（无界面宿主 / 替身）：挂不上父对象时不挂——那种宿主本来就
+        没有面板生命周期可跟。
+        """
+        call = self._task_read_call
+        if call is None:
+            call = OffThreadCall(self.panel if isinstance(self.panel, QObject) else None)
+            call.settled.connect(self._on_task_rows_read)
+            self._task_read_call = call
+        return call
+
+    def _on_task_rows_read(self, payload, error: str, _token: int) -> None:
+        """GUI 线程：一次后台 `task.list` 的结局（载荷只有纯数据）。"""
+        self._task_read_busy = False
+        if self._closed:
+            return
+        if error:
+            log.info("子任务列表读取失败（%s）：保留已知行", error)
+            self._task_read_retry = True
+            return
+        try:
+            epoch, clock, results = payload
+        except (TypeError, ValueError):
+            return
+        if int(epoch) != int(self._task_read_epoch):
+            return                       # 切会话/换引擎/关窗之前派出去的那一次：作废
+        failed = False
+        for turn_id, identity, children, failure in results:
+            if children is None:
+                failed = True
+                log.info("子任务列表读不到（回合 %s：%s）：保留已知行", turn_id, failure)
+                continue
+            self._task_lists[str(turn_id)] = task_carryover.Snapshot(
+                children, clock=int(clock), identity=identity)
+        self._task_read_retry = failed
+        view = self._task_view
+        if view is not None:
+            self._render_task_tree(view)
+            if self._task_read_dirty:
+                # 读取在飞期间又来了新事实：这一份答案对那条 child 已经过期，补一次。
+                # 这是事件级补读（有新事实才补），不是轮询。
+                self._maybe_read_task_rows(view)
+
+    def _invalidate_task_reads(self) -> None:
+        """在飞的那次列表读取作废（切会话 / 换引擎 / 关窗）：迟到的答案按代次丢掉。"""
+        self._task_read_epoch += 1
+        self._task_read_busy = False
+        self._task_read_retry = False
+        self._task_read_dirty = True
+        self._task_read_signature = ()
+        self._task_read_live_turn = ""
+        call, self._task_read_call = self._task_read_call, None
+        if call is not None:
+            try:
+                call.cancel()
+                call.deleteLater()
+            except RuntimeError:     # C++ 已经销毁（面板先走一步）：这一次本来也没有接收方
+                log.debug("子任务列表读取的落点已经销毁，不用再作废", exc_info=True)
+
+    def _child_client(self):
+        """这一条 child RPC 要用的客户端（**GUI 线程**调用；拿不到就是 `None`）。
+
+        以前这三条 RPC 各自在工作线程里 `self.assistant()`：那条路顺带把本对象（→ 面板
+        控件）带进了线程帧。现在客户端在**派发那一刻**定格，线程帧里只剩它。
+        """
+        try:
+            assistant = self.assistant()
+            return assistant.client() if assistant is not None else None
+        except Exception:  # noqa: BLE001 - 拿不到客户端＝没有连上，不是崩溃
+            log.info("子任务 RPC 拿不到客户端（按未连接处理）", exc_info=True)
+            return None
+
+    def _task_visible_session(self) -> str:
+        """当前可见的线上会话；轻量测试宿主没有面板会话面时返回空串（跳过比对）。"""
+        try:
+            return str(self.harness_session_id() or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _child_read_basis(self, task_id: str):
+        """一条 child 的读/停/续身份：原父回合优先，其次是活回合（三条动作共用这一处规则）。"""
         stored_identity, stored_turn = self._child_parents.get(task_id, (None, ""))
+        current = self._task_visible_session()
+        if stored_identity is not None and current:
+            try:
+                stored_token = session_mod.session_token(stored_identity.session_id)
+            except Exception:  # noqa: BLE001
+                stored_token = ""
+            if stored_token != current:
+                stored_identity, stored_turn = None, ""
+        recalled = getattr(self, "_recalled_branch", ())
+        if stored_identity is not None and recalled and len(recalled) == 3:
+            try:
+                stored_token = session_mod.session_token(stored_identity.session_id)
+                recalled_token = session_mod.session_token(recalled[0])
+            except Exception:  # noqa: BLE001 - 身份核不准就不采信旧原父
+                stored_token = recalled_token = ""
+            if (stored_token and stored_token == recalled_token
+                    and str(recalled[2] or "") != str(stored_identity.branch_id or "")):
+                stored_identity, stored_turn = None, ""
         live_identity, live_turn = self._child_task_identity()
         identity = stored_identity if stored_identity is not None else live_identity
-        turn_id = stored_turn or live_turn
-        if identity is None or not turn_id:
-            raise RuntimeError("这一条子任务没有可核对的原父回合")
-        assistant = self.assistant()
-        if assistant is None:
-            # 关过窗（或引擎不可用）：没有连接就没有只读口，如实说清楚而不是炸在 None 上。
-            raise RuntimeError("这一条子任务现在读不到：已断开执行引擎")
-        return assistant.client().read_child(identity, task_id, turn_id=turn_id)
+        return identity, stored_turn or live_turn
+
+    def _child_read_plan(self, task_id: str):
+        """GUI 线程：把一次 `task.read` 做成"模块级函数 + 纯数据"（工作线程只拿它）。"""
+        identity, turn_id = self._child_read_basis(task_id)
+        client = self._child_client() if identity is not None and turn_id else None
+        return partial(_child_read_offthread, client, identity, turn_id, task_id)
+
+    def _child_cancel_plan(self, task_id: str):
+        """GUI 线程：把一次 `task.cancel` 做成"模块级函数 + 纯数据"。
+
+        原父回合身份优先（与读共用 `_child_read_basis`）：detached child 在父回合结束
+        或进入下一回合之后仍要按它出生那个父回合的身份去停，服务端按该回合核对所有权。
+        """
+        identity, turn_id = self._child_read_basis(task_id)
+        client = self._child_client() if identity is not None and turn_id else None
+        return partial(_child_cancel_offthread, client, identity, turn_id, task_id)
+
+    def _child_resume_plan(self, task_id: str):
+        """GUI 线程：把一次 `task.resume` 做成"模块级函数 + 纯数据"。"""
+        identity, parent_turn = self._child_read_basis(task_id)
+        _, live_turn = self._child_task_identity()
+        key = str(task_id or "").strip()
+        client = (self._child_client()
+                  if key and identity is not None and live_turn and parent_turn == live_turn
+                  else None)
+        return partial(_child_resume_offthread, client, identity, parent_turn,
+                       live_turn, self._resume_flight, task_id)
+
+    def _read_child_task(self, task_id: str):
+        """同步读一条 child（测试与同步调用方）；worker 走 `_child_read_plan` 那份计划。"""
+        return self._child_read_plan(task_id)()
 
     def _subscribe_child_live(self, view, on_text):
-        """按 child **自己**的 (sessionId, branchId) 订阅它的实时进度；返回退订函数。
+        """按 child **自己**的 (sessionId, branchId) 订阅它的实时进度；同步返回退订函数。
 
         为什么必须用 child 自己的身份：服务端只把事件推给这两个维度都匹配的订阅者
         （`pet-rpc/src/server.rs` 的 `Fanout::durable`），拿父回合的身份订只会收到父的帧。
         只在用户展开一行时订一次；收起/换 child/销毁时由视图调退订。没有身份（老服务端）
-        就返回 `None`——界面据此不显示实时行，而不是拿父回合的输出冒充它。
+        就返回 `None`——界面据此不显示实时行，而不是拿父回合的输出冒充它。连接只用已经
+        握上的那一份（不懒建）；`attach` / `detach` 在 worker 里跑，收起早于 attach 完成
+        时由 `_ChildLiveState` 代次收口，在工作线程退订并 detach，不留悬挂订阅。
         """
         identity = getattr(view, "child_identity", None)
         if not identity:
             return None
         try:
             session_id, branch_id = identity
-            client = self.assistant().client()
+        except Exception:  # noqa: BLE001 - 身份形状不对就不订
+            return None
+        # 只借已经握上的连接：实时订阅不得为一行展开去懒建连接/进程。
+        client = gui_identity.existing_client(self._assistant, self._connection)
+        if client is None:
+            return None
+        try:
             child_identity = SessionIdentity(
                 profile_id=client.profile_id,
                 backend_id=client.backend_id,
                 session_id=str(session_id),
                 branch_id=str(branch_id))
-            attached = client.attach(child_identity, want_display=True)
-
-            def on_event(item) -> None:
-                text = live_line(item)
-                if text:
-                    on_text(text)
-
-            unsubscribe = client.subscribe(on_event)
-        except Exception as error:  # noqa: BLE001 - 订不上只是没有实时进度，不能把这一行打死
+        except Exception as error:  # noqa: BLE001 - 身份不完整就不订
             log.info("订阅子任务实时进度失败（%s）", error, exc_info=True)
             return None
+        state = _ChildLiveState()
+        threading.Thread(
+            target=_child_live_attach_offthread,
+            args=(client, child_identity, on_text, state),
+            name="assistant-subtask-live",
+            daemon=True).start()
 
         def teardown() -> None:
-            try:
-                unsubscribe()
-            except Exception:  # noqa: BLE001 - 退订失败不许冒到界面
-                pass
-            subscription = str(getattr(attached, "subscription_id", "") or "")
-            if subscription:
+            current = state.retire()
+            if current is None:
+                return
+            unsubscribe, subscription = current
+            if callable(unsubscribe):
                 try:
-                    client.detach(subscription, reason="idle")
-                except Exception:  # noqa: BLE001 - 连接已经没了：退订本来就无从谈起
+                    unsubscribe()
+                except Exception:  # noqa: BLE001 - 退订失败不许冒到界面
                     pass
+            if subscription:
+                threading.Thread(
+                    target=_child_live_detach_offthread,
+                    args=(client, subscription),
+                    name="assistant-subtask-live-detach",
+                    daemon=True).start()
 
         return teardown
 
     def _on_child_cancel(self, task_id: str):
-        """行上的「取消这一个」：走 `task.cancel`，只停这一个 child。
+        """同步停一条 child（测试与同步调用方）；worker 走 `_child_cancel_plan` 那份计划。
 
-        返回结局（受理/拒绝/超时）——视图把它写在这一行上。**不**在这里碰回合：
-        跨回合会被服务端拒（`-32042`），而"停回合"是另一颗按钮的事，不许混成一个。
+        **不**在这里碰回合：只发 `task.cancel`，身份取这条 child 的原父回合
+        （`_child_read_basis`）；而"停回合"是另一颗按钮的事，不许混成一个。
         """
-        if not str(task_id or "").strip():
-            return task_tree_mod.CancelOutcome(
-                task_id="", accepted=False, reason="",
-                note="这一行没有 task id（是派出被拒的记录），没有可停的 child")
-        identity, turn_id = self._child_task_identity()
-        if identity is None:
-            return task_tree_mod.CancelOutcome(
-                task_id=task_id, accepted=False, reason="",
-                note="这一轮已经结束，没有可停止的子任务")
-        try:
-            assistant = self.assistant()
-            result = assistant.client().cancel_child(
-                identity, task_id, turn_id=turn_id, reason="user_stop_child")
-        except Exception as error:  # noqa: BLE001 - 拒绝原因必须上屏
-            log.info("子任务单停被拒（%s）", error, exc_info=True)
-            return task_tree_mod.CancelOutcome(
-                task_id=task_id, accepted=False, reason="",
-                note=_cancel_refusal_text(error))
-        return task_tree_mod.CancelOutcome(
-            task_id=result.task_id or task_id,
-            accepted=result.accepted,
-            reason=result.reason,
-            phase=result.phase,
-            phase_before=result.phase_before,
-            settled=result.settled,
-            drained=result.drained,
-            quiescent=result.quiescent,
-            note=result.note,
-        )
+        return self._child_cancel_plan(task_id)()
 
     def _on_child_cancel_note(self, outcome) -> None:
         """行上的结局再往状态行写一句（用户可以没看见那一行）。"""
@@ -2945,6 +5284,37 @@ class HarnessLane:
         if getattr(outcome, "accepted", False) and getattr(outcome, "settled", False):
             kind = STATE_DONE
         self.panel._set_state(text, kind=kind)
+
+    def _resume_verdict(self, row):
+        """这一行能不能续：相位与角色是行自己的事实，父回合还开不开是**这一段接线**的状态。"""
+        task_id = str(getattr(row, "task_id", "") or "")
+        _identity, parent_turn = self._child_read_basis(task_id)
+        _, live_turn = self._child_task_identity()
+        return task_resume_mod.verdict(
+            row, parent_turn_live=bool(live_turn) and bool(parent_turn)
+            and parent_turn == live_turn)
+
+    def _on_child_resume(self, task_id: str):
+        """同步续跑一条 child（测试与同步调用方）；worker 走 `_child_resume_plan` 那份计划。
+
+        这里只提供三件接线层才知道的事实：这一行的身份、它出生的父回合、此刻还开着的回合。
+        判据、单飞、信封翻译与那句中文全在 `task_resume.run`（一处实现，失败不可能被改写成
+        成功）；服务端的拒绝原样交给它翻。
+        """
+        return self._child_resume_plan(task_id)()
+
+    def _on_child_resume_note(self, outcome) -> None:
+        """续跑的结局往状态行再写一句（受理与拒绝都用同一套颜色规矩）。"""
+        try:
+            text = outcome.row_text
+        except AttributeError:  # pragma: no cover - 结局形状不对时不要炸界面
+            return
+        kind = STATE_DONE if getattr(outcome, "running", False) else STATE_BUSY
+        self.panel._set_state(text, kind=kind)
+
+    def _on_child_result_dropped(self, text: str) -> None:
+        """一次结局回来时那一行已经不在了：往状态行如实说一句（不是静默吞掉）。"""
+        self.panel._set_state(str(text or ""), kind=STATE_BUSY)
 
     def _on_stop_all_note(self, text: str, all_stopped: bool) -> None:
         """「全部停止」的汇总往状态行写一句（面板底那一行会被收起，状态行不会）。"""
@@ -2962,6 +5332,64 @@ class HarnessLane:
         panel.deleteLater()
 
     # ------------------------------------------------------------ 后台服务（L1 产品侧）
+    @property
+    def _background_busy(self) -> bool:
+        """有没有一次后台列表读取在飞（`_background_ticket` 的只读投影）。"""
+        return self._background_ticket is not None
+
+    def _background_session_now(self) -> str:
+        try:
+            return str(self.harness_session_id() or "")
+        except Exception:  # noqa: BLE001 - 读不到会话 token 时不能拿空上下文核对
+            log.info("后台服务身份暂时无法核对", exc_info=True)
+            return ""
+
+    def _background_local_identity(self, session, *, client=None):
+        """只复用本地已知身份（共享 `gui_identity` 的 selected-branch 校验）；不在这里发在线查询。"""
+        session = str(session or "")
+        if not session:
+            return None
+        known = gui_identity.lane_known_identity(self, session, client=client)
+        if known is not None:
+            return known
+        # 旧 turn/pager 已被 selected branch 否决（或没有可复用身份）时，只认本地分支
+        # 登记/撤回 fork 记下的新分支；没有本地登记就返回 None，由工作线程走在线解析。
+        branch = ""
+        recalled = getattr(self, "_recalled_branch", ())
+        if len(recalled) == 3 and recalled[0] == session and recalled[2]:
+            branch = str(recalled[2])
+        config = getattr(self.panel, "config", None)
+        if not branch and config is not None:
+            try:
+                from . import message_recall
+
+                branch = str(message_recall.current_branch(config, session) or "")
+            except Exception:  # noqa: BLE001 - 分支登记不可读就不拿默认分支顶替
+                branch = ""
+        branch = gui_identity.normalize_branch(branch)
+        if not branch:
+            return None
+        return gui_identity.local_identity(
+            self._assistant, session, branch_id=branch, client=client, config=config)
+
+    def _background_retire_stale(self, session, identity) -> None:
+        owner = self._background_owner
+        if owner is None:
+            return
+        if (self._background_owner_session and session
+                and self._background_owner_session != session):
+            self._drop_background_panel()
+            return
+        if identity is not None and _background_context(identity) != _background_context(owner):
+            self._drop_background_panel()
+
+    def _start_background_refresh(self, client, assistant, session, identity) -> None:
+        self._background_generation += 1
+        generation = self._background_generation
+        self._background_ticket = (generation, identity, session)
+        self._background_hop().request_refresh(partial(
+            _background_refresh_offthread, client, assistant, session, identity, generation))
+
     def refresh_background_services(self) -> bool:
         """读一次后台服务并画到输入栏上方那座活动坞里（**零模型请求**；没有服务就整块收起）。
 
@@ -2969,39 +5397,105 @@ class HarnessLane:
         时（`_note_background_hint`）、回合结束时、打开/回到助手页时、用户点完保留/停止
         之后。**不轮询**——定时器是这条设计明确排除的东西。
 
-        返回 :data:`True` ＝ 这一次读取已经派出去了（或本来就没必要读）；:data:`False` ＝
-        上一次还在飞，这一帧先让给它（调用方下一帧再判）。
+        每次读取带 `(generation, session, branch)` 票据；同归属在飞时不堆请求，
+        切到另一归属时只记一次「待刷新」并在旧回音收口后为当前归属补发。
+        返回 :data:`True` ＝ 这次读取已派出/已排待刷新（或本来就没必要读）；
+        :data:`False` ＝ 同归属已有一次在飞，这一帧让给它。
         """
-        assistant = self.assistant()
-        if assistant is None:
-            return True                 # 引擎不可用：每帧重试只会把同一件事再记一遍日志
-        if self._background_busy:
-            return False                # 一次在飞就够，连点不堆请求
-        try:
-            client = assistant.client()
-            identity = assistant.identity(self.harness_session_id())
-        except Exception:               # noqa: BLE001 - 引擎没起来时这一栏就不存在
-            log.info("后台服务栏跳过（Harness 不可用）", exc_info=True)
+        if self._closed:
             return True
-        self._background_busy = True
-        self._background_hop().request_refresh(
-            lambda: client.background_list(identity))
+        assistant = self.assistant()
+        if assistant is None and self._connection is not None and self._connection.pending():
+            self._drop_background_panel()
+            return False
+        try:
+            client = assistant.client() if assistant is not None else None
+        except Exception as exc:  # noqa: BLE001 - 无法核对在线身份
+            self._drop_background_panel()
+            self._background_apply(None, str(exc) or type(exc).__name__)
+            return True
+        session = self._background_session_now()
+        identity = (self._background_local_identity(session, client=client)
+                    if session and client is not None else None)
+        self._background_retire_stale(session, identity)
+        if assistant is None or client is None or not session:
+            self._drop_background_panel()
+            self._background_apply(None, "无法核对当前会话或分支")
+            return True
+        ticket = self._background_ticket
+        if ticket is not None:
+            if ticket[2] and session and ticket[2] != session:
+                return True
+            if identity is not None and ticket[1] is not None:
+                return _background_context(identity) != _background_context(ticket[1])
+            return False
+        self._start_background_refresh(client, assistant, session, identity)
         return True
 
     def _background_hop(self):
         if self._background_bridge is None:
-            bridge = background_mod.BackgroundBridge()
+            # 父宿主同 `_hop_instance`（应用对象）：bridge↔ResultPort 是引用环，
+            # C++ 生命不能交给 GC；关窗时 `_retire_relays` 把它收回。
+            bridge = background_mod.BackgroundBridge(_qt_host())
             bridge.refreshed.connect(self._on_background_refreshed)
             bridge.acted.connect(self._on_background_acted)
             self._background_bridge = bridge
         return self._background_bridge
 
     def _on_background_refreshed(self, result, error) -> None:
-        """列表读回来了：有服务就画，没有就整块收起（不留空壳）。"""
-        self._background_busy = False
+        """回音只落当前归属；旧会话回音丢弃并为当前归属补发刷新。"""
+        if not isinstance(result, _BackgroundRefreshOutcome):
+            ticket, self._background_ticket = self._background_ticket, None
+            if self._closed:
+                return
+            if ticket is not None and ticket[0] != self._background_generation:
+                return
+            self._background_apply(result, error)
+            return
+        outcome = result
+        ticket, self._background_ticket = self._background_ticket, None
+        if self._closed:
+            return
+        if ticket is not None and ticket[0] != self._background_generation:
+            return
+        if outcome.generation != self._background_generation:
+            return
+        session = self._background_session_now()
+        ticket_session = ticket[2] if ticket is not None else ""
+        if ticket_session and session and ticket_session != session:
+            self.refresh_background_services()
+            return
+        identity = outcome.identity if _background_identity_ready(outcome.identity) else None
+        if identity is None:
+            self._drop_background_panel()
+            self._background_apply(None, outcome.error or error or "无法核对当前会话或分支")
+            return
+        known = self._background_local_identity(session) if session else None
+        if known is not None and _background_context(known) != _background_context(identity):
+            self._drop_background_panel()
+            self.refresh_background_services()
+            return
+        if (self._background_owner is not None
+                and _background_context(self._background_owner) != _background_context(identity)):
+            self._drop_background_panel()
+        self._background_apply(outcome.result, outcome.error or error, identity=identity,
+                               session=ticket_session or session)
+
+    def _background_apply(self, result, error, *, identity=None, session=None) -> None:
+        if self._closed:
+            return
         if error:
             log.info("后台服务列表读失败（%s）", error, exc_info=False)
+            if self._background_panel is not None:
+                header = self._background_panel.header
+                header.set_title(f"{background_mod.HEADER_TITLE} · 状态未更新")
+                header.setAccessibleName(header.title_text())
+            elif hasattr(self.panel, "_set_problem"):
+                self.panel._set_problem(
+                    PROBLEM_BACKGROUND_REFRESH, "后台服务状态未更新，暂时无法确认有哪些服务在运行。")
             return
+        if hasattr(self.panel, "_clear_problem"):
+            self.panel._clear_problem(PROBLEM_BACKGROUND_REFRESH)
         services = tuple(getattr(result, "processes", ()) or ())
         if not services:
             self._drop_background_panel()
@@ -3013,6 +5507,10 @@ class HarnessLane:
             panel.stopRequested.connect(self._on_background_stop)
             self.panel.activity_dock.set_widget("background", panel)
             self._background_panel = panel
+        if identity is not None:
+            self._background_owner = identity
+            self._background_owner_session = str(session or "")
+        panel.header.set_title(background_mod.HEADER_TITLE)
         panel.show_services(services, quiescent=getattr(result, "quiescent", None))
 
     def _on_background_retain(self, task_id: str, revision: int) -> None:
@@ -3024,28 +5522,62 @@ class HarnessLane:
         self._background_action("stop", task_id, revision)
 
     def _background_action(self, action: str, task_id: str, revision: int) -> None:
+        if self._closed or self._background_owner is None:
+            return
+        owner = self._background_owner
+        session = self._background_session_now()
+        if not session or (self._background_owner_session
+                           and self._background_owner_session != session):
+            self._drop_background_panel()
+            return
+        known = self._background_local_identity(session)
+        if known is not None and _background_context(known) != _background_context(owner):
+            self._drop_background_panel()
+            return
         assistant = self.assistant()
-        if assistant is None:
+        try:
+            client = assistant.client() if assistant is not None else None
+        except Exception:  # noqa: BLE001 - 无法核对在线身份
+            self._drop_background_panel()
+            self._background_apply(None, "执行引擎无法连接")
+            return
+        if client is None:
+            self._drop_background_panel()
+            self._background_apply(None, "执行引擎无法连接")
+            return
+        identity = (known if known is not None
+                    and _background_context(known) == _background_context(owner) else None)
+        expected = int(revision) if revision else None
+        ticket = (self._background_generation, owner)
+        self._background_hop().request_action(action, task_id, partial(
+            _background_action_offthread, client, assistant, session, ticket,
+            identity, action, task_id, expected))
+
+    def _on_background_acted(self, action: str, task_id: str, result, error: str) -> None:
+        """保留/停止的结局只落到原归属的行上。"""
+        if self._closed or self._background_owner is None:
+            return
+        if error:
+            log.info('后台服务动作回执不可核对：%s', error)
             return
         try:
-            client = assistant.client()
-            identity = assistant.identity(self.harness_session_id())
-        except Exception:               # noqa: BLE001 - 拿不到连接就说没做成
-            self._note_background(task_id, "没做成：执行引擎无法连接", failed=True)
+            generation, source, verified, control, error = result
+        except (TypeError, ValueError):
             return
-        expected = int(revision) if revision else None
-        if action == "retain":
-            def call():
-                return client.background_retain(
-                    identity, task_id, expected_revision=expected)
-        else:
-            def call():
-                return client.background_stop(
-                    identity, task_id, expected_revision=expected)
-        self._background_hop().request_action(action, task_id, call)
-
-    def _on_background_acted(self, action: str, task_id: str, control, error: str) -> None:
-        """保留/停止的结局：写在那一行上，然后重读一次列表。"""
+        if generation != self._background_generation or source != self._background_owner:
+            return
+        session = self._background_session_now()
+        if session != self._background_owner_session:
+            return
+        if not verified:
+            if error:
+                log.info('后台服务动作身份无法核对：%s', error)
+            self._drop_background_panel()
+            return
+        known = self._background_local_identity(session) if session else None
+        if known is not None and _background_context(known) != _background_context(source):
+            self._drop_background_panel()
+            return
         if error:
             self._note_background(task_id, f"没做成：{error}", failed=True)
             return
@@ -3064,37 +5596,98 @@ class HarnessLane:
 
     def _drop_background_panel(self) -> None:
         panel, self._background_panel = self._background_panel, None
+        self._background_owner = None
+        self._background_owner_session = ""
         if panel is None:
             return
+        panel.retainRequested.disconnect(self._on_background_retain)
+        panel.stopRequested.disconnect(self._on_background_stop)
         self.panel.activity_dock.remove_widget("background")
         panel.setParent(None)
         panel.deleteLater()
 
     def _on_approval_answered(self, request_id: str, decision: str) -> None:
-        """卡上点了允许/不允许 → 第二跳（`turn.approve`）。
+        """卡上点了允许/不允许 → 后台 worker 发 `approval.respond`，回执按票据落卡。
 
-        H0-F11：**只有服务端确认之后**才把卡写成"已允许/已拒绝"。修前是"先拿 `ok`
-        再无条件 resolve"——`answer()` 把所有异常合成 `False`，卡却已经被写成"已允许"，
-        随后才在状态行补一句"这条审批已经失效"。过期、断链、身份不匹配与"回执认不出"
-        四种事实分开说，不替用户重复批准。
-
-        卡**不在这里销毁**：`resolve` 把回执落成卡上那条只读事实行，卡留在坞里当证据，
-        直到这一轮结束（`_on_terminal` 的 `_drop_approval_card`）、来了下一条审批（
-        `_sync_approval_card` 换卡）或面板收口。改前这里紧接着 `deleteLater()`：控件在
-        同一个 tick 里被删掉，那条回执行一次都没被画出来过——审批成功等于零回执。
+        卡片先进入 pending（按钮锁住，重复点击不会发第二次）；只有服务端回执确认之后
+        才把卡写成"已允许/已拒绝"。迟到的旧票据（requestId / 回合 / 代次对不上）不许
+        覆盖新卡或新回合。回执卡不在这里销毁，留给 `_sync_approval_card` 当证据。
         """
-        verdict = self.answer_detail(request_id, decision)
-        note = verdict.note(decision)
         card = self._approval_card
-        if card is not None:
-            card.resolve(note)
-        # 快捷键先撤：卡还在（所以 `_approval_card` 仍有值），但这一条已经答过，
-        # Esc 不许再往服务端发一次答复。
+        if (card is None or card.request_id() != request_id or card.is_resolved()
+                or card.is_pending()):
+            return
+        if not card.show_pending(decision):
+            return
+        # 这一条已经被点过：快捷键先撤，Esc / 重复点击不许再发一次。
+        self._clear_approval_shortcut()
+        turn = self.turn
+        job = getattr(self.panel, "_undo_job", None)
+        sink = job.get("sink") if job is not None else None
+        self._approval_generation += 1
+        ticket = (self._approval_generation, request_id, decision, card, turn, sink)
+        self._approval_ticket = ticket
+
+        def on_done(token, result, error):
+            self._on_approval_result(ticket, result, error)
+
+        if isinstance(turn, session_mod.HarnessTurn):
+            try:
+                request = turn.prepare_approval(request_id)
+            except Exception as exc:  # noqa: BLE001 - 没有可应答的请求：如实落未确认
+                self._apply_approval_verdict(ticket, session_mod.approval_ack(exc))
+                return
+            client = turn.client
+            work = partial(_approval_respond_offthread, client, request, decision)
+        elif turn is None and isinstance(sink, rewind_mod.ExecutionRewind):
+            work = partial(_rewind_approval_offthread, sink, request_id, decision)
+        elif turn is not None:
+            work = partial(_approval_turn_offthread, turn, request_id, decision)
+        else:
+            verdict = session_mod.ApprovalAck(
+                session_mod.APPROVAL_ACK_UNCONFIRMED, "这一轮已经结束，没有可应答的回合")
+            self._apply_approval_verdict(ticket, verdict)
+            return
+        token = self._start_async_rpc(work, on_done, "审批答复")
+        if not token:
+            self._apply_approval_verdict(ticket, session_mod.ApprovalAck(
+                session_mod.APPROVAL_ACK_DISCONNECTED, "后台投递口不可用"))
+
+    def _on_approval_result(self, ticket, result, error) -> None:
+        if self._approval_ticket is not ticket:
+            return
+        _, request_id, decision, card, turn, sink = ticket
+        if isinstance(turn, session_mod.HarnessTurn) and error is None:
+            try:
+                turn.forget_approval(request_id)
+            except Exception:  # noqa: BLE001 - 清理旁路不许打断回执
+                log.info("审批本地登记清理失败（已忽略）", exc_info=True)
+        if error is not None:
+            verdict = session_mod.approval_ack(error)
+        else:
+            verdict = session_mod.approval_result_ack(result)
+        self._apply_approval_verdict(ticket, verdict)
+
+    def _apply_approval_verdict(self, ticket, verdict) -> None:
+        if self._approval_ticket is not ticket:
+            return
+        self._approval_ticket = None
+        _, request_id, decision, card, turn, sink = ticket
+        if self._closed or self._panel_destroyed():
+            return
+        if self._approval_card is not card or card.request_id() != request_id:
+            return
+        if turn is not None and self.turn is not turn:
+            return
+        if turn is None and sink is not None:
+            job = getattr(self.panel, "_undo_job", None)
+            if job is None or job.get("sink") is not sink:
+                return
+        note = verdict.note(decision)
+        card.resolve(note)
         self._clear_approval_shortcut()
         if not verdict.confirmed:
             self.panel._set_state(note, kind=STATE_FAILED)
-            # 卡上那句只是回执；"还没确认是否受理"要同时留在问题行上（用户得自己去核对
-            # 服务端的审批状态）；下一次审批/终态会按权威状态覆盖它。
             self.panel._set_problem(
                 PROBLEM_APPROVAL, note, detail=verdict.detail)
         else:
@@ -3115,19 +5708,19 @@ class HarnessLane:
         sink = job.get("sink") if job is not None else None
         if turn is None and isinstance(sink, rewind_mod.ExecutionRewind):
             try:
-                sink.approve(request_id, decision)
+                result = sink.approve(request_id, decision)
             except Exception as exc:  # noqa: BLE001 - do not claim confirmation without a receipt
                 return session_mod.approval_ack(exc)
-            return session_mod.approval_ack(None)
+            return session_mod.approval_result_ack(result)
         if turn is None:
             return session_mod.ApprovalAck(
                 session_mod.APPROVAL_ACK_UNCONFIRMED, "这一轮已经结束，没有可应答的回合")
         try:
-            turn.approve(request_id, decision)
+            result = turn.approve(request_id, decision)
         except Exception as exc:  # noqa: BLE001 - 迟到/过期/断链都是回执，不是崩溃
             log.warning("Harness 审批应答失败（按契约码分流）", exc_info=True)
             return session_mod.approval_ack(exc)
-        return session_mod.approval_ack(None)
+        return session_mod.approval_result_ack(result)
 
     def answer(self, request_id: str, decision: str) -> bool:
         """`answer_detail` 的布尔形态（只有服务端确认才算成功）。"""
@@ -3167,6 +5760,7 @@ class HarnessLane:
 
     def _drop_approval_card(self) -> None:
         card, self._approval_card = self._approval_card, None
+        self._approval_ticket = None
         self._clear_approval_shortcut()
         if card is None:
             return
@@ -3176,10 +5770,67 @@ class HarnessLane:
 
     # ------------------------------------------------------------ 提问（question.request）
     def question_surface(self):
-        """提问卡的宿主（懒建；`send` 走当前这一轮的那条连接）。"""
+        """提问卡的宿主（懒建；答复 RPC 交给 worker，回执按卡令牌回 GUI）。"""
         if self._question_host is None:
-            self._question_host = question_mod.QuestionCardHost(self._send_question)
+            self._question_host = question_mod.QuestionCardHost(
+                self._send_question, dispatch=self._dispatch_question,
+                on_settled=self._after_question_settled)
         return self._question_host
+
+    def _send_question_dispatch_override(self):
+        send = self._send_question
+        return getattr(send, "__func__", None) is not type(self)._send_question
+
+    def _dispatch_question(self, method, params, done, *, origin=None) -> None:
+        """GUI 线程：把一次 `question.respond` 做成纯数据后放进 worker。"""
+        if method != question_mod.METHOD_RESPOND:
+            done(None, ValueError(f"unexpected question method {method!r}"))
+            return
+        params = dict(params or {})
+        question_id = str(params.get("questionId") or "")
+        if question_id:
+            if origin is not None and origin.source == "input":
+                self._question_input_marks[question_id] = origin
+            else:
+                self._question_input_marks.pop(question_id, None)
+        if self._send_question_dispatch_override():
+            work = partial(_question_send_offthread, self._send_question, method, params)
+        else:
+            client = self._question_client()
+            if client is None:
+                self._question_input_marks.pop(question_id, None)
+                done(None, session_mod.HarnessUnavailable(
+                    "这一轮的连接已经收了，这一问现在答不了"))
+                return
+            turn = self.turn
+            wire_turn = turn_identity(turn)[1] if turn is not None else ""
+            identity = dict(params.get("identity") or {})
+            wanted = str(identity.get("turnId") or "")
+            if wanted and wire_turn and wanted != wire_turn:
+                self._question_input_marks.pop(question_id, None)
+                done(None, session_mod.HarnessUnavailable(
+                    "这一问属于另一轮，当前回合没有它"))
+                return
+            work = partial(_question_respond_offthread, client, method, params)
+        token = self._start_async_rpc(work, lambda _token, result, error: done(result, error),
+                                      "提问答复")
+        if not token:
+            self._question_input_marks.pop(question_id, None)
+            done(None, RuntimeError("后台投递口不可用"))
+
+    def _after_question_settled(self, question_id: str, status: str, answer: str) -> None:
+        """成功答复之后清掉仍是提交现场的输入框（失败/迟到/现场已变保留输入）。"""
+        mark = self._question_input_marks.pop(question_id, None)
+        if status != question_mod.STATUS_ANSWERED or mark is None:
+            return
+        if self._closed or self._panel_destroyed():
+            return
+        clear = getattr(self.panel, "_clear_answered_question_input", None)
+        if callable(clear):
+            try:
+                clear(mark)
+            except RuntimeError:
+                pass
 
     def watch_questions(self, client) -> None:
         """订阅这条连接上的 `question.request`（读线程 → 排队信号 → GUI 线程建卡）。
@@ -3197,9 +5848,11 @@ class HarnessLane:
         if subscribe is None:
             return
 
+        post_asked = qt_delivery.channel(hop, "asked")
+
         def route(item) -> None:
             if isinstance(item, harness_client_mod.QuestionRequest):
-                hop.asked.emit(item)
+                post_asked((client, item))
 
         self._question_watch = (client, subscribe(route))
 
@@ -3214,10 +5867,32 @@ class HarnessLane:
 
     def _question_hop_instance(self):
         if self._question_hop is None:
-            hop = _QuestionHop()
-            hop.asked.connect(self.on_question, Qt.ConnectionType.QueuedConnection)
+            hop = _QuestionHop(self.panel)
+            hop.asked.connect(self._deliver_question, Qt.ConnectionType.QueuedConnection)
             self._question_hop = hop
         return self._question_hop
+
+    def _deliver_question(self, delivery) -> None:
+        client, request = delivery
+        if self._question_watch is None or self._question_watch[0] is not client:
+            return
+        turn = self.turn
+        if turn is None:
+            dispatch = self._active_dispatch
+            pending_turn = getattr(dispatch, "turn", None)
+            if pending_turn is not None and pending_turn.client is client:
+                self._early_questions.append((client, request))
+            return
+        if (turn.client is client and turn.harness_turn_id
+                and request.route_identity.turn_id == turn.harness_turn_id):
+            self.on_question(request)
+
+    def _flush_early_questions(self, turn) -> None:
+        pending, self._early_questions = self._early_questions, []
+        for client, request in pending:
+            if (client is turn.client and turn.harness_turn_id
+                    and request.route_identity.turn_id == turn.harness_turn_id):
+                self.on_question(request)
 
     def _question_client(self):
         """现在能发 `question.respond` 的那条连接；没有就 `None`（答复如实失败）。
@@ -3250,7 +5925,7 @@ class HarnessLane:
 
         状态行只标记在等回答；相对时限在卡内，用消息流已有更新刷新。
         """
-        if request is None or not self._question_belongs_here(request):
+        if request is None or self._panel_destroyed() or not self._question_belongs_here(request):
             return
         card = self.question_surface().card_for(
             dict(request.raw or {}), parent=self._decision_holder("harness-question"))
@@ -3275,6 +5950,8 @@ class HarnessLane:
         """
         for card in self._question_cards.values():
             try:
+                if card.is_pending:
+                    return card
                 if not card.can_answer:
                     continue
                 left = card.wait_seconds()
@@ -3328,14 +6005,21 @@ class HarnessLane:
             try:
                 # 已经答过的卡保持它那句「已回答」：收口是**服务端**的决定，这一层只
                 # 负责"还挂着的那些"不再可点（`conclude` 换状态会改写已显示的事实）。
-                if card.can_answer:
+                if card.can_answer or card.is_pending:
                     card.conclude(question_mod.STATUS_CANCELLED)
             except RuntimeError:  # C++ 对象已经销毁
                 continue
 
     def _drop_question_cards(self) -> None:
+        self._early_questions.clear()
         cards, self._question_cards = self._question_cards, {}
-        self._question_host = None
+        host, self._question_host = self._question_host, None
+        self._question_input_marks.clear()
+        if host is not None:
+            try:
+                host.close()
+            except Exception:  # noqa: BLE001 - 收口路径不许抛
+                pass
         for card in cards.values():
             self._unmount_decision("harness-question", card)
             card.setParent(None)
@@ -3418,13 +6102,16 @@ class HarnessLane:
         2. 不伪造 Harness 终态（不 `_settle_turn_job("failed")`、不动气泡结论）；
         3. 不给"自动重发"：未知副作用重发正是明令禁止的那件事，只给「重新连接」。
         """
-        if fault is None:
+        self._maybe_retire_relays(None)
+        if fault is None or self._panel_destroyed():
             return
         self.fault = fault
         panel = self.panel
         text = text or str(getattr(fault, "text", "") or FAULT_NOTICE)
         detail = str(getattr(fault, "detail", "") or "")
-        # 面板不再"忙"：这一轮的结果不会自己回来了，等的是用户。
+        # 清 busy 会安排队列和已批准计划的自动派发，必须先撤掉这两个触发条件。
+        panel.hold_queue()
+        panel._drop_pending_plan_start(fault=True)
         panel._set_busy(False)
         # 这一档**不是** `failed`：`failed` 在状态行右端摆一枚「重试」，而重发一条副作用
         # 未知的回合正是上面第 3 条纪律明令禁止的事。断网这一档一个动作都不给（
@@ -3439,16 +6126,22 @@ class HarnessLane:
             action=("看这一轮记录", self.open_task_log_for_turn))
         panel._mark_turn_job_unconfirmed(text, error=detail)
         self._show_need_confirm(text, reconnect=True)
+        # 可选接线：`goal_autocontinue` 是本轮新加的，任何 panel 替身/旧面板都可能没有它。
+        # 缺了就跳过——一条收尾旁路不该让整条故障处理路径抛 AttributeError。
+        autocontinue = getattr(panel, "goal_autocontinue", None)
+        if autocontinue is not None:
+            autocontinue.fault()
         panel._scroll_to_bottom(force=False)
 
     def can_reconnect(self) -> bool:
-        """现在能不能按游标接回这一轮（有故障、有会话、接线可用）。"""
+        """有故障、接线可用，保留的回合仍属于当前选中的线上会话。"""
         if self.fault is None:
             return False
         assistant = self.assistant()
         if assistant is None or not assistant.available():
             return False
-        return bool(self.harness_session_id())
+        current = self.harness_session_id()
+        return bool(current) and (self.turn is None or turn_identity(self.turn)[0] == current)
 
     def reconnect(self) -> bool:
         """重新连接：以当前高水位为游标 attach，**只补事件不重放调用**。
@@ -3469,13 +6162,23 @@ class HarnessLane:
             except Exception:  # noqa: BLE001 - 收口路径不许抛
                 log.info("重连前收口旧回合失败（已忽略）", exc_info=True)
         try:
+            if turn is None or not turn.harness_turn_id:
+                raise ValueError("缺少原回合身份，无法确认执行结果")
             renewed = assistant.attach_turn(
-                self.harness_session_id(),
-                on_view=hop.changed.emit,
-                on_terminal=hop.finished.emit,
-                on_fault=hop.fault.emit,
+                turn.identity.session_id,
+                resume_identity=turn.identity,
+                before_attach=self.watch_questions,
+                harness_turn_id=turn.harness_turn_id,
+                turn_id=turn.turn_id,
+                on_view=qt_delivery.channel(hop, "changed"),
+                on_terminal=qt_delivery.channel(hop, "finished"),
+                on_fault=qt_delivery.channel(hop, "fault"),
             )
-            renewed.start()
+            try:
+                renewed.start()
+            except Exception:
+                renewed.close()
+                raise
         except Exception as exc:  # noqa: BLE001 - 接不上要说，不许假装接上了
             log.warning("重新连接 Harness 失败：%s", exc)
             self.panel._set_problem(
@@ -3483,6 +6186,7 @@ class HarnessLane:
                 detail=f"重新连接没有成功：{exc}")
             return False
         self.turn = renewed
+        self.panel._set_busy(True)
         self.fault = None
         self.panel._clear_problem(PROBLEM_FAULT)
         self._clear_need_confirm()
@@ -3516,15 +6220,16 @@ class HarnessLane:
         # 复用面板**同一张**「继续 / 重试」卡（延迟 import：panel 已经被导入了）。
         from .panel import _RecoveryCard as card_factory
         self._drop_recovery_card()
+        token = self._context_token()
         card = card_factory(
             self.panel.conversation_body,
             title=offer.title,
             detail=offer.detail,
             can_continue=can_continue,
             can_retry=can_retry,
-            on_continue=self.continue_turn,
-            on_retry=self.retry_turn,
-            on_abandon=self._drop_recovery_card,
+            on_continue=self._bound_action(self.continue_turn, token),
+            on_retry=self._bound_action(self.retry_turn, token),
+            on_abandon=self._bound_action(self._drop_recovery_card, token),
         )
         self.panel.conversation_layout.insertWidget(
             self.panel.conversation_layout.count() - 1, card)
@@ -3557,14 +6262,22 @@ class HarnessLane:
             detail = f"上一轮终态：{view.terminal_state}"
             if view.reason_codes:
                 detail += " · " + "、".join(view.reason_codes)
+        token = self._context_token()
+
+        def confirm(item, state, note):
+            if self._reconcile_card is not card_ref() or self.last_view is not view:
+                return False
+            return self.confirm_reconcile(item, state, note)
+
         card = ReconcileCard(
             self.panel.conversation_body,
             pending=pending,
             detail=detail,
-            on_reconcile=self.confirm_reconcile,
-            on_dismiss=self._drop_reconcile_card,
-            on_open_log=self.open_task_log_for_turn,
+            on_reconcile=self._bound_action(confirm, token),
+            on_dismiss=self._bound_action(self._drop_reconcile_card, token),
+            on_open_log=self._bound_action(self.open_task_log_for_turn, token),
         )
+        card_ref = weakref.ref(card)
         self.panel.conversation_layout.insertWidget(
             self.panel.conversation_layout.count() - 1, card)
         self._reconcile_card = card
@@ -3583,35 +6296,54 @@ class HarnessLane:
         view = self.last_view
         operation_id = str((item or {}).get("operationId") or "")
         turn_id = str((item or {}).get("turnId") or "")
-        if not operation_id:
+        view_turn = str(getattr(view, 'turn_id', '') or '')
+        if not operation_id or self._reconciling or self._closed or view is None:
             return False
+        if turn_id and view_turn and turn_id != view_turn:
+            return False
+        turn_id = turn_id or view_turn
+        if not turn_id:
+            return False
+        from . import harness_digest
+
+        token = self._context_token()
+        session = getattr(view, 'session_id', '') or token[1]
+        card = self._reconcile_card
+        client = gui_identity.existing_client(self._assistant, self._connection)
+        identity = self._local_owner(session, client=client, branch_id=getattr(view, 'branch_id', ''))
+        if identity is not None and identity.session_id in self._clearing_sessions:
+            return False
+
+        def current():
+            return (not self._closed and not self._panel_destroyed() and self._context_matches(token)
+                    and session_mod.session_token(session) == token[1]
+                    and self.last_view is view and self._reconcile_card is card
+                    and (card is None or isValid(card))
+                    and gui_identity.existing_client(self._assistant, self._connection) is client)
+
+        self._reconciling = True
         try:
-            assistant = self.assistant()
-            if assistant is None:
-                raise RuntimeError("执行引擎无法连接")
-            client = assistant.client()
-            identity = assistant.identity(self.harness_session_id())
-            client.reconcile_operation(
-                identity,
-                turn_id=turn_id or str(getattr(view, "turn_id", "") or ""),
-                operation_id=operation_id,
-                resolved_state=resolved_state,
-                note=note,
-            )
-            # 记录是新事件：把这份投影补到当前高水位，卡与状态行都按补完的事实说话。
-            self._catch_up(assistant, identity, client)
+            if client is None or identity is None:
+                raise RuntimeError("执行引擎无法连接或无法核对会话身份")
+            refreshed = harness_digest._run_off_gui(partial(
+                self._write_reconcile, client, identity, turn_id, operation_id, resolved_state, note))
         except Exception as exc:  # noqa: BLE001 - 核对的失败要说给用户听
             log.warning("人工核对没有记下来", exc_info=True)
-            card = self._reconcile_card
-            if card is not None:
-                card.detail_label.setText(
-                    human_error.text(exc, hint="这一轮不用重来"))
-            self.panel._set_state(human_error.text(exc, hint="这一轮不用重来"),
-                                  kind=STATE_FAILED)
+            if current():
+                text = human_error.text(exc, hint="这一轮不用重来")
+                if card is not None:
+                    card.detail_label.setText(text)
+                self.panel._set_state(text, kind=STATE_FAILED)
             return False
-        refreshed = self._refresh_projection()
-        pending = tuple(getattr(refreshed, "reconcile_pending", ()) or ()) if refreshed else ()
-        card = self._reconcile_card
+        finally:
+            self._reconciling = False
+        if not current():
+            return True
+        if refreshed is None:
+            if card is not None:
+                card.show_result('核对已记录，请重新打开会话查看结果。')
+            return True
+        pending = tuple(getattr(refreshed, "reconcile_pending", ()) or ())
         if card is not None:
             if pending:
                 # 还有别的没核对：换成"剩几件"的说法，让用户接着核。
@@ -3619,12 +6351,19 @@ class HarnessLane:
                 self._show_reconcile_card(refreshed)
             else:
                 card.show_result(self._unfreeze_text(refreshed, operation_id))
-        if refreshed is not None:
-            self.last_view = refreshed
-            self._set_state_after_unfreeze(refreshed)
+        self.last_view = refreshed
+        self._set_state_after_unfreeze(refreshed)
         return True
 
-    def _catch_up(self, assistant, identity, client) -> None:
+    @staticmethod
+    def _write_reconcile(client, identity, turn_id, operation_id, resolved_state, note):
+        client.reconcile_operation(identity, turn_id=turn_id, operation_id=operation_id,
+                                   resolved_state=resolved_state, note=note)
+        HarnessLane._catch_up(client, identity)
+        return HarnessLane._refresh_projection(client, identity, turn_id)
+
+    @staticmethod
+    def _catch_up(client, identity) -> None:
         """把投影补到当前高水位（核对写下的是新事件，不补就看不见自己刚记的东西）。"""
         try:
             projection = client.projection(identity)
@@ -3633,15 +6372,14 @@ class HarnessLane:
         except Exception:  # noqa: BLE001 - 补不上不影响记录已落库，重开会话还能读到
             log.info("核对后补历史失败（记录本身已落库）", exc_info=True)
 
-    def _refresh_projection(self):
+    @staticmethod
+    def _refresh_projection(client, identity, turn_id):
         """按同一份 canonical 重算视图（核对之后卡/状态行都读它）。"""
         try:
-            assistant = self.assistant()
-            if assistant is None:
-                return None
-            client = assistant.client()
-            identity = assistant.identity(self.harness_session_id())
             view = projection_mod.HarnessProjection(client.projection(identity)).snapshot()
+            if (view.session_id, view.branch_id, view.turn_id) != (
+                    identity.session_id, identity.branch_id, turn_id):
+                return None
             return view
         except Exception:  # noqa: BLE001 - 重算不出来就保持原样，不许伪造视图
             log.info("核对后重算视图失败", exc_info=True)
@@ -3705,20 +6443,102 @@ class HarnessLane:
         self.panel._sync_empty_state()
 
     # ------------------------------------------------------------ 动作
-    def cancel(self) -> bool:
-        """按停止：只发 `turn.cancel`（回执不是终态，终态由投影判定）。"""
+    def cancel(self, *, expected_turn=None) -> bool:
+        """按停止：`turn.cancel` 放 worker，界面先显示「正在停止…」再等回执。
+
+        回执不是终态（终态由投影判定）；同一回合已经有一次取消在飞时重复点击不再发第二次。
+        回执按令牌 / 原回合归属：旧回合的迟到回执不许改新回合的状态行。
+        """
         turn = self.turn
         if turn is None:
+            ticket = getattr(self, "_active_dispatch", None)
+            if ticket is not None and not ticket.settled and expected_turn is None:
+                if ticket.cancel_token is not None:
+                    return True
+                ticket.request_cancel("stop")
+                if not self._panel_destroyed():
+                    try:
+                        self.panel._note_turn_job("正在停止…")
+                        self.panel._set_state("正在停止…", kind=STATE_BUSY)
+                    except Exception:  # noqa: BLE001
+                        pass
+                return True
+            return False
+        if expected_turn is not None and turn is not expected_turn:
+            return False
+        if expected_turn is not None and not turn.harness_turn_id:
             return False
         self.panel._note_turn_job("正在停止…")
+        self.panel._set_state("正在停止…", kind=STATE_BUSY)
+        if self._cancel_token is not None and self._cancel_turn is turn:
+            return True
         try:
-            turn.cancel()
-        except Exception:  # noqa: BLE001 - 回执失败也要如实说"没停下来"
-            log.warning("Harness 取消失败（仍等终态）", exc_info=True)
+            work = self._cancel_work(turn)
+        except Exception:  # noqa: BLE001 - 准备取消就失败：如实说停不下来
+            log.warning("Harness 取消准备失败", exc_info=True)
             self.panel._set_state("取消失败：这一轮还停不下来", kind=STATE_FAILED)
             return False
-        self.panel._set_state("正在停止…", kind=STATE_BUSY)
+        token = self._start_async_rpc(
+            work, lambda tok, result, error: self._on_cancel_ack(tok, turn, result, error),
+            "回合停止")
+        if not token:
+            self._cancel_work_failed(turn)
+            self.panel._set_state("取消失败：这一轮还停不下来", kind=STATE_FAILED)
+            return False
+        self._cancel_token = token
+        self._cancel_turn = turn
+        # 取消已经交给引擎：那份「等收口再派发」的批准不再自动开始（终态到达时
+        # `_set_busy(False)` 会先看这个槽位）。停止路径统一走同一个出口。
+        drop = getattr(self.panel, "_drop_pending_plan_start", None)
+        if drop is not None:
+            drop()
         return True
+
+    def _cancel_work(self, turn):
+        """GUI 线程准备纯数据取消计划；RPC 本体在 worker 上跑。"""
+        if isinstance(turn, session_mod.HarnessTurn):
+            client, identity, reason, turn_id = turn.cancel_basis(reason="user_stop")
+            return partial(_turn_cancel_offthread, client, identity, reason, turn_id)
+        cancel = getattr(turn, "cancel", None)
+        if not callable(cancel):
+            raise session_mod.HarnessUnavailable("这一轮没有可用的取消入口")
+        return cancel
+
+    @staticmethod
+    def _cancel_work_failed(turn) -> None:
+        if isinstance(turn, session_mod.HarnessTurn):
+            try:
+                turn.cancel_failed()
+            except Exception:  # noqa: BLE001 - 回滚旁路不许抛
+                pass
+
+    def _on_cancel_ack(self, token, turn, result, error) -> None:
+        closing = self._close_cancel_token == token
+        current = self._cancel_token == token
+        if current:
+            self._cancel_token = None
+            self._cancel_turn = None
+        if not closing and not current:
+            return
+        requested = error is None and (
+            result is None or bool(getattr(result, "cancel_requested", True)))
+        if error is None and not requested:
+            error = session_mod.HarnessUnavailable("引擎没有受理这次取消请求")
+        if error is not None:
+            self._cancel_work_failed(turn)
+            log.warning("Harness 取消失败（仍等终态）", exc_info=error)
+        if closing:
+            self._finish_close_cancel(turn, error)
+            return
+        if self._closed or self._panel_destroyed() or self.turn is not turn:
+            return
+        if self.fault is not None:
+            # 断链后的未确认状态优先于迟到的取消请求回执：不许改回「正在停止」。
+            return
+        if error is not None:
+            self.panel._set_state("取消失败：这一轮还停不下来", kind=STATE_FAILED)
+        else:
+            self.panel._set_state("正在停止…", kind=STATE_BUSY)
 
     def offer_steering(self) -> bool:
         """忙时插话 = 带 `intentKind=steering` 的提交（不另起回合，不排队）。"""
@@ -3734,23 +6554,488 @@ class HarnessLane:
         if turn is None:
             panel._flash_attachment_notice("这一轮已经结束了，这句话没有插进去")
             return False
+        if self._recovery_submit_blocked():
+            return False
+        # 转向 = **改写计划**：先把这一刻在用的计划记下来。受理之后才有义务（引擎没受理
+        # 就等于没转向）；终态那一拍 `_settle_steer_plan` 才判得出旧步骤有没有被作废。
+        mark = self._steer_plan_mark()
         try:
-            turn.steer(text)
-        except Exception:  # noqa: BLE001 - 插话失败要说，不许静默丢
+            result = turn.steer(text)
+        except Exception as exc:  # noqa: BLE001 - 插话失败要说，不许静默丢
             log.warning("Harness 转向提交失败", exc_info=True)
+            # 引擎明确报"没送到"（P1-03：`turnId` 已经叫不上名字，回合结束了/换轮了）
+            # 时，那条 `undelivered` 回执就是结论：留痕 + 常显问题行；输入与附件原样
+            # 留着。已写出但回执未确认（超时/写后断连）走与普通提交同一份 pending；
+            # 写前失败与明确拒绝没有这一格，照旧只提示一句。
+            delivery = steer_plan_mod.delivery_status(getattr(exc, "data", None))
+            if delivery.void:
+                self._record_steer_delivery(delivery)
+                panel._set_state(
+                    "这一轮已经结束了，这句话没有送进去（输入还在）", kind=STATE_FAILED)
+                return False
+            submission = getattr(turn, "steer_submission", None)
+            if submission is not None and _submission_outcome_uncertain(exc):
+                # 已写出但 ACK 丢失：与普通提交共用同一份 pending 语义（按原
+                # submissionId 等 durable user_intent / 未送达 steering_receipt 核对），
+                # 输入原样保留、不建转向义务。
+                message = self._note_pending_submission(
+                    submission, subject="插话", kind=PENDING_KIND_STEERING,
+                    target_turn_id=str(getattr(turn, "harness_turn_id", "") or ""))
+                panel._set_state(message, kind=STATE_FAILED)
+                return False
             panel._flash_attachment_notice("这句话没有插进去（执行引擎未受理）")
             return False
-        steering_bubble = panel._add_bubble(ROLE_USER, text)
+        # 送达不是"接口没抛异常"就成立：引擎在回执上自己报（Astra §4）。缺这一格 =
+        # 老引擎，按旧语义 accepted 降级（屏上不多一格，也不因此报成功）。
+        receipt = getattr(result, "receipt", None)
+        delivery = steer_plan_mod.delivery_status(receipt)
+        self.note_plan_revision(receipt)
+        if delivery.void:
+            # 引擎明说没送到：**这一次操作无效**。输入与附件原样留着（用户还能重发），
+            # 屏上只留一条显眼的痕（`✗` 回执行 + 常显问题行）——**不加插话气泡**：
+            # 那句话没有进这一轮，画成用户消息就是伪造一条消息。
+            self._record_steer_delivery(delivery)
+            panel._set_state("这句话没有送进这一轮（引擎报了未送达）", kind=STATE_FAILED)
+            return False
+        # 基线**钉在本轮第一次转向之前**（2026-12-11 审查 P）：同一轮里第二次转向不改它。
+        # 第一次转向之后模型可能已经把计划改掉一半，拿那时的计划当对照，终态再读到同一份
+        # 就判成"计划原样没动"——第一次转向的成果被自己洗掉。第一次读不成（`steps is
+        # None`）时没有可用基线，才接受后面读到的那一份：判据要求"旧步骤真的消失"才给
+        # 回执，所以它最多漏报，不会凭空造出一条回执。
+        if self._steer_mark is None or self._steer_mark.steps is None:
+            self._steer_mark = mark
+        # 插话排在**回答之前**（与旧引擎那条路 `panel._offer_steering` 同一份要求）：
+        # `_active_bubble()` 是"这一轮的回答"的唯一读法（`_add_bubble` 的契约），把补充
+        # 追加到末尾等于让它去收流式正文与终态——整轮会卡在"正在写回答"（实测）。
+        steering_bubble = panel._add_bubble(
+            ROLE_USER, text, before=panel._answer_bubble())
         # 插话也上屏成 role=user 气泡，但它**不是这一轮的 canonical 用户消息**（复审 P1-2）：
         # 标成 non-canonical，撤回入口既不显示、也不许占掉 canonical 顺序里的位置。
         from . import recall_action as recall_action_mod
 
         recall_action_mod.mark_non_canonical(
             steering_bubble, "插话不参与撤回（它不是这一轮发出的那条消息）")
+        # 送达回执排在**插话气泡之后**：它描述的是"这句话怎么了"，不是一句话本身。
+        # 老回执（没有 `deliveryStatus`）在这里一个字都不多——旧行为逐字不变。
+        self._record_steer_delivery(delivery)
         panel.set_input_text("")
         panel._stash_draft()
         panel._set_state("已插进这一轮", kind=STATE_BUSY)
         return True
+
+    # ------------------------------------------------------------ 转向 = 改写计划
+    def _steer_plan_mark(self):
+        """转向这一刻**在用的计划**（`plan.update` 那份快照的步骤文本）。
+
+        读不出来是可能的（投影给了原因），而"这一份计划读不成"与"这一轮本来没有计划"
+        是两件事：前者没有可比对的证据，后者就是"从零开始"。两者在这里用 ``None`` 与
+        空元组分开，`harness_steer_plan.judge` 只对后者说话（没有证据就不指控）。
+        这条路**不挂问题行**：计划读不出来这件事在 `plan_snapshot()` 那一格说得更准，
+        插话不该顺手替它报一次。
+        """
+        try:
+            snapshot, error = self._plan_snapshot_checked()
+        except Exception:  # noqa: BLE001 - 旁路：读不成只是没有证据，不阻断插话
+            log.warning("转向前读计划失败（这一次不判定改写）", exc_info=True)
+            return steer_plan_mod.SteerMark(None)
+        if error:
+            return steer_plan_mod.SteerMark(None)
+        revision = self.plan_revision()
+        return steer_plan_mod.SteerMark(
+            steer_plan_mod.step_texts(snapshot), steer_plan_mod.step_ids(snapshot),
+            int(getattr(revision, "revision", 0) or 0))
+
+    def _steer_receipt_row(self, text: str, detail: str = ""):
+        """建一条留痕行（`StepBar(action_receipt=True)`：不计工具调用、不可撤回）。"""
+        from .cards import StepBar
+
+        row = StepBar(self.panel.conversation_body, step_lines=1, action_receipt=True)
+        row.add_line(text)
+        if detail:
+            row.setToolTip(detail)
+        return row
+
+    def _insert_steer_receipt(self, row, *, at=None) -> None:
+        """把留痕行排进消息流：默认在**插话气泡之后**（回答之前）。"""
+        layout = self.panel.conversation_layout
+        if at is None:
+            answer = self.panel._answer_bubble()
+            at = layout.indexOf(answer) if answer is not None else layout.count() - 1
+        layout.insertWidget(max(0, at), row)
+
+    def _note_steer_problem(self, delivery, detail: str) -> None:
+        """未送达/读不懂 → 常显问题行；已送达/排队 → 收掉自己那一条（排队不是失败）。"""
+        if delivery.void or delivery.status == steer_plan_mod.DELIVERY_UNKNOWN:
+            self.panel._set_problem(
+                problem_notice.PROBLEM_STEER_DELIVERY,
+                steer_plan_mod.delivery_text(delivery).lstrip("✗ "), detail=detail)
+        else:
+            self.panel._clear_problem(problem_notice.PROBLEM_STEER_DELIVERY)
+
+    def _record_steer_delivery(self, delivery) -> None:
+        """转向的送达状态上屏（「你的操作 · …」那条回执行，StepBar 的 `action_receipt`）。
+
+        三件事各自独立：**一行留痕**（不管送达没送达都留；老回执没有这一格，一个字都
+        不多）、**常显问题行**（只有"未送达/读不懂"才挂——用户得自己动手重发）、
+        状态行（由调用方按同一次提交写）。这条行**不是**消息、**不是**工具调用：
+        `StepBar(action_receipt=True)` 的 `tool_call_count()` 恒为 0，撤回/计数都不认它。
+
+        `deferred`（排队）这一档还要**记进 `_queued_steers`**：排队是过程中的一拍，
+        回合收尾时由 :meth:`_settle_steer_deliveries` 落成已送达/未送达。
+        """
+        text = steer_plan_mod.delivery_text(delivery)
+        if not text:
+            return None   # 老引擎（没有 `deliveryStatus`）：旧行为，屏上不多一格
+        detail = steer_plan_mod.delivery_detail(delivery)
+        row = self._steer_receipt_row(text, detail)
+        self._insert_steer_receipt(row)
+        self._steer_receipts.append(row)
+        self._note_steer_problem(delivery, detail)
+        if delivery.queued:
+            self._queued_steers.append({"row": row, "delivery": delivery})
+        return row
+
+    def _replace_steer_receipt(self, row, delivery) -> None:
+        """把一条留痕**原地**换成新的结论（排队 → 已送达/未送达）；行的位置不动。"""
+        text = steer_plan_mod.delivery_text(delivery)
+        if not text:
+            return
+        detail = steer_plan_mod.delivery_detail(delivery)
+        replacement = self._steer_receipt_row(text, detail)
+        layout = self.panel.conversation_layout
+        index = layout.indexOf(row) if row is not None else -1
+        if index < 0:
+            self._insert_steer_receipt(replacement)
+        else:
+            layout.insertWidget(index, replacement)
+            row.setParent(None)
+            row.deleteLater()
+        try:
+            position = self._steer_receipts.index(row)
+        except ValueError:
+            self._steer_receipts.append(replacement)
+        else:
+            self._steer_receipts[position] = replacement
+        self._note_steer_problem(delivery, detail)
+
+    def _settle_queued_steers(self, codes=()) -> None:
+        """把还挂着"排队"的插话落成已送达/未送达（**绝不停在排队**）。
+
+        证据只有引擎的终态原因码（`steering_drained` / `steering_undelivered`，见
+        `harness_steer_plan.settle_queued`）；两样都没有时按"未确认 ⇒ 未送达"收口，
+        并把"没拿到确认"写进那一行——用户要重发的那句话宁可多说一次，也不能悄悄消失。
+        """
+        queued, self._queued_steers = self._queued_steers, []
+        for entry in queued:
+            settled = steer_plan_mod.settle_queued(entry["delivery"], codes=codes)
+            self._replace_steer_receipt(entry["row"], settled)
+
+    def _settle_steer_deliveries(self, view) -> None:
+        """终态那一拍的对账：引擎在原因码里报的那两格就是证据（产品不猜）。
+
+        这条函数**永不抛**（跑在 `on_terminal` 尾部）：原因码读不懂就按"没有证据"结账
+        （落成未送达，用户能看见），也不许把终态收口一起打断。
+        """
+        try:
+            codes = {str(code or "") for code in (getattr(view, "reason_codes", ()) or ())}
+            codes |= {str(dict(entry).get("code") or "")
+                      for entry in (getattr(view, "harness_reason_codes", ()) or ())}
+        except Exception:  # noqa: BLE001 - 原因码旁路：读不懂就当没有结论
+            log.warning("终态原因码读不出来（送达对账按没有证据结账）", exc_info=True)
+            codes = set()
+        try:
+            self._settle_queued_steers(codes)
+        except Exception:  # noqa: BLE001 - 对账失败不许打断终态收口
+            log.warning("转向送达对账失败（这一次没有结账）", exc_info=True)
+
+    def _retire_previous_turn(self) -> None:
+        """放弃跟踪和重连，不向结果未知的旧回合发送取消。"""
+        stale, self.turn = self.turn, None
+        if stale is not None:
+            try:
+                stale.close()
+            except Exception:  # noqa: BLE001 - 收口旧回合失败不影响新的一轮
+                log.info("收口上一轮失败（已忽略）", exc_info=True)
+        if self.fault is not None:
+            self.fault = None
+            self._clear_need_confirm()
+            self.unwatch_questions()
+            self._drop_approval_card()
+        self._drop_question_cards()
+
+    def clear_turn_context(self) -> None:
+        """换会话 / 新建 / 清空 / 重读之前：收掉上一上下文的终态卡与可重放现场。
+
+        恢复卡、预算卡是直接挂在面板消息流里的；面板 `_clear_bubbles` 清气泡时若
+        不把它们连同 `_last` / `last_view` / `_top_up` 一起作废，旧卡按钮就能拿上一
+        会话的原话往当前会话派发（Astra P1-01）。代次同时 +1，已排队的旧回调即使
+        在 `deleteLater` 生效前跑起来，也会被 `_context_matches` 与 `_dispatch` 挡住。
+        """
+        self._context_epoch += 1
+        # 切离会话 / 新建 / 清空：旧任务读取立即作废，旧行、原父身份与实时订阅一起摘掉。
+        self._task_view = None
+        self._task_read_session = ""
+        self._task_read_branch = ""
+        self._reset_task_state()
+        self._invalidate_task_reads()
+        self._memory_turn = memory_page_mod.TurnContext()
+        self._memory_finished = ("", "")
+        if hasattr(self.panel, "_pending_rewind_turn"):
+            self.panel._pending_rewind_turn = ""
+        self._cancel_turn_usage()
+        self._drop_background_panel()
+        if self.fault is not None:
+            self._retire_previous_turn()
+            self.panel._active_request_id = None
+            self.panel._clear_problem(PROBLEM_FAULT)
+        self._last = None
+        self._last_origin = None
+        self.last_view = None
+        self._top_up = None
+        self._steer_mark = None
+        self._drop_question_cards()
+        self._drop_recovery_card()
+        self._drop_budget_top_up_card()
+        self._drop_reconcile_card()
+
+    def _context_token(self) -> tuple[int, str]:
+        """当前回合现场的身份：上下文代次 + 当前选中的 Harness 会话 id。"""
+        try:
+            session = self.harness_session_id()
+        except Exception:  # noqa: BLE001 - 读不到身份按空串记账（只会拒绝得更严）
+            session = ""
+        return (self._context_epoch, session)
+
+    def _context_matches(self, token) -> bool:
+        return token is not None and tuple(token) == self._context_token()
+
+    def _recovery_action_matches(self, token) -> bool:
+        """旧回合恢复/预算/续作动作：导航正在切走时也不许借等待空窗提交。"""
+        return not session_navigation.in_flight(self) and self._context_matches(token)
+
+    def _bound_action(self, handler, token):
+        """把卡片动作绑到创建它时的上下文：旧卡排队的回调过不了身份核对。"""
+        def run(*args, **kwargs):
+            if not self._recovery_action_matches(token):
+                return False
+            return handler(*args, **kwargs)
+
+        return run
+
+    def clear_steer_receipts(self) -> None:
+        """摘掉转向的送达留痕行（换会话/重读时与气泡同一拍）。
+
+        它们不是消息（`StepBar(action_receipt=True)`，不计工具调用、不可撤回），
+        面板 `_clear_bubbles` 只清气泡，所以这条清理必须显式接上，否则旧会话那几行
+        会留在新会话的消息流里。
+        """
+        for row in self._steer_receipts:
+            row.setParent(None)
+            row.deleteLater()
+        self._steer_receipts.clear()
+        self._queued_steers.clear()
+
+    def note_plan_revision(self, receipt) -> None:
+        """记下回执里的计划版本（`planRevision`；老引擎没有这一格 → 不动）。
+
+        只认**结构化**那一份：产品不自己数 `plan.update` 次数、也不比较文本。
+        乱序回执不许把版本号读回退（`newer_revision`），换会话时旧版本号不成立。
+        """
+        try:
+            revision = steer_plan_mod.plan_revision(receipt)
+        except Exception:  # noqa: BLE001 - 旁路：读不懂只是没有这条证据
+            log.warning("回执里的 planRevision 读不出来（这一次不记版本）", exc_info=True)
+            return
+        if revision is None:
+            return
+        self._plan_revision = steer_plan_mod.newer_revision(self._plan_revision, revision)
+        try:
+            self._plan_revision_session = self.harness_session_id()
+        except Exception:  # noqa: BLE001 - 会话还没建好：版本先留着，下面读取时按会话核
+            self._plan_revision_session = ""
+
+    def plan_revision(self):
+        """当前会话**引擎报过**的计划版本（`PlanRevision`；没报过/换会话 → ``None``）。
+
+        面板「当前进度」用它说"这是 plan 的哪一版"；条目的完成数仍来自日志里那份
+        canonical 计划（`plan.update` 的输出），两者不是一套数字——版本不冒充进度。
+        """
+        revision = self._plan_revision
+        if revision is None:
+            return None
+        try:
+            current = self.harness_session_id()
+        except Exception:  # noqa: BLE001 - 读不到会话 id 就当没报过（不猜）
+            return None
+        if not self._plan_revision_session or not current:
+            # 归属判不出来（记的时候没有会话 / 现在没有会话）：不拿旧会话的版本张冠李戴。
+            return None
+        if self._plan_revision_session != current:
+            return None
+        return revision
+
+    def _settle_steer_plan(self, view) -> None:
+        """终态那一拍结算"转向之后计划被改写了没有"（F2 `expects_plan` 同一种形状）。
+
+        三态，互不冒充：
+
+        * 这一轮**没有被转向过** → 把上一轮那条回执/问题行收起来（它说的是上一轮的事，
+          常驻在屏上就是"常显问题行"说完自己那句话之后还在说）；
+        * 转向过、旧步骤**真的有条目离开了计划** → 回执：哪几步不再在计划里（被作废/
+          替换）、哪几步新进来；
+        * 转向过、旧步骤**一条不少**（原样没动，或只在末尾多了几步） → 常显问题行，
+          措辞按终态自己的证据分几种说法（`harness_steer_plan.judge`），**不许**说成已
+          改写——"计划变长"不是改写（判据只有 `harness_steer_plan.judge` 一份）。
+
+        判据的**第一来源**是回执上的 `planRevision`（引擎算好的 diff）；没有那一格
+        （老引擎 / 老 store）才落回"步骤文本序列"这套旧判据——见 `judge` 的文档。
+
+        这条函数**永不抛**：它跑在 `on_terminal` 的尾部，一次读盘异常不许把终态收口一起
+        打断（`_adopt_harness_plan` 同一条纪律）。
+        """
+        mark, self._steer_mark = self._steer_mark, None
+        panel = self.panel
+        if mark is None:
+            panel._clear_problem(problem_notice.PROBLEM_PLAN_STEER)
+            return
+        after = self._steer_plan_mark().steps
+        try:
+            verdict = steer_plan_mod.judge(
+                mark, after, wrote_plan=self._turn_wrote_plan(view),
+                revision=steer_plan_mod.revision_since(
+                    self.plan_revision(), mark.revision))
+        except Exception:  # noqa: BLE001 - 旁路：判定失败不许打断终态收口
+            log.warning("转向计划判定失败（这一次不给回执也不指控）", exc_info=True)
+            return
+        if verdict is None:
+            # 任一次读不成：没有可比对的证据，既不指控也不邀功。
+            panel._clear_problem(problem_notice.PROBLEM_PLAN_STEER)
+            return
+        panel._set_problem(problem_notice.PROBLEM_PLAN_STEER, verdict.text,
+                           detail=verdict.detail)
+
+    def _note_pending_submission(
+        self, submission, *, subject: str, kind: str = PENDING_KIND_SUBMISSION,
+        target_turn_id: str = "",
+    ) -> str:
+        """写后回执未确认：按原 `submissionId` 记入 pending，并返回状态行文案。
+
+        普通提交、追加预算与插话共用这一份记录；核对入口是 `_submit_blocked` /
+        `reconcile_pending_submission`，不另造第二套状态机。记录携带 pending 类型与
+        插话目标回合，旧字符串记录仍按普通提交兼容读取。
+        """
+        panel = self.panel
+        pending = vars(panel).setdefault('_pending_submissions', {})
+        pending[submission.identity] = PendingSubmission(
+            submission.submission_id, kind=kind, target_turn_id=target_turn_id)
+        panel._harness_submit_uncertain = True
+        return PendingStatus(f'{subject}回执未确认，请重新打开会话核对，勿直接重发。',
+                             [(submission.identity, pending[submission.identity])])
+
+    def _local_owner(self, session, *, client, branch_id=''):
+        # 撤回后原回合和 pager 都可能指向旧分支。新回合受理前以撤回写入的本地登记为准。
+        recalled = self._recalled_branch and self._recalled_branch[0] == session
+        return gui_identity.local_identity(
+            self._assistant, session, branch_id=branch_id, client=client, config=self.panel.config,
+            lane=self if client is not None and not recalled else None)
+
+    def _pending_owner(self, session):
+        client = gui_identity.existing_client(self._assistant, self._connection)
+        return self._local_owner(session, client=client)
+
+    def _refresh_submit_uncertain(self, *, notice='', kind='', page=None) -> bool:
+        panel = self.panel
+        pending = getattr(panel, '_pending_submissions', None) or {}
+        blocked = {}
+        if pending:
+            session = self.harness_session_id()
+            key = self._pending_owner(session)
+            if key is None:
+                # 分支登记不可读时仅对本会话保守拒发，不凭猜测核销回执。
+                blocked = {k: v for k, v in pending.items() if k.session_id == session}
+            elif key in pending:
+                if page is not None and page.identity == key and page.is_current():
+                    return self.reconcile_pending_submission(key, page.events, notice=notice)
+                blocked = {key: pending[key]}
+        panel._harness_submit_uncertain = bool(blocked)
+        if blocked and notice:
+            panel._set_state(PendingStatus(notice, blocked.items()), kind=kind)
+        return bool(blocked)
+
+    def reconcile_pending_submission(self, identity, events, *, notice='') -> bool:
+        """单一 pending 核对实现：按 pending 类型核对已验证归属的历史事件。
+
+        * 普通提交（含旧字符串记录）：同会话/分支、原 `submissionId` 的 durable
+          `user_intent` 即解锁；
+        * 插话额外接受终局未送达回执：同会话/分支、原 `submissionId`、原目标回合
+          `targetTurnId` 且 `status=undelivered` 的 durable `steering_receipt`；过程态
+          （accepted/deferred/drained）、错目标、错分支、缺目标都不解锁。解锁后显示
+          未送达并保留输入，不自动补发。
+
+        只核对调用方给出且**已验证归属**的历史事件（`page.is_current()` 或
+        HistoryPager 的 generation/revision + 连接状态校验）；本函数不替调用方判断
+        那一页是不是当前历史。返回核对后是否仍处于 pending 拦截态。
+        """
+        panel = self.panel
+        pending = getattr(panel, '_pending_submissions', None)
+        matched_receipt = None
+        if pending and identity in pending:
+            record = pending_submission_record(pending[identity])
+            if any(event.category == 'user_intent' and event.identity.session() == identity
+                   and isinstance(event.payload, dict)
+                   and event.payload.get('submissionId') == str(record)
+                   for event in events):
+                del pending[identity]
+            else:
+                matched_receipt = next(
+                    (event for event in events
+                     if _is_matching_steering_undelivered(identity, record, event)),
+                    None)
+                if matched_receipt is not None:
+                    del pending[identity]
+            shown = getattr(panel, '_pending_status', None)
+            if shown and (identity, record) in shown.entries and not shown.unresolved(panel):
+                panel._set_state('')
+        if matched_receipt is not None:
+            reason = str((matched_receipt.payload or {}).get("reason") or "").strip()
+            delivery = steer_plan_mod.Delivery(
+                steer_plan_mod.DELIVERY_UNDELIVERED, reason)
+            self._record_steer_delivery(delivery)
+            if not panel.state_text():
+                panel._set_state(
+                    "这句话没有送进这一轮（引擎报了未送达）", kind=STATE_FAILED)
+        return self._refresh_submit_uncertain(notice=notice)
+
+    def check_clear_pending(self, session_id: str) -> str:
+        panel = self.panel
+
+        def affected():
+            return [key for key in getattr(panel, '_pending_submissions', {})
+                    if key.session_id == session_id]
+
+        if not affected():
+            return ''
+        context = panel._composer_context()
+        try:
+            assistant = self.assistant()
+            sessions_mod.prefetch_read_path()
+            page = panel._run_on_worker(
+                lambda: sessions_mod.open_transcript(assistant, session_id)).payload
+            if panel._busy or context != panel._composer_context() or self._closed:
+                return '会话状态已变化，这次没有清空。'
+            if (isinstance(page, sessions_mod.TranscriptPage) and page.client is not None
+                    and page.identity in affected() and page.is_current()):
+                self.reconcile_pending_submission(page.identity, page.events)
+        except Exception:  # noqa: BLE001 - 无法核实的提交仍留在待核对表中
+            log.warning('清空前无法核对提交回执', exc_info=True)
+        if remaining := affected():
+            return PendingStatus('原提交仍待核对，这次没有清空。请重新打开会话或载入更早的消息。',
+                                 [(key, panel._pending_submissions[key]) for key in remaining])
+        return ''
+
+    def _submit_blocked(self, page=None):
+        notice = _PENDING_HISTORY_STATUS if page is not None else ''
+        return self._refresh_submit_uncertain(notice=notice, page=page)
 
     def _selected_session_id(self, *, bind: bool = False) -> str:
         """面板未切换时沿用已打开的 Harness 会话，切换后使用新产品会话。"""
@@ -3763,9 +7048,47 @@ class HarnessLane:
             self._bound_panel_session_id = current
         return session_id
 
+    def invalidate_history(self, session_id, mode) -> bool:
+        from . import harness_digest
+
+        if mode != 'clear':
+            return harness_digest.invalidate(self.assistant(), session_id, mode)
+        target = session_mod.session_token(session_id)
+        if target in self._clearing_sessions:
+            return False
+        # 等待清空回执时 Qt 仍会派发旧卡按钮。失败时还要保留原卡和上下文。
+        self._clearing_sessions.add(target)
+        try:
+            return harness_digest.invalidate(self.assistant(), session_id, mode)
+        finally:
+            self._clearing_sessions.discard(target)
+
     def harness_session_id(self) -> str:
         """当前会话在 **Harness 侧**的 id（提交键是产品会话 id，索引/重接用这个）。"""
         return session_mod.session_token(self._selected_session_id())
+
+    def visible_row_id(self) -> str:
+        """侧栏当前真正可见的行：显式打开的线上会话，否则是面板本地承载会话。"""
+        local = str(self.panel._current_session_id() or "")
+        if self._online_visible and self._bound_panel_session_id == local:
+            return self._online_visible
+        return local
+
+    def leave_online_view(self) -> None:
+        """选回本地会话/新建：侧栏与提交目标回到本地面板会话，不再借用线上会话。"""
+        self._online_visible = ""
+        self._bound_panel_session_id = None
+
+    def local_source_mismatch(self) -> bool:
+        """当前可见线上会话是否借用了另一条本地会话（与面板本地 P 不同源）。"""
+        try:
+            local = str(self.panel._current_session_id() or "")
+            if not local:
+                return False
+            current = self.harness_session_id()
+            return bool(current) and current != session_mod.session_token(local)
+        except Exception:  # noqa: BLE001 - 读不到身份时不误判为不同源
+            return False
 
     # ------------------------------------------------------------ 侧栏 / 关窗钩子
     def session_metas(self) -> list:
@@ -3774,70 +7097,271 @@ class HarnessLane:
         本地 `sessions.json` 只提供显示名缓存（提交/导入/关窗保留时记下），索引丢了、
         进程重启了都不影响"列出已有会话"；发现失败才退回缓存（下一次刷新再试）。
         """
+        if self._connected_rail is not None:
+            return list(self._connected_rail)
         try:
-            return list(sessions_mod.discover(self.panel.config, self.assistant()))
+            assistant = self.assistant()
+            if assistant is None and self._connection is not None and self._connection.pending():
+                self._refresh_rail_on_connection = True
+            config = self.panel.config
+            if assistant is None or not assistant.available():
+                return list(sessions_mod.discover(config, assistant))
+            client = getattr(assistant, "_client", None)
+            if (self.fault is not None
+                    or (client is not None and getattr(client, "failure", None) is not None)):
+                # 故障/断链期间侧栏只读发现不得顺手换一条新连接（「重新连接」由用户显式触发）。
+                return list(sessions_mod.list_sessions(config))
+            return list(self._run_off_gui(
+                lambda: sessions_mod.discover(config, assistant),
+                name="assistant-session-list"))
         except Exception:  # noqa: BLE001 - 发现是旁路：失败就退回缓存，不炸界面
             log.warning("Harness 会话发现失败（退回本地索引）", exc_info=True)
             return []
 
-    def owns_session(self, session_id) -> bool:
-        """这个 id 是不是一条 Harness 会话（是的话侧栏点击走只读打开）。"""
+    def _run_off_gui(self, work, *, name: str):
+        """把 lane 发起的阻塞 RPC 放 worker；记录嵌套等待深度供历史刷新延后。"""
+        self._nested_rpc_depth = int(getattr(self, "_nested_rpc_depth", 0)) + 1
         try:
-            return sessions_mod.is_known(self.panel.config, session_id)
-        except Exception:  # noqa: BLE001
-            return False
+            return off_gui.run(work, name=name)
+        finally:
+            self._nested_rpc_depth = max(
+                0, int(getattr(self, "_nested_rpc_depth", 1)) - 1)
+            self._resume_deferred_queue()
 
-    def open_if_owned(self, session_id) -> bool:
-        """侧栏点击：是 Harness 会话就只读打开（保存草稿、回对话页），否则返回 False。"""
-        if not self.owns_session(session_id):
+    def defer_queue_dispatch(self) -> bool:
+        """嵌套 RPC 等待期间到达的自动派发先让位，等最外层返回再重新检查队列。"""
+        if int(getattr(self, "_nested_rpc_depth", 0)) <= 0:
             return False
+        self._queue_after_rpc = True
+        return True
+
+    def _resume_deferred_queue(self) -> None:
+        if not getattr(self, "_queue_after_rpc", False):
+            return
+        if int(getattr(self, "_nested_rpc_depth", 0)) > 0 or not off_gui.on_gui_thread():
+            return
+        self._queue_after_rpc = False
+        if self._closed or self._panel_destroyed():
+            return
+        resume = getattr(self.panel, "_queue_after_turn", None)
+        if callable(resume):
+            resume()
+
+    def owns_session(self, session_id, *, on_failure=None, ticket=None) -> bool:
+        """以实时列表验权；搜索可以接收不认领的原因，而不是把它当作不存在。"""
+        if ticket is None:
+            ticket = getattr(self, "_owns_session_ticket", None)
+        if not str(session_id or "").startswith("session:"):
+            return False
+        config = self.panel.config
+        assistant = self.assistant()
+        try:
+            if assistant is None or not assistant.available():
+                metas = sessions_mod.discover(config, assistant, fallback=False)
+            else:
+                metas = self._run_off_gui(
+                    lambda: sessions_mod.discover(config, assistant, fallback=False),
+                    name="assistant-owns-session")
+            owned = any(meta.session_id == session_id for meta in metas)
+        except session_mod.HarnessUnavailable as exc:
+            reason = str(exc)
+        except Exception as exc:  # noqa: BLE001 - 无回执不能把会话判成已删除
+            log.warning("Harness 会话存在性检查失败", exc_info=True)
+            if isinstance(exc, (HarnessConnectError, HarnessTransportClosed)):
+                reason = "执行引擎连接中断，暂时无法确认会话；重新连接后再试。"
+            else:
+                reason = "无法确认这条会话是否仍在；" + human_error.text(exc, hint="稍后再试")
+        else:
+            if ticket is not None and not session_navigation.still_valid(
+                    ticket, self, self.panel):
+                session_navigation.abort_preserving_draft(ticket, self, self.panel)
+                return False
+            if owned:
+                return True
+            reason = "会话可能已删除，或已不在当前执行引擎中。"
+        if ticket is not None and not session_navigation.still_valid(ticket, self, self.panel):
+            session_navigation.abort_preserving_draft(ticket, self, self.panel)
+            return False
+        if on_failure is not None:
+            on_failure(reason)
+        return False
+
+    def open_if_owned(self, session_id, *, message_id: str = "", on_failure=None) -> bool | None:
+        """非 Harness 会话返回 None；认领后返回是否确实打开。"""
+        with session_navigation.navigating(self):
+            return self._open_if_owned(session_id, message_id=message_id,
+                                       on_failure=on_failure)
+
+    def _open_if_owned(self, session_id, *, message_id: str = "", on_failure=None) -> bool | None:
+        if (str(session_id or '').startswith('session:') and self.assistant() is None
+                and self._connection_pending()):
+            return self._show_connection_pending(on_failure)
+        ticket = session_navigation.begin(self, self.panel, session_id, message_id=message_id)
+        if not session_navigation.still_valid(ticket, self, self.panel):
+            return False
+        previous_ticket = getattr(self, "_owns_session_ticket", None)
+        self._owns_session_ticket = ticket
+        try:
+            owned = self.owns_session(session_id, on_failure=on_failure)
+        finally:
+            self._owns_session_ticket = previous_ticket
+        if not session_navigation.still_valid(ticket, self, self.panel):
+            log.info("会话验权返回时会话上下文已切换/编辑已变化：这次打开作废")
+            session_navigation.abort_preserving_draft(ticket, self, self.panel)
+            return False
+        if not owned:
+            return None
+        # 终审 F2：线上切换与新建/本地切换同一条纪律——当前草稿存不下来就**不切**，保留
+        # 原 owner、正文与附件；失败回执交给 on_failure（不能只停在状态行提示里）。
+        if (not self.panel._stash_draft()
+                and (self.panel.input_text() or self.panel.attachment_paths)):
+            reason = "草稿没能保存，先不切换会话（避免丢字）。"
+            if on_failure is not None:
+                on_failure(reason)
+            else:
+                self.panel._set_state(reason, kind=STATE_FAILED)
+            return False
+        ticket.draft_handed = True
         self.panel._cancel_attachment_prepare("会话已经切换")
-        self.panel._stash_draft()
-        self.open_session(session_id)
+        kwargs = {"message_id": message_id} if message_id else {}
+        if on_failure is not None:
+            kwargs["on_failure"] = on_failure
+        kwargs["_ticket"] = ticket
+        if not self.open_session(session_id, **kwargs):
+            return False
         self.panel._rebuild_session_rows()
         self.panel.back_to_conversation(restore=False)
         return True
 
-    def on_close(self) -> bool:
-        """关窗策略：用户开了「关窗继续跑」→ 只 detach 并返回 True（由调用方 accept）。
+    def can_keep_running_on_close(self) -> bool:
+        return self.turn is not None and self.keep_running_on_close()
 
-        默认（没开）返回 False：调用方按既有纪律处理（忙时隐藏 / 空闲销毁），
-        而 `close()` 会在销毁路径上取消在途回合并收口客户端——不留常驻服务。
+    def on_close(self, *, confirmed: bool = False) -> bool:
+        """保留在途回合时交接草稿；返回是否适用隐藏续跑策略。
+
+        `confirmed` = 用户在关窗确认条上**真的点了确认**（不是"窗口本来就隐藏、没人可
+        问"的那一趟）。确认过就顺手交回这一轮的 schedule 授权，入口是回合自己的
+        `HarnessTurn.withdraw_schedule`：屏上已经挂出来的卡跟着撤，关窗之后才到的定向
+        帧既不挂卡也不提交——回合、连接与订阅一律照旧，不停、不 detach、不还共享连接
+        的占用。
         """
-        if self.turn is None or not self.keep_running_on_close():
+        if not self.can_keep_running_on_close():
             return False
         self.panel._stash_draft()
+        if confirmed:
+            self.turn.withdraw_schedule()
         return True
 
     # ------------------------------------------------------------ 历史会话（侧栏）
+    def _history_surface(self):
+        if self._history_pager is None:
+            self._history_pager = history_ui.HistoryPager(self)
+        return self._history_pager
+
+    def retire_history_ui(self, projection):
+        self._drop_reconcile_card()
+        self._last = None
+        active = self.turn
+        if active is None:
+            self.last_view = None
+            self._rewind_session = self.rewind_turn = ''
+            self._memory_turn = memory_page_mod.TurnContext()
+            return
+        if projection.permits_ephemeral(turn_identity(active)[1]):
+            return
+        self._drop_approval_card()
+        self._drop_question_cards()
+        for bubble in list(self.panel._bubbles):
+            self.panel._bubbles.remove(bubble)
+            bubble.setParent(None)
+            bubble.deleteLater()
+
+    def _permits_history_view(self, view):
+        pager = self._history_pager
+        if pager is None or pager.client is None or pager.identity is None:
+            return True
+        return pager.client.projection(pager.identity).permits_ephemeral(getattr(view, 'turn_id', ''))
+
     def clear_history_pager(self) -> None:
         if self._history_pager is not None:
             self._history_pager.clear()
         self.history = ()
 
-    def open_session(self, session_id: str) -> bool:
-        """只读打开末轮；更早的消息由页内按钮请求。"""
-        assistant = self.assistant()
-        reason = assistant.unavailable_reason() if assistant is not None else "执行引擎无法连接"
-        if assistant is None or reason:
-            self.panel._set_state(f"打不开这条会话：{reason}", kind=STATE_FAILED)
+    def open_session(self, session_id: str, *, message_id: str = "", on_failure=None,
+                     _ticket=None) -> bool:
+        """只读打开末轮或包含搜索锚点的历史页。"""
+        with session_navigation.navigating(self):
+            return self._open_session(session_id, message_id=message_id,
+                                      on_failure=on_failure, _ticket=_ticket)
+
+    def _open_session(self, session_id: str, *, message_id: str = "", on_failure=None,
+                      _ticket=None) -> bool:
+        ticket = _ticket or session_navigation.begin(
+            self, self.panel, session_id, message_id=message_id)
+
+        def fail(reason: str) -> bool:
+            if not session_navigation.still_valid(ticket, self, self.panel):
+                session_navigation.abort_preserving_draft(ticket, self, self.panel)
+                return False
+            if on_failure is None:
+                self.panel._set_state(f"打不开这条会话：{reason}", kind=STATE_FAILED)
+            else:
+                on_failure(reason)
             return False
+
+        assistant = self.assistant()
+        if assistant is None and self._connection_pending():
+            return self._show_connection_pending(on_failure)
+        reason = assistant.unavailable_reason() if assistant is not None else "执行引擎无法连接"
+        if reason:
+            return fail(reason)
+        kwargs = {"message_id": message_id} if message_id else {}
         try:
-            page = sessions_mod.open_transcript(assistant, session_id)
+            page = self._run_off_gui(
+                lambda: sessions_mod.open_transcript(assistant, session_id, **kwargs),
+                name="assistant-open-transcript")
+        except sessions_mod.TranscriptAnchorUnavailable as exc:
+            return fail(str(exc))
+        except (HarnessConnectError, HarnessTransportClosed) as exc:
+            log.warning("Harness 会话读回时连接中断：%s", exc)
+            return fail("执行引擎连接中断，请重新连接后再试。")
         except Exception as exc:  # noqa: BLE001 - 打不开就说原因，不假装空会话
             log.warning("Harness 会话读回失败：%s", exc)
-            self.panel._set_state(human_error.text(exc, hint="再点一次这条会话"),
-                                  kind=STATE_FAILED)
+            return fail(human_error.text(exc, hint="再点一次这条会话"))
+        if not session_navigation.still_valid(ticket, self, self.panel):
+            log.info("历史读回返回时会话上下文/编辑已变化：这次打开作废")
+            session_navigation.abort_preserving_draft(ticket, self, self.panel)
+            return False
+        if not session_navigation.hand_over_draft(ticket, self.panel):
+            return fail("草稿没能保存，先不切换会话（避免丢字）。")
+        if not session_navigation.still_valid(ticket, self, self.panel):
+            session_navigation.abort_preserving_draft(ticket, self, self.panel)
             return False
         self.panel._clear_bubbles()
         self._drop_reconcile_card()
         self.session_id = str(session_id)
         self._bound_panel_session_id = self.panel._current_session_id()
+        self._online_visible = str(session_id)
+        self.panel._composer_epoch += 1
+        self.panel._session_generation = getattr(self.panel, "_session_generation", 0) + 1
+        # 历史页由 attach_turn 解析线上当前头。外部撤回后，本地分支登记可能仍是旧值。
+        if page.is_current() and _is_harness_assistant(assistant):
+            assistant._adopt_accepted_head(page.identity)
+        self.panel._restore_draft()
+        if self.panel.queue_count():
+            self.panel._sync_queue_strip()
         self.source = "import" if sessions_mod.is_known(
             self.panel.config, session_id) else "panel"
-        if self._history_pager is None:
-            self._history_pager = history_ui.HistoryPager(self)
-        self._history_pager.start(page)
+        pager = self._history_surface()
+        pager.clear()
+        pager.message_id = message_id
+        if pager.start(page):
+            self.accept_history_page(page, message_id=message_id)
+        else:
+            pager.reread(page.client, page.identity, message_id=message_id)
+        return True
+
+    def accept_history_page(self, page, *, message_id=''):
         turns, view = page.turns, page.view
         # 2026-11-24 用户口径（原话）：「我点新对话后还有状态显示图片 6」，那张图上是
         # 「已读回轮末（虎牙 5）· 已答复，未独立核验。」——两句都不该出现在这里：
@@ -3848,7 +7372,9 @@ class HarnessLane:
         # 有内容的会话**静默**——消息本身就在屏幕上，用不着再报一遍"我读回了"。
         status = "" if turns else "这条会话还没有消息"
         self.panel._set_state(status, kind="")
-        self.panel._scroll_to_bottom_soon()
+        self._submit_blocked(page)
+        if not message_id:
+            self.panel._scroll_to_bottom_soon()
         # 历史打开也要精确选中**那一回合**：id 取 durable 历史里这一轮自己的 `turnId`
         # （不是"最近一条审计"）。这条会话还没有回合时记成"没有可核对的回合"，页面照实说。
         last_turn = next(
@@ -3863,7 +7389,6 @@ class HarnessLane:
         if view is not None:
             self.last_view = view
             self._show_reconcile_card(view)
-        return True
 
     # ------------------------------------------------------------ 收口
     def close(self) -> None:
@@ -3878,32 +7403,141 @@ class HarnessLane:
         `close_lane` 之后才送到，迟到的帧不许再把连接建回来（见 `assistant`）。
         """
         self._closed = True
+        self._context_epoch += 1
+        session_navigation.invalidate(self)
+        self._cancel_turn_usage()
+        self._background_ticket = None
+        # 关窗：在飞的列表读取作废（worker 还在跑也不等它，答案回来按代次丢掉）。
+        self._invalidate_task_reads()
+        self._task_view = None
+        if self._connection is not None:
+            self._connection.retire_pending()
         self._drop_approval_card()
         self._drop_recovery_card()
         self._drop_reconcile_card()
         self._drop_budget_top_up_card()
         self.unwatch_questions()
+        if self._history_pager is not None:
+            self._history_pager.stop_watching()
         self._drop_question_cards()
         turn, self.turn = self.turn, None
+        # 迟到终态仍按原回合认领。取消 ACK 后消费者也可能直接退出，没有最后一帧。
+        self._retire_turn_id = turn_identity(turn)[1] if turn is not None else ""
         keep = self.keep_running_on_close()
         if turn is not None and keep:
             self._detach_and_keep(turn)
             return
-        if turn is not None:
-            try:
-                turn.cancel()
-            except Exception:  # noqa: BLE001 - 收口路径不许抛
-                log.warning("关窗时取消 Harness 回合失败（已忽略）", exc_info=True)
-            try:
-                turn.close()
-            except Exception:  # noqa: BLE001
-                log.warning("Harness 回合收口失败（已忽略）", exc_info=True)
+        pending_ticket = getattr(self, "_active_dispatch", None)
+        if pending_ticket is not None and pending_ticket.settled:
+            pending_ticket = None
+        if pending_ticket is not None:
+            pending_ticket.request_cancel("close")
         assistant, self._assistant = self._assistant, None
+        if turn is None:
+            if pending_ticket is not None:
+                # 派发还没收口：连接与跳板留到票据结算（成功回执→真实取消 / 未写→关闭），
+                # 迟到回调只经票据收口，不碰已关闭/销毁的面板。
+                self._closing_assistant = assistant
+                if pending_ticket.cancel_token is not None:
+                    self._close_cancel_token = pending_ticket.cancel_token
+                    self._cancel_token = None
+                    self._cancel_turn = None
+                    self._retire_wanted = True
+                else:
+                    self._hop_instance()
+                return
+            if assistant is not None:
+                try:
+                    assistant.close()
+                except Exception:  # noqa: BLE001
+                    log.warning("Harness 客户端关闭失败（已忽略）", exc_info=True)
+            # 没有在途回合：之后不会再有帧了，跳板与后台桥现在就交回 GUI 线程销毁。
+            self._retire_relays()
+            return
+        # 有关窗取消要发：取消 RPC 放 worker，turn.close / assistant.close 的唯一状态
+        # 留到回执回来再收（提前收会把还在路上的 turn.cancel 一起掐断，也收不到末帧）。
+        self._hop_instance()
+        self._closing_assistant = assistant
+        if self._cancel_token is not None and self._cancel_turn is turn:
+            self._close_cancel_token = self._cancel_token
+            self._cancel_token = None
+            self._cancel_turn = None
+        else:
+            try:
+                work = self._cancel_work(turn)
+            except Exception:  # noqa: BLE001 - 收口路径不许抛
+                log.warning("关窗时准备取消 Harness 回合失败（已忽略）", exc_info=True)
+                work = None
+            if work is not None:
+                token = self._start_async_rpc(
+                    work,
+                    lambda tok, result, error: self._on_cancel_ack(tok, turn, result, error),
+                    "关窗取消")
+                if token:
+                    self._close_cancel_token = token
+        if self._close_cancel_token is None:
+            self._finish_close_cancel(turn, None)
+
+    def _finish_close_cancel(self, turn, error) -> None:
+        """关窗取消回执到齐（或没发出去）：此时才收口回合、登记退出通知并释放客户端。"""
+        self._close_cancel_token = None
+        self._cancel_token = None
+        self._cancel_turn = None
+        if error is not None:
+            log.warning("关窗时取消 Harness 回合失败（已忽略）", exc_info=error)
+        # 与修前同一条顺序：取消回执之后才 turn.close → 登记退出通知 → 关客户端。
+        try:
+            turn.close()
+            if isinstance(turn, session_mod.HarnessTurn) and self._hop is not None:
+                turn.on_exit_without_terminal(qt_delivery.channel(self._hop, "consumer_exited"))
+                if turn._thread is None:
+                    self._retire_relays()
+        except Exception:  # noqa: BLE001
+            log.warning("Harness 回合收口失败（已忽略）", exc_info=True)
+        assistant, self._closing_assistant = self._closing_assistant, None
         if assistant is not None:
             try:
                 assistant.close()
             except Exception:  # noqa: BLE001
                 log.warning("Harness 客户端关闭失败（已忽略）", exc_info=True)
+        if self._retire_wanted or not isinstance(turn, session_mod.HarnessTurn):
+            self._retire_relays()
+
+    def _retire_relays(self) -> None:
+        """这一条接线不会再收到帧了：把跳板与后台桥交回 GUI 线程销毁。
+
+        `deleteLater()` 由对象自己的线程（GUI）执行 `~QObject`，所以 worker 手里那份
+        投递闭包（`qt_delivery.channel` 的属主引用）不再是析构的决定者。两者都挂在
+        `QApplication` 下（`_qt_host`），即使这一步被漏掉，最坏也只是陪应用活到收尾。
+
+        关窗取消还在飞时先记下"该收了"：此时收走跳板会丢掉取消回执与迟到的末帧，
+        所以等 `_finish_close_cancel` 回来再收（不提前销毁唯一状态）。
+        """
+        if self._close_cancel_token is not None:
+            self._retire_wanted = True
+            return
+        self._retire_wanted = False
+        self._rpc_callbacks.clear()
+        hop, self._hop = self._hop, None
+        if hop is not None and isValid(hop):
+            hop.deleteLater()
+        bridge, self._background_bridge = self._background_bridge, None
+        if bridge is not None and isValid(bridge):
+            bridge.deleteLater()
+
+    def _maybe_retire_relays(self, view) -> None:
+        """关窗（或面板已销毁）之后第一条属于在途回合的终态/故障 = 最后一帧。
+
+        只认那一轮的 id：换会话/重接留下的旧终态不是收口帧，跳板还要等真正那一帧。
+        """
+        destroyed = self._panel_destroyed()
+        if not (self._closed or destroyed):
+            return
+        if view is not None and not destroyed:
+            terminal_id = _terminal_turn_id(view)
+            if self._retire_turn_id and terminal_id and terminal_id != self._retire_turn_id:
+                return
+        self._retire_relays()
 
     def keep_running_on_close(self) -> bool:
         """用户是否显式开启"关窗后任务继续跑"（默认关：关窗即停，不偷偷常驻）。"""

@@ -46,7 +46,10 @@ def _seeded_current_session(panel, title: str = "带附件的一条") -> str:
     Harness 分支不写老会话库（那是既有设计），所以"删会话/清空对话"这两个入口必须先有
     一份真的会话文件与消息；否则测的就不是产品路径，而是"仓库里没有这条会话"。
     """
+    from pet.assistant.harness_session import session_token
+
     ids = _seed_sessions(panel.config, [(title, "第一条消息")])
+    panel._harness_lane.assistant().client().sessions.add(session_token(ids[0]))
     panel.refresh_sessions()
     panel.select_session(ids[0])
     return ids[0]
@@ -164,7 +167,7 @@ def test_a_linked_turn_directory_is_not_followed_and_is_reported(tmp_path):
 
 
 # ---------------------------------------------------------------- 4. 面板路径
-def test_deleting_a_session_from_the_panel_frees_the_staged_copies(tmp_path, monkeypatch):
+def test_deleting_a_session_from_the_panel_frees_the_staged_copies(tmp_path):
     panel, lane, fake, workspace = _panel(tmp_path)
     try:
         session_id = _seeded_current_session(panel)
@@ -179,11 +182,15 @@ def test_deleting_a_session_from_the_panel_frees_the_staged_copies(tmp_path, mon
         # 回合必须先收口（在跑的会话不许删，这是既有规则）
         lane.on_terminal(_terminal_view(lane))
 
-        monkeypatch.setattr(panel, "_confirm_delete_session", lambda title: True)
-        assert panel.delete_session(session_id) is True
+        from pet.assistant.harness_session import session_token
+
+        assert panel.delete_session(session_id) is False
+        assert panel.session_delete_confirm.is_open()
+        panel.session_delete_confirm.confirm_button.click()
+        assert fake.client().invalidations == [(session_token(session_id), 'delete')]
 
         assert _staged_files(workspace) == [], "会话删了，它的 staged 副本也必须走"
-        ledger = store_mod.AttachmentLedger(panel.config, session_id)
+        ledger = store_mod.AttachmentLedger(panel.config, session_token(session_id))
         assert not ledger.path.exists(), "账本文件也要走"
         report = panel.attachment_discard_report()
         assert report is not None and report.freed_bytes >= before, report
@@ -205,12 +212,15 @@ def test_clearing_the_conversation_frees_the_staged_copies(tmp_path):
         # 清空对话同样只在空闲时允许
         lane.on_terminal(_terminal_view(lane))
 
+        from pet.assistant.harness_session import session_token
+
         sentence = panel.clear_current_conversation()
+        assert fake.client().invalidations == [(session_token(session_id), 'clear')]
         assert sentence.startswith("已清空这段对话"), sentence
         assert "释放" in sentence, f"清空结果要说清释放了多少字节：{sentence}"
 
         assert _staged_files(workspace) == [], "清空对话之后副本也不该留着"
-        ledger = store_mod.AttachmentLedger(panel.config, session_id)
+        ledger = store_mod.AttachmentLedger(panel.config, session_token(session_id))
         assert ledger.turns() == (), "账本里那些轮次已经没有对应的消息了"
     finally:
         _release(panel)

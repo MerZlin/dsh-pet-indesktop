@@ -143,6 +143,10 @@ def _no_modal_save_failure_choice(monkeypatch):
         return
     monkeypatch.setattr(settings_close_flow, "confirm_discard_unsaved",
                         lambda parent, failure: False)
+    # 右上角 X 的提醒框同理（同族、同一个理由）：默认答案 = 继续编辑，即"不关窗、
+    # 不丢草稿"。要断言文案/按钮语义或验证"仍然退出"的用例自行 monkeypatch 这个 seam。
+    monkeypatch.setattr(settings_close_flow, "confirm_exit_without_saving",
+                        lambda parent: False)
 
 
 @pytest.fixture(autouse=True)

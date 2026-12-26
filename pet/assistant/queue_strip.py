@@ -39,8 +39,8 @@ from PySide6.QtWidgets import (
 
 from . import attachment_ref as attachment_ref_mod
 from . import cards as cards_mod
+from . import draft_store as draft_store_mod
 from . import turn_queue as queue_mod
-from . import ui_prefs
 from . import theme
 from .status_glyph import cross_icon
 
@@ -63,6 +63,27 @@ RECALL_OTHER_SESSION = "other_session"
 
 #: 撤回时给"在途取材"的取消原因（面板把它写进状态行的那一句里）。
 PREPARE_RECALLED = "这一条被你取消了"
+
+
+class QueueFlushResult(int):
+    """`flush_queue_to_input` 的结果：仍是搬回当前输入区的条数，但带未落盘事实。
+
+    `unwritten` 包括当前编辑区和其他会话中未能写入草稿的项。它们仍在队列里，
+    调用方必须保留窗口。
+    """
+
+    def __new__(cls, moved: int, unwritten=()):
+        value = int.__new__(cls, int(moved))
+        value.unwritten = tuple(unwritten)
+        return value
+
+    @property
+    def ok(self) -> bool:
+        return not self.unwritten
+
+    @property
+    def complete(self) -> bool:
+        return not self.unwritten
 
 
 @dataclass(frozen=True)
@@ -239,6 +260,8 @@ class TurnQueueMixin:
         self._queue_dispatching: dict[str, object] = {}
         #: 在途取材期间收到的撤回请求：等这次派发收口之后才结算。
         self._queue_recall_pending: set[str] = set()
+        #: 最近一次关窗兜底有没有外来队列没能落盘（阻止释放的唯一事实）。
+        self._queue_flush_blocked = False
         self.queue_strip = QueueStrip(parent)
         self.queue_strip.clear_button.clicked.connect(
             lambda _checked=False: self.clear_queued())
@@ -248,51 +271,56 @@ class TurnQueueMixin:
         self._sync_queue_strip()
         layout.addWidget(self.queue_strip)
 
-    def install_flip_send_shortcut(self, host) -> None:
-        """`Ctrl+Enter` = **与 Enter 相反**的那一个动作（忙时才有区别，见 §4）。
+    def install_steer_send_shortcut(self, host) -> None:
+        """`Ctrl+Enter` = **立即插话**（忙时插进正在跑的这一轮；闲时就是普通发送）。
 
-        为什么是"相反"而不是写死"插话"：忙时那一档用户可调（出厂排队，可改成立即插话），
-        而两条路（排队 / 插话）**任何一档下都得留着**——写死成插话，选了"立即插话"的用户
-        就再也排不上队了（那是把一个能力换成一个开关）。所以 `Ctrl+Enter` 跟着档位翻面：
-        出厂 = 插话（与改这一档之前逐字一致），改成立即插话之后 = 排队。
-
-        名字里的 "flip" 就是这个意思：它不叫"插话键"（那一档下它排），也不叫"排队键"。
-
-        快捷键本身住在这里而不是面板骨架：它与队列是**同一对互斥动作**的两条入口，
-        分开两处接线迟早会漂。面板只留一行调用。
+        2026-11-30 A5：这里原先是"与 Enter 相反的那一档"，因为忙时行为曾是用户可调的
+        界面偏好。用户裁定「这个输入消息按回车就是排队，ctrl+回车才是插队，不需要你再来
+        什么选项了」——于是两个键各管一件事，不再翻面，名字也从 `install_flip_…` 改成
+        现在的样子（名字说着"翻面"而它不再翻，就是又一个会撒谎的标识符）。
 
         **两个 Enter 各要一条快捷键**：主键盘那个回车是 `Qt.Key_Return`，小键盘那个是
         `Qt.Key_Enter`——Qt 里它们是两个键码，只注册 `Ctrl+Return` 的话，用户在小键盘上
         按的 `Ctrl+Enter` 不是"没反应"，而是落进输入区那个事件过滤器、被当成**普通发送**
-        发出去（`panel.eventFilter` 只认 Shift）：选了「立即插话」的用户按它会排队，
-        出厂档下按它会插话——两档都做成了**相反**的那一件事。所以两条一起注册，
-        共享同一个槽。
-        """
-        self._flip_send_shortcut = self._make_flip_shortcut("Ctrl+Return", host)
-        self._flip_send_shortcut_keypad = self._make_flip_shortcut("Ctrl+Enter", host)
+        发出去（`panel.eventFilter` 只认 Shift）：想插话的那一下反而排了队。所以两条
+        一起注册，共享同一个槽。
 
-    def _make_flip_shortcut(self, sequence: str, host):
-        """一条 `Ctrl+Enter` 快捷键（两个键码共用这一份接线）。"""
+        快捷键本身住在这里而不是面板骨架：它与队列是**同一对互斥动作**的两条入口，
+        分开两处接线迟早会漂。面板只留一行调用。
+
+        **宿主是编辑框，不是整个面板**（2026-12-15 终审 F1）：`Ctrl+Enter` 只该在用户
+        正对着对话输入区时生效。挂在面板上配 `WidgetWithChildrenShortcut` 会随面板的
+        任何一页触发——在任务记录或设置页聚焦返回按钮/单行框/多行框时按一下，就会把
+        对话里那份**看不见的**草稿派发出去（命令、待答问题、忙时插话共用同一入口，一起
+        被误发）。把快捷键挂在 `self.input` 上，作用域自然收窄到输入区：`host` 只用于
+        取"哪个控件是编辑区"，真正的发送目标永远是面板（`self`）。
+        """
+        editor = getattr(self, "input", None) or host
+        self._steer_send_shortcut = self._make_steer_shortcut("Ctrl+Return", editor)
+        self._steer_send_shortcut_keypad = self._make_steer_shortcut("Ctrl+Enter", editor)
+
+    def _make_steer_shortcut(self, sequence: str, editor):
+        """一条 `Ctrl+Enter` 快捷键（两个键码共用这一份接线，宿主 = 编辑框）。"""
         from PySide6.QtGui import QKeySequence, QShortcut
 
-        shortcut = QShortcut(QKeySequence(sequence), host)
+        shortcut = QShortcut(QKeySequence(sequence), editor)
         shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        shortcut.activated.connect(lambda: self._send_from_shortcut(host))
+        shortcut.activated.connect(self._send_from_shortcut)
         return shortcut
 
-    def _send_from_shortcut(self, host) -> None:
-        """`Ctrl+Enter` 那一下：忙时走 Enter **不做**的那一档，闲时就是普通发送。
+    def _send_from_shortcut(self, host=None) -> None:
+        """`Ctrl+Enter` 那一下：忙时插话，闲时就是普通发送。
 
-        消息归类（命令 / 待答问题 / 联网确认）**不在这一层**：两档都进
-        `host.send_message(...)`，这里只说明"我要哪一档"。曾经这一档直接调
+        消息归类（命令 / 待答问题 / 联网确认）**不在这一层**：两条路都进
+        `send_message(...)`，这里只声明"这一次是显式插话"。曾经这一档直接调
         `queue_message("")`，于是那三条前置分流被整段跳过——忙时输入 `/stop` 会被当成
         一句话排进队列（这一轮停不下来），对提问的回答会被排到回合之后，需要联网确认
         的那句连确认都不问。
+
+        `host` 只为兼容直接调用方（测试按 `_send_from_shortcut(panel)` 触达）；真正的
+        动作始终落在面板 `self` 上，快捷键接线不需要传参。
         """
-        if ui_prefs.busy_send_steers(self.config):
-            host.send_message(queue=True)
-        else:
-            host.send_message(steer=True)
+        (host or self).send_message(steer=True)
 
     # ---- 读数 -----------------------------------------------------------
     def queue_count(self) -> int:
@@ -308,31 +336,37 @@ class TurnQueueMixin:
     def queue_held(self) -> bool:
         return self._turn_queue.held()
 
+    def _composer_owner(self) -> queue_mod.ComposerOwner:
+        lane = getattr(self, "_harness_lane", None)
+        resolve = getattr(lane, "composer_owner", None)
+        return resolve() if resolve else queue_mod.ComposerOwner(self._current_session_id())
+
     def _queue_view(self) -> dict:
         """队列条该显示的那一份快照（文案的唯一出处）。"""
         count = self._turn_queue.count()
         if not count:
             return {"chips": (), "summary": "", "detail": "", "can_send_now": False}
-        if self._queue_is_foreign():
-            summary = f"排队 {count} 条 · 属于上一个会话"
-            detail = ("这些消息是你在别的会话里排的：不会自动发出。"
-                      "按「发出」会在当前这个会话里发第一条。")
+        current = self._composer_owner()
+        can_send_now = self._can_release_head(current)
+        if self._queue_is_foreign(current):
+            summary = f"排队 {count} 条 · 有消息属于上一个会话或分支"
+            detail = ("队列中有其他会话或分支的消息，不会自动发出。"
+                      + ("按「发出」发送第一条。" if can_send_now else "请切回原会话和分支再发出。"))
         elif self._turn_queue.held():
             summary = f"排队 {count} 条 · 已停止，等你自己按「发出」"
             detail = "上一轮是你停下的：队列保留，但不会自动发出。按「发出」发第一条。"
         else:
-            summary = f"排队 {count} 条 · 这一轮结束后自动发出"
-            # 插话走**与 Enter 相反**的那一键：出厂是 Ctrl+Enter，用户把忙时那一档改成
-            # 立即插话之后 Enter 才是插话、Ctrl+Enter 是排队（`ui_prefs`，与快捷键同一
-            # 判据）。写死成 Ctrl+Enter 就会在那一档下指错键。
-            steer_key = "Enter" if ui_prefs.busy_send_steers(self.config) else "Ctrl+Enter"
+            # 队列解释只出现一次：输入区占位符已经写明「排队：这一轮结束后自动发出」
+            # （P2-02）。队列条只报条数与当前状态，避免同一句解释在屏上出现两遍。
+            summary = f"排队 {count} 条"
+            # 插话永远是 Ctrl+Enter（2026-11-30 A5：忙时行为不再是可调档位）
             detail = ("回合进行中提交的消息按顺序排队，一条一个回合；"
-                      f"想插进正在跑的这一轮，用 {steer_key}。")
+                      "想插进正在跑的这一轮，用 Ctrl+Enter。")
         return {
             "chips": self._turn_queue.chips(),
             "summary": summary,
             "detail": detail,
-            "can_send_now": True,
+            "can_send_now": can_send_now,
         }
 
     def _sync_queue_strip(self) -> None:
@@ -368,12 +402,14 @@ class TurnQueueMixin:
         # `body`——`text` 的 strip 规范一位没变。
         raw = self.input_text()
         same_sentence = bool(body) and body == raw.strip()
+        owner = self._composer_owner()
         result = self._turn_queue.offer(
-            body, attachments=paths, session_id=self._current_session_id(),
+            body, attachments=paths, session_id=owner.session_id, branch_id=owner.branch_id,
             # 撤回并编辑（R0）：**入队这一刻**就把光标与附件引用（连同内容指纹）
             # 记下来。事后按路径重算等于拿"现在的文件"冒充"当时那份"，而路径列表
             # 本身不是证据。
-            cursor_pos=self._composer_state()[1] if same_sentence else len(body),
+            cursor_pos=(self._composer_state()[1] if same_sentence
+                        else draft_store_mod.utf16_length(body)),
             raw_text=raw if same_sentence else body,
             refs=[attachment_ref_mod.make_ref(path) for path in paths])
         if not result.accepted:
@@ -437,18 +473,18 @@ class TurnQueueMixin:
         self._sync_queue_strip()
         return self._restore_recalled(item)
 
-    def _queue_owner_is_current(self, item) -> bool:
-        """这一条是不是**本会话**排的（召回要把草稿还给它的会话）。
+    def _queue_owner_is_current(self, item, current=None) -> bool:
+        current = current or self._composer_owner()
+        return item.owner == current or (
+            not item.branch_id and not current.branch_id and not (item.session_id and current.session_id))
 
-        没有归属记录（`session_id` 为空，只在面板还没有会话 id 时才会发生）按"本会话"
-        处理：这条队列是面板内存里的那一份，没有别的会话可归（与 `_queue_is_foreign`
-        同一条判据）。
-        """
-        owner = str(getattr(item, "session_id", "") or "")
-        current = str(self._current_session_id() or "")
-        if not owner or not current:
-            return True
-        return owner == current
+    def _can_release_head(self, current=None) -> bool:
+        items = self._turn_queue.items()
+        if not items:
+            return False
+        current = current or self._composer_owner()
+        # 旧引擎仍允许用户明确把队首发到另一条本地会话。
+        return (not items[0].branch_id and not current.branch_id) or items[0].owner == current
 
     def _recall_refused(self, status: str, key: str, reason: str) -> RecallResult:
         """撤不动的那几种结论**也要有一句回执**（词表统一成「没有取消：…」）。
@@ -478,10 +514,11 @@ class TurnQueueMixin:
             # 输入区里已经有用户新打的东西：两句都留着（与 `flush_queue_to_input`
             # 同一条拼法），光标落在撤回的这句话后面。
             body = f"{current}\n\n{text}"
-            cursor = len(body)
+            cursor = draft_store_mod.utf16_length(body)
         else:
             body = text
-            cursor = max(0, min(int(getattr(item, "cursor_pos", 0) or 0), len(text)))
+            cursor = draft_store_mod.utf16_clamp_cursor(
+                getattr(item, "cursor_pos", 0), text)
         self.set_input_text(body)
         if body:
             self._set_composer_cursor(cursor)
@@ -498,7 +535,8 @@ class TurnQueueMixin:
             RECALL_RESTORED, message_id=str(getattr(item, "message_id", "") or ""),
             text=body, refs=tuple(attached), missing=tuple(missing))
 
-    def _restore_queued_attachments(self, item) -> tuple[list, list]:
+    @staticmethod
+    def _verified_queue_paths(item) -> tuple[list, list]:
         refs = tuple(getattr(item, "refs", ()) or ())
         if refs:
             kept, missing = attachment_ref_mod.verify_all(refs)
@@ -508,6 +546,10 @@ class TurnQueueMixin:
             missing = [
                 f"{Path(str(path)).name}：这一条没有留下内容指纹，没法确认还是原来那份"
                 for path in (getattr(item, "attachments", ()) or ())]
+        return kept, missing
+
+    def _restore_queued_attachments(self, item) -> tuple[list, list]:
+        kept, missing = self._verified_queue_paths(item)
         attached: list = []
         if kept:
             try:
@@ -547,6 +589,9 @@ class TurnQueueMixin:
 
     def release_queued(self) -> bool:
         """「发出」：解除 hold 并派发队首那一条（用户显式动作）。"""
+        if not self._can_release_head():
+            self._sync_queue_strip()
+            return False
         self._turn_queue.resume()
         self._sync_queue_strip()
         return self._dispatch_next_queued(auto=False)
@@ -556,13 +601,20 @@ class TurnQueueMixin:
         """取队首派发成一个**新回合**。返回是否真的派发出去了。
 
         `auto=True`（本轮收口后的自动派发）时受 `hold` 约束；`auto=False` 是用户
-        点「发出」，只要求队列非空。
+        点「发出」，Harness 队首仍须属于当前会话和分支。明确拒绝（非 ACK 不确定）
+        放回队首后同时 hold：失败回调里 `_set_busy(False)` 已排定下一次自动派发，
+        不 hold 就会在下一拍再次取走同一条；hold 把重试留给用户显式按「发出」。
         """
         if getattr(self, "_busy", False):
             return False
+        if auto:
+            lane = getattr(self, "_harness_lane", None)
+            defer = getattr(lane, "defer_queue_dispatch", None)
+            if callable(defer) and defer():
+                return False
         if getattr(self, "_send_when_ready", False):
             return False
-        if auto and self._queue_is_foreign():
+        if (auto and self._queue_is_foreign()) or (not auto and not self._can_release_head()):
             # 队列里的话属于**另一个会话**：保留、不自动发（串台会把 A 会话的话发进 B）。
             self._turn_queue.hold()
             self._sync_queue_strip()
@@ -572,29 +624,36 @@ class TurnQueueMixin:
         if item is None:
             return False
         self._sync_queue_strip()
-        text = item.display_text
+        text = item.text
         dispatched = False
         # 这一条已经离开队列、正在派发（附件取材可能还在飞）：`recall_queued` 靠它知道
         # "摘不动队列表了，该走取消取材那条路"，也靠它核归属（设计 §9.2）。
         self._queue_dispatching[item.message_id] = item
         try:
             dispatched = bool(self._send_text(
-                text, clear_input=False,
-                attachment_paths=self._queue_paths.get(item.message_id)))
+                text, clear_input=False, original_user_text=item.raw_text or None,
+                attachment_paths=self._queue_paths.get(item.message_id),
+                queue_owner=item.owner if item.branch_id else None))
         except Exception:  # noqa: BLE001 - 派发失败要如实说，且这一条不许丢
             dispatched = False
         finally:
             self._queue_dispatching.pop(item.message_id, None)
         if not dispatched:
+            if getattr(self, "_harness_submit_uncertain", False):
+                self._turn_queue.restore(item)
+                self.hold_queue()
+                self._sync_queue_strip()
+                return False
             if self._settle_pending_recall(item):
                 # 用户在取材期间要求撤回：取材已经停下（`_prepare_job` 已清），这一刻
                 # 才把原文与附件还回去——"一边写暂存一边归还"的窗口已经关闭。
                 return False
-            # 没派出去：**放回队首**（顺序就是用户提交的顺序，不许排到别人后面）。
+            # 没派出去：**放回队首**（顺序就是用户提交的顺序，不许排到别人后面），
+            # 并切到 hold：失败回调可能已排定下一次自动派发，不 hold 就会反复取同一条。
             self._turn_queue.restore(item)
-            self._sync_queue_strip()
+            self.hold_queue()
             self._flash_attachment_notice(
-                "队列里这一条没发出去（原样留在队列里，可以稍后再试）")
+                "队列里这一条没发出去（原样留在队列里，按「发出」再试）")
             return False
         if self._take_pending_recall(item.message_id):
             # 撤回请求赶在取材读完之后：这一轮真的派出去了，不许假装撤回过。
@@ -615,52 +674,134 @@ class TurnQueueMixin:
 
     def _settle_pending_recall(self, item) -> bool:
         """派发没成、而这一条正挂着撤回请求：就地结算成"已撤回"。"""
-        if not self._take_pending_recall(item.message_id):
+        if not self._take_pending_recall(item.message_id) or not self._queue_owner_is_current(item):
             return False
         # 与 `recall_queued` 同一条口径：只摘账、不回收——这份输入又要回到用户手里了。
         self._queue_paths.pop(str(item.message_id or ""), None)
         self._restore_recalled(item)
         return True
 
-    def flush_queue_to_input(self) -> int:
+    def _hold_unmerged_attachments(self, paths) -> bool:
+        owner = self._composer_owner()
+        result = self._turn_queue.offer(
+            '', attachments=paths, session_id=owner.session_id, branch_id=owner.branch_id,
+            refs=[attachment_ref_mod.make_ref(path) for path in paths])
+        if not result.accepted:
+            return False
+        self._queue_paths[result.message_id] = tuple(paths)
+        self.hold_queue()
+        self._show_attachment_problem('草稿附件放不下，新增附件已留在暂停的队列中。')
+        return True
+
+    def flush_queue_to_input(self) -> QueueFlushResult:
         """关窗/换会话时的**兜底**：把队列正文和核对过的附件放回输入区并落草稿。
 
         为什么不是"关窗就把队列丢掉"：用户的这几句话是**他打的字**，丢了就再也找不回来。
         输入区一次只放得下一句，所以多条按原顺序用空行连起来（每条之间留一个空行，
         用户一眼看得出是几句），并立刻 `_stash_draft()` 落盘——下次打开这条会话原样还在。
-        返回搬回去几条（0 = 队列本来就是空，这里什么都不做）。
+        返回搬回当前输入区的条数。其他会话的消息分组写回各自的草稿。
 
         **这也是一条"归还"路径**（设计 §5）：剪贴板临时文件不回收——刚写下的草稿正
         引用着它们，关窗重开要靠同一份文件核对"还是原来那份"。回收只属于"已经派发"
         与"用户明确丢弃"两条路。
         """
-        items = self._turn_queue.items()
-        if not items:
-            return 0
-        texts = [text for item in items if (text := item.raw_text or item.text)]
-        self._turn_queue.clear()
-        joined = "\n\n".join(texts)
-        current = self.input_text()
-        self.set_input_text(
-            f"{current}\n\n{joined}" if current.strip() else joined)
-        missing = []
-        for item in items:
-            self._queue_paths.pop(str(item.message_id or ""), None)
-            _, unrestored = self._restore_queued_attachments(item)
-            missing.extend(unrestored)
-        if missing:
-            self._report_unrestored_attachments(missing)
-        self._stash_draft()
-        self._sync_queue_strip()
-        return len(items)
-
-    def _queue_is_foreign(self) -> bool:
-        """队列里有没有**别条会话**的消息（有就不许自动派发）。"""
-        current = self._current_session_id()
+        if not self.queue_count():
+            self._queue_flush_blocked = False
+            return QueueFlushResult(0)
+        # 与 _stash_draft 使用同一个落盘键。外窗更新分支登记不会切换已装载的输入。
+        store = self._draft_store()
+        editor_key = store.session_id if store is not None else None
+        items, foreign = [], {}
         for item in self._turn_queue.items():
-            if item.session_id and current and item.session_id != current:
-                return True
-        return False
+            key = item.owner.draft_key
+            if key == editor_key:
+                items.append(item)
+            else:
+                foreign.setdefault(key, []).append(item)
+        moved = 0
+        if items and self._stash_editor_queue(items):
+            moved = len(items)
+        elif not items and foreign:
+            # 外来组失败也要保全当前编辑，先存它以免成功提示冲掉外来组的错误。
+            self._stash_draft()
+        for group in foreign.values():
+            self._stash_foreign_queue(group[0].owner, group)
+        result = QueueFlushResult(moved, self._turn_queue.items())
+        self._queue_flush_blocked = not result.ok
+        self._sync_queue_strip()
+        return result
+
+    def _stash_editor_queue(self, items) -> bool:
+        """先写合并快照。失败时编辑区、队列和临时文件的归属均原样保留。"""
+        from ..chat.attachments import validate_attachment_additions
+
+        current, cursor, paths = self._composer_state()
+        parts = [current] if current else []
+        candidates, missing = [], []
+        for item in items:
+            if item.raw_text or item.text:
+                parts.append(item.raw_text or item.text)
+            kept, reasons = self._verified_queue_paths(item)
+            candidates.extend(Path(path) for path in kept)
+            missing.extend(reasons)
+        added = []
+        if candidates:
+            added, warnings = validate_attachment_additions(self.attachment_paths, candidates)
+            if set(candidates).difference(self.attachment_paths, added):
+                missing.extend(warnings or ['附件没有全部挂回'])
+        if missing:
+            self._show_draft_problem('排队附件无法合入草稿，消息仍在队列中：' + '；'.join(missing))
+            return False
+        text = '\n\n'.join(parts)
+        staged = (text, cursor, paths + tuple(map(str, added)))
+        if not self._stash_draft(staged=staged):
+            return False
+        self._remove_saved_queue(items)
+        if text != current:
+            self.set_input_text(text)
+            self._set_composer_cursor(cursor)
+        if added:
+            self.attachments.attachment_paths.extend(added)
+            self.attachments.refresh()
+            self.attachments.changed.emit()
+        return True
+
+    def _stash_foreign_queue(self, owner, items) -> bool:
+        """关窗时直接合入原会话草稿。保留入队指纹，恢复时再验，不经当前托盘。
+
+        返回是否真的落盘并移出队列；草稿损坏/写失败时保留队列项并返回 False。
+        """
+        store = draft_store_mod.DraftStore(
+            self.config, owner.draft_key,
+            owner_session_id=owner.session_id, branch_id=owner.branch_id)
+        read = store.read()
+        if not read.ok and read.state != draft_store_mod.READ_MISSING:
+            self._show_draft_problem(f"其他会话的排队消息无法保存：{read.reason}")
+            return False
+        draft = read.draft or draft_store_mod.Draft()
+        parts = [draft.text] if draft.text else []
+        parts.extend(item.raw_text or item.text for item in items)
+        text = "\n\n".join(parts)
+        refs = draft.refs + tuple(ref for item in items for ref in item.refs)
+        result = store.write(
+            text, cursor_pos=draft_store_mod.utf16_length(text), refs=refs)
+        if not result.ok:
+            self._show_draft_problem(f"其他会话的排队消息无法保存：{result.reason}")
+            return False
+        if result.notes:
+            self._show_draft_problem("；".join(result.notes))
+        self._remove_saved_queue(items)
+        return True
+
+    def _remove_saved_queue(self, items) -> None:
+        for item in items:
+            self._turn_queue.remove(item.message_id)
+            self._queue_paths.pop(item.message_id, None)
+
+    def _queue_is_foreign(self, current=None) -> bool:
+        """队列里有没有**别条会话**的消息（有就不许自动派发）。"""
+        current = current or self._composer_owner()
+        return any(not self._queue_owner_is_current(item, current) for item in self._turn_queue.items())
 
     def _queue_discard_paths(self, message_id) -> None:
         """派发或明确丢弃后回收剪贴板临时文件；单条撤回只摘账并归还附件。"""

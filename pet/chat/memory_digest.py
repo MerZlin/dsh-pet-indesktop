@@ -61,10 +61,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
+from ..memory_digest_core import Candidate, SCALES, SelectedExcerpt, select_scales
+from ..memory_digest_core import period_of as period_of
 from .memory_recall import extract_keywords
-
-#: 三个时间尺度（顺序即注入时的标签顺序）。
-SCALES = ("day", "week", "month")
 SCALE_LABELS = {"day": "日", "week": "周", "month": "月"}
 
 #: 旁路目录与文件名（子目录：绝不能被会话枚举看见）。
@@ -142,26 +141,6 @@ def _safe_id(value: Any) -> str:
 def _scale_of(value: Any) -> str:
     scale = str(value or "").strip().lower()
     return scale if scale in SCALES else ""
-
-
-def period_of(moment: datetime, scale: str) -> "tuple[datetime, datetime]":
-    """``moment`` 落在哪个日历档：返回 ``(period_start, period_end)``（左闭右开）。
-
-    按**本地时区**切档（用户看到的"今天"是本地的今天）：日 = 当日 00:00 起 1 天；
-    周 = 周一 00:00 起 7 天；月 = 当月 1 日 00:00 起一个月。
-    """
-    local = moment.astimezone() if moment.tzinfo else moment.replace(
-        tzinfo=_now(None).tzinfo)
-    if scale == "day":
-        start = local.replace(hour=0, minute=0, second=0, microsecond=0)
-        return start, start + timedelta(days=1)
-    if scale == "week":
-        start = (local - timedelta(days=local.weekday())).replace(
-            hour=0, minute=0, second=0, microsecond=0)
-        return start, start + timedelta(days=7)
-    start = local.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    end = (start + timedelta(days=32)).replace(day=1)
-    return start, end
 
 
 def _digest_id(scale: str, period_start: str) -> str:
@@ -689,19 +668,30 @@ def render_digest_block(
     section = WARM_DIGEST_HEADER
     if len(section) > limit:
         return ""
-    shown = 0
+    candidates = []
+    fallback = ""
+    nonempty = 0
     for record in records or ():
-        if shown >= cap:
-            break
         summary = " ".join(str(record.get("summary") or "").split())
         if not summary:
             continue
         scale = _scale_of(record.get("scale"))
-        label = SCALE_LABELS.get(scale, "记")
         day = str(record.get("period_start") or "")[:10]
-        line = f"\n- [{label}] {day} {summary}"
-        if len(section) + len(line) > limit:
-            break
-        section += line
-        shown += 1
-    return section if shown else ""
+        nonempty += 1
+        if nonempty == 1:
+            fallback = f"\n- [{SCALE_LABELS.get(scale, '记')}] {day} {summary}"
+        start = _parse_iso(record.get("period_start"))
+        at = _parse_iso(record.get("period_end")) or start
+        if scale and start is not None and at is not None:
+            candidates.append(Candidate(str(record.get("id") or ""), at, summary, ((scale, day),)))
+    if nonempty == 1:
+        return section + fallback if cap and len(section) + len(fallback) <= limit else ""
+
+    def line(row: SelectedExcerpt) -> str:
+        labels = "／".join(SCALE_LABELS[scale] for scale in dict.fromkeys(scale for scale, _ in row.periods))
+        day = max(day for _, day in row.periods)
+        return f"\n- [{labels}] {day} {row.text}"
+
+    selected = select_scales(candidates, max_items=cap, max_bytes=limit - len(section),
+                             measure=lambda row: len(line(row)), truncate=False)
+    return section + "".join(map(line, selected)) if selected else ""

@@ -782,6 +782,8 @@ class SpriteCollisionWorld:
                 if callable(snap):
                     snap()
                 sprite.user_throw = False
+                if getattr(sprite, "floor_returning", False):
+                    sprite.floor_returning = False
                 sprite.interaction_state = INTERACTION_NORMAL
             else:
                 self._support_streak[member.runtime_id] = streak

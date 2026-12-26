@@ -10,7 +10,7 @@ from . import memory_binding
 from .compaction import guard_status_for, uncovered_messages
 from .memory_extract import schedule_extraction
 from .memory import ChatMemory, MemoryPayload, memory_payload, parse_remember_command, reject_notice
-from .models import ChatMessage
+from .models import ChatMessage, resolve_provider_key_soft
 from .prompt import roleplay_inputs
 from .reply_delivery import ReplyDelivery
 
@@ -449,7 +449,11 @@ class SessionController:
             host._load()
         host._mount_pending_reply()
         config = host.settings.active_config
-        config.api_key = host.config.resolve_api_key(config)
+        # 凭据后端不可用时按空 key 交给实际 provider（免鉴权端点照常完成，
+        # 需要 key 的由正常失败路径呈现），可恢复原因走输入区提示栏。
+        problem = resolve_provider_key_soft(host.config, config)
+        if problem:
+            host._show_memory_pin_notice(problem)
         return config, roleplay_on, roleplay_state
 
     def _prompt_messages(self, history, text, *, roleplay_state, turn_id, **extra):

@@ -112,8 +112,8 @@ def test_panel_new_session_and_rail_render_workspace_groups(tmp_path):
         _pump_deferred()
 
 
-def test_a_single_group_needs_no_header_row(tmp_path):
-    """只有一个分组时不摆组头：那两个字只是多一层壳（`_rebuild_session_rows` 的判据）。"""
+def test_a_single_workspace_group_keeps_a_visible_header(tmp_path):
+    """即便只有一个工作区，会话也应显示归属组头。"""
     ws_one = tmp_path / "proj-one"
     ws_one.mkdir()
     panel, _service, _cfg = _panel(tmp_path)
@@ -127,9 +127,10 @@ def test_a_single_group_needs_no_header_row(tmp_path):
         panel._rebuild_session_rows()
         _pump_deferred()
         rows = [panel.session_list.item(r) for r in range(panel.session_list.count())]
-        assert len(rows) == 2, "两条会话都在列表里"
-        assert [it.data(chrome_mod.GROUP_ROLE) for it in rows] == [None, None], (
-            "同一组的两条会话上面不该有组头")
+        assert len(rows) == 3, "工作区标签加两条会话"
+        assert rows[0].data(chrome_mod.GROUP_ROLE) == "proj-one"
+        assert rows[0].text() == "proj-one"
+        assert [rows[i].data(chrome_mod.GROUP_ROLE) for i in (1, 2)] == [None, None]
     finally:
         panel.deleteLater()
         _pump_deferred()

@@ -16,6 +16,7 @@ import re
 import shutil
 import threading
 import time
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QProgressBar,
 
 from . import pack_download as pd
 from . import pack_runtime
+from . import qt_delivery
 from .confirm_ui import widget_parent
 from .settings_widgets import CollapsibleGroup, SettingsSection
 from .updater import REPO, _trusted_https_url
@@ -600,6 +602,10 @@ class _LocalInstaller(QWidget):
         cid, folder = parsed
         self._btn.setEnabled(False)
         self._status.setText("安装中…")
+        # worker 只拿这个投递口（weakref，不持有本控件）：卡片重建/销毁后这一次结局
+        # 记一句丢弃，线程里不会出现 "Signal source has been deleted"，也不会把
+        # 「安装中…」永久留在界面上（能显示界面的那份控件还在时，结局一定落得下去）。
+        post = qt_delivery.live_signal(self, "done", what="本地素材安装结局")
 
         def work() -> None:
             try:
@@ -607,9 +613,9 @@ class _LocalInstaller(QWidget):
                 # 手动装一个补分件不会把一套素材拆到两个根。
                 target = pack_install_target(cid, folder)
                 info = pd.install_part(path, target)
-                self.done.emit(f"已安装 {info['clips']} 段，重启后生效", True)
+                post(f"已安装 {info['clips']} 段，重启后生效", True)
             except Exception as exc:      # noqa: BLE001 - 失败要显示给用户
-                self.done.emit(f"失败：{_friendly_error(exc)}", False)
+                post(f"失败：{_friendly_error(exc)}", False)
 
         threading.Thread(target=work, daemon=True, name="pack-local-install").start()
 
@@ -934,8 +940,152 @@ def _bind_download_lifecycle(dialog, content, jobs: _DownloadJobs) -> None:
         destroyed.connect(lambda *_args: jobs.shutdown())
 
 
+#: 下载线程投回的四种结局（载荷里只有纯数据；控件按种类在 GUI 线程发货）。
+KIND_PROGRESS = "progress"
+KIND_PART_TEXT = "part-text"
+KIND_DONE = "done"
+KIND_PAUSED = "paused"
+
+#: 下载线程的「结局落点」（`offthread.ResultPort` / `deliver`）住在
+#: `pet/assistant/offthread.py`——那是这套 worker→GUI 投递形状的**唯一实现**，本页不复制
+#: 第二份。但 no-chat 变体（`--exclude-module pet.assistant`）整包不带它：模块层 import
+#: 会让设置页一进去就 `ModuleNotFoundError`（2026-12-11 打包冒烟 `--settings` 就崩在
+#: 桌宠 → 角色与素材 的装配上）。所以只在**用到时**取；取不到就由下载器置灰并说明。
+_ASSISTANT_PACKAGE = "pet.assistant"
+
+
+def _offthread():
+    """→ `pet.assistant.offthread`，或 None（本变体不含助手）。**只在 GUI 线程调用**。
+
+    只吞「这个变体没有助手」这一件事：模块名必须**精确**等于 `pet.assistant`。
+    `pet.assistant` 在而 `offthread` 不在（改名 / 拆分 / 内部导入失败）是真缺陷，
+    必须原样抛出去，不能被当成变体差异吞掉。
+    """
+    try:
+        from .assistant import offthread
+    except ModuleNotFoundError as exc:
+        if str(getattr(exc, "name", "") or "") != _ASSISTANT_PACKAGE:
+            raise
+        return None
+    return offthread
+
+
+#: 本变体不含助手组件时的说明：下载要靠 `offthread.ResultPort` 把进度与结局投回 GUI
+#: 线程，没有它就不起线程（与其让按钮点了没反应，不如当场说清楚）。手动安装不受影响。
+_NO_DELIVERY_HINT = (
+    "这个版本不含下载所需的组件（投递落点住在肥鱼助手里），分件下载不可用；"
+    "可以用下面的「从文件安装」手动装素材包")
+
+
+def _require_free_space(target: Path, need: int) -> None:
+    """worker：磁盘不足预检——几百 MB 的东西下到一半才发现放不下是最差的失败方式。"""
+    probe = target
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    free = shutil.disk_usage(probe).free
+    if free < need:
+        raise pd.DownloadError(
+            f"磁盘空间不足：约需 {need // 1048576} MB，剩余 {free // 1048576} MB")
+
+
+def _raise_if_cancelled(cancel) -> None:
+    """worker：用户按了暂停 → 独立的终态（不是失败，断点保留供续传）。"""
+    if cancel.is_set():
+        raise pd.DownloadCancelled("已暂停（断点已保留）")
+
+
+def _install_and_drop(archive: Path, target: Path) -> None:
+    """worker：安装一个下好的分件，然后删掉压缩包（删不掉不算失败）。"""
+    pd.install_part(archive, target)
+    try:
+        archive.unlink()
+    except OSError:
+        pass
+
+
+def _poster(offthread, port):
+    """GUI 线程：把「落点 + 记号句柄」绑成 worker 侧唯一的投递口 ``post(payload, what=)``。
+
+    线程帧里因此只有一个纯函数（无绑定属主、无 QObject），而 ``offthread`` 只在 GUI 线程
+    被摸一次——worker 自己一次 import 都不做（`pet/assistant/heavy_imports.py` 记的那族
+    崩溃就是"导入发生在快线程"）。
+
+    本变体不含助手（`_offthread()` → None）时返回 None：落点不存在，投递口也就没有，
+    下载器根本不会起线程（见 `_BatchDownloader._start` / `_Downloader._start`）。
+    """
+    if offthread is None or port is None:
+        return None
+
+    def post(payload, *, what: str) -> bool:
+        return offthread.deliver(port, payload, what=what)
+
+    return post
+
+
+def _post_bytes(post, got, total) -> None:
+    """worker：一次字节进度（文字由 GUI 侧从这两个数出，只此一份格式）。"""
+    post((KIND_PROGRESS, (got, total)), what="下载进度")
+
+
+def _batch_download_offthread(parts, target: Path, cancel, post, name: str, jobs) -> None:
+    """worker：「一键下载全部」——把缺的分件逐个下完，进度与结局都投回 GUI 线程。
+
+    线程帧里只有分件表、目标目录、一个 `Event`、一个投递口和纯 Python 的岗位台账
+    （`_DownloadJobs` 自带锁）：**控件一个字节都不进线程**。旧形状是
+    `Thread(target=self._run)`：控件在下载在飞时被拆掉，Python 壳仍挂在 worker 帧上，
+    最后一次释放（C++ 析构）就落在非 GUI 线程（`pet/qt_delivery.py` 记的那族 AV）。
+    """
+    try:
+        missing = [p for p in parts
+                   if p.name not in _installed_part_names_anywhere(target)]
+        if not missing:
+            post((KIND_DONE, ("已是全部安装状态", True)), what="下载结局")
+            return
+        _require_free_space(
+            target,
+            sum(p.bytes for p in missing)
+            + int(sum((p.unpacked_bytes or p.bytes) for p in missing) * 1.2))
+        for index, part in enumerate(missing, 1):
+            post((KIND_PART_TEXT,
+                  f"下载 {part.name}（{index}/{len(missing)}，{_fmt_mb(part.bytes)}）…"),
+                 what="下载进度")
+            archive = pd.download_part(part, target, cancel=cancel.is_set,
+                                       progress=partial(_post_bytes, post))
+            _raise_if_cancelled(cancel)
+            _install_and_drop(archive, target)
+        post((KIND_DONE, ("全部已安装，重启后生效", True)), what="下载结局")
+    except pd.DownloadCancelled as exc:
+        post((KIND_PAUSED, str(exc) or "已暂停（断点已保留）"), what="下载结局")
+    except Exception as exc:      # noqa: BLE001 - 失败要显示给用户
+        post((KIND_DONE, (f"失败：{_friendly_error(exc)}", False)), what="下载结局")
+    finally:
+        if jobs is not None:
+            jobs.forget(name)
+
+
+def _part_download_offthread(part, target: Path, cancel, post, name: str, jobs) -> None:
+    """worker：下一个分件（下载 + 安装）——与「一键下载全部」同一套纪律。"""
+    try:
+        # 压缩包 + 解包余量（清单带 unpacked_bytes 时按真实解包体积 +20%）
+        _require_free_space(
+            target, part.bytes + int((part.unpacked_bytes or part.bytes) * 1.2))
+        archive = pd.download_part(part, target, cancel=cancel.is_set,
+                                   progress=partial(_post_bytes, post))
+        _raise_if_cancelled(cancel)
+        _install_and_drop(archive, target)
+        # 重启生效：装完只改磁盘与指针，播放进程下次启动时校验并应用
+        post((KIND_DONE, ("已安装，重启后生效", True)), what="下载结局")
+    except pd.DownloadCancelled as exc:
+        post((KIND_PAUSED, str(exc) or "已暂停（断点已保留）"), what="下载结局")
+    except Exception as exc:      # noqa: BLE001 - 失败要显示给用户
+        post((KIND_DONE, (f"失败：{_friendly_error(exc)}", False)), what="下载结局")
+    finally:
+        if jobs is not None:
+            jobs.forget(name)
+
+
 class _BatchDownloader(QWidget):
-    """「一键下载全部」：把缺的分件逐个下完（后台线程，进度经 signal 回主线程）。
+    """「一键下载全部」：把缺的分件逐个下完（后台线程，进度经投递口回主线程）。
 
     与 ``_Downloader`` 同一纪律：绝不在 GUI 线程下载/解压；装完由
     ``on_installed``（重建已安装区块）与 ``on_changed``（重铺清单行）收尾。
@@ -958,12 +1108,26 @@ class _BatchDownloader(QWidget):
         self._on_changed = on_changed
         self._jobs = jobs
         self._thread: threading.Thread | None = None
-        self._cancel = False
+        #: 取消标记是**纯 Python 的 Event**：worker 逐块读它，不需要回头问控件。
+        self._cancel = threading.Event()
         self._state = "idle"
+        #: 结局落点：worker 只拿它的记号句柄（强引用在 GUI 侧登记表），
+        #: 卡片被重建/销毁时那一投由 `offthread.deliver` 记一句再丢。
+        #: no-chat 变体没有 `pet.assistant`（`_offthread()` → None）：落点不存在，
+        #: 于是这个下载器置灰并如实说明（手动安装不依赖它）。
+        offthread = _offthread()
+        self._port = None if offthread is None else offthread.ResultPort(self)
+        if self._port is not None:
+            self._port.posted.connect(self._on_posted)
+        #: worker 侧唯一的投递口（本变体没有助手时是 None，见 `_poster`）。
+        self._post = _poster(offthread, None if self._port is None else self._port.port())
         total = sum(p.bytes for p in self._parts)
         self._idle_label = f"一键下载全部（{_fmt_mb(total)}）"
         self._btn = QPushButton(self._idle_label, self)
         self._btn.clicked.connect(self._start)
+        if self._port is None:
+            self._btn.setEnabled(False)
+            self._btn.setToolTip(_NO_DELIVERY_HINT)
         self._status = QLabel("", self)
         self._status.setObjectName("settingHint")
         self.done.connect(self._on_done)
@@ -977,24 +1141,31 @@ class _BatchDownloader(QWidget):
         return self._status
 
     def _start(self) -> None:
+        if self._port is None:
+            # 本变体不含助手组件：没有投递落点，起来也无处汇报 → 不起线程（按钮本就置灰）
+            self._status.setText(_NO_DELIVERY_HINT)
+            return
         if self._state == "downloading":
             # 同一个按钮兼作「暂停」：当前分件的中断由 download_part 的 cancel 接住
-            self._cancel = True
+            self._cancel.set()
             self._status.setText("正在暂停…（当前分件的断点会保留）")
             return
-        self._cancel = False
+        self._cancel.clear()
         self._state = "downloading"
         self._btn.setText("暂停")
         self._btn.setEnabled(True)
         name = JOB_PREFIX_ALL + self._pack.id
-        self._thread = threading.Thread(target=self._run, daemon=True, name=name)
+        self._thread = threading.Thread(
+            target=_batch_download_offthread,
+            args=(self._parts, self._target, self._cancel, self._post, name, self._jobs),
+            daemon=True, name=name)
         if self._jobs is not None:
             self._jobs.track(name, self._thread, self.cancel)
         self._thread.start()
 
     def cancel(self) -> None:
         """取消这一批：worker 逐块检查这个标记，半成品保留供下次续传。"""
-        self._cancel = True
+        self._cancel.set()
 
     def wait(self, timeout: float) -> bool:
         """有界等待 worker 收尾；``False`` = 到点还活着（调用方如实记 ``timed_out``）。"""
@@ -1004,52 +1175,26 @@ class _BatchDownloader(QWidget):
         thread.join(max(0.0, float(timeout)))
         return not thread.is_alive()
 
-    def _run(self) -> None:
+    def _on_posted(self, payload) -> None:
+        """GUI 线程：worker 投回的一种结局（载荷只有纯数据）。"""
         try:
-            self._download_all()
-        finally:
-            self._thread = None
-            if self._jobs is not None:
-                self._jobs.forget(JOB_PREFIX_ALL + self._pack.id)
-
-    def _download_all(self) -> None:
-        try:
-            missing = [p for p in self._parts
-                       if p.name not in _installed_part_names_anywhere(self._target)]
-            if not missing:
-                self.done.emit("已是全部安装状态", True)
-                return
-            probe = self._target
-            while not probe.exists() and probe != probe.parent:
-                probe = probe.parent
-            free = shutil.disk_usage(probe).free
-            need = (sum(p.bytes for p in missing)
-                    + int(sum((p.unpacked_bytes or p.bytes) for p in missing) * 1.2))
-            if free < need:
-                raise pd.DownloadError(
-                    f"磁盘空间不足：约需 {need // 1048576} MB，剩余 {free // 1048576} MB")
-            for i, part in enumerate(missing, 1):
-                self.progressed.emit(
-                    f"下载 {part.name}（{i}/{len(missing)}，{_fmt_mb(part.bytes)}）…")
-                archive = pd.download_part(
-                    part, self._target,
-                    cancel=lambda: self._cancel,
-                    progress=lambda got, total: self.progress_value.emit(got, total))
-                if self._cancel:
-                    raise pd.DownloadCancelled("已暂停（断点已保留）")
-                pd.install_part(archive, self._target)
-                try:
-                    archive.unlink()
-                except OSError:
-                    pass
-            self.done.emit("全部已安装，重启后生效", True)
-        except pd.DownloadCancelled as exc:
-            self.paused.emit(str(exc) or "已暂停（断点已保留）")
-        except Exception as exc:      # noqa: BLE001 - 失败要显示给用户
-            self.done.emit(f"失败：{_friendly_error(exc)}", False)
+            kind, value = payload
+        except (TypeError, ValueError):
+            return
+        if kind == KIND_PROGRESS:
+            got, total = value
+            self.progress_value.emit(got, total)
+        elif kind == KIND_PART_TEXT:
+            self.progressed.emit(str(value))
+        elif kind == KIND_PAUSED:
+            self.paused.emit(str(value))
+        elif kind == KIND_DONE:
+            text, ok = value
+            self.done.emit(str(text), bool(ok))
 
     def _on_paused(self, text: str) -> None:
         self._state = "paused"
+        self._thread = None
         try:
             self._status.setText(text)
             self._btn.setText("继续下载")
@@ -1061,6 +1206,7 @@ class _BatchDownloader(QWidget):
         # 按钮/状态标签可能已随卡片重建被删（逻辑对象活着、可见对象死了）：
         # 与 _RegistryLoader._emit 同纪律，死了就丢，_rerender 会重建出新状态。
         self._state = "done" if ok else "failed"
+        self._thread = None
         try:
             self._status.setText(text)
             self._btn.setText(self._idle_label if ok else "重试")
@@ -1097,10 +1243,22 @@ class _Downloader(QWidget):
         self._on_changed = on_changed
         self._jobs = jobs
         self._thread: threading.Thread | None = None
-        self._cancel = False
+        #: 取消标记是**纯 Python 的 Event**：worker 逐块读它，不回头问控件。
+        self._cancel = threading.Event()
         self._state = "idle"      # idle / downloading / paused / failed / done
+        #: 结局落点：worker 只拿它的记号句柄（强引用在 GUI 侧登记表）。
+        #: no-chat 变体没有 `pet.assistant`（`_offthread()` → None）：不造落点、按钮置灰。
+        offthread = _offthread()
+        self._port = None if offthread is None else offthread.ResultPort(self)
+        if self._port is not None:
+            self._port.posted.connect(self._on_posted)
+        #: worker 侧唯一的投递口（本变体没有助手时是 None，见 `_poster`）。
+        self._post = _poster(offthread, None if self._port is None else self._port.port())
         self._btn = QPushButton(f"下载 {part.name}（{_fmt_mb(part.bytes)}）", self)
         self._btn.clicked.connect(self._start)
+        if self._port is None:
+            self._btn.setEnabled(False)
+            self._btn.setToolTip(_NO_DELIVERY_HINT)
         self._status = QLabel("", self)
         self._status.setObjectName("settingHint")
         self.done.connect(self._on_done)
@@ -1114,25 +1272,32 @@ class _Downloader(QWidget):
         return self._status
 
     def _start(self) -> None:
+        if self._port is None:
+            # 本变体不含助手组件：没有投递落点，起来也无处汇报 → 不起线程（按钮本就置灰）
+            self._status.setText(_NO_DELIVERY_HINT)
+            return
         if self._state == "downloading":
             # 同一个按钮兼作「暂停」：worker 逐块检查这个标记，半成品留着
-            self._cancel = True
+            self._cancel.set()
             self._status.setText("正在暂停…（断点会保留）")
             return
-        self._cancel = False
+        self._cancel.clear()
         self._state = "downloading"
         self._btn.setText("暂停")
         self._btn.setEnabled(True)
         self._status.setText("下载中…")
         name = JOB_PREFIX_PART + self._part.name
-        self._thread = threading.Thread(target=self._run, daemon=True, name=name)
+        self._thread = threading.Thread(
+            target=_part_download_offthread,
+            args=(self._part, self._target, self._cancel, self._post, name, self._jobs),
+            daemon=True, name=name)
         if self._jobs is not None:
             self._jobs.track(name, self._thread, self.cancel)
         self._thread.start()
 
     def cancel(self) -> None:
         """取消这一个分件：worker 逐块检查这个标记，半成品保留供下次续传。"""
-        self._cancel = True
+        self._cancel.set()
 
     def wait(self, timeout: float) -> bool:
         """有界等待 worker 收尾；``False`` = 到点还活着（调用方如实记 ``timed_out``）。"""
@@ -1142,52 +1307,31 @@ class _Downloader(QWidget):
         thread.join(max(0.0, float(timeout)))
         return not thread.is_alive()
 
-    def _run(self) -> None:
-        try:
-            self._download()
-        finally:
-            self._thread = None
-            if self._jobs is not None:
-                self._jobs.forget(JOB_PREFIX_PART + self._part.name)
+    def _on_posted(self, payload) -> None:
+        """GUI 线程：worker 投回的一种结局（载荷只有纯数据）。
 
-    def _download(self) -> None:
+        进度文字在这里从两个字节数出——旧实现是在 worker 里拼好再 emit 的，那一下
+        就得碰控件自己的信号；这里只有一份格式，worker 侧一个格式串都不留。
+        """
         try:
-            # 磁盘不足预检（终审：几百 MB 的东西下到一半才发现放不下是最差的
-            # 失败方式）。压缩包 + 解包余量（webp 已压缩，解包≈下载体积）按 2 倍算。
-            probe = self._target
-            while not probe.exists() and probe != probe.parent:
-                probe = probe.parent
-            free = shutil.disk_usage(probe).free
-            # 压缩包 + 解包余量（清单带 unpacked_bytes 时按真实解包体积 +20%）
-            unpacked = self._part.unpacked_bytes or self._part.bytes
-            need = self._part.bytes + int(unpacked * 1.2)
-            if free < need:
-                raise pd.DownloadError(
-                    f"磁盘空间不足：约需 {need // 1048576} MB，剩余 {free // 1048576} MB")
-            archive = pd.download_part(
-                self._part, self._target,
-                cancel=lambda: self._cancel,
-                progress=lambda got, total: (
-                    self.progressed.emit(
-                        f"下载中 {got // 1048576}/{total // 1048576} MB"
-                        f"（{got * 100 // max(1, total)}%）"),
-                    self.progress_value.emit(got, total)))
-            if self._cancel:
-                raise pd.DownloadCancelled("已暂停（断点已保留）")
-            pd.install_part(archive, self._target)
-            try:
-                archive.unlink()
-            except OSError:
-                pass
-            # 重启生效：装完只改磁盘与指针，播放进程下次启动时校验并应用
-            self.done.emit("已安装，重启后生效", True)
-        except pd.DownloadCancelled as exc:
-            self.paused.emit(str(exc) or "已暂停（断点已保留）")
-        except Exception as exc:      # noqa: BLE001 - 失败要显示给用户
-            self.done.emit(f"失败：{_friendly_error(exc)}", False)
+            kind, value = payload
+        except (TypeError, ValueError):
+            return
+        if kind == KIND_PROGRESS:
+            got, total = value
+            self.progress_value.emit(got, total)
+            self.progressed.emit(
+                f"下载中 {got // 1048576}/{total // 1048576} MB"
+                f"（{got * 100 // max(1, total)}%）")
+        elif kind == KIND_PAUSED:
+            self.paused.emit(str(value))
+        elif kind == KIND_DONE:
+            text, ok = value
+            self.done.emit(str(text), bool(ok))
 
     def _on_paused(self, text: str) -> None:
         self._state = "paused"
+        self._thread = None
         try:
             self._status.setText(text)
             self._btn.setText("继续下载")
@@ -1199,6 +1343,7 @@ class _Downloader(QWidget):
         # 按钮/状态标签可能已随卡片重建被删（逻辑对象活着、可见对象死了）：
         # 与 _RegistryLoader._emit 同纪律，死了就丢，_rerender 会重建出新状态。
         self._state = "done" if ok else "failed"
+        self._thread = None
         try:
             self._status.setText(text)
             self._btn.setText("已安装" if ok else "重试")

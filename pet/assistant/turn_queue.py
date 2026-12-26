@@ -7,10 +7,11 @@
 Kimi Code 的既有交互是**队列**：回合进行中按回车，消息进队列，本轮收口后按顺序
 一条一个回合派发。
 
-2026-11-26：忙时按回车到底走"排队"还是"立即插话"，现在是用户可选的界面偏好
-（`ui_prefs.BUSY_SEND_*`），**出厂档仍是这里的排队**——那是用户当时点名的口径，
-不借"可配置"去改默认。本模块不读那个偏好：它只管队列机制，哪一档由面板分叉
-（`panel.send_message`）；两条路在任何一档下都留着（`Ctrl+Enter` 走另一档）。
+2026-11-26：忙时按回车到底走"排队"还是"立即插话"，一度是用户可选的界面偏好。
+2026-11-30 A5 撤掉了那个选择（用户原话「这个输入消息按回车就是排队，ctrl+回车才是
+插队，不需要你再来什么选项了」）：回车**就是**排队，插话只能由 `Ctrl+Enter` 显式
+送来。本模块不碰这个分叉：它只管队列机制，按键由面板分
+（`panel.send_message` / `queue_strip._send_from_shortcut`）。
 
 本模块只做纯机制（不 import Qt、不开线程、不读写盘）：
 
@@ -32,8 +33,11 @@ Kimi Code 的既有交互是**队列**：回合进行中按回车，消息进队
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from dataclasses import dataclass, field
+
+from . import attachment_ref
 
 #: 队列上限（与 `pet/chat/steering.MAX_ITEMS` 同值：同一种"这一轮还能装几件事"的尺度）。
 MAX_ITEMS = 8
@@ -45,6 +49,24 @@ CODE_EMPTY = "queue_empty"
 CODE_FULL = "queue_full"
 CODE_TOO_LONG = "queue_item_too_long"
 CODE_STALE = "queue_stale_session"
+
+
+@dataclass(frozen=True)
+class ComposerOwner:
+    """旧引擎用本地会话，Harness 用线上会话和分支。"""
+
+    session_id: str
+    branch_id: str = ""
+
+    @property
+    def draft_key(self) -> str:
+        if not self.branch_id:
+            return self.session_id
+        # DraftStore 的键直接进入文件名，不能含线上 id 的冒号。
+        return hashlib.sha256(f"{self.session_id}\0{self.branch_id}".encode()).hexdigest()
+
+    def matches(self, identity) -> bool:
+        return (self.session_id, self.branch_id) == (identity.session_id, identity.branch_id)
 
 
 @dataclass(frozen=True)
@@ -77,14 +99,18 @@ class QueuedMessage:
     #: 之后用来发送与上屏的那一句（既有规范不变）；召回走这一份逐字恢复，游标
     #: `cursor_pos` 也是按它计数的。空串 = 没有记录，退回 `text`。
     raw_text: str = ""
+    branch_id: str = ""
+
+    @property
+    def owner(self) -> ComposerOwner:
+        return ComposerOwner(self.session_id, self.branch_id)
 
     @property
     def display_text(self) -> str:
         """上屏那一句（正文 + 附件名，与 `_send_text` 的 display 口径一致）。"""
         name = ""
         if self.attachments:
-            names = "、".join(path.name for path in self.attachments)
-            name = f"\n\n附件：{names}"
+            name = attachment_ref.display_block(path.name for path in self.attachments)
         return f"{self.text}{name}"
 
     def as_chip(self) -> dict:
@@ -146,17 +172,20 @@ class TurnQueue:
 
     # ---- 改动 -----------------------------------------------------------
     def offer(self, text: str, *, attachments=(), message_id: str = "",
-              session_id: str = "", cursor_pos: int = 0, refs=(),
+              session_id: str = "", branch_id: str = "", cursor_pos: int = 0, refs=(),
               raw_text: str = "") -> OfferResult:
         """入队。顺序：空 → 太长 → 满（满时**不**丢已排队的任何一条）。
 
         `text` 会被 `strip()`（发送与上屏的既有规范）；`raw_text` 是用户当时打的那一份，
         **逐字**留着给召回用。两者说的必须是同一句话：`raw_text.strip()` 与 `text`
         不一致（调用方传了另一句）时一律以 `text` 为准，不拿一句无关的原文去冒充。
+
+        只有附件、没有正文的条目与空闲发送同一条口径：有附件就接受，`text` 保持空，
+        由派发侧沿用既有的附件 fallback；无正文也无附件仍然拒绝。
         """
         body = str(text or "").strip()
         with_attachments = tuple(attachments or ())
-        if not body:
+        if not body and not with_attachments:
             return OfferResult(False, code=CODE_EMPTY, reason="没有可排队的内容")
         if len(body) > MAX_ITEM_CHARS:
             return OfferResult(
@@ -174,6 +203,7 @@ class TurnQueue:
             text=body,
             attachments=with_attachments,
             session_id=str(session_id or ""),
+            branch_id=str(branch_id or ""),
             # 光标按**原文**计（召回时还回原文，位置才对得上）。
             cursor_pos=max(0, min(int(cursor_pos or 0), len(raw))),
             refs=tuple(refs or ()),

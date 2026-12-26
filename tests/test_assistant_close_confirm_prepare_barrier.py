@@ -282,3 +282,48 @@ def test_a_confirmed_stop_and_close_drops_the_turn_and_keeps_the_draft(
         assert service.sent == [], f"迟到的结果被投进了回合：{service.sent}"
     finally:
         _teardown(panel)
+
+
+# --------------------------------------- 关窗条必须如实（审计榜第 3 条，2026-12-05）
+def test_the_close_bar_sentence_follows_the_live_waiting_state():
+    """同一句偏好（关窗继续跑），**正在等你**与**没在等你**要说两句不同的话。
+
+    改前两种状态共用「这一轮会继续在后台跑」：那一轮其实卡在等答案上，关窗之后不会自己
+    往下走。这里连**派生**一起量：句子由 `waiting_for_user` 从 lane 的两张卡读出来，不是
+    写死的第二份文案。
+    """
+    from types import SimpleNamespace
+
+    from pet.assistant import close_confirm
+
+    class _Lane:
+        def __init__(self, *, question=None, approvals=()):
+            self._question = question
+            self._approvals = tuple(approvals)
+
+        def pending_question(self):
+            return self._question
+
+        def pending_approvals(self):
+            return self._approvals
+
+    waiting_question = SimpleNamespace(_harness_lane=_Lane(question=object()))
+    waiting_approval = SimpleNamespace(_harness_lane=_Lane(approvals=(object(),)))
+    idle = SimpleNamespace(_harness_lane=_Lane())
+    assert close_confirm.waiting_for_user(waiting_question) == close_confirm.KEEP_WAITING_ANSWER
+    assert close_confirm.waiting_for_user(waiting_approval) == close_confirm.KEEP_WAITING_APPROVAL
+    assert close_confirm.waiting_for_user(idle) == ""
+
+    strip = close_confirm.CloseConfirmStrip()
+    try:
+        strip.ask_close(keep=True, waiting=close_confirm.waiting_for_user(waiting_question))
+        assert strip.text_label.text() == close_confirm.KEEP_WAITING_ANSWER
+        assert "会继续在后台跑" not in strip.text_label.text()
+        strip.cancel_button.click()          # 「不关」照旧只收起
+        assert not strip.is_open()
+        strip.ask_close(keep=True, waiting=close_confirm.waiting_for_user(idle))
+        assert strip.text_label.text() == close_confirm.KEEP_TEXT
+        strip.ask_close(keep=False)
+        assert strip.text_label.text() == close_confirm.TEXT
+    finally:
+        strip.deleteLater()

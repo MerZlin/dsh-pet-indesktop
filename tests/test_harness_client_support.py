@@ -76,12 +76,36 @@ def child_env(tmp_path: Path) -> dict[str, str]:
     return env
 
 
-@contextlib.contextmanager
-def isolated(tmp_path: Path):
-    """把测试进程自己的重定向变量也锁进 tmp，退出时原样恢复。"""
+def _forget_home_derived_caches() -> None:
+    """丢掉「按进程缓存」的 home/env 派生默认值——环境一换，这些缓存就是旧事实。
+
+    `pet.config.default_agent_write_root` 把首次调用时的桌面路径钉在
+    `lru_cache` 里，`pet.settings_default_marks._config_default_data` 又把
+    `Config._initial_data()`（含那条路径）钉成模块级快照。只改环境不重置缓存时，
+    隔离窗口里算出的 tmp 路径会活到窗口之后：`test_config_schema` 的旧工作区迁移
+    判据、`test_settings_default_marks` 的“默认值只有一份”判据都会拿两套路径比。
+    所以进窗口前与出窗口后各清一次，两处快照必须同时失效，否则它们会互相矛盾
+    （一个真桌面、一个 tmp）。
+    """
     from pet.chat.agent_tools import default_fs_roots
+    from pet.config import _default_agent_write_root_cached
 
     default_fs_roots.cache_clear()
+    _default_agent_write_root_cached.cache_clear()
+    marks = sys.modules.get("pet.settings_default_marks")
+    if marks is not None:
+        # 只重置**已经加载**的那一份：本模块要保持可导入且不主动拉 Qt。
+        marks._DEFAULT_CONFIG_DATA = None
+
+
+@contextlib.contextmanager
+def isolated(tmp_path: Path):
+    """把测试进程自己的重定向变量也锁进 tmp，退出时原样恢复。
+
+    环境变量中途变过，任何“按进程缓存”的派生值都必须跟着失效（进、出各一次）：
+    否则窗口内算出的 tmp 路径会漏给窗口之后的用例，制造跨用例的红。
+    """
+    _forget_home_derived_caches()
     saved = {key: os.environ.get(key) for key in ISOLATED_KEYS}
     env = child_env(tmp_path)
     for key in ISOLATED_KEYS:
@@ -97,7 +121,7 @@ def isolated(tmp_path: Path):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-        default_fs_roots.cache_clear()
+        _forget_home_derived_caches()
 
 
 #: 脚本模型自己声明的窗口与最大输出（与 Rust 侧 `ScriptedProvider::TEST_LIMITS` 同值）。
@@ -183,11 +207,11 @@ def payloads(projection, category: str) -> list[dict]:
     return [dict(event.payload) for event in projection.events if event.category == category]
 
 
-def closes_port(profile: str, *, timeout: float = 0.4) -> bool:
+def closes_port(profile: str, *, store_root=None, timeout: float = 0.4) -> bool:
     """端点是否还能连（用来判断进程是不是真的停了）。"""
     from pet.harness_client.transport import NamedPipeTransport
 
-    transport = NamedPipeTransport(profile, connect_timeout=timeout)
+    transport = NamedPipeTransport(profile, store_root=store_root, connect_timeout=timeout)
     try:
         transport.start()
     except Exception:  # noqa: BLE001 - 连不上就是"停了"

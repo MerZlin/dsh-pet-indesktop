@@ -73,11 +73,18 @@ class _Flaky(_FakeMemoryStore):
         return super().call(method, params)
 
 
+def _wait(widget, budget: float = 5.0):
+    assert widget.wait_for_idle(budget), (
+        f"记忆页后台任务没有收口（pending={widget.pending_text()!r}）")
+
+
 def _widget(store):
     _qapp()
     from pet.assistant import memory_page
 
-    return memory_page.MemoryWidget(memory_page.MemoryPage(store))
+    widget = memory_page.MemoryWidget(memory_page.MemoryPage(store))
+    _wait(widget)
+    return widget
 
 
 def _frames(store):
@@ -102,9 +109,9 @@ def test_a_row_carries_the_text_the_scope_the_source_the_time_and_an_action():
     assert row.action_button.objectName() == "memory-row-action-mem:1"
 
     assert row.text_label.text() == "这个仓库用 pytest -q 就够"
-    # 两档字号：主行 14（`BODY_PX`）、次行 12（`AUX_PX`）——"一行读成一句话"靠这个
-    assert row.text_label.font().pixelSize() == theme.BODY_PX == 14
-    assert row.meta_label.font().pixelSize() == theme.AUX_PX == 12
+    # 主行复用当前正文字号，次行复用辅助字号；不让宿主泛化规则把它压小。
+    assert row.text_label.font().pixelSize() == theme.BODY_PX == 16
+    assert row.meta_label.font().pixelSize() == theme.AUX_PX == 13
 
     meta = row.meta_label.text()
     assert "个人（跨项目）" in meta, meta
@@ -144,6 +151,7 @@ def test_double_clicking_the_main_line_turns_it_into_an_input_and_commits_throug
 
         row.editor.setText("这个仓库用 pytest -q 就够（改过）")
         QTest.keyClick(row.editor, Qt.Key.Key_Return)
+        _wait(widget)
 
         frames = _frames(store)
         assert len(frames) == 1, store.calls
@@ -228,6 +236,7 @@ def test_a_failed_read_keeps_the_previous_rows_and_the_retry_really_reads_again(
 
     store.fail_queries = True
     widget.reload()
+    _wait(widget)
     assert widget.problem_row.isVisibleTo(widget.widget), "读不到却什么都没说"
     assert "记忆这会儿读不到" in widget.problem_label.text(), widget.problem_label.text()
     # 那句"这里不读旧版 memory.json…以这一页为准"只在读不到时出现
@@ -239,6 +248,7 @@ def test_a_failed_read_keeps_the_previous_rows_and_the_retry_really_reads_again(
     failed_reads = store.query_count
     store.fail_queries = False
     widget.retry_button.click()
+    _wait(widget)
     assert store.query_count > failed_reads, "「重试」按下去没有再读一次"
     assert not widget.problem_row.isVisibleTo(widget.widget), "读回来了说明还挂着"
     assert widget.rows_list.count() == 1
@@ -267,6 +277,7 @@ def test_the_trash_group_is_absent_when_nothing_was_deleted():
     assert not widget.trash_group.isVisibleTo(widget.widget), "N=0 时这一组还在屏上"
 
     widget.rows_list.action_button(0).click()
+    _wait(widget)
     assert _frames(store)[0]["operation"] == "forget"
     assert widget.trash_group.isVisibleTo(widget.widget)
     assert widget.trash_group.title_label.text() == (
@@ -296,6 +307,9 @@ def _open_settings_memory(tmp_path, width, height):
     panel.open_settings()
     panel.settings_host.select("memory")
     _qapp().processEvents()
+    window = panel.settings_host.ai_window()
+    if window is not None:
+        _wait(window.memory_widget)
     return panel
 
 

@@ -24,9 +24,8 @@
 （`pet/chat/lifecycle.release_window_when_idle`），`finished` 一到就把槽位清空——
 否则下次打开会去 `show()` 一个已排队删除的对象。
 
-B4 的回跳（`reveal_session`）也走这里的槽位：点通知时面板可能已经被延迟释放，
-所以它先 `open_panel(instance)`（按需新建），再 `select_session`，最后**核对**
-`current_session_id()`——`select_session` 在忙时/会话不在时会静默早退。
+B4 的回跳（`reveal_session`）先 `open_panel(instance)`（按需新建），再读
+`select_session` 的结果；Harness 会话用线上 id 选择，不等于面板的本地会话 id。
 """
 
 from __future__ import annotations
@@ -65,10 +64,7 @@ def notifier_for(instance):
 def reveal_session(instance, session_id: str) -> bool:
     """点通知之后：打开/聚焦这个实例的助手面板，并切到那一轮所在的会话。
 
-    返回**是否真的切过去了**。`select_session` 在面板忙（这一轮还在跑）时直接
-    早退、会话读不到时也早退，两种都不抛——所以这里必须自己核对
-    `current_session_id()`，不许把"没有切换"当成切过去了（也就不许静默地假装
-    用户已经看到那一轮的结果）。
+    返回 `select_session` 的结果：面板正忙或目标读不到时返回 False。
 
     打开走的是 :func:`open_panel`：面板可能已经被延迟释放（隐藏 → 终态 → 释放），
     那一步会按需新建一个，槽位是唯一真源。绑定的是**这个** instance，所以 A 实例
@@ -80,12 +76,10 @@ def reveal_session(instance, session_id: str) -> bool:
     open_panel(instance)
     try:
         panel = getattr(instance, "assistant_panel", None)
-        current = getattr(panel, "current_session_id", None)
         lookup = getattr(panel, "select_session", None)
-        if panel is None or not callable(current) or not callable(lookup):
+        if not callable(lookup):
             return False
-        lookup(target)
-        switched = str(current() or "") == target
+        switched = lookup(target) is True
     except Exception:  # noqa: BLE001 - 点通知不许把界面炸掉（面板可能已被释放）
         log.exception("点通知切回会话失败（已忽略）")
         return False
@@ -126,18 +120,20 @@ def open_panel(instance) -> None:
 
     usable = getattr(instance, "_chat_window_usable", None)
     window = instance.assistant_panel
-    if window is not None and getattr(window, "_release_committed", False):
-        # deleteLater 已不可逆；C++ 对象还没消失也绝不能复活 detached 窗口。
+    if window is not None and (
+            getattr(window, "_release_committed", False)
+            or getattr(window, "_closed_unsubmitted", False)):
+        # deleteLater 已不可逆，或该窗口已在未提交派发关闭中摘链：绝不能复用旧实例。
         instance.assistant_panel = None
         window = None
     if usable is not None and not usable(window):
-        from .panel import AssistantPanel
+        from .k32_ui import K32RecoveredPanel
 
         host = None
         chat_host = getattr(instance, "_chat_host", None)
         if callable(chat_host):
             host = chat_host()
-        window = AssistantPanel(
+        window = K32RecoveredPanel(
             instance.config, pet_window=host,
             # B4：后台交付通知的两个注入口（缺哪个就少那一半能力，都不报错）。
             notifier=notifier_for(instance),

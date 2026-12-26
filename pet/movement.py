@@ -38,6 +38,15 @@ def wander_target_y(
     return int(max(y_lo, min(y_hi, start_y + rnd.randint(-max_dy, max_dy))))
 
 
+def ground_y(top: float, bottom: float, height: float, margin: float) -> int:
+    """地面线：身体底边贴工作区下沿再让出一个 margin 的那一行 y。
+
+    只走底部那个开关把它当**唯一**的纵向目标——没有随机、没有上下摆动。工作区连身体都
+    装不下时退到 `top + margin`，宁可贴着上沿也不返回越界值。
+    """
+    return int(max(top + margin, bottom - height - margin))
+
+
 def body_reach(
     avail_left: float,
     avail_right: float,

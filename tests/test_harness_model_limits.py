@@ -306,7 +306,7 @@ def test_the_default_answer_length_is_not_sent_as_a_preference():
                    max_tokens=100_000, max_tokens_explicit=True), 4096),
         (_Provider(context_window=8192, max_output_tokens=None,
                    max_tokens=100_000, max_tokens_explicit=True), 8192),
-        (_Provider(context_window=8192, max_output_tokens=8192,
+        (_Provider(context_window=16384, max_output_tokens=8192,
                    max_tokens=100_000, max_tokens_explicit=True), 8192),
     ],
 )
@@ -433,6 +433,59 @@ def test_the_old_engine_default_is_unchanged():
     assert "'max_tokens':config.max_tokens" in source.replace(" ", ""), (
         "旧引擎的请求体必须仍然用 provider.max_tokens"
     )
+
+
+def test_a_default_written_to_disk_does_not_come_back_as_a_user_preference():
+    """出厂 2048 落盘再读回仍是**默认值**，不是用户偏好。
+
+    真实 DS goal R2 证据（``scratch-recover/kimi-live-ds-goal-fixed/repeat-2``）：启动 argv
+    里同时有 ``--max-output-tokens 8192`` 和 ``--max-tokens 2048``，而那次运行没有任何人设过
+    输出偏好；第 5 个响应因此在 ``completion_tokens=2048`` 处 ``finish_reason=length``。
+    来源是 ``to_dict()`` 把 dataclass 出厂值写进配置文件、``from_dict()`` 又把"键在"当成
+    "用户设过"——保存一次就长出隐形上限。
+    """
+    from pet.chat.models import ChatSettings, ProviderConfig
+
+    settings = ChatSettings(
+        active_provider="panel-c4",
+        providers={"panel-c4": ProviderConfig(
+            "panel-c4", name="panel-c4", model="deepseek-flash",
+            context_window=1_048_576, max_output_tokens=8_192)},
+    )
+    stored = settings.to_dict()
+    # 盘上形状不变：旧引擎照旧读这一格，所以出厂值该在还在。
+    assert stored["providers"]["panel-c4"]["max_tokens"] == 2048
+
+    reloaded = ChatSettings.from_dict(stored).active_config
+    assert reloaded.max_tokens == 2048, "旧引擎的出厂值照旧"
+    assert reloaded.max_tokens_explicit is False, (
+        "产品自己写下去的出厂 2048 不是用户偏好"
+    )
+    args, _env, refusal = session_mod.provider_cli_detail(_Config(reloaded))
+    assert refusal == ""
+    assert _flag_value(args, "--max-tokens") is None, (
+        "保存一次就长出 --max-tokens=2048，正是被修掉的隐形上限"
+    )
+    assert _flag_value(args, "--max-output-tokens") == "8192"
+
+
+def test_a_saved_non_default_limit_is_still_a_user_preference():
+    """盘上那个数与出厂值不同 = 用户真的设过，照旧交给 Harness（不许把显式上限一起丢掉）。"""
+    from pet.chat.models import ChatSettings, ProviderConfig
+
+    settings = ChatSettings(
+        active_provider="panel-c4",
+        providers={"panel-c4": ProviderConfig(
+            "panel-c4", name="panel-c4", model="deepseek-flash",
+            context_window=1_048_576, max_output_tokens=8_192,
+            max_tokens=4_096)},
+    )
+    reloaded = ChatSettings.from_dict(settings.to_dict()).active_config
+
+    assert reloaded.max_tokens_explicit is True
+    args, _env, refusal = session_mod.provider_cli_detail(_Config(reloaded))
+    assert refusal == ""
+    assert _flag_value(args, "--max-tokens") == "4096"
 
 
 def test_the_derivation_is_not_duplicated_on_the_product_side():

@@ -22,6 +22,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
+from tests.assistant_qt_support import wait_for_qt  # noqa: E402
+
 _APP: list = []
 
 
@@ -302,7 +304,9 @@ def _lane_with(client):
         _sync_empty_state=lambda: None,
         _set_state=lambda *args, **kwargs: None)
     lane = lane_mod.HarnessLane(panel)
-    lane.assistant = lambda: types.SimpleNamespace(client=lambda: client)
+    assistant = types.SimpleNamespace(_client=client, client=lambda: client)
+    lane._assistant = assistant
+    lane.assistant = lambda: assistant
     return lane
 
 
@@ -314,13 +318,15 @@ def test_the_lane_attaches_with_the_child_identity_and_detaches_on_teardown():
     teardown = lane._subscribe_child_live(_view_with_identity(), received.append)
 
     assert teardown is not None
+    assert wait_for_qt(lambda: bool(client.attached), budget=5), "attach 没有真正发起"
     identity, kwargs = client.attached[0]
     assert identity.session_id == "session:child", identity
     assert identity.branch_id == "branch:child", identity
     assert kwargs.get("want_display") is True, kwargs
-    assert client.callbacks, "没有 subscribe 就收不到任何事件"
+    assert wait_for_qt(lambda: bool(client.callbacks), budget=5), "没有 subscribe 就收不到任何事件"
     teardown()
     assert client.callbacks == [], "退订之后回调还在"
+    assert wait_for_qt(lambda: bool(client.detached), budget=5), "detach 没有真正发起"
     assert client.detached == [("sub:child", "idle")], client.detached
 
 
@@ -328,11 +334,16 @@ def test_the_lane_forwards_display_and_durable_text_to_the_row():
     client = _FakeClient()
     lane = _lane_with(client)
     received: list = []
+    identity = types.SimpleNamespace(
+        profile_id="profile:local", backend_id="backend:local-harness",
+        session_id="session:child", branch_id="branch:child")
 
     lane._subscribe_child_live(_view_with_identity(), received.append)
+    assert wait_for_qt(lambda: bool(client.callbacks), budget=5), "订阅回调没有建立"
     callback = client.callbacks[0]
-    callback(types.SimpleNamespace(text="在想下一步", payload={}))
-    callback(types.SimpleNamespace(text="", payload={"summary": "调用了 fs.read"}))
+    callback(types.SimpleNamespace(identity=identity, text="在想下一步", payload={}))
+    callback(types.SimpleNamespace(
+        identity=identity, text="", payload={"summary": "调用了 fs.read"}))
 
     assert received == ["在想下一步", "调用了 fs.read"], received
 

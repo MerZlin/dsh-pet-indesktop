@@ -115,7 +115,7 @@ from weakref import WeakKeyDictionary
 
 from PySide6.QtCore import QPointF, QRect
 
-from . import catalog, clip_protocol, movement
+from . import catalog, clip_protocol, floor_line, movement
 from .pet_sprite import INTERACTION_DRAG, INTERACTION_NORMAL, INTERACTION_THROWN
 from .predictive_prewarm import PredictivePrewarm
 
@@ -313,6 +313,7 @@ class BehaviorController:
         self.bounds = QRect(bounds)
         #: 逐只边界解析（多屏跨屏的落点来源）；None = 全部用本控制器 bounds
         self.bounds_for = None
+        self.config = None
         self.rng = rng if rng is not None else random
         self.margin = margin
         self.min_distance = min_distance
@@ -386,6 +387,8 @@ class BehaviorController:
             if st is None:
                 st = self._states[sprite] = _SpriteState()
                 st.predictor = self._make_predictor(sprite)
+            if st.anim is None or st.state in _CAPTURED_STATES:
+                floor_line.return_sprite(self, sprite)
             istate = getattr(sprite, "interaction_state", INTERACTION_NORMAL)
             # 飞行边沿（B1）：走路就是这么走的——在既有的 istate 读取处顺带
             # 判一次边沿，零额外查询、不新增 timer/线程（见 _sync_flight_edge）
@@ -423,7 +426,7 @@ class BehaviorController:
         self._enter_drag(sprite, st)
 
     def on_drag_released(self, sprite) -> None:
-        """真拖拽松手（非点击候选）：切回待机池。
+        """真拖拽松手（非点击候选）：切回待机池，必要时启动底部回落。
 
         松手被判为甩出（interaction_state == "thrown"）时不得收尾——飞行段
         归 sprite_physics，落地回 normal 后由 tick 自愈回待机
@@ -435,6 +438,7 @@ class BehaviorController:
         if st is None:
             return
         self._enter_idle(sprite, st, self._categories(sprite.library))
+        floor_line.return_sprite(self, sprite)
 
     def on_sprite_clicked(self, sprite) -> bool:
         """点击反应（overlay 鼠标路由接线入口）：播 click 池随机 clip。
@@ -1407,6 +1411,8 @@ class BehaviorController:
         待机——「只允许待机/转向」的位移语义由此保证；动作池 clip 只播原地动画，
         不改位置。
         """
+        if floor_line.return_sprite(self, sprite):
+            return
         cats = self._categories(sprite.library)
         # 批10-A1：先消费预测（context/gen 校验单规则，不符即弃 → 现场掷骰）
         if st.predictor is not None and self.predict_enabled:
@@ -1616,8 +1622,8 @@ class BehaviorController:
         loops, distance, duration = movement.quantize_move(distance, stride, room, loop_duration)
         target_cx = cx + dir_sign * distance
         target_x = target_cx - bw / 2 - off_x
-        target_y = movement.wander_target_y(
-            sprite.pos.y() + off_y, bounds.top(), bounds.bottom(),
+        target_y = floor_line.target_y(
+            self.config, bounds, sprite.pos.y() + off_y,
             bh, self.margin, self.rng) - off_y
         curve = (getattr(lib, "move_curves", None) or {}).get(name)
         plan = {

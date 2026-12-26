@@ -1,5 +1,7 @@
 # P1 关闭证据复核
 
+> **历史复核记录。** 当前状态见 [`docs/CURRENT.md`](docs/CURRENT.md)；本文件中的 BLOCKED/CLOSED 只代表该次证据审查，不能替代当前门禁。
+
 ## 判定范围
 
 只读核对当前工作树 `D:/dsh-pet-wt-main`、Rust 工作树 `D:/dsh-pet-4.5/worktrees/harness-4.5` 和现存证据。未运行 cargo、pytest、provider 或构建，未做 Git 查询/变更。下述运行结果均为既有日志记录，不是本复核重新执行。状态按**关闭判据是否有充分且可归属的证据**标注，不把通过计数等同于判据覆盖。

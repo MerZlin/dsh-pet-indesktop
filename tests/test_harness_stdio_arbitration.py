@@ -350,8 +350,8 @@ def test_the_default_pipe_lane_keeps_one_connection_per_assistant(tmp_path, spaw
         finally:
             first.close()
             second.close()
-        wait_until(lambda: not closes_port(profile), timeout=30)
-        assert not closes_port(profile), "最后一个占用退出后服务必须收口"
+        wait_until(lambda: not closes_port(profile, store_root=root), timeout=30)
+        assert not closes_port(profile, store_root=root), "最后一个占用退出后服务必须收口"
 
 
 # ------------------------------------------------- 7. 共享连接上的并发：不许串队列

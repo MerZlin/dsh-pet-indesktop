@@ -2,7 +2,7 @@
 """「AI 与助手」产品入口只在页内：左栏有四类，不额外弹窗。
 
 页内宿主和独立的工具／自测窗口共用 `ai_settings_entry.assemble()`，但页面结构不同：
-页内把技能与 MCP 合入「能力与工具」、不装配后台目标；工具窗仍保留六页。
+页内把技能与 MCP 合入「能力与工具」；工具窗（自测面）仍保留五页。
 连不上配置服务时页面照常装配，状态行要说清原因；连得上时用真 `pet-harness` 子进程
 和脚本 provider 验证保存后同一台 serve 的下一回合按新文档执行。
 """
@@ -24,7 +24,7 @@ app = QApplication.instance() or QApplication([])
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-TOOL_PAGE_TITLES = ["模型与连接", "对话偏好", "记忆", "技能", "MCP", "后台目标"]
+TOOL_PAGE_TITLES = ["模型与连接", "对话偏好", "记忆", "技能", "MCP"]
 #: 页内宿主的页签顺序 = 装配顺序；「鱼群」是 2026-11-22（F1 Task 3）加进来的第五页，
 #: 由 `settings_host._attach_fish_page` **最后** `addTab` 进同一扇窗，所以它排在末尾。
 #: 这一份必须跟住真实装配：`_pages(window)` 读的是窗口自己的 `tabText`，不是这里猜的。
@@ -37,8 +37,6 @@ PRODUCT_CATEGORIES = (
     ("exec", "对话偏好"),
     ("memory", "记忆"),
     ("fish", "鱼群"),
-    # 2026-11-25 用户裁定「后台目标接线」：这一项此前只活在工具面，产品里零入口。
-    ("goal", "后台目标"),
     ("drawer", "高级"),
 )
 
@@ -206,13 +204,14 @@ def _pages(window) -> list[str]:
 
 
 def _assembled_window(drawer):
-    """六页装配面（**不是**产品入口）：`ai_settings_entry.open_window` 在 W63 之后只剩
+    """五页装配面（**不是**产品入口）：`ai_settings_entry.open_window` 在 W63 之后只剩
     工具/自测在用，产品路径是面板设置页里的页内宿主。这里用它，是因为本文件有一半用例
-    钉的是"装配出来的六页长什么样"，与"用户从哪儿点进去"是两件事（后者由上一条用例钉住）。
+    钉的是"装配出来的五页长什么样"，与"用户从哪儿点进去"是两件事（后者由上一条用例钉住）。
     """
     from pet.assistant import ai_settings_entry
 
     window = ai_settings_entry.open_window(drawer, config=drawer.config)
+    assert window.wait_for_idle()
     app.processEvents()
     return window
 
@@ -241,6 +240,9 @@ def add_model(window, model_id: str) -> str:
     window.model_list.reveal_add()
     window.model_list.add_edit.setText(str(model_id))
     window.model_list.add_edit.returnPressed.emit()
+    wait = getattr(window, "wait_for_idle", None)
+    if callable(wait):
+        wait()
     return str(model_id)
 
 
@@ -290,7 +292,8 @@ def test_opening_settings_shows_every_category_in_the_panel_and_opens_no_window(
         assert window is not None, "宿主没有装配页内正文"
         assert host.isAncestorOf(window) and not window.isWindow(), "正文不应是独立窗口"
         assert _pages(window) == EMBEDDED_PAGE_TITLES
-        assert window.goal_widget is None
+        assert "后台目标" not in _pages(window), (
+            "2026-11-30 起设置里没有「后台目标」这一页（面板与它的接线都撤了）")
         assert window.tabs.tabBar().isHidden(), "页内宿主还留着正文自己的页签栏"
         assert opened == [], f"点设置仍然去开了独立窗口：{opened}"
     finally:
@@ -304,7 +307,7 @@ TIER_SIZES = ((940, 680), (860, 580))
 def test_the_five_categories_never_need_a_horizontal_scrollbar_in_the_panel_column(tmp_path):
     """两档窗宽 × 五个分类（含 2026-11-22 加的「鱼群」）：右列**一次**都不许出现横向滚动范围。
 
-    缺陷现场（W63 之后到 W69 之前）：六页的自然最小宽被几条不换行的事实撑到 677px，
+    缺陷现场（W63 之后到 W69 之前）：五页的自然最小宽被几条不换行的事实撑到 677px，
     而这一列在 940 窗下只有 482（实测 viewport 474），于是那一层挂了一条**按需**的横
     向滚动条——用户要横着拖才能读到右列。那只是权宜：一句话读不全不是"给条滚动条"
     能算完成的。W69 修的是根因（只读句换行、路径行省略、下拉不再按内容撑），判据因此
@@ -401,7 +404,7 @@ def test_the_entry_sits_in_the_advanced_page_next_to_the_other_open_entries(tmp_
 
 
 # ---------------------------------------------------------------------------
-# 2. 点开之后：六页齐全、顺序是设计那一份（装配面；产品入口已是页内宿主）
+# 2. 点开之后：五页齐全、顺序是设计那一份（装配面；产品入口已是页内宿主）
 # ---------------------------------------------------------------------------
 
 
@@ -429,8 +432,8 @@ def test_the_drawer_entry_switches_category_instead_of_opening_a_window(tmp_path
         drawer.deleteLater()
 
 
-def test_the_six_page_assembly_still_carries_all_six_pages_in_order(tmp_path):
-    """装配面还在（页内宿主与工具共用 `assemble`）：六页、顺序、窗名逐条不变。"""
+def test_the_tool_assembly_still_carries_every_page_in_order(tmp_path):
+    """装配面还在（页内宿主与工具共用 `assemble`）：五页、顺序、窗名逐条不变。"""
     _cfg_only, drawer, host = _drawer(tmp_path, link=None)
     host._link = FakeConnection()
     try:
@@ -444,20 +447,20 @@ def test_the_six_page_assembly_still_carries_all_six_pages_in_order(tmp_path):
 
 
 def test_the_window_assembly_is_reused_instead_of_stacked(tmp_path):
-    """同一只宿主上装配两次拿到同一个对象（不建第二份六页）。"""
+    """同一只宿主上装配两次拿到同一个对象（不建第二份五页）。"""
     _cfg_only, drawer, host = _drawer(tmp_path, link=None)
     host._link = FakeConnection()
     try:
         first = _assembled_window(drawer)
         assert first is not None
-        assert _assembled_window(drawer) is first, "第二次装配又建了一份六页"
+        assert _assembled_window(drawer) is first, "第二次装配又建了一份五页"
     finally:
         _close_window(drawer)
         drawer.deleteLater()
 
 
 def test_without_a_live_connection_the_assembly_still_says_why(tmp_path):
-    """引擎关着 / 没有接线时六页照常装配：六页都在，状态行说清"读不到设置"的原因。"""
+    """引擎关着 / 没有接线时五页照常装配：五页都在，状态行说清"读不到设置"的原因。"""
     _cfg_only, drawer, _host = _drawer(tmp_path, link=None)
     try:
         window = _assembled_window(drawer)
@@ -495,6 +498,7 @@ def test_the_pages_show_model_and_memory_without_internal_fields(tmp_path):
 
         # B5：记忆页是列表行（主行正文 + 次行 作用域·来源·时间），没有表头、没有列
         memory = window.memory_widget
+        assert memory.wait_for_idle(5.0), memory.pending_text()
         assert memory.rows_list.count() == 2, memory.rows_list.texts()
         metas = [row.meta_label.text() for row in memory.rows_list.rows]
         user_row = next(row for row in memory.rows_list.rows if "pytest" in row.text_label.text())
@@ -588,208 +592,6 @@ def test_one_query_without_a_scope_is_not_the_whole_library():
               if method == "memory.query"]
     assert scopes == ["user", "workspace"], scopes
     assert len(page.rows()) == 2
-
-
-# ---------------------------------------------------------------------------
-# 3b. 后台目标的人工核对：窗口这一侧真的把身份注入进去了
-# ---------------------------------------------------------------------------
-
-#: `pet_kernel::canonical::is_digest` 认的形状。
-WORLD_DIGEST = "sha256:" + "a" * 64
-
-#: 判据行自带的回合（`goals/rpc.rs::uncovered_facts` 把 `last_turn_id` 与 `attempt` 成对折进去）。
-JUDGED_TURN = "turn:judged-2"
-
-#: 人工判据的 id 形状与 `goal_page.GoalPage.create` 造出来的一致。
-MANUAL_ID = "manual:acceptance-1"
-
-
-#: 「没给这个参数」的哨兵：`hello=None` 是**有意义**的一格（还没握过手）。
-_UNSET = object()
-
-
-class _Hello:
-    """`HarnessClient.hello` 里身份那一半（`HelloResult` 的 `profileId`/`instanceId`/epoch）。"""
-
-    def __init__(self, *, profile_id="profile:local", instance_id="instance:one",
-                 instance_epoch=3):
-        self.profile_id = profile_id
-        self.instance_id = instance_id
-        self.instance_epoch = instance_epoch
-
-
-class _IdentityClient:
-    """只会报 `hello` 的那个客户端：身份三件事在它身上，别的都在连接上。
-
-    `hello=None` = 还没握过手（`HarnessClient.hello` 在 `start()` 之前就是 None）。
-    """
-
-    def __init__(self, hello=_UNSET):
-        self.hello = _Hello() if hello is _UNSET else hello
-
-
-class AttestConnection(FakeConnection):
-    """一条既能读配置、又服务 `goal.*`、还报 `hello` 的连接（`HarnessConfigLink` 的形状）。"""
-
-    def __init__(self, *, goals=(), client=None, hello=_UNSET):
-        super().__init__()
-        self.goals = list(goals)
-        self._client = client if client is not None else _IdentityClient(hello)
-
-    def client(self):
-        return self._client
-
-    def call(self, method, params=None):
-        if method == "goal.list":
-            self.calls.append((method, dict(params or {})))
-            return {"kind": "goal.list", "goals": list(self.goals)}
-        if method == "goal.attestManual":
-            self.calls.append((method, dict(params or {})))
-            return {"kind": "goal.attestManual", "accepted": True,
-                    "status": "waiting_user", "revision": 3}
-        return super().call(method, params)
-
-
-def goal_card():
-    """一张带人工判据的目标卡：四个事实都在判据行上（引擎已经折好了）。"""
-    criterion = {
-        "id": MANUAL_ID,
-        "statement": "报告第 3 节的数字与源表一致",
-        "required": True,
-        "kind": "manual",
-        "evidence": {},
-        "independence": "user_attested",
-        "attempt": 2,
-        "turnId": JUDGED_TURN,
-        "workspaceDigest": WORLD_DIGEST,
-    }
-    return {
-        "goalId": "goal:attest",
-        "revision": 2,
-        "objective": "把报告写完",
-        "status": "waiting_user",
-        "decision": "ask_user",
-        "nextAction": "ask_user",
-        "uncovered": [MANUAL_ID],
-        "completionProposals": 0,
-        "budgetSpent": {"continuations": 0, "workRequests": 1, "activeMs": 1000},
-        "budget": {"maxContinuations": 20, "maxWorkRequests": 100,
-                   "maxActiveMs": 1_800_000},
-        "workspaceDigest": WORLD_DIGEST,
-        "uncoveredFacts": [{"criterionId": MANUAL_ID, "attempt": 2,
-                            "turnId": JUDGED_TURN, "workspaceDigest": WORLD_DIGEST}],
-        "evidence": [],
-        "acceptance": {"mode": "all", "criteria": [criterion]},
-    }
-
-
-def _open_window(drawer):
-    drawer.findChild(object, "assistantAiSettingsBtn").click()
-    app.processEvents()
-    return _assembled_window(drawer)
-
-
-def _attest_rows(window):
-    """窗口里那条判据的行：说明框、按钮、参数那一行。"""
-    from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton
-
-    from pet.assistant import goal_page
-
-    note = window.goal_widget.widget.findChildren(
-        QLineEdit, goal_page.ATTEST_NOTE_OBJECT_NAME)
-    button = window.goal_widget.widget.findChildren(
-        QPushButton, goal_page.ATTEST_BUTTON_OBJECT_NAME)
-    params = window.goal_widget.widget.findChildren(
-        QLabel, goal_page.ATTEST_PARAMS_OBJECT_NAME)
-    return note, button, params
-
-
-def test_the_window_hands_the_goal_page_the_identity_it_reads_off_the_connection(tmp_path):
-    """四个事实 + 一条活连接 ⇒ 窗口里按下去必须真的发出**一次** `goal.attestManual`。
-
-    这条钉的正是原来断掉的那一格：判据层的判定与措辞早都写好了（`goal_attest`），
-    卡片也把 `attempt`/`turnId`/`workspaceDigest` 折在判据行上，可是产品那一处
-    `ai_settings_entry.extra_pages` 构造 `GoalPage(connection)` 时没给身份来源，于是
-    「我已核对」永远只会说"现在还不能核对"。身份只能从**这条连接**读：`hello` 报的
-    profile / instance / epoch，加上产品唯一的线上后端与当前会话。
-    """
-    from pet.assistant import harness_session as session_mod
-
-    _cfg_only, drawer, host = _drawer(tmp_path, session_id="sess-abc")
-    host._link = AttestConnection(goals=[goal_card()])
-    try:
-        window = _open_window(drawer)
-        note, button, params = _attest_rows(window)
-        assert len(note) == 1 and len(button) == 1, "卡片上要有那条核对入口"
-        assert note[0].isEnabled() is True, params[0].text()
-        note[0].setText("报告第 3 节和源表逐行核过")
-        assert button[0].isEnabled() is True, "四个事实齐了、身份也齐了，就该能按"
-        button[0].click()
-        app.processEvents()
-
-        sent = [payload for method, payload in host._link.calls
-                if method == "goal.attestManual"]
-        assert len(sent) == 1, f"按下去必须真的发一次（发了 {len(sent)} 次）"
-        identity = sent[0]["identity"]
-        assert identity["profileId"] == "profile:local"
-        assert identity["instanceId"] == "instance:one"
-        assert identity["instanceEpoch"] == 3
-        assert identity["backendId"] == "backend:local-harness", "产品唯一的线上后端"
-        assert identity["turnId"] == JUDGED_TURN, "回合取判据行那一个，不是「现在这一轮」"
-        assert sent[0]["workspaceDigest"] == WORLD_DIGEST
-        assert sent[0]["attempt"] == 2
-        assert identity["sessionId"] == session_mod.session_token("sess-abc"), (
-            "会话那一维是当前会话的线上写法："
-            f"{identity['sessionId']!r}"
-        )
-        assert identity["branchId"] == session_mod.BRANCH_DEFAULT
-
-        # 措辞：记下来的是这个人的话，不是机器验证。
-        reason = window.goal_widget.page.last_reason()
-        assert "user_attested" in reason, reason
-        for claim in ("已验证", "已完成", "验证通过"):
-            assert claim not in reason, reason
-        for text in _texts(window.goal_widget.widget):
-            for claim in ("已验证", "已完成"):
-                assert claim not in text, f"界面不许说「{claim}」：{text!r}"
-    finally:
-        _close_window(drawer)
-        drawer.deleteLater()
-
-
-def test_without_the_current_session_the_row_names_sessionid_and_sends_nothing(tmp_path):
-    """缺那一维就点名它、并且一个字节都不发：不拿空串散列出一个看着合法的会话。"""
-    _cfg_only, drawer, host = _drawer(tmp_path, session_id="")
-    host._link = AttestConnection(goals=[goal_card()])
-    try:
-        window = _open_window(drawer)
-        note, button, params = _attest_rows(window)
-        text = params[0].text()
-        assert "现在还不能核对" in text, text
-        assert "缺 identity 里的 sessionId" in text, text
-        assert note[0].isEnabled() is False
-        assert button[0].isEnabled() is False
-        assert [m for m, _p in host._link.calls if m == "goal.attestManual"] == []
-    finally:
-        _close_window(drawer)
-        drawer.deleteLater()
-
-
-def test_a_connection_without_a_hello_names_the_instance_facts_it_cannot_read(tmp_path):
-    """连接还没握过手（`hello` 为空）：profile / instance / epoch 三维一起点名，不许编。"""
-    _cfg_only, drawer, host = _drawer(tmp_path, session_id="sess-abc")
-    host._link = AttestConnection(goals=[goal_card()], client=_IdentityClient(hello=None))
-    try:
-        window = _open_window(drawer)
-        _note, button, params = _attest_rows(window)
-        text = params[0].text()
-        for gap in ("profileId", "instanceId", "instanceEpoch"):
-            assert gap in text, f"{gap} 读不到就要点名：{text!r}"
-        assert button[0].isEnabled() is False
-        assert [m for m, _p in host._link.calls if m == "goal.attestManual"] == []
-    finally:
-        _close_window(drawer)
-        drawer.deleteLater()
 
 
 # ---------------------------------------------------------------------------
@@ -938,6 +740,8 @@ def test_a_save_from_the_settings_page_changes_the_next_turn(tmp_path):
             panel.settings_host.select("memory")
             app.processEvents()
             assert window.tabs.tabText(window.tabs.currentIndex()) == "记忆"
+            assert window.memory_widget.wait_for_idle(10.0), (
+                window.memory_widget.pending_text())
             memory_page = window.memory_widget.page
             assert memory_page.loaded(), "记忆页打开时没有读一次"
             assert memory_page.rows() or memory_page.problem(), (
@@ -960,6 +764,7 @@ def test_a_save_from_the_settings_page_changes_the_next_turn(tmp_path):
             draft.document["disabledTools"] = ["exec.run"]
             draft.document["approvalMode"] = "allow"
             window._on_save("harness.execution")
+            assert window.wait_for_idle()
             app.processEvents()
             status = window.status.text()
             assert "已保存" in status, f"保存没有回执：{status}"

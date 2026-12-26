@@ -170,10 +170,17 @@ class _FakeMemoryStore:
         return {"kind": "memoryMutation", "outcome": "applied", "entry": dict(entry)}
 
 
+def _wait(widget, budget: float = 5.0):
+    assert widget.wait_for_idle(budget), (
+        f"记忆页后台任务没有收口（pending={widget.pending_text()!r}）")
+
+
 def _widget(store, **kwargs):
     _qapp()
     module = _module()
-    return module.MemoryWidget(module.MemoryPage(store, **kwargs))
+    widget = module.MemoryWidget(module.MemoryPage(store, **kwargs))
+    _wait(widget)
+    return widget
 
 
 def _edit_row(widget, text: str, *, index: int = 0):
@@ -190,6 +197,7 @@ def _edit_row(widget, text: str, *, index: int = 0):
     assert row.editor is not None and row.editor.isVisibleTo(widget.widget)
     row.editor.setText(text)
     row.commit_edit()
+    _wait(widget)
     return row
 
 
@@ -214,6 +222,7 @@ def test_remembering_sends_the_add_contract_frame_and_reads_back():
     widget.new_kind.setCurrentIndex(widget.new_kind.findData("lesson"))
     widget.new_scope.setCurrentIndex(widget.new_scope.findData("user"))
     widget.remember.click()
+    _wait(widget)
 
     frames = _frames(store)
     assert len(frames) == 1, store.calls
@@ -276,6 +285,7 @@ def test_the_workspace_scope_names_the_id_the_server_reported():
     widget.new_text.setText("这个工作区的约定")
     widget.new_scope.setCurrentIndex(widget.new_scope.findData("workspace"))
     widget.remember.click()
+    _wait(widget)
 
     draft = _frames(store)[0]["draft"]
     assert draft["scope"] == "workspace"
@@ -336,6 +346,7 @@ def test_a_conflict_keeps_the_users_version_and_says_which_revision_is_now():
     # 重画之后那一行上仍然是用户写的那一版（输入不丢），版本仍是服务端那一版
     _qapp()
     widget = _module().MemoryWidget(page)
+    _wait(widget)
     row = widget.rows_list.row_widget(0)
     assert row.text_label.text() == "我改的那一版"
     assert "服务端还没有接受" in row.toolTip(), row.toolTip()
@@ -420,8 +431,10 @@ def test_a_transport_failure_keeps_the_input_and_reuses_the_mutation_id():
     store = _FakeMemoryStore([], explode="connection reset by peer")
     page = module.MemoryPage(store)
     widget = module.MemoryWidget(page)
+    _wait(widget)
     widget.new_text.setText("会被打断的一条")
     widget.remember.click()
+    _wait(widget)
 
     assert widget.new_text.text() == "会被打断的一条", "失败之后输入被清了"
     assert "没有记下" in widget.note.text(), widget.note.text()
@@ -432,6 +445,7 @@ def test_a_transport_failure_keeps_the_input_and_reuses_the_mutation_id():
 
     store.explode = ""
     widget.remember.click()
+    _wait(widget)
     frames = _frames(store)
     assert [frame["mutationId"] for frame in frames] == [first, first], (
         "同内容重试必须是同一次修改（服务端按 mutationId 复读），否则会写两条")
@@ -443,8 +457,10 @@ def test_a_refused_write_is_visible_and_keeps_the_input():
     store = _FakeMemoryStore([], refuse="credential")
     page = module.MemoryPage(store)
     widget = module.MemoryWidget(page)
+    _wait(widget)
     widget.new_text.setText("sk-abcdefghijklmnop")
     widget.remember.click()
+    _wait(widget)
 
     note = widget.note.text()
     assert "没有记下" in note, note
@@ -459,8 +475,10 @@ def test_merged_is_its_own_sentence_not_an_ordinary_success():
     store = _FakeMemoryStore([_entry()], merge=True)
     page = module.MemoryPage(store)
     widget = module.MemoryWidget(page)
+    _wait(widget)
     widget.new_text.setText("这个仓库用 pytest -q 就够")
     widget.remember.click()
+    _wait(widget)
     note = widget.note.text()
     assert "本来就有" in note and "没有多出一行" in note, note
 
@@ -476,6 +494,7 @@ def test_forget_and_restore_still_send_exactly_four_keys():
     button = widget.rows_list.action_button(0)
     assert button is not None and button.text() == "移入回收站"
     button.click()
+    _wait(widget)
     frame = _frames(store)[0]
     assert set(frame) == {"mutationId", "operation", "entryId", "expectedRevision"}, frame
     assert frame["operation"] == "forget"

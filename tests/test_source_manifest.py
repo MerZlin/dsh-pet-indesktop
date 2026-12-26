@@ -130,6 +130,127 @@ class TestOnlySourceFiles:
         document = sm.build_manifest(tree)
         assert [item["path"] for item in document["files"]] == ["keep.py"]
 
+    def test_the_per_variant_build_marker_is_not_source(self, tmp_path):
+        """`packaging/build_variant.py` 是每次构建按变体重写的标记，不是源码。
+
+        留在清单里，四份产物必然有三份与源码树差这一处——那份差不是漂移，是把"这次
+        构建选了哪个变体"的产物当成了源码，于是看清单的人要重新解释一遍。同名文件在
+        别处仍然是源码：按相对路径排除，不是按文件名。
+        """
+        tree = tmp_path / "tree"
+        (tree / "packaging").mkdir(parents=True)
+        (tree / "elsewhere").mkdir()
+        (tree / "packaging" / "build_variant.py").write_text("VARIANT = 'webm'\n", encoding="utf-8")
+        (tree / "elsewhere" / "build_variant.py").write_text("x = 1\n", encoding="utf-8")
+        document = sm.build_manifest(tree)
+        assert [item["path"] for item in document["files"]] == ["elsewhere/build_variant.py"]
+
+
+CARGO_CACHEDIR_TAG = (
+    f"{sm.CARGO_CACHEDIR_TAG_SIGNATURE}\n"
+    "# This file is a cache directory tag created by cargo.\n"
+    "# For information about cache directory tags see https://bford.info/cachedir/\n"
+)
+
+
+def _cargo_target(root: Path, name: str = "target-memfix",
+                  *, markers: tuple[str, ...] = (".rustc_info.json", "CACHEDIR.TAG")) -> Path:
+    """一棵 Cargo 构建缓存目录（自定义 CARGO_TARGET_DIR 时目录名不一定是 ``target``）。"""
+    target = root / name
+    content = {
+        "CACHEDIR.TAG": CARGO_CACHEDIR_TAG,
+        ".rustc_info.json": '{"rustc_fingerprint":1}\n',
+        "debug/.cargo-lock": "lock\n",
+        "debug/.cargo-build-lock": "lock\n",
+        "debug/.cargo-artifact-lock": "lock\n",
+        "debug/deps/pet_harness-abc.d": "crates/pet-harness/src/lib.rs:\n",
+        "debug/deps/libpet_harness-abc.rmeta": "metadata\n",
+        "debug/.fingerprint/pet-harness-abc/lib-pet_harness.json": "{}\n",
+    }
+    for rel, text in content.items():
+        if rel in (".rustc_info.json", "CACHEDIR.TAG") and rel not in markers:
+            continue
+        path = target / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return target
+
+
+class TestCargoTargetDirectories:
+    """Cargo 构建输出目录（含自定义 CARGO_TARGET_DIR）不是源码。"""
+
+    def test_a_custom_cargo_target_directory_is_not_source(self, tmp_path):
+        """`target-memfix` 的 CACHEDIR.TAG / .rustc_info.json / 锁文件与依赖产物都不进清单。
+
+        目录名不再固定为 ``target``：四份发布清单混进 2,236 条来自本机
+        ``target-memfix/`` 的缓存条目，换台机器重算清单就报缺项。
+        """
+        tree = _tree(tmp_path / "tree")
+        _cargo_target(tree, "target-memfix")
+        document = sm.build_manifest(tree)
+        assert [item["path"] for item in document["files"]] == [
+            "Cargo.lock", "Cargo.toml", "docs/README.md", "src/main.rs", "src/nested/mod.rs",
+            "tools/tool.py",
+        ], document["files"]
+
+    @pytest.mark.parametrize("name", ["target-memfix", "target-debug", "cargo-out", "build-out"])
+    def test_any_custom_cargo_target_directory_name_is_recognised_by_markers(self, tmp_path, name):
+        tree = _tree(tmp_path / "tree")
+        _cargo_target(tree, name)
+        document = sm.build_manifest(tree)
+        paths = [item["path"] for item in document["files"]]
+        assert not [path for path in paths if path.startswith(f"{name}/")], paths
+        assert "src/main.rs" in paths and "Cargo.toml" in paths
+
+    @pytest.mark.parametrize("markers", [
+        (".rustc_info.json",),
+        ("CACHEDIR.TAG",),
+        (),
+    ])
+    def test_cargo_target_detection_uses_cargo_markers_not_only_its_root_files(self, tmp_path, markers):
+        """只有一种根部标记（或只剩 profile 目录的 Cargo 锁）时仍按构建目录语义排除。"""
+        tree = _tree(tmp_path / "tree")
+        _cargo_target(tree, "target-partial", markers=markers)
+        paths = [item["path"] for item in sm.build_manifest(tree)["files"]]
+        assert not [path for path in paths if path.startswith("target-partial/")], paths
+
+    def test_custom_cargo_cache_changes_do_not_change_the_tree_digest(self, tmp_path):
+        tree = _tree(tmp_path / "tree")
+        target = _cargo_target(tree, "target-memfix")
+        before = sm.build_manifest(tree)
+        (target / ".rustc_info.json").write_text('{"rustc_fingerprint":2}\n', encoding="utf-8")
+        (target / "CACHEDIR.TAG").write_text(CARGO_CACHEDIR_TAG + "# refreshed\n", encoding="utf-8")
+        (target / "debug" / ".cargo-lock").write_text("lock changed\n", encoding="utf-8")
+        (target / "debug" / "deps" / "fresh-123.d").write_text("changed\n", encoding="utf-8")
+        after = sm.build_manifest(tree)
+        assert after["files"] == before["files"]
+        assert after["treeSha256"] == before["treeSha256"]
+
+        (tree / "src" / "new.rs").write_text("pub fn added() {}\n", encoding="utf-8")
+        changed = sm.build_manifest(tree)
+        assert changed["treeSha256"] != before["treeSha256"]
+        assert "src/new.rs" in [item["path"] for item in changed["files"]]
+
+    @pytest.mark.parametrize("name", [
+        "target-src", "target-notes", "targets", "targeting", "src/target_parser",
+    ])
+    def test_real_source_directories_with_target_like_names_are_kept(self, tmp_path, name):
+        """按 Cargo 标记判定，不按 target 前缀误伤真实源码目录。"""
+        tree = tmp_path / "tree"
+        (tree / name).mkdir(parents=True)
+        (tree / name / "keep.rs").write_text("pub fn keep() {}\n", encoding="utf-8")
+        paths = [item["path"] for item in sm.build_manifest(tree)["files"]]
+        assert f"{name}/keep.rs" in paths, paths
+
+    def test_a_non_cargo_cachedir_tag_is_not_a_cargo_marker(self, tmp_path):
+        tree = tmp_path / "tree"
+        (tree / "target-notes").mkdir(parents=True)
+        (tree / "target-notes" / "CACHEDIR.TAG").write_text("not a cargo marker\n", encoding="utf-8")
+        (tree / "target-notes" / "notes.rs").write_text("fn n() {}\n", encoding="utf-8")
+        paths = [item["path"] for item in sm.build_manifest(tree)["files"]]
+        assert "target-notes/notes.rs" in paths, paths
+        assert "target-notes/CACHEDIR.TAG" in paths, paths
+
 
 # --------------------------------------------------------------------------- 二、不读秘密
 

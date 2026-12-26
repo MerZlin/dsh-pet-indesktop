@@ -15,14 +15,18 @@
 3. **不出现引擎内部名词**：写「内置」/「旧引擎」，不写可执行文件名、不写路径、不写
    `Harness`（`tests/test_assistant_settings_simplified.py` 那条守卫会红）。
 
-**这一组不是偏好面**：轮数上限与额外可读目录这两件，产品**没有**写入面（规格 §2.3/§2.4
-点名「这一版不提供修改」/「只在配置文件里设置」）。手改过的存量值继续按运行时口径生效，
+**这一组不是偏好面**：轮数上限产品**没有**写入面（规格 §2.3 点名「这一版不提供修改」），
+额外可读目录由 `extra_read_dirs` 编辑同一个既有键。手改过的存量值继续按运行时口径生效，
 但不被设置页任何一次写入改写（守卫见
 `tests/test_assistant_settings_advanced.py::test_a_stored_rounds_value_is_never_rewritten_by_any_settings_write...`）。
+
+**S6 引擎分域**：`scoped_facts` 给每条事实标上 `FACT_BOTH` / `FACT_BUILTIN` /
+`FACT_LEGACY` 作用域；页面据此只显示当前引擎适用事实（`facts()` 保留为只要文字的兼容入口）。
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
 import re
 
@@ -33,6 +37,20 @@ log = logging.getLogger(__name__)
 #: 审批三档的**取值顺序**（与 `settings.APPROVAL_CHOICES`、`pet-harness --approval` 同序）。
 #: 上屏文字在 `settings_copy.ADVANCED_DIAG_APPROVAL_LABELS`，这里只有取值（没有中文）。
 APPROVAL_MODES = ("ask", "allow", "deny")
+
+#: 诊断事实的作用域：按当前引擎只展示适用项（S6）。
+FACT_BOTH = "both"
+FACT_BUILTIN = "builtin"
+FACT_LEGACY = "legacy"
+
+
+@dataclass(frozen=True)
+class DiagnosticFact:
+    """一条只读事实 + 它的适用引擎作用域。"""
+
+    text: str
+    scope: str
+
 
 #: 验证读数 → `settings_copy.ADVANCED_DIAG_VERIFICATION_LABELS` 的下标。
 #: 判据只有一处（`harness_session.verification_default`），这里只把它的三种读数翻成词；
@@ -58,16 +76,28 @@ def _toggle_label(on: bool) -> str:
 
 
 # ---------------------------------------------------------------- 逐条事实
-def engine_fact(config) -> str:
-    """执行引擎：内置 / 旧引擎（判据只有一处：`harness_session.engine_mode`）。"""
+def uses_builtin_engine(config) -> bool:
+    """当前是否内置引擎（判据只有一处：`harness_session.engine_mode`）。
+
+    读不出来按出厂默认（内置）处理，与 `engine_mode` 的兜底同一条。
+    """
     from . import harness_session as session_mod
 
     try:
-        built_in = session_mod.engine_mode(config) != session_mod.ENGINE_OFF
+        return session_mod.engine_mode(config) != session_mod.ENGINE_OFF
     except Exception:  # noqa: BLE001 - 读不出来按"出厂默认（内置）"说，与 engine_mode 同一条
         log.info("读执行引擎失败（按出厂默认显示）", exc_info=True)
-        built_in = True
+        return True
+
+
+def uses_legacy_engine(config) -> bool:
+    return not uses_builtin_engine(config)
+
+
+def engine_fact(config) -> str:
+    """执行引擎：内置 / 旧引擎（判据只有一处：`harness_session.engine_mode`）。"""
     labels = settings_copy.ADVANCED_DIAG_ENGINE_LABELS
+    built_in = uses_builtin_engine(config)
     return settings_copy.ADVANCED_DIAG_ENGINE.format(label=labels[0] if built_in else labels[1])
 
 
@@ -161,21 +191,30 @@ def capabilities_fact(config) -> str:
         write=_toggle_label(write), exec=_toggle_label(execute))
 
 
-def facts(config) -> tuple[str, ...]:
-    """诊断组那 7 行（顺序 = 规格 §1.5 的阅读顺序）。"""
+def scoped_facts(config) -> tuple[DiagnosticFact, ...]:
+    """诊断组那 7 行（顺序 = 规格 §1.5 的阅读顺序）+ 各自的引擎作用域。"""
     return (
-        engine_fact(config),
-        approval_fact(config),
-        verification_fact(config),
-        rounds_fact(config),
-        extra_dirs_fact(config),
-        search_source_fact(config),
-        capabilities_fact(config),
+        DiagnosticFact(engine_fact(config), FACT_BOTH),
+        DiagnosticFact(approval_fact(config), FACT_BUILTIN),
+        DiagnosticFact(verification_fact(config), FACT_BUILTIN),
+        DiagnosticFact(rounds_fact(config), FACT_LEGACY),
+        DiagnosticFact(extra_dirs_fact(config), FACT_LEGACY),
+        DiagnosticFact(search_source_fact(config), FACT_BOTH),
+        DiagnosticFact(capabilities_fact(config), FACT_BOTH),
     )
+
+
+def facts(config) -> tuple[str, ...]:
+    """诊断组那 7 行（兼容入口：只要文字、不关心引擎作用域）。"""
+    return tuple(item.text for item in scoped_facts(config))
 
 
 __all__ = [
     "APPROVAL_MODES",
+    "DiagnosticFact",
+    "FACT_BOTH",
+    "FACT_BUILTIN",
+    "FACT_LEGACY",
     "approval_fact",
     "capabilities_fact",
     "engine_fact",
@@ -183,6 +222,9 @@ __all__ = [
     "extra_dirs_fact",
     "facts",
     "rounds_fact",
+    "scoped_facts",
     "search_source_fact",
+    "uses_builtin_engine",
+    "uses_legacy_engine",
     "verification_fact",
 ]

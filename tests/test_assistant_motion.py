@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """动效规范（ops5.5，2026-11-21）的机器判据：P0 接系统开关 + P1 用户气泡入场。
 
-本批只有三件事，其余一律不许动（ActivityDock / 审批 / 提问 / 页切换 / 会话切换 /
-空态装饰 / 流式正文 / 宽度与几何动画都不在范围内）：
+用户气泡、页面、会话库、活动坞与首次揭示的交付/旁路共用同一条短时透明度过渡；
+2026-12 的印象光影在 `test_assistant_impression.py` 验收。审批 / 提问 / 流式正文 / 宽度与几何动画仍不做：
 
 * **P0**：两枚既有视觉 timer（侧栏在跑标记的旋转、步骤节点的脉冲）接
   `theme.motion_ms()`。系统关动画时**表停、形态固定在可辨识的静态姿势**，且不新增计时器。
@@ -310,3 +310,33 @@ def test_hiding_or_destroying_mid_fade_does_not_raise(monkeypatch):
     _pump(8)
     # 销毁之后迟到的那一帧只许被静默丢弃
     assert True
+
+
+def test_delivery_and_side_question_fade_only_on_their_first_reveal(monkeypatch):
+    monkeypatch.setattr(theme, "system_animations_enabled", lambda: True)
+    from pet.assistant.conversation_visual import DeliveryLedger
+    from pet.assistant.side_question_ui import SideQuestionPanel, SideQuestionResult
+
+    fact = SimpleNamespace(name="报告.md", path="D:/workspace/报告.md", bytes=128,
+                           source_label="新建", line=lambda: "报告.md")
+    delivery = DeliveryLedger()
+    side = SideQuestionPanel()
+    try:
+        delivery.set_entries((("turn:1", fact),), lambda *_: None)
+        assert delivery.graphicsEffect() is not None, "交付物首次出现没有短过渡"
+        assert _pump_until(lambda: delivery.graphicsEffect() is None, 2.0)
+        delivery.set_entries((("turn:1", fact),), lambda *_: None)
+        assert delivery.graphicsEffect() is None, "同一交付刷新不应反复淡入"
+
+        result = SideQuestionResult(sideQuestionId="side:1", status="completed",
+                                    question="问题", answer="回答")
+        side.apply_result(result)
+        assert side.graphicsEffect() is not None, "旁路首次出现没有短过渡"
+        assert _pump_until(lambda: side.graphicsEffect() is None, 2.0)
+        side.apply_result(result)
+        assert side.graphicsEffect() is None, "同一旁路刷新不应反复淡入"
+    finally:
+        delivery.hide()
+        side.hide()
+        delivery.deleteLater()
+        side.deleteLater()

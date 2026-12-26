@@ -85,6 +85,9 @@ scope 的查询里看不到它。所以这一页读两段（跨项目 + 这个�
 
 from __future__ import annotations
 
+import logging
+import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -94,7 +97,13 @@ from .memory_authoring import (
     MAX_TEXT_CHARS,
     WRITE_SCOPES,
     MemoryAuthoringMixin,
+    describe_connection,
+    execute_add,
+    execute_revise,
     infer_kind,
+    refusal_text,
+    safe_read_page,
+    send_mutation,
 )
 from .memory_turn_refs import (
     InjectedRefs,
@@ -108,8 +117,65 @@ from .memory_undo import (
     REASON_TIMEOUT,
     UndoTray,
 )
+from .memory_revise_queue import (
+    STOP_IDENTITY,
+    STOP_MISSING,
+    STOP_PREDECESSOR,
+    STOP_REVISION,
+    STOP_SCOPE,
+    STOP_UNKNOWN_REVISION,
+    PersistedDraft,
+    ReviseDraftStore,
+    ReviseQueue,
+    draft_store_path,
+)
 
 from . import settings_copy
+
+log = logging.getLogger(__name__)
+
+_UNSET = object()
+
+
+@dataclass(frozen=True)
+class LoadMoreOutcome:
+    """`load_more` 在工作线程里算完的纯数据结局。"""
+
+    read_any: bool = False
+    problem: str = ""
+    extra_rows: list[MemoryRow] = field(default_factory=list)
+    feeds: list[_Feed] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ApplyOutcome:
+    """一次 `forget` / `restore`（含回读）的纯数据结局。"""
+
+    accepted: bool
+    action: str
+    undo_action: str = ""
+    applied_at: float | None = None
+    row_id: str = ""
+    row_text: str = ""
+    reading: Any = None
+    injected: Any = None
+    injected_set: bool = False
+
+
+@dataclass(frozen=True)
+class UndoOutcome:
+    """撤销最近一次删除的纯数据结局。"""
+
+    accepted: bool = False
+    action: str = ""
+    action_set: bool = False
+    undo_action: str = ""
+    detail: str = ""
+    note: str = ""
+    reading: Any = None
+    injected: Any = None
+    injected_set: bool = False
+
 
 #: 作用域 → 一句话（与 Rust `MemoryScope` 逐字对应的四个值，闭集）。
 SCOPE_LABELS = {
@@ -125,6 +191,15 @@ ORIGIN_LABELS = {
     "observed_tool": "工具观察到的",
     "extracted": "自动提炼的",
     "legacy_import": "从旧版导入的",
+}
+
+#: 来源里那几个 `sourceRefs[].engine` 的中文名。**不是 `MemoryOrigin` 的第五档**：定时任务
+#: 写进来的那条事实在库里仍是 `extracted`（Rust 的 origin 是闭集，`harness_memory_action`
+#: 的草稿就是 `origin=extracted`），区别只在来源那一串里的引擎名。所以中文名挂在引擎名上，
+#: 而 `ORIGIN_LABELS` / `LOCAL_ORIGINS` 仍只回答"这条是谁记下的"——把引擎名塞进
+#: `ORIGIN_LABELS` 会让 `LOCAL_ORIGINS` 凭空多出一个 origin 值，可改性判定跟着漂。
+ENGINE_LABELS = {
+    "schedule-user-confirmed": "定时任务写入的",
 }
 
 #: 状态 → 一句话（`active` 之外都是"不再算作当前事实"，但仍在库里）。
@@ -261,8 +336,20 @@ class MemoryRow:
         # scopeId 是联查与审计用的内部身份，不当作一列用户文案展示。
         return SCOPE_LABELS.get(self.scope, self.scope or "未知作用域")
 
+    def engine_label(self) -> str:
+        """来源那一串里第一个认识的引擎名（中文）；空串 = 没有。
+
+        定时任务写进来的事实是 `origin=extracted`，只有来源里的引擎名能把它与"自动提炼"
+        分开——所以来源词先问这里，再退回 `ORIGIN_LABELS`。
+        """
+        for ref in self.source_refs:
+            label = ENGINE_LABELS.get(str(ref.get("engine") or "").strip())
+            if label:
+                return label
+        return ""
+
     def origin_text(self) -> str:
-        return ORIGIN_LABELS.get(self.origin, self.origin or "来源不明")
+        return self.engine_label() or ORIGIN_LABELS.get(self.origin, self.origin or "来源不明")
 
     def status_text(self) -> str:
         if self.in_recycle:
@@ -280,11 +367,20 @@ class MemoryRow:
         return text
 
     def source_text(self) -> str:
-        """来源：谁说的 + 从哪儿看到的（可回查的那一串）。"""
+        """来源：谁说的 + 从哪儿看到的（可回查的那一串）。
+
+        认识的引擎名（`ENGINE_LABELS`）只说中文名，不把引擎名/会话/轮次原文摆出来：定时
+        写入这条事实的来源是"用户确认过的那个定时任务"，回执在任务记录的定时任务里，行与
+        悬停都不该出现 `schedule-user-confirmed sessionId=… turnId=…` 这种机器串。
+        """
         engines = []
         for ref in self.source_refs:
             engine = str(ref.get("engine") or "").strip()
             if not engine:
+                continue
+            label = ENGINE_LABELS.get(engine)
+            if label:
+                engines.append(label)
                 continue
             where = [engine]
             for key in ("sessionId", "turnId", "fileId"):
@@ -310,6 +406,132 @@ class MemoryRow:
             text = "没有观察时间"
         review = self.review_text()
         return f"{text} · {review}" if review else text
+
+
+def execute_load_more(connection: Any, feeds: list[_Feed], row_count: int) -> LoadMoreOutcome:
+    """跟着各段游标各往前读一页（工作线程可跑：不碰页面状态）。"""
+    from ..chat.memory_client import HarnessMemoryService, MemoryServiceError
+
+    service = HarnessMemoryService(connection)
+    new_feeds = [
+        _Feed(scope=feed.scope, scope_id=feed.scope_id,
+              cursor=feed.cursor, truncated=int(feed.truncated or 0))
+        for feed in feeds
+    ]
+    extra_rows: list[MemoryRow] = []
+    problem = ""
+    read_any = False
+    for feed in new_feeds:
+        if not feed.cursor:
+            continue
+        budget = LIMIT_CEILING - (int(row_count) + len(extra_rows))
+        if budget <= 0:
+            break
+        try:
+            page = service.query(
+                scope=feed.scope,
+                workspace_id=feed.scope_id or None,
+                cursor=feed.cursor,
+                limit=min(LIMIT_STEP, budget),
+                include_archived=True,
+            )
+        except MemoryServiceError as error:
+            problem = (
+                f"再读一批没有成功：{error}。已经读到的 "
+                f"{int(row_count) + len(extra_rows)} 条还在，"
+                "可以再点一次「加载更多」。"
+            )
+            continue
+        except Exception as error:  # noqa: BLE001 - 传输层怎么炸都要变成一句人话
+            problem = (
+                f"再读一批没有成功：{type(error).__name__}: {error}。已经读到的 "
+                f"{int(row_count) + len(extra_rows)} 条还在，可以再点一次「加载更多」。"
+            )
+            continue
+        read_any = True
+        extra_rows.extend(MemoryPage._rows_of(page, scope=feed.scope))
+        feed.cursor = page.next_cursor
+        feed.truncated = int(page.truncated or 0)
+    return LoadMoreOutcome(read_any=read_any, problem=problem,
+                           extra_rows=extra_rows, feeds=new_feeds)
+
+
+def execute_apply(page: Any, row: Any, operation: str, *, clock: Any = None) -> ApplyOutcome:
+    """发一次 `forget` / `restore` 并回读（工作线程可跑：不碰页面状态）。"""
+    from ..chat.memory_client import new_mutation_id
+
+    reply, error = send_mutation(
+        page._connection, operation, entry_id=row.id,
+        expected_revision=row.revision, mutation_id=new_mutation_id())
+    accepted = False
+    undo_action = ""
+    applied_at = None
+    if reply is None:
+        action = f"{ACTION_LABELS[operation]}没有成功：{error}。这条记忆原样留着。"
+    elif reply.outcome in ("applied", "merged", "replayed"):
+        accepted = True
+        action = ACTION_DONE_TEXT[operation]
+        if operation == OP_FORGET:
+            undo_action = "arm"
+            if callable(clock):
+                try:
+                    applied_at = float(clock())
+                except Exception:  # noqa: BLE001 - 墙钟取不到时按回执落地时刻算
+                    applied_at = None
+        else:
+            undo_action = "clear_if_same"
+    else:
+        action = (f"{ACTION_LABELS[operation]}没有成功：{refusal_text(reply)}。"
+                  "这条记忆原样留着。")
+    return ApplyOutcome(
+        accepted=accepted,
+        action=action,
+        undo_action=undo_action,
+        applied_at=applied_at,
+        row_id=row.id,
+        row_text=row.text,
+        reading=safe_read_page(page),
+    )
+
+
+def execute_undo(page: Any, entry_id: str, row: Any, *, clock: Any = None) -> UndoOutcome:
+    """撤销最近一次删除：必要时先回读定位，再走同一个 `restore` 写口并回读。"""
+    reading = None
+    if row is None:
+        reading = safe_read_page(page)
+        snapshot = reading[1] if reading and len(reading) > 1 else None
+        rows = snapshot[0] if snapshot else ()
+        row = next((item for item in rows if item.id == entry_id), None)
+        if row is None:
+            return UndoOutcome(
+                accepted=False,
+                undo_action="note",
+                note=("撤销没有成功：这一页的读数里已经没有这条记忆"
+                      "（可能被别处删掉了），没有可以恢复的东西。"),
+                reading=reading,
+            )
+    if not row.in_recycle:
+        return UndoOutcome(
+            accepted=False,
+            undo_action="note",
+            note="这次撤销不用了：那条记忆现在已经是有效状态（可能别处已经恢复过）。",
+            reading=reading,
+        )
+    blocked = page.readonly_reason(row)
+    if blocked:
+        action = f"没有改动：{blocked}。"
+        return UndoOutcome(
+            accepted=False, action=action, action_set=True,
+            undo_action="settle", detail=action, reading=reading)
+    outcome = execute_apply(page, row, OP_RESTORE, clock=None)
+    return UndoOutcome(
+        accepted=outcome.accepted,
+        action=outcome.action,
+        action_set=True,
+        undo_action="settle",
+        detail=outcome.action,
+        reading=outcome.reading,
+    )
 
 
 class MemoryPage(MemoryAuthoringMixin):
@@ -385,6 +607,7 @@ class MemoryPage(MemoryAuthoringMixin):
         self._rows: list[MemoryRow] = []
         self._problem = ""
         self._loaded = False
+        self._read_generation = 0
         #: 每一段作用域自己的前进位置（空 = 这一趟还没读、或这一段没有下一页）。
         self._feeds: list[_Feed] = []
         #: 「加载更多」失败的那一句（读不到 ≠ 没有更多；空 = 这一趟没失败过）。
@@ -469,46 +692,19 @@ class MemoryPage(MemoryAuthoringMixin):
         """
         if not self.can_load_more():
             return False
-        from ..chat.memory_client import HarnessMemoryService, MemoryServiceError
+        self._read_generation += 1
+        outcome = execute_load_more(self._connection, self._feeds, len(self._rows))
+        self._commit_load_more(outcome)
+        return outcome.read_any
 
-        service = HarnessMemoryService(self._connection)
-        self._more_problem = ""
-        read_any = False
-        for feed in self._feeds:
-            if not feed.cursor:
-                continue
-            budget = LIMIT_CEILING - len(self._rows)
-            if budget <= 0:
-                break
-            try:
-                page = service.query(
-                    scope=feed.scope,
-                    workspace_id=feed.scope_id or None,
-                    cursor=feed.cursor,
-                    limit=min(LIMIT_STEP, budget),
-                    include_archived=True,
-                )
-            except MemoryServiceError as error:
-                self._more_problem = (
-                    f"再读一批没有成功：{error}。已经读到的 {len(self._rows)} 条还在，"
-                    "可以再点一次「加载更多」。"
-                )
-                continue
-            except Exception as error:  # noqa: BLE001 - 传输层怎么炸都要变成一句人话
-                self._more_problem = (
-                    f"再读一批没有成功：{type(error).__name__}: {error}。已经读到的 "
-                    f"{len(self._rows)} 条还在，可以再点一次「加载更多」。"
-                )
-                continue
-            read_any = True
-            self._rows.extend(self._rows_of(page))
-            feed.cursor = page.next_cursor
-            feed.truncated = int(page.truncated or 0)
-        return read_any
+    def _commit_load_more(self, outcome: LoadMoreOutcome) -> None:
+        self._more_problem = outcome.problem
+        self._rows.extend(outcome.extra_rows)
+        self._feeds = outcome.feeds
 
     # ---------------------------------------------------------------- 读
     def load(self) -> "MemoryPage":
-        """读一次（跨项目 + 这个工作区两段），再核一遍已记录的来源文件。
+        """同步读一次（跨项目 + 这个工作区两段），再核一遍已记录的来源文件。
 
         `includeArchived: true` 是**故意**的：回收站不是另一页，而是同一次查询里的
         `archived` 那一段（服务端不带它时，`forget` 之后那条会从列表里凭空消失，用户
@@ -523,21 +719,46 @@ class MemoryPage(MemoryAuthoringMixin):
            于是零帧）。
         3. **核完若真标记了，再读一次**：`review`/`revision` 是服务端写的，页面不自算。
            只重读一次（不在这一趟里再核），所以不会来回震荡。
+
+        这半页是**同步**版（GUI 线程上开页、点重试用）。要在工作线程读的调用方用
+        :meth:`read` 拿那份读数、再回 GUI 线程 :meth:`apply_reading`——两半是同一次读，
+        拆开只为了"读"不在 GUI 线程上跑（`on_schedule_receipt` 就是那么用的）。
         """
         self._sync_turn()
-        self._injected = None
-        self._described = None
-        self._observe = None
-        self._read_once()
-        if self._problem:
-            return self
-        self._observe_sources()
-        if int(getattr(self._observe, "marked", 0) or 0) > 0:
-            self._read_once()
+        self.apply_reading(self.read())
         return self
 
-    def _read_once(self) -> None:
-        """读一遍两段作用域（`load()` 里那一件"读"的全部内容，可重复调用）。"""
+    def read(self):
+        """读一趟，**什么都不改**：两段 query + 来源文件核对（必要时再读一次）。
+
+        返回值可以直接搬去另一个线程，交给 :meth:`apply_reading`。所以这里只许读：
+        行、游标、说明、`described` 全在返回值里，页面自己的状态一个字节都不动。
+        """
+        problem, snapshot = self._read_facts(None)
+        if problem or snapshot is None:
+            return (problem, None, None)
+        observed = self._observe_recorded(snapshot)
+        if int(getattr(observed, "marked", 0) or 0) > 0:
+            *_, described = snapshot
+            problem, snapshot = self._read_facts(described)
+            if problem or snapshot is None:
+                return (problem, None, observed)
+        return (problem, snapshot, observed)
+
+    def apply_reading(self, reading, *, injected=_UNSET) -> None:
+        """把一份 :meth:`read` 的读数落到页面上（GUI 线程：换行、换游标、失效注入快照）。
+
+        `_read_generation` 在**落地**时加一：它判的是"页面上的读数已经换了一份"，
+        在飞的事实刷新据此丢掉自己的旧读数。`injected` 显式给出后台一并读到的
+        注入快照时直接落缓存，避免 GUI 线程再同步读一次 SQLite。
+        """
+        self._read_generation += 1
+        self._injected = None if injected is _UNSET else injected
+        problem, snapshot, observed = reading
+        self._observe = observed
+        self._apply_facts((problem, snapshot))
+
+    def _read_facts(self, described):
         from ..chat.memory_client import HarnessMemoryService, MemoryServiceError
 
         service = HarnessMemoryService(self._connection)
@@ -546,42 +767,46 @@ class MemoryPage(MemoryAuthoringMixin):
         try:
             user_page = service.query(scope="user", limit=self._limit, include_archived=True)
         except MemoryServiceError as error:
-            self._problem = settings_copy.MEMORY_PROBLEM.format(原因=error)
-            self._loaded = True
-            return
-        except Exception as error:  # noqa: BLE001 - 任何传输失败都要变成一句人话
-            self._problem = settings_copy.MEMORY_PROBLEM.format(
-                原因=f"{type(error).__name__}: {error}")
-            self._loaded = True
-            return
-        self._problem = ""
-        self._more_problem = ""
-        rows.extend(self._rows_of(user_page))
+            return settings_copy.MEMORY_PROBLEM.format(原因=error), None
+        except Exception as error:  # noqa: BLE001 - transport failures are not empty results
+            return settings_copy.MEMORY_PROBLEM.format(原因=f"{type(error).__name__}: {error}"), None
+        workspace_note = ""
+        rows.extend(self._rows_of(user_page, scope="user"))
         scopes = set(user_page.scopes or ())
         feeds.append(_Feed(scope="user", cursor=user_page.next_cursor,
                            truncated=int(user_page.truncated or 0)))
 
-        workspace_id = self._workspace_id or self._described_workspace()[0]
+        described = described if described is not None else self._describe_workspace()
+        workspace_id = self._workspace_id or described[0]
         if workspace_id:
             try:
                 workspace_page = service.query(
                     scope="workspace", workspace_id=workspace_id, limit=self._limit,
                     include_archived=True)
             except MemoryServiceError as error:
-                self._workspace_note = f"这个工作区里的记忆读不到：{error}"
+                workspace_note = f"这个工作区里的记忆读不到：{error}"
             else:
-                rows.extend(self._rows_of(workspace_page))
+                rows.extend(self._rows_of(workspace_page, scope="workspace"))
                 scopes.update(workspace_page.scopes or ())
                 feeds.append(_Feed(scope="workspace", scope_id=workspace_id,
                                    cursor=workspace_page.next_cursor,
                                    truncated=int(workspace_page.truncated or 0)))
-                self._workspace_note = ""
+                workspace_note = ""
         else:
-            self._workspace_note = (
+            workspace_note = (
                 "这个工作区里的记忆没有列出来：这条连接还没有报出它注册的工作区 id"
                 "（`runtime.describe.workspaceId` 没报出来；报出来之后这一段就会列在这里）。"
             )
 
+        return "", (rows, feeds, scopes, workspace_note, described)
+
+    def _apply_facts(self, reading):
+        self._problem, snapshot = reading
+        self._loaded = True
+        if snapshot is None:
+            return
+        rows, feeds, scopes, self._workspace_note, self._described = snapshot
+        self._more_problem = ""
         self._rows = rows
         self._feeds = feeds
         self._scopes = tuple(scope for scope in ("user", "workspace") if scope in scopes)
@@ -593,25 +818,27 @@ class MemoryPage(MemoryAuthoringMixin):
                 self._drafts.pop(row.id, None)
 
     # ---------------------------------------------------------------- 来源文件核对（M3）
-    def _observe_sources(self) -> None:
+    def _observe_recorded(self, reading):
         """核一遍**已记录**的来源文件（零帧当且仅当没有一条带 `sourcePath` 的行）。
 
-        只在 `load()` 里叫一次：「加载更多」读到的更早那几页不在**这一趟**的核对范围里
-        （它们是下一页的事，下一次开页会一起核）——这样一次开页最多一次写，而且核的是
-        "这一屏真的看得到的东西"。
+        观察集与工作区 id 都取自**这一趟读数**（`reading`），不读页面状态——所以它能在
+        工作线程里跑，和 `read()` 是同一半页。「加载更多」读到的更早那几页不在**这一趟**
+        的核对范围里（它们是下一页的事，下一次开页会一起核）——这样一次开页最多一次写，
+        而且核的是"这一屏真的看得到的东西"。
         """
         from ..chat.memory_client import HarnessMemoryService
         from ..chat.memory_observe import observe_recorded_sources
 
-        workspace_id, described_root = self._described_workspace()
+        rows, _feeds, _scopes, _note, described = reading
+        workspace_id, described_root = described
         root = self._workspace_root or described_root
         candidates = [
-            row for row in self._rows
+            row for row in rows
             if row.scope == "workspace" and str(row.source_path or "").strip()
         ]
         if not candidates:
-            return
-        self._observe = observe_recorded_sources(
+            return None
+        return observe_recorded_sources(
             HarnessMemoryService(self._connection),
             candidates,
             workspace_root=root,
@@ -665,6 +892,41 @@ class MemoryPage(MemoryAuthoringMixin):
         """store 根：显式给的 → 连接自己报的（`hello.instance_facts.storeRoot`）→ 空。"""
         return self._store_root or store_root_of(self._connection)
 
+    def page_identity(self, context: TurnContext | None = None) -> tuple:
+        """这一页此刻的**角色/作用域身份**（代次校验的另一半）。
+
+        迟到的后台结果只有身份与当前页一致才允许落地：会话/回合换人（角色/会话上下文）、
+        工作区身份或显式 scope、store 根、当前作用域集合、连接上的角色标识任一不同，
+        旧回音都丢掉。这里只读内存，不查库、不发 RPC。
+        """
+        if context is None:
+            context = self._sync_turn()
+        described = self._described
+        workspace_id = self._workspace_id or (described[0] if described else "")
+        workspace_root = self._workspace_root or (described[1] if described else "")
+        role_bits = []
+        connection = self._connection
+        for attr in ("character_id", "character", "role_id", "persona_id", "profile_id"):
+            value = getattr(connection, attr, "")
+            if isinstance(value, (str, int)) and str(value):
+                role_bits.append(f"{attr}={value}")
+        return (
+            str(context.session_id),
+            str(context.turn_id),
+            bool(context.finished),
+            workspace_id,
+            workspace_root,
+            self._workspace_id,
+            self._store_root,
+            tuple(self._scopes),
+            tuple(role_bits),
+        )
+
+    def cached_injected(self) -> InjectedRefs | None:
+        """已缓存的注入快照（不读库；上下文变了缓存会被 `_sync_turn` 清掉）。"""
+        self._sync_turn()
+        return self._injected
+
     def injected(self) -> InjectedRefs:
         """这一轮的注入快照（一次开页读一遍；上下文变了或终态到了才重读）。"""
         self._sync_turn()
@@ -700,26 +962,27 @@ class MemoryPage(MemoryAuthoringMixin):
     def _described_workspace(self) -> tuple[str, str]:
         """服务端自己报的 `(workspaceId, workspaceRoot)`；报不出就是两个空串（不猜）。"""
         if self._described is None:
-            self._described = ("", "")
-            describe = getattr(self._connection, "describe", None)
-            try:
-                if callable(describe):
-                    reply = describe() or {}
-                else:
-                    reply = self._connection.call("runtime.describe", {}) or {}
-            except Exception:  # noqa: BLE001 - 问不到就没有，不许自己造一个 id
-                reply = {}
-            if isinstance(reply, dict):
-                self._described = (
-                    str(reply.get("workspaceId") or "").strip(),
-                    str(reply.get("workspaceRoot") or "").strip(),
-                )
+            self._described = self._describe_workspace()
         return self._described
 
+    def _describe_workspace(self) -> tuple[str, str]:
+        return describe_connection(self._connection)
+
     @staticmethod
-    def _rows_of(page) -> list[MemoryRow]:
-        return [
-            MemoryRow(
+    def _rows_of(page, scope: str | None = None) -> list[MemoryRow]:
+        """把服务端一行翻成展示行；只认这一页读的 user / workspace 两段。
+
+        服务端（或替身）若把 persona / session 行混进同一条答复，这一层不展示：
+        角色私事与单次会话事实不进总表，跨角色数据不混。
+        """
+        rows: list[MemoryRow] = []
+        for entry in page.entries:
+            entry_scope = str(getattr(entry, "scope", "") or "")
+            if entry_scope not in ("user", "workspace"):
+                continue
+            if scope is not None and entry_scope != scope:
+                continue
+            rows.append(MemoryRow(
                 id=entry.id,
                 text=entry.text,
                 scope=entry.scope,
@@ -737,9 +1000,8 @@ class MemoryPage(MemoryAuthoringMixin):
                 source_digest=getattr(entry, "source_digest", ""),
                 review_reason=getattr(entry, "review_reason", ""),
                 source_refs=tuple(entry.source_refs),
-            )
-            for entry in page.entries
-        ]
+            ))
+        return rows
 
     # ---------------------------------------------------------------- 写（用户纠错）
     @staticmethod
@@ -762,7 +1024,7 @@ class MemoryPage(MemoryAuthoringMixin):
     def apply(self, row: MemoryRow, operation: str) -> bool:
         """发一次修改，然后**重新读一遍真实状态**（不乐观涂改；失败也照实读）。
 
-        回执只说明"服务端收下了"，真正的状态是库里那一行——所以成功和失败都走 `load()`。
+        回执只说明"服务端收下了"，真正的状态是库里那一行——所以成功和失败都走一次回读。
         """
         if operation not in ACTION_LABELS:
             raise ValueError(f"记忆页不发 {operation!r} 这种修改")
@@ -770,45 +1032,26 @@ class MemoryPage(MemoryAuthoringMixin):
         if reason:
             self._action = f"没有改动：{reason}。"
             return False
-        from ..chat.memory_client import (
-            HarnessMemoryService,
-            MemoryServiceError,
-            new_mutation_id,
-        )
+        outcome = execute_apply(self, row, operation, clock=self._undo.now)
+        return self._commit_apply(outcome)
 
-        service = HarnessMemoryService(self._connection)
-        try:
-            reply = service.mutate(
-                operation=operation,
-                entry_id=row.id,
-                expected_revision=row.revision,
-                mutation_id=new_mutation_id(),
-            )
-        except MemoryServiceError as error:
-            self._action = f"{ACTION_LABELS[operation]}没有成功：{error}。这条记忆原样留着。"
-            self.load()
-            return False
-        except Exception as error:  # noqa: BLE001 - 传输层怎么炸都要变成一句人话
-            self._action = (f"{ACTION_LABELS[operation]}没有成功："
-                            f"{type(error).__name__}: {error}。这条记忆原样留着。")
-            self.load()
-            return False
-        if reply.outcome in ("applied", "merged", "replayed"):
-            self._action = ACTION_DONE_TEXT[operation]
-            if operation == OP_FORGET:
-                # 10 秒的反悔从**服务端答复 applied 的那一刻**起算（中间那次往返不算用户头上）。
-                self._undo.arm(row.id, text=row.text)
+    def _commit_apply(self, outcome: ApplyOutcome) -> bool:
+        """把一次修改的结局落到页面状态（GUI/同步共用）。"""
+        self._action = outcome.action
+        if outcome.undo_action == "arm":
+            # 10 秒的反悔从**服务端答复 applied 的那一刻**起算（中间那次往返不算用户头上）。
+            self._undo.arm(outcome.row_id, text=outcome.row_text, now=outcome.applied_at)
+        elif outcome.undo_action == "clear_if_same":
+            pending = self._undo.pending()
+            if pending is not None and pending.entry_id == outcome.row_id:
+                # 用户在那一行自己点了「恢复」：反悔行没有存在的理由了。
+                self._undo.clear()
+        if outcome.reading is not None:
+            if outcome.injected_set:
+                self.apply_reading(outcome.reading, injected=outcome.injected)
             else:
-                pending = self._undo.pending()
-                if pending is not None and pending.entry_id == row.id:
-                    # 用户在那一行自己点了「恢复」：反悔行没有存在的理由了。
-                    self._undo.clear()
-            self.load()
-            return True
-        self._action = (f"{ACTION_LABELS[operation]}没有成功：{self._refusal_text(reply)}。"
-                        "这条记忆原样留着。")
-        self.load()
-        return False
+                self.apply_reading(outcome.reading)
+        return outcome.accepted
 
     # ---------------------------------------------------------------- 撤销（删掉之后 10 秒）
     def pending_undo(self):
@@ -842,33 +1085,28 @@ class MemoryPage(MemoryAuthoringMixin):
             self._undo.expire()
             return False
         row = next((item for item in self._rows if item.id == pending.entry_id), None)
-        if row is None:
-            self.load()
-            row = next((item for item in self._rows if item.id == pending.entry_id), None)
-        if row is None:
-            self._undo.note("撤销没有成功：这一页的读数里已经没有这条记忆"
-                            "（可能被别处删掉了），没有可以恢复的东西。")
-            return False
-        if not row.in_recycle:
-            self._undo.note("这次撤销不用了：那条记忆现在已经是有效状态"
-                            "（可能别处已经恢复过）。")
-            return False
-        restored = self.apply(row, OP_RESTORE)
-        self._undo.settle(ok=restored, detail=self.action_message())
-        return restored
+        outcome = execute_undo(self, pending.entry_id, row, clock=self._undo.now)
+        return self._commit_undo(outcome)
+
+    def _commit_undo(self, outcome: UndoOutcome) -> bool:
+        """把一次撤销的结局落到页面状态（GUI/同步共用）。"""
+        if outcome.action_set:
+            self._action = outcome.action
+        if outcome.reading is not None:
+            if outcome.injected_set:
+                self.apply_reading(outcome.reading, injected=outcome.injected)
+            else:
+                self.apply_reading(outcome.reading)
+        if outcome.undo_action == "settle":
+            self._undo.settle(ok=outcome.accepted, detail=outcome.detail)
+        elif outcome.undo_action == "note":
+            self._undo.note(outcome.note)
+        return outcome.accepted
 
     @staticmethod
     def _refusal_text(reply) -> str:
         """服务端没写成时的那一句：原因照实说，不降级成一句"没成功"。"""
-        if reply.outcome == "refused":
-            detail = f"（{reply.detail}）" if reply.detail else ""
-            return f"服务端拒绝了这次修改，原因是 {reply.reason or '没有说明'}{detail}"
-        if reply.outcome == "conflict":
-            if int(reply.current_revision or 0) <= 0:
-                return "服务端说这条记忆已经不在了（可能被别处彻底删掉），先重新读一遍"
-            return (f"这条记忆在你看到之后已经被改过（现在是第 {reply.current_revision} 版），"
-                    "先看一遍再改")
-        return f"服务端回了 {reply.outcome or '一个说不清的结果'}"
+        return refusal_text(reply)
 
     def action_message(self) -> str:
         """上一次删除/恢复的结果（空串 = 这一趟还没动过）。失败的原因也在这里。"""
@@ -1003,9 +1241,106 @@ def _qtimer():
     return QTimer
 
 
+def _reveal_in_scroll_areas(widget):
+    """把获得焦点的控件滚进它所在的每一个可见滚动视口（含嵌套滚动区）。"""
+    from PySide6.QtCore import QPoint, QRect, QTimer
+    from PySide6.QtWidgets import QScrollArea
+
+    def reveal():
+        try:
+            node = widget.parentWidget()
+            while node is not None:
+                if isinstance(node, QScrollArea) and node.isVisible():
+                    viewport = node.viewport()
+                    bounds = QRect(widget.mapTo(viewport, QPoint(0, 0)), widget.size())
+                    if not viewport.rect().contains(bounds):
+                        node.ensureWidgetVisible(widget, 0, 8)
+                node = node.parentWidget()
+        except RuntimeError:
+            return
+
+    reveal()
+    QTimer.singleShot(0, widget, reveal)
+
+
+def _search_escape_filter():
+    """搜索框里按 Esc：有筛选词就清空并留在搜索框（无结果时一键返回列表）。"""
+    from PySide6.QtCore import QEvent, QObject, Qt
+
+    class SearchEscapeFilter(QObject):
+        def eventFilter(self, watched, event):  # noqa: N802 - Qt API
+            if (event.type() == QEvent.Type.KeyPress
+                    and event.key() == Qt.Key.Key_Escape
+                    and getattr(watched, "text", lambda: "")()):
+                watched.clear()
+                return True
+            return False
+
+    return SearchEscapeFilter()
+
+
 #: 反悔行多久看一次表（毫秒）。它不是"还剩几秒"的粒度（那个数由判据层按 deadline 算），
 #: 只是"页面被切走"与"时间到了"被发现得有多快——250ms 里用户看不出延迟。
 UNDO_TICK_MS = 250
+
+
+def _receipt_bridge(parent, callback):
+    """调度器信号在这一页的接收端：挂在页面控件上，页面销毁时随父对象一起断。
+
+    记忆页的控件壳不是 `QObject`（判据与画法分开），所以不能把服务端的信号直接 `connect`
+    到它的方法上——信号会比页面活得久（服务端住在 AppShell 里），那样一页关掉了还在被叫。
+    """
+    from PySide6.QtCore import QObject, Signal
+
+    class ReceiptRelay(QObject):
+        arrived = Signal()
+
+        def __init__(self, host):
+            super().__init__(host)
+            self._callback = callback
+            self.arrived.connect(self.deliver)
+
+        def deliver(self):
+            self._callback()
+
+    return ReceiptRelay(parent)
+
+
+def _read_audit_for(page: "MemoryPage", context: TurnContext):
+    """后台读这一轮的注入快照（GUI 线程不碰 SQLite）。"""
+    return read_injected(
+        page.store_root(), session_id=context.session_id, turn_id=context.turn_id)
+
+
+def _run_memory_job(work, ticket, port, what: str) -> None:
+    """记忆页后台任务：只算数据、投回 GUI（不持有任何控件）。"""
+    result = None
+    error = ""
+    try:
+        result = work()
+    except Exception as failure:  # noqa: BLE001 - 失败原因必须回显，不许静默
+        error = f"{type(failure).__name__}: {failure}"
+        log.warning("记忆页后台任务失败（%s）：%s", what, error)
+    from . import offthread
+
+    offthread.deliver(port, (ticket, result, error), what=what)
+
+
+def observe_schedule_receipts(widget, config) -> None:
+    """把调度器那一个**已经存在**的「回执已变更」接到这一页（幂等；没有调度器就什么都不做）。
+
+    调度器默认是关的（开关在任务面板里），所以"页面先建好、调度器后起来"是常态：
+    页面每次重读之前都再对一次源（`MemoryWidget.reload` → `_observe_receipts`），晚起的
+    调度器也能补接。这里不新增事件源、也不新增轮询器。
+    """
+    if config is None:
+        return
+    from ..services.scheduler import assembly_for
+
+    assembly = assembly_for(config)
+    service = getattr(assembly, "scheduler_service", None) if assembly is not None else None
+    if service is not None:
+        widget.bind_schedule_receipts(service)
 
 
 class MemoryWidget:
@@ -1022,9 +1357,21 @@ class MemoryWidget:
     * 读不到时组 1 顶上多一行 `记忆这会儿读不到：{原因}` + 一枚 `重试`（接 `reload()`），
       并补一句"这里不读旧版 memory.json"；**列表保留上一批行**、空态闭嘴：读不到 ≠ 没有；
     * `本轮记忆` 收进一行折叠里（审计不该占首屏）：行上是那一句摘要，折叠区里是全文。
+
+    定时任务写进来的那条事实（`pet/scheduler/harness_memory_action.py`）是**真的写进了库**，
+    缺的只是这一页什么时候再读一次：调度器早就有 `receipt_status_changed`，这里把它接上
+    （`bind_schedule_receipts`）——**看得见才重读，而且那次读跑在工作线程上**
+    （`on_schedule_receipt` → `MemoryPage.read()` → 投递回 GUI 线程 `apply_reading()`），
+    看不见什么都不做（切回来时 `settings_host` 本来就会读一次）。没有第二个事件源，
+    也没有轮询器。
+
+    开页 / 重读 / 加载更多 / 新增 / 修改 / 删除 / 恢复 / 撤销都走同一个后台投递
+    （`offthread.ResultPort` + `_dispatch`）：GUI 线程只做本地判据与重画；worker 只拿纯
+    数据与投递句柄，迟到结果按**页面代次 + 角色/作用域身份**（`MemoryPage.page_identity`）
+    丢弃；操作进行中在 `note` 上给出可见 pending，失败原因照旧显式落到页面上。
     """
 
-    def __init__(self, page: MemoryPage, parent=None):
+    def __init__(self, page: MemoryPage, parent=None, *, config=None):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
@@ -1034,11 +1381,59 @@ class MemoryWidget:
         from .settings_visual import SettingsCombo, SettingsLineEdit, column, field
 
         self.page = page
+        #: 选中的记忆行（按 entry id 跟着行走：重画、换列表、移入/恢复都不丢）。
+        self._selected_entry_id = ""
+        #: 撤销后要把焦点还到那条恢复的行上（按钮收起后不留一个悬空焦点）。
+        self._focus_after_undo = ""
+        #: 重画期间旧行销毁会触发一次瞬时焦点迁移，那不是用户选行，不参与选中。
+        self._refreshing = False
+        #: 找调度器用的配置（`observe_schedule_receipts` 只读它）；None = 这一页不接信号
+        #: （没有调度器的构建、以及只测列表的用例）。
+        self._receipt_config = config
+        #: 已经接上的那个调度器服务（幂等：同一个源只接一次）。
+        self._receipts_source = None
+        self._receipt_relay = None
+        #: 一次「定时回执 → 重读这一页」在飞 / 又攒了一次（回执不讲频率：连来两次只读一趟，
+        #: 但**不丢**第二次——它可能带着一条新写的行）。
+        self._receipt_read_busy = False
+        self._receipt_read_pending = False
         #: 这一页的滚动容器：与另外三页同一个（`settings_rows.settings_scroll`）。
         #: `widget` 是**页签里那一块**（`ai_settings` 的 extra_pages 循环按这个属性取名），
         #: 所以它是滚动区本身；正文 `page_view` 直接当它的页面控件（视口宽 = 页面宽）。
         self.widget = settings_scroll(parent, name="ai-settings-page-memory")
 
+        # ---- 后台任务（统一一个投递口；worker 只拿纯数据 + 投递句柄） ----------
+        from . import offthread
+
+        self._port_host = offthread.ResultPort(self.widget)
+        self._port_host.posted.connect(self._on_job_posted, Qt.ConnectionType.QueuedConnection)
+        self._job_seq = 0
+        self._generation = 0
+        self._write_serial = 0
+        self._write_busy = False
+        #: 写忙期间提交的行内编辑：捕获作用域/基线版本/同行前驱票据后排队；只有本队列
+        #: 同一行前驱 committed 才推进版本，之后仍走 `_start_write` 同一个写口提交。
+        self._revise_queue = ReviseQueue()
+        #: 写忙窗口里其他写控件被拒绝时的可见原因（随本次写结束清掉）。
+        self._write_notice = ""
+        #: 排队项因外部改版/前驱失败停下时的可见说明（下一次用户行内修改时清掉）。
+        self._queue_notice = ""
+        #: 重开恢复草稿的可见说明：已恢复几条 / 哪些因作用域或只读暂未恢复但仍留在磁盘。
+        self._recovery_notice = ""
+        #: 本地草稿版本（按 entry 递增）：旧回执的草稿快照不许覆盖更新的本地编辑。
+        self._draft_token_seq = 0
+        self._draft_tokens: dict[str, int] = {}
+        self._active_draft_tokens: dict[str, int] = {}
+        self._draft_store = ReviseDraftStore(
+            draft_store_path(config, page.store_root()))
+        self._recovered_drafts: dict[str, PersistedDraft] = self._draft_store.load()
+        self._load_more_busy = False
+        self._inflight: set[int] = set()
+        self._pending: dict[int, str] = {}
+        self._read_jobs: set[int] = set()
+        self._audit_job = None
+        self._fact_read_busy = False
+        self._fact_read_pending = False
 
         # ---- 范围说明：**并入「记住范围」那一行**（2026-11-22 设计 §2） ----------
         # 改前它是页首一段独立的长句（不属于任何组、也没有控件）：读者看完才知道它说的
@@ -1068,12 +1463,15 @@ class MemoryWidget:
         self.search.setPlaceholderText(settings_copy.MEMORY_SEARCH)
         self.search.setToolTip("在当前已加载的记忆里按正文筛选；更早的内容可先点「加载更多」")
         self.search.setClearButtonEnabled(True)
+        self._search_escape = _search_escape_filter()
+        self.search.installEventFilter(self._search_escape)
         self.search.textChanged.connect(self._on_search)
 
         #: 列表：一行一个 widget（`memory_list`），没有表头、没有网格线。
         self.rows_list = MemoryList(page, name="ai-settings-memory-list")
         self.rows_list.action_requested.connect(self._act)
         self.rows_list.revise_requested.connect(self._revise)
+        self.rows_list.selection_changed.connect(self._on_live_selection)
 
         #: 空态一句灰字（**只在读得到、又真的一条都没有时**出现）。
         self.empty_label = QLabel(
@@ -1191,10 +1589,19 @@ class MemoryWidget:
         self.trash_list = MemoryList(page, name="ai-settings-memory-trash-list")
         self.trash_list.action_requested.connect(self._act)
         self.trash_list.revise_requested.connect(self._revise)
+        self.trash_list.selection_changed.connect(self._on_trash_selection)
         self.trash_group = SettingsGroup(
             settings_copy.MEMORY_GROUP_TRASH.replace("N", "0"), (),
             detail=self.trash_list)
         self.trash_group.setObjectName("ai-settings-memory-trash-group")
+        if self.trash_group.disclosure is not None:
+            from . import theme
+
+            self.trash_group.disclosure.setStyleSheet(
+                "QPushButton:focus {"
+                f" border: 1px solid {theme.PRIMARY};"
+                " border-radius: 4px;"
+                " }")
         self.trash_group.hide()
 
         self.page_view = SettingsPage(
@@ -1210,21 +1617,329 @@ class MemoryWidget:
         self._undo_timer.timeout.connect(self.tick_undo)
         #: 上膛那一刻页面是不是看得见（看不见就不该由"切页"来收掉它）。
         self._undo_visible = False
-        self.page.load()
+        self._observe_receipts()
+        self.reload()
+
+    # ------------------------------------------------------- 后台任务统一投递
+    def pending_text(self) -> str:
+        """当前操作进行中的那句提示（空串 = 没有 pending）。"""
+        queued = len(self._revise_queue)
+        if self._pending:
+            text = list(self._pending.values())[-1]
+        elif queued:
+            text = "正在准备保存修改…"
+        else:
+            return ""
+        if queued:
+            text = f"{text}（另有 {queued} 条行内修改排队，稍后按顺序保存）"
+        return text
+
+    def is_busy(self) -> bool:
+        """这一页还有后台任务在飞（读/写/加载更多/定时回执/事实刷新）。"""
+        return bool(self._inflight)
+
+    def wait_for_idle(self, timeout: float = 5.0) -> bool:
+        """推进事件循环直到所有后台任务落地（测试与收尾用）。"""
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while time.monotonic() < deadline:
+            if app is not None:
+                app.processEvents()
+            if not self._inflight:
+                if app is not None:
+                    app.processEvents()
+                if not self._inflight:
+                    return True
+            time.sleep(0.005)
+        if app is not None:
+            app.processEvents()
+        return not self._inflight
+
+    def _dispatch(self, kind: str, work, *, identity, meta=(), pending_text: str = "") -> int:
+        self._job_seq += 1
+        job_id = self._job_seq
+        ticket = (job_id, kind, identity, tuple(meta))
+        self._inflight.add(job_id)
+        if pending_text:
+            self._pending[job_id] = pending_text
+        port = self._port_host.port()
+        if port is None:
+            log.info("记忆页后台任务（%s）没有投递口，结局会被丢弃", kind)
+        threading.Thread(
+            target=_run_memory_job,
+            args=(work, ticket, port, f"记忆页 {kind}"),
+            name="assistant-memory-page",
+            daemon=True,
+        ).start()
+        return job_id
+
+    def _identity_current(self, identity) -> bool:
+        try:
+            return self.page.page_identity() == identity
+        except Exception:  # noqa: BLE001 - 身份核不准就按旧回音丢掉
+            return False
+
+    def _on_job_posted(self, payload) -> None:
+        try:
+            ticket, result, error = payload
+            job_id, kind, identity, meta = ticket
+        except Exception:  # noqa: BLE001 - 不认识的载荷丢掉并记录
+            log.warning("记忆页收到不认识的后台结局：%r", payload)
+            return
+        self._inflight.discard(job_id)
+        self._pending.pop(job_id, None)
+        try:
+            if kind == "reload":
+                self._read_jobs.discard(job_id)
+                self._handle_reload_job(result, error, identity, meta)
+            elif kind == "receipt":
+                self._handle_receipt_job(result, error, identity, meta)
+            elif kind == "facts":
+                self._handle_facts_job(result, error, identity, meta)
+            elif kind == "audit":
+                self._handle_audit_job(job_id, result, error, identity, meta)
+            elif kind == "load_more":
+                self._handle_load_more_job(result, error, identity, meta)
+            elif kind == "apply":
+                self._handle_apply_job(result, error, identity, meta)
+            elif kind == "add":
+                self._handle_add_job(result, error, identity, meta)
+            elif kind == "revise":
+                self._handle_revise_job(result, error, identity, meta)
+            elif kind == "undo":
+                self._handle_undo_job(result, error, identity, meta)
+            else:
+                log.warning("记忆页收到未知后台任务结局：%r", kind)
+        finally:
+            # 写收口后先把排队中的行内编辑按顺序接着提交，再同步提示显隐。
+            self._drain_queued_revises()
+            # 旧回音被代次/身份丢弃时不会走 refresh；任务退出仍要同步收掉 pending
+            # 提示与空库提示显隐（行、选中与焦点一概不动）。
+            self._sync_pending_visibility()
+
+    def _sync_pending_visibility(self) -> None:
+        """按当前 pending 与页面读数同步提示/空库显隐（不换行、不动焦点）。"""
+        problem = self.page.problem()
+        rows = self.page.filtered_rows()
+        live = [row for row in rows if not row.in_recycle]
+        deleted = [row for row in rows if row.in_recycle]
+        before = (self.empty_label.isHidden(), self.note.isHidden(), self.note.text())
+        self.empty_label.setVisible(
+            not problem and not live and not deleted and not self._pending)
+        message = (self.pending_text() or self.page.action_message()
+                   or self.page.load_more_problem())
+        parts = [message] if message else []
+        if self._write_notice:
+            parts.append(self._write_notice)
+        if self._queue_notice:
+            parts.append(self._queue_notice)
+        if self._recovery_notice:
+            parts.append(self._recovery_notice)
+        message = " ".join(parts)
+        self.note.setText(message)
+        self.note.setVisible(bool(message))
+        after = (self.empty_label.isHidden(), self.note.isHidden(), self.note.text())
+        if after != before:
+            from .settings_rows import sync_height
+
+            if before[0] != after[0]:
+                sync_height(self.empty_label)
+            if before[1:] != after[1:]:
+                sync_height(self.note)
+
+    # ------------------------------------------------------- 读 / 定时回执 / 事实刷新
+    def _start_read_job(self, kind: str, *, pending_text: str = "") -> int:
+        page = self.page
+        context = page.turn_context()
+        identity = page.page_identity(context)
+        self._generation += 1
+        generation = self._generation
+
+        def work():
+            reading = page.read()
+            audit = read_injected(
+                page.store_root(), session_id=context.session_id, turn_id=context.turn_id)
+            return reading, audit
+
+        job_id = self._dispatch(
+            kind, work, identity=identity, meta=(generation,), pending_text=pending_text)
+        if kind == "reload":
+            self._read_jobs.add(job_id)
+        return job_id
+
+    def _handle_reload_job(self, result, error: str, identity, meta) -> None:
+        generation = meta[0]
+        if generation != self._generation:
+            return
+        if not self._identity_current(identity):
+            self.refresh()
+            return
+        if error or result is None:
+            problem = settings_copy.MEMORY_PROBLEM.format(
+                原因=error or "后台读记忆没有返回结果")
+            self.page._apply_facts((problem, None))
+            self.refresh()
+            return
+        reading, audit = result
+        self.page.apply_reading(reading, injected=audit)
+        self._recover_persisted_drafts()
         self.refresh()
 
-    def refresh_if_visible(self) -> None:
-        """**本面板**那一轮结束了/换了：页面开着才重画一次（重画才读库）。
+    def bind_schedule_receipts(self, service) -> None:
+        """把调度器的「回执已变更」接上（同一个源只接一次，重复调用是幂等的）。"""
+        if service is None or service is self._receipts_source:
+            return
+        signal = getattr(service, "receipt_status_changed", None)
+        if signal is None:
+            return
+        if self._receipt_relay is None:
+            self._receipt_relay = _receipt_bridge(self.widget, self.on_schedule_receipt)
+        signal.connect(self._receipt_relay.arrived)
+        self._receipts_source = service
 
-        调用方只有一处：`harness_lane._refresh_memory_page()`（终态时的一次通知）。
-        页面关着就什么都不做——下一次打开时 `load()` 会自己拉到真值，所以既不需要轮询，
-        也不需要进程级广播。
-        """
+    def on_schedule_receipt(self) -> None:
+        """定时任务真的写了一条记忆：这一页**看得见**才重读，看不见什么都不做。"""
+        try:
+            if not self.widget.isVisible():
+                return
+        except RuntimeError:  # 底层控件已经销毁（关窗/切页途中）
+            return
+        if self._receipt_read_busy:
+            # 上一趟还在飞：记下来，等它落地再读一趟（不丢这次回执，也不并发读两趟）。
+            self._receipt_read_pending = True
+            return
+        self._receipt_read_busy = True
+        self._start_read_job("receipt")
+
+    def _handle_receipt_job(self, result, error: str, identity, meta) -> None:
+        self._receipt_read_busy = False
+        pending, self._receipt_read_pending = self._receipt_read_pending, False
+        try:
+            if not self.widget.isVisible():
+                return
+        except RuntimeError:
+            return
+        if pending:
+            self.on_schedule_receipt()
+            return
+        generation = meta[0]
+        if generation != self._generation or not self._identity_current(identity):
+            return
+        if error or result is None:
+            self.page._apply_facts((
+                settings_copy.MEMORY_PROBLEM.format(
+                    原因=error or "后台读记忆没有返回结果"), None))
+            self.refresh(refresh_audit=False)
+            return
+        reading, audit = result
+        self.page.apply_reading(reading, injected=audit)
+        self.refresh()
+
+    def _observe_receipts(self) -> None:
+        observe_schedule_receipts(self, self._receipt_config)
+
+    def refresh_if_visible(self) -> None:
+        """Refresh the visible per-turn audit without reloading the fact list."""
         try:
             if self.widget.isVisible():
                 self.refresh()
         except RuntimeError:  # 底层控件已经销毁（关窗/切页途中）
             pass
+
+    def refresh_facts_if_visible(self) -> None:
+        if not self.widget.isVisible():
+            return
+        page = self.page
+        if self._fact_read_busy:
+            self._fact_read_pending = True
+            return
+        self._fact_read_busy = True
+        page._read_generation += 1
+        page_generation = page._read_generation
+        context = page.turn_context()
+        identity = page.page_identity(context)
+        described = page._described
+        self._generation += 1
+        generation = self._generation
+
+        def work():
+            facts = page._read_facts(described)
+            audit = read_injected(
+                page.store_root(), session_id=context.session_id, turn_id=context.turn_id)
+            return facts, audit
+
+        self._dispatch(
+            "facts", work, identity=identity,
+            meta=(generation, page_generation, context))
+
+    def _handle_facts_job(self, result, error: str, identity, meta) -> None:
+        self._fact_read_busy = False
+        pending, self._fact_read_pending = self._fact_read_pending, False
+        try:
+            if not self.widget.isVisible():
+                return
+        except RuntimeError:
+            return
+        if pending:
+            self.refresh_facts_if_visible()
+            return
+        generation, page_generation, context = meta
+        if (generation != self._generation
+                or page_generation != self.page._read_generation):
+            return
+        if not self._identity_current(identity) or context != self.page.turn_context():
+            return
+        if error or result is None:
+            self.page._apply_facts((
+                settings_copy.MEMORY_PROBLEM.format(
+                    原因=error or "后台读记忆没有返回结果"), None))
+            self.refresh(refresh_audit=False)
+            return
+        facts, audit = result
+        self.page._injected = audit
+        self.page._apply_facts(facts)
+        self.refresh()
+
+    # ------------------------------------------------------- 注入快照（不阻塞 GUI）
+    def _schedule_audit_read(self, context, identity) -> None:
+        if self._audit_job is not None:
+            job_id, old_context, old_identity, old_generation = self._audit_job
+            if (job_id in self._inflight and old_context == context
+                    and old_identity == identity
+                    and old_generation == self._generation):
+                return
+        page = self.page
+        generation = self._generation
+
+        def work():
+            return read_injected(
+                page.store_root(), session_id=context.session_id, turn_id=context.turn_id)
+
+        job_id = self._dispatch(
+            "audit", work, identity=identity, meta=(generation, context))
+        self._audit_job = (job_id, context, identity, generation)
+
+    def _handle_audit_job(self, job_id, result, error: str, identity, meta) -> None:
+        if self._audit_job is not None and self._audit_job[0] == job_id:
+            self._audit_job = None
+        generation, context = meta
+        if generation != self._generation:
+            return
+        if not self._identity_current(identity) or context != self.page.turn_context():
+            return
+        if error or result is None:
+            audit = InjectedRefs(
+                state="unavailable",
+                note=f"读不到本轮记忆使用记录：{error or '后台任务没有返回结果'}。",
+                session_id=context.session_id,
+                turn_id=context.turn_id,
+            )
+        else:
+            audit = result
+        self.page._injected = audit
+        self.refresh()
 
     def _on_retry(self) -> None:
         """组 1 顶上那枚「重试」：真的再读一次（不是把上一句说明重画一遍）。"""
@@ -1235,15 +1950,389 @@ class MemoryWidget:
         self.page.set_query(text)
         self.refresh()
 
+    # ------------------------------------------------------- 加载更多
     def _on_load_more(self) -> None:
-        """「加载更多」：跟着各段游标再读一页并追加（读不读由判据层定，这里只重画）。"""
-        self.page.load_more()
+        """「加载更多」：跟着各段游标再读一页并追加（off-GUI，按代次防旧回音）。"""
+        if self._load_more_busy:
+            return
+        page = self.page
+        if not page.can_load_more():
+            self.refresh()
+            return
+        page._read_generation += 1
+        feeds = [
+            _Feed(scope=feed.scope, scope_id=feed.scope_id,
+                  cursor=feed.cursor, truncated=int(feed.truncated or 0))
+            for feed in page._feeds
+        ]
+        row_count = len(page._rows)
+        context = page.turn_context()
+        identity = page.page_identity(context)
+        self._generation += 1
+        generation = self._generation
+        self._load_more_busy = True
+        connection = page._connection
+
+        def work():
+            return execute_load_more(connection, feeds, row_count)
+
+        self._dispatch(
+            "load_more", work, identity=identity, meta=(generation,),
+            pending_text="正在加载更多…",
+        )
         self.refresh()
 
-    def _on_undo(self) -> None:
-        """按下页内那枚「撤销」：判据层走 `restore` 并回读，这里只重画真实结果。"""
-        self.page.undo_delete()
+    def _handle_load_more_job(self, result, error: str, identity, meta) -> None:
+        self._load_more_busy = False
+        generation = meta[0]
+        if generation != self._generation or not self._identity_current(identity):
+            return
+        if error or result is None:
+            self.page._more_problem = (
+                f"再读一批没有成功：{error or '后台任务没有返回结果'}。"
+                f"已经读到的 {len(self.page._rows)} 条还在，可以再点一次「加载更多」。"
+            )
+            self.refresh()
+            return
+        self.page._commit_load_more(result)
+        self._recover_persisted_drafts()
         self.refresh()
+
+    # ------------------------------------------------------- 写（新增/修改/删除/恢复/撤销）
+    def _end_write(self) -> None:
+        """当前写入收口：放开忙位，并清掉这次写忙窗口里的拒绝提示。"""
+        self._write_busy = False
+        self._write_notice = ""
+
+    def _refuse_during_write(self, what: str) -> None:
+        """写忙时其他写控件被点的可见原因（不静默吞掉）。"""
+        self._write_notice = f"{what}没有执行：上一项写入还没结束，等它完成后再试。"
+        self._sync_pending_visibility()
+
+    def _bump_draft_token(self, entry_id: str) -> None:
+        self._draft_token_seq += 1
+        self._draft_tokens[entry_id] = self._draft_token_seq
+
+    def _draft_records(self) -> dict[str, PersistedDraft]:
+        """当前页面上所有未接受草稿（连同作用域身份）的持久化快照。"""
+        records = dict(self._recovered_drafts)
+        rows = {row.id: row for row in self.page.rows()}
+        for entry_id, text in self.page._drafts.items():
+            row = rows.get(entry_id)
+            if row is not None:
+                records[entry_id] = PersistedDraft(
+                    entry_id=entry_id, text=text,
+                    scope=row.scope, scope_id=row.scope_id)
+            elif entry_id in records:
+                previous = records[entry_id]
+                records[entry_id] = PersistedDraft(
+                    entry_id=entry_id, text=text,
+                    scope=previous.scope, scope_id=previous.scope_id)
+            else:
+                records[entry_id] = PersistedDraft(
+                    entry_id=entry_id, text=text, scope="", scope_id="")
+        return records
+
+    def _persist_drafts(self) -> None:
+        """把尚未被服务端接受的草稿镜像到磁盘（关窗后重开可恢复）。"""
+        if self._draft_store.path is None:
+            return
+        self._draft_store.save(self._draft_records())
+
+    def _recover_persisted_drafts(self) -> None:
+        """把上次关窗留下的草稿明确恢复到对应行上（不自动提交）。
+
+        作用域/身份不匹配或行只读的记录保留在 `_recovered_drafts`（并继续写回磁盘）并给出
+        可见原因，绝不静默删除；尚未出现在当前分页读数里的记录留待加载更多后再匹配。
+        """
+        if not self._recovered_drafts:
+            return
+        rows = {row.id: row for row in self.page.rows()}
+        remaining: dict[str, PersistedDraft] = {}
+        restored = 0
+        blocked_scope = 0
+        blocked_readonly = 0
+        for entry_id, record in self._recovered_drafts.items():
+            row = rows.get(entry_id)
+            if row is None:
+                remaining[entry_id] = record
+                continue
+            if row.scope != record.scope or row.scope_id != record.scope_id:
+                remaining[entry_id] = record
+                blocked_scope += 1
+                continue
+            if self.page.editable_reason(row):
+                remaining[entry_id] = record
+                blocked_readonly += 1
+                continue
+            if row.text == record.text:
+                continue
+            self.page._drafts[entry_id] = record.text
+            self._bump_draft_token(entry_id)
+            restored += 1
+        self._recovered_drafts = remaining
+        parts = []
+        if restored:
+            parts.append(
+                f"已恢复上次关闭前还没保存的 {restored} 条草稿修改："
+                "仍留在对应记忆行上，请检查后再提交（双击对应行后直接按回车即可原样确认）。")
+        if blocked_scope:
+            parts.append(
+                f"有 {blocked_scope} 条上次草稿未恢复：对应记忆的作用域或身份已经变了，"
+                "草稿仍保留在磁盘上。")
+        if blocked_readonly:
+            parts.append(
+                f"有 {blocked_readonly} 条上次草稿未恢复：对应记忆行现在是只读状态，"
+                "草稿仍保留在磁盘上。")
+        if parts:
+            self._recovery_notice = " ".join(parts)
+        self._persist_drafts()
+
+    def _record_local_draft(self, entry_id: str, text: str) -> None:
+        """把排队中的行内改立刻记成草稿，并给它一个新的本地版本。"""
+        self.page._drafts[entry_id] = text
+        self._bump_draft_token(entry_id)
+        self._persist_drafts()
+
+    def _add_queue_notice(self, message: str) -> None:
+        message = str(message or "").strip()
+        if not message or message in self._queue_notice:
+            return
+        self._queue_notice = (f"{self._queue_notice} {message}"
+                              if self._queue_notice else message)
+
+    def _merge_outcome_drafts(self, drafts: dict[str, str]) -> dict[str, str]:
+        """合并回执里的草稿快照：这期间更新的本地编辑/排队编辑优先。"""
+        merged = dict(drafts)
+        queued_ids = self._revise_queue.entry_ids()
+        current = dict(self.page._drafts)
+        for entry_id, text in current.items():
+            newer = self._draft_tokens.get(entry_id, 0) > self._active_draft_tokens.get(
+                entry_id, 0)
+            if entry_id in queued_ids or newer:
+                merged[entry_id] = text
+        return merged
+
+    def _commit_write_outcome(self, outcome):
+        """提交写侧结局；不让旧回执的草稿快照覆盖新编辑。"""
+        if outcome.drafts is not None:
+            outcome.drafts = self._merge_outcome_drafts(outcome.drafts)
+        accepted = self.page._commit_write_outcome(outcome)
+        self._persist_drafts()
+        return accepted
+
+    def _gate_queued_revise(self, item):
+        """排队项能否提交：身份/作用域/基线版本与前驱票据逐项核对。"""
+        page = self.page
+        context = page.turn_context()
+        if page.page_identity(context) != item.identity:
+            return STOP_IDENTITY, 0
+        row = next((candidate for candidate in page.rows()
+                    if candidate.id == item.entry_id), None)
+        if row is None:
+            return STOP_MISSING, 0
+        if row.scope != item.scope or row.scope_id != item.scope_id:
+            return STOP_SCOPE, int(row.revision or 0)
+        if item.predecessor is not None:
+            predecessor_revision = self._revise_queue.committed_revision(
+                item.predecessor)
+            if predecessor_revision is None:
+                return STOP_PREDECESSOR, int(row.revision or 0)
+            if predecessor_revision <= 0:
+                return STOP_UNKNOWN_REVISION, int(row.revision or 0)
+        if int(row.revision or 0) != int(item.base_revision or 0):
+            return STOP_REVISION, int(row.revision or 0)
+        return "", int(row.revision or 0)
+
+    def _queued_stop_message(self, reason: str, item, current_revision: int = 0) -> str:
+        if reason == STOP_REVISION:
+            return (f"这条记忆在你看到之后已经被改过（现在是第 {current_revision} 版）："
+                    f"排队中基于第 {item.base_revision} 版的修改没有自动提交，"
+                    "草稿留在这一行上。")
+        if reason == STOP_PREDECESSOR:
+            return ("同一行的上一笔修改没有成功：排队中的修改没有自动重试，"
+                    "最新草稿留在这一行上。")
+        if reason == STOP_UNKNOWN_REVISION:
+            return ("同一行的上一笔修改已经提交，但服务端回执没有带回新的版本号："
+                    "为避免用旧版本覆盖，排队中的修改没有自动提交，最新草稿留在这一行上。"
+                    "请打开这一行确认最新版本后重新提交。")
+        if reason == STOP_SCOPE:
+            return ("这一行所属的作用域/身份变了：排队中的修改没有自动提交，"
+                    "草稿留在这一行上。")
+        if reason == STOP_IDENTITY:
+            return ("页面的身份已经变了：排队中的修改没有自动提交，"
+                    "草稿留在这一行上。")
+        return ("这一行已经不在当前读数里了：排队中的修改没有自动提交，"
+                "草稿留在这一行上。")
+
+    def _note_stopped(self, stopped, reason: str, current_revision: int = 0) -> None:
+        if not stopped:
+            return
+        item = stopped[0]
+        revision = current_revision or int(item.base_revision or 0)
+        self._add_queue_notice(self._queued_stop_message(reason, item, revision))
+
+    def _drain_queued_revises(self) -> None:
+        """当前写入收口后，按提交顺序把通过票据核对的等待项交给同一个 `_start_write`。"""
+        queue = self._revise_queue
+        while not self._write_busy and queue.active is None and len(queue):
+            item = queue.peek()
+            reason, current_revision = self._gate_queued_revise(item)
+            if reason:
+                stopped = queue.drop_row(item.entry_id)
+                self._note_stopped(stopped, reason, current_revision)
+                self._persist_drafts()
+                continue
+            item = queue.pop_next()
+            if not self._submit_revise_item(item):
+                return
+
+    def _start_write(self, kind: str, build_work, *, pending_text: str,
+                     meta=()) -> bool:
+        if self._write_busy:
+            return False
+        self._write_busy = True
+        self._write_notice = ""
+        self._active_draft_tokens = dict(self._draft_tokens)
+        self._write_serial += 1
+        serial = self._write_serial
+        self._generation += 1
+        context = self.page.turn_context()
+        identity = self.page.page_identity(context)
+        work = build_work(context)
+        self._dispatch(
+            kind, work, identity=identity, meta=(serial, *meta),
+            pending_text=pending_text,
+        )
+        self.refresh()
+        return True
+
+    def _handle_apply_job(self, result, error: str, identity, meta) -> None:
+        serial = meta[0]
+        if serial != self._write_serial:
+            return
+        self._end_write()
+        if not self._identity_current(identity):
+            self.refresh()
+            return
+        self._generation += 1
+        if error or result is None:
+            self.page._action = f"操作没有成功：{error or '后台任务没有返回结果'}。"
+            self.refresh()
+            return
+        self.page._commit_apply(result)
+        self.refresh()
+
+    def _handle_add_job(self, result, error: str, identity, meta) -> None:
+        serial, submitted_text = meta[0], meta[1]
+        if serial != self._write_serial:
+            return
+        self._end_write()
+        if not self._identity_current(identity):
+            self.refresh()
+            return
+        self._generation += 1
+        if error or result is None:
+            self.page._action = (
+                f"没有记下：{error or '后台任务没有返回结果'}。"
+                "你写的那一条还在上面，可以再按一次。")
+            self.refresh()
+            return
+        accepted = self._commit_write_outcome(result)
+        if accepted and self.new_text.text() == submitted_text:
+            self.new_text.clear()
+        self.refresh()
+
+    def _handle_revise_job(self, result, error: str, identity, meta) -> None:
+        serial = meta[0]
+        if serial != self._write_serial:
+            return
+        self._end_write()
+        if not self._identity_current(identity):
+            active, stopped = self._revise_queue.finish_active(committed=False)
+            self._note_stopped(stopped, STOP_IDENTITY)
+            self._persist_drafts()
+            self.refresh()
+            return
+        self._generation += 1
+        if error or result is None:
+            self.page._action = f"没有改成：{error or '后台任务没有返回结果'}。"
+            active, stopped = self._revise_queue.finish_active(committed=False)
+            self._note_stopped(stopped, STOP_PREDECESSOR)
+            self._persist_drafts()
+            self.refresh()
+            return
+        accepted = self._commit_write_outcome(result)
+        revision = int(getattr(result, "accepted_revision", 0) or 0) if accepted else 0
+        active, stopped = self._revise_queue.finish_active(
+            committed=bool(accepted), revision=revision)
+        if stopped:
+            self._note_stopped(stopped, STOP_PREDECESSOR)
+            self._persist_drafts()
+        self.refresh()
+
+    def _handle_undo_job(self, result, error: str, identity, meta) -> None:
+        serial = meta[0]
+        if serial != self._write_serial:
+            return
+        self._end_write()
+        if not self._identity_current(identity):
+            self._focus_after_undo = ""
+            self.refresh()
+            return
+        self._generation += 1
+        if error or result is None:
+            self.page._action = f"撤销没有成功：{error or '后台任务没有返回结果'}。"
+            self.page._undo.settle(ok=False, detail=self.page._action)
+            self.refresh()
+            self._focus_after_undo = ""
+            return
+        self.page._commit_undo(result)
+        self.refresh()
+        self._focus_after_undo = ""
+
+    def _on_undo(self) -> None:
+        """按下页内那枚「撤销」：判据层走 `restore` 并回读（off-GUI）。"""
+        page = self.page
+        if self._write_busy:
+            self._refuse_during_write("撤销")
+            return
+        pending = page.pending_undo()
+        if pending is None:
+            self._focus_after_undo = ""
+            try:
+                page.undo_delete()
+                self.refresh()
+            finally:
+                self._focus_after_undo = ""
+            return
+        self._focus_after_undo = pending.entry_id
+        row = next((item for item in page._rows if item.id == pending.entry_id), None)
+        clock = page._undo.now
+        entry_id = pending.entry_id
+
+        def build(_context):
+            def work():
+                outcome = execute_undo(page, entry_id, row, clock=clock)
+                if outcome.reading is not None:
+                    outcome = UndoOutcome(
+                        accepted=outcome.accepted,
+                        action=outcome.action,
+                        action_set=outcome.action_set,
+                        undo_action=outcome.undo_action,
+                        detail=outcome.detail,
+                        note=outcome.note,
+                        reading=outcome.reading,
+                        injected=_read_audit_for(page, _context),
+                        injected_set=True,
+                    )
+                return outcome
+            return work
+
+        if not self._start_write(
+                "undo", build, pending_text="正在撤销…",
+                meta=(entry_id,)):
+            self._focus_after_undo = ""
 
     def tick_undo(self) -> None:
         """时间里的一拍：时间到、或者页面已经被切走，就把反悔行换成"去哪儿找回"。"""
@@ -1280,49 +2369,220 @@ class MemoryWidget:
             self._undo_visible = self.widget.isVisible()
             self._undo_timer.start()
 
-    def refresh(self) -> None:
-        """按 `page` 当前读数重画（不重新读服务；要重读先 `page.load()`）。"""
-        self._sync_turn_audit()
-        problem = self.page.problem()
-        rows = self.page.filtered_rows()
-        deleted = [row for row in rows if row.in_recycle]
-        live = [row for row in rows if not row.in_recycle]
-        self.rows_list.set_rows(live)
-        self.trash_list.set_rows(deleted)
-        deleted_count = sum(row.in_recycle for row in self.page.rows())
-        self.trash_group.setVisible(deleted_count > 0)
-        if self.trash_group.title_label is not None:
-            self.trash_group.title_label.setText(
-                settings_copy.MEMORY_GROUP_TRASH.replace("N", str(deleted_count)))
-        # 读不到：组 1 顶上一行 + 重试；**列表保留上一批行**，空态闭嘴（读不到 ≠ 没有）。
-        # 那一句的模板是 `settings_copy.MEMORY_PROBLEM`，判据层已经用它拼好了（`problem()`），
-        # 这里只补上"这里不读旧版 memory.json"——它**只**在读不到时出现在同一行。
-        self.problem_row.setVisible(bool(problem))
-        self.problem_label.setText(
-            f"{problem} {settings_copy.MEMORY_FALLBACK_NOTE}" if problem else "")
-        self.empty_label.setVisible(not problem and not live and not deleted)
-        more_wanted = self.page.can_load_more()
-        more_flipped = self.more.isHidden() == more_wanted
-        self.more.setVisible(more_wanted)
-        if more_flipped:
-            # 「加载更多」收起来同样会改变本组的高（实测 209 → 181 要 3 轮
-            # `processEvents` 才收）。见 `settings_rows.sync_height`。
-            from .settings_rows import sync_height
+    def selected_entry_id(self) -> str:
+        """当前选中的记忆行 id（空串 = 还没有选过；选中按 entry id 跨列表跟随）。"""
+        return self._selected_entry_id
 
-            sync_height(self.more)
-        self._sync_scope_choices()
-        message = self.page.action_message() or self.page.load_more_problem()
-        self.note.setText(message)
-        self.note.setVisible(bool(message))
-        self._sync_undo()
+    def _select_entry(self, entry_id: str) -> None:
+        self._selected_entry_id = str(entry_id or "")
+        self.rows_list.set_selected_entry(self._selected_entry_id)
+        self.trash_list.set_selected_entry(self._selected_entry_id)
+
+    def _on_live_selection(self, entry_id: str) -> None:
+        if self._refreshing:
+            return
+        self._selected_entry_id = str(entry_id or "")
+        self.trash_list.set_selected_entry(self._selected_entry_id)
+
+    def _on_trash_selection(self, entry_id: str) -> None:
+        if self._refreshing:
+            return
+        self._selected_entry_id = str(entry_id or "")
+        self.rows_list.set_selected_entry(self._selected_entry_id)
+
+    def _focus_snapshot(self):
+        """记下刷新前焦点在哪儿（只认本页内的焦点，别的页面碰不到）。"""
+        from PySide6.QtWidgets import QApplication
+
+        focused = QApplication.focusWidget()
+        if focused is None:
+            return None
+        try:
+            if not (focused is self.widget or self.widget.isAncestorOf(focused)):
+                return None
+        except RuntimeError:
+            return None
+        for attr in ("search", "new_text", "new_kind", "new_scope", "remember",
+                     "more", "undo_button", "retry_button", "options_button"):
+            if getattr(self, attr, None) is focused:
+                return ("widget", attr)
+        disclosure = getattr(self.trash_group, "disclosure", None)
+        if disclosure is not None and focused is disclosure:
+            return ("trash_disclosure", "")
+        for attr in ("rows_list", "trash_list"):
+            snapshot = getattr(self, attr).focus_snapshot()
+            if snapshot is not None:
+                return ("row", attr, snapshot)
+        return None
+
+    @staticmethod
+    def _focus_if_visible(target) -> bool:
+        if target is None:
+            return False
+        try:
+            if not target.isVisible() or not target.isEnabled():
+                return False
+            target.setFocus()
+            _reveal_in_scroll_areas(target)
+        except RuntimeError:
+            return False
+        return True
+
+    def _focus_results(self, *, from_end: bool) -> bool:
+        rows = list(self.rows_list.rows)
+        if from_end:
+            rows.reverse()
+        for row in rows:
+            target = row.focus_target("action")
+            if self._focus_if_visible(target):
+                return True
+        return self._focus_if_visible(self.search)
+
+    def _restore_focus(self, snapshot) -> None:
+        """刷新后把焦点接回同一对象；对象不在了就落到可达的下一个位置。"""
+        if snapshot is None:
+            return
+        kind = snapshot[0]
+        if kind == "widget":
+            attr = snapshot[1]
+            target = getattr(self, attr, None)
+            if self._focus_if_visible(target):
+                return
+            if attr == "more":
+                self._focus_results(from_end=True)
+                return
+            if attr == "undo_button" and self._focus_after_undo:
+                for owner in (self.rows_list, self.trash_list):
+                    if self._focus_if_visible(
+                            owner.focus_target(self._focus_after_undo, "action")):
+                        return
+                if self._focus_if_visible(
+                        getattr(self.trash_group, "disclosure", None)):
+                    return
+            if attr == "retry_button":
+                self._focus_results(from_end=False)
+                return
+            if attr == "search":
+                self._focus_if_visible(self.search)
+            return
+        if kind == "trash_disclosure":
+            if not self._focus_if_visible(getattr(self.trash_group, "disclosure", None)):
+                self._focus_if_visible(self.search)
+            return
+        if kind == "row":
+            list_attr, detail = snapshot[1], snapshot[2]
+            same = getattr(self, list_attr)
+            other = self.trash_list if same is self.rows_list else self.rows_list
+            entry_id = detail.get("entry_id", "")
+            role = detail.get("role", "action")
+            if role == "editor" and detail.get("editor") is not None:
+                row = same.row_for(entry_id)
+                if row is not None and row.editor is None and row.editable():
+                    if row.restore_editor(detail["editor"]):
+                        return
+                elif row is not None and row.editor is not None:
+                    if self._focus_if_visible(row.editor):
+                        return
+            for owner in (same, other):
+                if self._focus_if_visible(owner.focus_target(entry_id, "action")):
+                    return
+            if self.trash_list.row_for(entry_id) is not None:
+                if self._focus_if_visible(getattr(self.trash_group, "disclosure", None)):
+                    return
+            self._focus_if_visible(self.search)
+
+    def refresh(self, *, refresh_audit=True) -> None:
+        """按 `page` 当前读数重画（不重新读服务；要重读走 `reload()`）。"""
+        focus_snapshot = self._focus_snapshot()
+        self._refreshing = True
+        # 列表组内这些块显隐/换字都会改变本组要占的高；异步 pending 从有到无
+        # （`note` 收起、`empty_label` 出现）由 `_sync_pending_visibility` 当场结算。
+        # 不在这里结算的话，父布局会把旧高缓存给组，多出的那截被组内标题行吃掉（标题
+        # QLabel 被拉到 40px 约两行，而不是按 heightForWidth 的单行高）。
+        list_state_before = (
+            self.problem_row.isHidden(), self.problem_label.text(),
+            self.more.isHidden(),
+        )
+        trash_hidden_before = self.trash_group.isHidden()
+        try:
+            if refresh_audit:
+                self._sync_turn_audit()
+            problem = self.page.problem()
+            rows = self.page.filtered_rows()
+            deleted = [row for row in rows if row.in_recycle]
+            live = [row for row in rows if not row.in_recycle]
+            self.rows_list.set_rows(live)
+            self.trash_list.set_rows(deleted)
+            self._select_entry(self._selected_entry_id)
+            deleted_count = sum(row.in_recycle for row in self.page.rows())
+            # 空回收站不抢首屏：没有可显示的回收行（本来就没有，或当前搜索把它们筛掉）时整组收起。
+            self.trash_group.setVisible(bool(deleted))
+            if self.trash_group.title_label is not None:
+                trash_title = settings_copy.MEMORY_GROUP_TRASH.replace(
+                    "N", str(deleted_count))
+                self.trash_group.title_label.setText(trash_title)
+                if self.trash_group.disclosure is not None:
+                    self.trash_group.disclosure.setAccessibleName(
+                        f"{trash_title}：展开或收起")
+            # 读不到：组 1 顶上一行 + 重试；**列表保留上一批行**，空态闭嘴（读不到 ≠ 没有）。
+            # 那一句的模板是 `settings_copy.MEMORY_PROBLEM`，判据层已经用它拼好了（`problem()`），
+            # 这里只补上"这里不读旧版 memory.json"——它**只**在读不到时出现在同一行。
+            self.problem_row.setVisible(bool(problem))
+            self.problem_label.setText(
+                f"{problem} {settings_copy.MEMORY_FALLBACK_NOTE}" if problem else "")
+            if not self.page.rows():
+                # 空库：还没有任何记忆。
+                self.empty_label.setText(
+                    f"{settings_copy.MEMORY_EMPTY}。{settings_copy.MEMORY_EMPTY_HINT}")
+            elif self.page.query() and not live and not deleted:
+                # 无匹配与空库分开说：命中的是已加载这批，不冒充全库搜索。
+                loaded = len(self.page.rows())
+                hint = f"只在已加载的 {loaded} 条里按正文过滤，不是全库搜索"
+                if self.page.truncated():
+                    hint += "；更早的内容可先点「加载更多」再搜"
+                self.empty_label.setText(
+                    f"没有匹配「{self.page.query()}」的记忆：{hint}。")
+            else:
+                self.empty_label.setText(
+                    f"{settings_copy.MEMORY_EMPTY}。{settings_copy.MEMORY_EMPTY_HINT}")
+            more_wanted = self.page.can_load_more()
+            self.more.setVisible(more_wanted)
+            self._sync_scope_choices()
+            self._sync_pending_visibility()
+            self._sync_undo()
+            list_state_after = (
+                self.problem_row.isHidden(), self.problem_label.text(),
+                self.more.isHidden(),
+            )
+            if list_state_after != list_state_before:
+                from .settings_rows import sync_height
+
+                for widget, old, new in (
+                    (self.problem_row, list_state_before[0], list_state_after[0]),
+                    (self.problem_label, list_state_before[1], list_state_after[1]),
+                    (self.more, list_state_before[2], list_state_after[2]),
+                ):
+                    if old != new:
+                        sync_height(widget)
+            if self.trash_group.isHidden() != trash_hidden_before:
+                self.trash_group.sync_height()
+        finally:
+            self._refreshing = False
+        self._restore_focus(focus_snapshot)
 
     def _sync_turn_audit(self) -> None:
-        """「本轮记忆」那一行：没有可核对的回合时**整行不出现**（不占位、不猜）。"""
+        """「本轮记忆」那一行：没有可核对的回合时**整行不出现**（不占位、不猜）。
+
+        注入快照只在后台读（开页/事实刷新一起读，或上下文变了单独补读一次）；
+        GUI 线程只用缓存，绝不同步读 SQLite。
+        """
         row = self.turn_row
-        if not self.page.turn_context().bound:
+        context = self.page.turn_context()
+        if not context.bound:
             flipped = not row.isHidden()
             row.hide()
             self.turn_audit.setText("")
+            self.turn_audit.setVisible(False)
             self.turn_audit.setToolTip("")
             self.turn_detail.setText("")
             if flipped:
@@ -1331,7 +2591,30 @@ class MemoryWidget:
                 # 组底就留一截死白。见 `settings_rows.sync_height`。
                 row.sync_height()
             return
-        audit = self.page.injected()
+        audit = self.page.cached_injected()
+        if audit is None or getattr(audit, "state", "") == "loading":
+            if audit is None:
+                audit = InjectedRefs(
+                    state="loading",
+                    note="正在读取本轮记忆使用记录…",
+                    session_id=context.session_id,
+                    turn_id=context.turn_id,
+                )
+                self.page._injected = audit
+            if not self._read_jobs:
+                identity = self.page.page_identity(context)
+                self._schedule_audit_read(context, identity)
+            summary = audit.note or "正在读取本轮记忆使用记录…"
+            detail = ""
+            self.turn_audit.setText(summary)
+            self.turn_audit.setVisible(bool(summary))
+            self.turn_audit.setToolTip(detail)
+            self.turn_detail.setText(detail)
+            flipped = row.isHidden()
+            row.show()
+            if flipped:
+                row.sync_height()
+            return
         if audit.found:
             summary = settings_copy.MEMORY_TURN_INJECTED.format(n=len(audit.refs))
         elif audit.state == "absent":
@@ -1340,6 +2623,7 @@ class MemoryWidget:
             summary = settings_copy.MEMORY_TURN_UNREADABLE
         detail = "\n".join(filter(None, (audit.describe(), self.page.unlisted_text())))
         self.turn_audit.setText(summary)
+        self.turn_audit.setVisible(bool(summary))
         self.turn_audit.setToolTip(detail)
         self.turn_detail.setText(detail)
         flipped = row.isHidden()
@@ -1382,35 +2666,148 @@ class MemoryWidget:
                 self.new_kind.blockSignals(blocked)
 
     def _on_remember(self) -> None:
-        """按下「记住」：判据层发 `add`，成功才清输入，失败一个字都不清。"""
+        """按下「记住」：判据层发 `add`（off-GUI），成功才清输入，失败一个字都不清。"""
+        if self._write_busy:
+            self._refuse_during_write("记住")
+            return
+        page = self.page
         text = self.new_text.text()
         kind = (self.new_kind.currentData() if self._kind_touched
                 else infer_kind(text)) or "fact"
         scope = self.new_scope.currentData() or "user"
-        accepted = self.page.add(text, kind=kind, scope=scope)
-        if accepted:
-            self.new_text.clear()
-        self.refresh()
+
+        def build(context):
+            described = page._described
+            pending_new = dict(page._pending_new)
+            turn_session = context.session_id
+
+            def work():
+                outcome = execute_add(
+                    page, described=described, pending_new=pending_new,
+                    turn_session=turn_session, text=text, kind=kind, scope=scope,
+                    source_path="")
+                if outcome.reading is not None:
+                    outcome.injected = _read_audit_for(page, context)
+                    outcome.injected_set = True
+                return outcome
+
+            return work
+
+        self._start_write("add", build, pending_text="正在记下…", meta=(text,))
 
     def _revise(self, entry_id: str, text: str) -> None:
-        """某一行的正文就地改过：交给判据层（`revise`，CAS 与失败留稿都在它那一侧）。"""
-        row = next((item for item in self.page.rows() if item.id == entry_id), None)
-        if row is None:
+        """某一行的正文就地改过：判据层发 `revise`（CAS 与失败留稿都在它那一侧）。
+
+        如果此刻有别的写入在飞：先把这一版立刻记成草稿（行上马上显示、带可见 pending），
+        并为它捕获作用域/基线版本/同行前驱票据后排队；当前写入收口后只有通过票据核对
+        的项才仍走 `_start_write` 按顺序提交。
+        """
+        page = self.page
+        self._queue_notice = ""
+        body = " ".join(str(text or "").split())
+        if not body:
+            page._action = "没有改成：正文是空的。"
+            self.refresh()
             return
-        self.page.revise(row, text)
-        self.refresh()
+        row = next((item for item in page.rows() if item.id == entry_id), None)
+        if row is None:
+            page._action = "没有改成：这一页的读数里已经没有这条记忆了。"
+            self.refresh()
+            return
+        identity = page.page_identity(page.turn_context())
+        if self._write_busy:
+            self._revise_queue.enqueue(
+                entry_id=entry_id, text=text, scope=row.scope,
+                scope_id=row.scope_id, base_revision=row.revision,
+                identity=identity)
+            self._record_local_draft(entry_id, text)
+            self._select_entry(entry_id)
+            self.refresh()
+            return
+        self._revise_queue.enqueue(
+            entry_id=entry_id, text=text, scope=row.scope,
+            scope_id=row.scope_id, base_revision=row.revision,
+            identity=identity)
+        self._drain_queued_revises()
+
+    def _submit_revise_item(self, item) -> bool:
+        """真正发起一次 `revise`（复用既有 `_start_write` 串行写口）。"""
+        page = self.page
+        row = next((candidate for candidate in page.rows()
+                    if candidate.id == item.entry_id), None)
+        if row is None:
+            self._revise_queue.finish_active(committed=False)
+            self._add_queue_notice(self._queued_stop_message(STOP_MISSING, item))
+            self._persist_drafts()
+            return True
+        self._select_entry(item.entry_id)
+        row_snapshot = row
+
+        def build(context):
+            described = page._described
+            drafts = dict(page._drafts)
+            revise_pending = {
+                key: dict(value) for key, value in page._revise_pending.items()}
+
+            def work():
+                outcome = execute_revise(
+                    page, described=described, drafts=drafts,
+                    revise_pending=revise_pending, row=row_snapshot,
+                    text=item.text, kind=None, source_path=None)
+                if outcome.reading is not None:
+                    outcome.injected = _read_audit_for(page, context)
+                    outcome.injected_set = True
+                return outcome
+
+            return work
+
+        return self._start_write(
+            "revise", build, pending_text="正在保存修改…",
+            meta=(item.entry_id, item.ticket))
 
     def _act(self, entry_id: str) -> None:
-        """按下某一行的动作：判据层发修改并回读，这里只把**真实状态**重画一遍。"""
+        """按下某一行的动作：判据层发修改并回读（off-GUI），这里只画真实结果。"""
+        if self._write_busy:
+            self._refuse_during_write("这一行的操作")
+            return
         row = next((item for item in self.page.rows() if item.id == entry_id), None)
         if row is None:
             return
         operation = self.page.action_for(row)
         if not operation:
             return
-        self.page.apply(row, operation)
-        self.refresh()
+        self._select_entry(entry_id)
+        page = self.page
+        row_snapshot = row
+        clock = page._undo.now
+
+        def build(context):
+            def work():
+                outcome = execute_apply(
+                    page, row_snapshot, operation, clock=clock)
+                if outcome.reading is not None:
+                    return ApplyOutcome(
+                        accepted=outcome.accepted,
+                        action=outcome.action,
+                        undo_action=outcome.undo_action,
+                        applied_at=outcome.applied_at,
+                        row_id=outcome.row_id,
+                        row_text=outcome.row_text,
+                        reading=outcome.reading,
+                        injected=_read_audit_for(page, context),
+                        injected_set=True,
+                    )
+                return outcome
+
+            return work
+
+        self._start_write(
+            "apply", build,
+            pending_text=f"正在{ACTION_LABELS[operation]}…",
+            meta=(entry_id,),
+        )
 
     def reload(self) -> None:
-        self.page.load()
-        self.refresh()
+        self._observe_receipts()
+        self._start_read_job("reload", pending_text="正在读取记忆…")
+        self.refresh(refresh_audit=False)

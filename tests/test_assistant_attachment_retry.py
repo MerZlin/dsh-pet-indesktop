@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pet.assistant import attachment_ref as ref_mod  # noqa: E402
 from pet.assistant import attachment_store as store_mod  # noqa: E402
+from pet.assistant import harness_lane as harness_lane_mod  # noqa: E402
 from pet.assistant import session as asst_session  # noqa: E402
 from tests.test_assistant_panel import (  # noqa: E402
     _FakeService,
@@ -123,8 +124,9 @@ def test_a_clipboard_image_gets_a_snapshot_because_the_temp_file_is_reclaimed(tm
 
 # ------------------------------------------------------------------ 重试：全部原样
 def test_retry_reuses_the_original_files_and_republishes_the_same_request(tmp_path):
-    panel, service, _ = _panel(tmp_path)
+    panel, service, cfg = _panel(tmp_path)
     try:
+        cfg.set("assistant_harness_engine", "off")
         doc = _make_text_file(tmp_path)
         _attach(panel, [doc])
         panel.set_input_text("这份预算说了什么")
@@ -140,6 +142,11 @@ def test_retry_reuses_the_original_files_and_republishes_the_same_request(tmp_pa
         assert panel.attachment_paths == [], "重试后不该把附件留在输入区"
         assert "沿用原附件" in _notice(panel)
         assert "会议记录.txt" in _notice(panel)
+        original, retried = _ledger(panel).turns()
+        assert original.turn_id != retried.turn_id
+        assert original.refs == retried.refs
+        assert doc.is_file()
+        assert list(_ledger(panel).path.parent.glob("*.json")) == [_ledger(panel).path]
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -163,6 +170,15 @@ def test_a_clipboard_image_retry_uses_the_snapshot_not_the_swept_temp_file(tmp_p
         assert isinstance(second, list) and second[1]["type"] == "image_url"
         assert second[1]["image_url"]["url"] == first[1]["image_url"]["url"], (
             "快照必须与第一次发出去的那张图是同一份内容")
+        original, retried = _ledger(panel).turns()
+        assert retried.refs[0].transient is True
+        assert retried.refs[0].digest == original.refs[0].digest
+        assert Path(retried.refs[0].stored_path).is_file()
+        assert retried.refs[0].stored_path != original.refs[0].stored_path, (
+            "重试要落一份新回合自己的快照，不能两家共用一份"
+        )
+        assert Path(original.refs[0].stored_path).is_file(), "上一轮的快照不能被搬走"
+        assert panel.attachment_paths == []
         assert "沿用原附件" in _notice(panel)
     finally:
         QApplication.clipboard().clear()
@@ -305,9 +321,12 @@ def test_a_plain_text_turn_retries_exactly_as_before_and_writes_no_ledger(tmp_pa
         panel.set_input_text("把下载里的截图归档")
         panel.send_message()
         _finish(panel, service, "归档好了。")
+        draft = _make_text_file(tmp_path, "草稿.txt", "只留在输入区")
+        _attach(panel, [draft])
         assert panel.retry_last_turn() is True
         assert len(service.sent) == 2
-        assert "把下载里的截图归档" in repr(service.sent[-1][0])
+        assert _sent_user_content(service) == "把下载里的截图归档"
+        assert panel.attachment_paths == [draft.resolve()]
         # 纯文字轮连账本文件都不建（"逐字节一致"的实证）
         assert _ledger(panel).path is not None
         assert not _ledger(panel).path.exists()
@@ -340,6 +359,12 @@ def test_a_ledger_write_failure_still_sends_the_turn_but_says_so(tmp_path):
         assert panel.attachment_paths == [], "发送侧仍然照常清空输入区"
         assert "附件" in _notice(panel) and (
             "没能保存" in _notice(panel) or "无法沿用" in _notice(panel))
+        assert panel.attachment_notice_is_persistent() is True
+        _finish(panel, service)
+
+        assert panel.retry_last_turn() is False
+        assert len(service.sent) == 1
+        assert "会议记录.txt" in _notice(panel)
         assert panel.attachment_notice_is_persistent() is True
     finally:
         panel.deleteLater()
@@ -423,6 +448,84 @@ def test_an_orphan_record_with_a_foreign_owner_is_ignored(tmp_path):
         assert panel.retry_last_turn() is True
         assert "孤儿内容" not in repr(service.sent[-1][0])
         assert "孤儿.txt" not in repr(service.sent[-1][0])
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+# ------------------------------------------------------------------ 引擎切换
+def test_switching_the_engine_off_keeps_the_harness_turns_attachments_on_retry(tmp_path):
+    """Harness 记的账在旧引擎下也要读得到。
+
+    否则「Harness 发过 → 切回旧引擎 → 点重试」会只重发文字、附件静默消失，而
+    `retry_last_turn()` 还返回 True（伪成功）。
+    """
+    from tests.test_assistant_harness_attachments import (
+        _panel as _harness_panel,
+        _send as _harness_send,
+        _terminal_view,
+    )
+
+    panel, lane, fake, _workspace = _harness_panel(tmp_path)
+    try:
+        doc = _make_text_file(tmp_path, "季度预算.txt", "第三季度预算：先砍一半。")
+        assert panel.attachments.add_attachments([doc]) == [doc]
+        _harness_send(panel, lane, text="按这份预算来")
+        display = fake.turns[-1].kwargs["context"].structured["displayText"]
+        harness_ledger = store_mod.AttachmentLedger(
+            panel.config, lane.attachment_ledger_session())
+        original = harness_ledger.latest_for(display)
+        assert original is not None and original.refs, "Harness 这一轮要落了账本"
+        assert store_mod.AttachmentLedger(
+            panel.config, panel._current_session_id()).latest_for(display) is None
+
+        lane.on_terminal(_terminal_view(lane))
+        panel.config.set("assistant_harness_engine", "off")
+        # 引擎关掉之后这条 lane 不再参与（真实场景是重启成旧引擎）：面板只剩
+        # 产品会话 id，读路径必须自己把 Harness 那本账也算上。
+        harness_lane_mod.close_lane(panel)
+
+        assert panel.retry_last_turn() is True, _notice(panel)
+        assert len(panel.service.sent) == 1, "旧引擎要真的再发一次"
+        assert "第三季度预算：先砍一半。" in str(_sent_user_content(panel.service)), (
+            "读不到 Harness 那本账时会把附件正文静默丢掉")
+        assert "沿用原附件" in _notice(panel)
+        assert "季度预算.txt" in _notice(panel)
+        assert panel.attachment_paths == [], "重试后不该把附件留在输入区"
+
+        retried = store_mod.AttachmentLedger(
+            panel.config, panel._current_session_id()).latest_for(display)
+        assert retried is not None and retried.turn_id != original.turn_id
+        assert retried.refs[0].digest == original.refs[0].digest
+        assert retried.refs[0].path == original.refs[0].path
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_an_engine_off_retry_refuses_when_the_harness_record_is_gone(tmp_path):
+    """账本丢了就不许把「带附件的一轮」退化成纯文字重发（那是换输入，不是重做）。"""
+    from tests.test_assistant_harness_attachments import (
+        _panel as _harness_panel,
+        _send as _harness_send,
+        _terminal_view,
+    )
+
+    panel, lane, fake, _workspace = _harness_panel(tmp_path)
+    try:
+        doc = _make_text_file(tmp_path, "季度预算.txt", "第三季度预算：先砍一半。")
+        assert panel.attachments.add_attachments([doc]) == [doc]
+        _harness_send(panel, lane, text="按这份预算来")
+        lane.on_terminal(_terminal_view(lane))
+        harness_ledger = store_mod.AttachmentLedger(
+            panel.config, lane.attachment_ledger_session())
+        harness_ledger.path.unlink()
+        panel.config.set("assistant_harness_engine", "off")
+
+        assert panel.retry_last_turn() is False, "找不到那一轮的附件记录就不许重发"
+        assert panel.service.sent == [], "被拒的重试一个请求都不发"
+        assert "季度预算.txt" in _notice(panel)
+        assert panel.attachment_notice_is_persistent() is True
     finally:
         panel.deleteLater()
         _pump_deferred()

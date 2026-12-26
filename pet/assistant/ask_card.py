@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`ask_user` 的**界面件**：消息流里的那张「需要回答」卡，以及原因码 → 人话。
+"""`ask_user` 的**界面件**：决策坞里的那张「需要回答」卡，以及原因码 → 人话。
 
 内核（`pet/chat/agent_ask.py`）与工具（`agent_tools.ask_tool`）已经在上一批交付：
 模型卡住时会问一句、有界地等一个回答、四种收尾（有人接 / 没人接 / 超时 / 被取消）。
@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..chat import agent_ask
+from ..chat.question_card import wrap_option
 from .decision_dock import DecisionCard, action_button
 from .status_glyph import STATE_DONE, STATE_RUNNING, STATE_STOPPED
 
@@ -161,7 +162,7 @@ class AskUserCard(DecisionCard):
 
     **选项为什么是竖排而不是右端一行**：`ask_user` 的选项是模型给的一句话（"按标题
     排序，最早的在前面"这种长度），塞进右端一行会把中文裁掉。所以选项是一列等宽的
-    选择行（28px、整宽、左对齐），**次动作「算了」独占右端的动作区**——主次仍然清楚，
+    选择行（至少 28px、整宽、左对齐），**次动作「算了」独占右端的动作区**——主次仍然清楚，
     长文案也不会被裁。
     """
 
@@ -212,7 +213,7 @@ class AskUserCard(DecisionCard):
     def text(self) -> str:
         """卡上全部文字的合并视图（测试与证据脚本按它读事实，不读控件内部）。"""
         parts = [self.title_label.text(), self.question_label.text()]
-        parts.extend(button.text() for button in self._option_buttons)
+        parts.extend(button.property("optionText") for button in self._option_buttons)
         parts.append(self.skip_button.text())
         parts.append(self.hint_label.text())
         return "\n".join(part for part in parts if str(part or "").strip())
@@ -232,12 +233,25 @@ class AskUserCard(DecisionCard):
         self.set_question(body)
         self._render_options(options)
         self.set_hint(waiting_hint(getattr(question, "timeout_s", 0)))
+        self.skip_button.show()
         if options:
             # 有选项时键盘用户按 Tab 就能落到第一个选项上（选项就是一个真的按钮）。
             self.skip_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.skip_button.setEnabled(True)
         self._polish()
+        self._wrap_options()
+        self.live_changed.emit()
         return True
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if event.oldSize().width() != event.size().width():
+            self._wrap_options()
+
+    def _wrap_options(self) -> None:
+        width = self.contentsRect().marginsRemoved(self.layout().contentsMargins()).width()
+        for button in self._option_buttons:
+            wrap_option(button, width)
 
     def _render_options(self, options: tuple) -> None:
         """选项行的**池子**：个数没变就只改字，变了才增删控件。"""
@@ -252,19 +266,15 @@ class AskUserCard(DecisionCard):
                 # 主色块会变成一排告示牌；这里的"主"由位置（第一列、整宽）表达，不靠填色。
                 button = action_button("", primary=False, parent=self.options_box)
                 button.setObjectName(OPTION_OBJECT)
-                button.setCursor(Qt.CursorShape.PointingHandCursor)
-                button.setAutoDefault(False)
-                button.setDefault(False)
-                # 整宽选择行：长中文不裁（高度与圆角由 `action_button` 给）
-                button.setSizePolicy(
-                    QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
                 button.clicked.connect(
                     lambda _checked=False, target=button: self._pick(target))
                 self.options_layout.addWidget(button)
                 self._option_buttons.append(button)
             button = self._option_buttons[position - 1]
             label = str(option)
-            button.setText(label)
+            button.setProperty("optionText", label)
+            button.setProperty("stacked", True)
             button.setProperty("option-index", position)
             button.setAccessibleName(f"选「{label}」")
             button.setAccessibleDescription(
@@ -277,8 +287,8 @@ class AskUserCard(DecisionCard):
         """选项被点：把**按钮上的原文**交出去（选项只是建议，用户仍可能自己打字）。"""
         if self._resolved:
             return
-        text = str(button.text() or "").strip()
-        if not text:
+        text = button.property("optionText")
+        if not text.strip():
             return
         self.answered.emit(text)
 
@@ -292,6 +302,11 @@ class AskUserCard(DecisionCard):
         for button in self._option_buttons:
             button.setEnabled(False)
         self.skip_button.setEnabled(False)
+        # 收尾后只留「问句 + 回执」这一张紧凑证据卡：选项和次动作继续占着决策区，
+        # 长选项会把下面的消息区顶掉（Harness 提问卡收口时也是收掉选项）。选项原文
+        # 仍留在按钮属性与 `text()` 读侧里，重新提问时 `show_question` 会恢复显示。
+        self.options_box.hide()
+        self.skip_button.hide()
         self.set_hint(sentence)
         if value == KIND_ANSWERED:
             self.set_kicker("已回答")
@@ -300,6 +315,7 @@ class AskUserCard(DecisionCard):
             self.set_kicker("这一问结束了")
             self.set_glyph(STATE_STOPPED)
         self._polish()
+        self.live_changed.emit()
         return True
 
     def _polish(self) -> None:

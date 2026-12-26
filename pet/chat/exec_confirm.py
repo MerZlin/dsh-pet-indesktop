@@ -50,12 +50,14 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import secrets
 import shlex
 import subprocess
 import threading
 import time
+import weakref
 from dataclasses import dataclass
 from typing import Callable, Iterable
 
@@ -73,8 +75,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
-from .. import platform_facts
+from .. import platform_facts, qt_delivery
 from ..agent_exec.confirm import (
     DECISION_ALLOW,
     DECISION_CANCELLED,
@@ -101,6 +104,8 @@ __all__ = [
     "title_for",
     "widget_parent",
 ]
+
+log = logging.getLogger(__name__)
 
 #: 确认框的**外观**样式（复审 P0-6）。色值与助手面板的蓝白工作台同一套，但这里是
 #: 自包含的一份：`pet.chat` 不许反向依赖 `pet.assistant`（依赖方向见 AGENTS.md），
@@ -185,6 +190,8 @@ _ARGV_MAX_ROWS = 6
 _COMMAND_TEXT_WIDTH = 430
 #: 命令块的上下盒模型：QSS 的 `padding: 10px 12px`（上下各 10）+ 1px 边各 1。改 QSS 同步。
 _COMMAND_BOX_PAD_V = 22
+#: bridge 在 GUI 侧登记表里的记号（协调器只认它，不认 QObject）。
+_BRIDGE_TOKENS = itertools.count(1)
 
 
 def command_line_for(argv: Iterable[object]) -> str:
@@ -210,7 +217,15 @@ def title_for(tier: int) -> str:
 
 @dataclass
 class _Pending:
-    """一次展示的簿记（协调器线程与 GUI 线程之间唯一共享的可变结构）。"""
+    """一次展示的簿记（协调器线程与 GUI 线程之间唯一共享的可变结构）。
+
+    **纯 Python**：一个 QWidget/QDialog 都不许挂。`ask()` 在协调器线程上等这个对象，
+    这个对象就活在那根线程的帧里；卡另存在 `QtConfirmBroker._dialogs`（GUI 线程侧按
+    `request_id` 找回）。卡一旦进了这里，用户关掉它之后 `finished -> deleteLater` 删的
+    是 C++ 对象、Python 壳仍挂在协调器帧上：`ask()` 返回时最后一次释放就落在协调器线程，
+    QDialog 于是在非 GUI 线程里析构（`pet/qt_delivery.py` 记的那族 `0xC0000005` /
+    `0xC0000374`）。
+    """
 
     request_id: str
     digest: str
@@ -220,7 +235,6 @@ class _Pending:
     decision: str = ""
     closed_reason: str = "cancelled"
     nonce: str = ""
-    dialog: QWidget | None = None
 
 
 @dataclass
@@ -229,25 +243,52 @@ class _CloseRequest:
 
 
 class _Bridge(QObject):
-    """GUI 线程上的入口：把「建窗 / 关窗」变成 queued signal 投递到自己这一侧。"""
+    """GUI 线程上的入口：把「建窗 / 关窗」变成 queued signal 投递到自己这一侧。
+
+    **C++ 生命由 GUI 侧的父宿主决定，协调器帧不参与**：本对象挂在
+    `QApplication` 下（GUI 线程对象），而协调器手里只有 `borrowed_channel` 的记号句柄
+    （它只持有纯 Python 的 `SurfaceRegistry` 与 token，见 `pet/qt_delivery.py`）。
+    broker 走弱引用：它没了就把本对象交回 GUI 线程 `deleteLater()`——`deleteLater`
+    可以在任意线程调用（Qt 把 DeferredDelete 排到对象自己那根线程），所以"最后一枚
+    Python 引用在协调器线程放手"不再等于"`~QObject` 落在协调器线程"。
+    """
 
     show_requested = Signal(object)
     close_requested = Signal(object)
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.broker: "QtConfirmBroker | None" = None
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        #: 只按弱引用持有 broker：强持有会让"broker 先死"永远不成立，销毁点也跟着丢。
+        self.broker: "weakref.ReferenceType[QtConfirmBroker] | None" = None
         self.show_requested.connect(self._on_show, Qt.ConnectionType.QueuedConnection)
         self.close_requested.connect(self._on_close, Qt.ConnectionType.QueuedConnection)
 
+    def _owner(self) -> "QtConfirmBroker | None":
+        return self.broker() if self.broker is not None else None
+
     # 两个槽都只在 GUI 线程执行。
     def _on_show(self, pending: _Pending) -> None:
-        if self.broker is not None:
-            self.broker._present(pending)
+        broker = self._owner()
+        if broker is not None:
+            broker._present(pending)
 
     def _on_close(self, request: _CloseRequest) -> None:
-        if self.broker is not None:
-            self.broker._close_dialog(request.request_id)
+        broker = self._owner()
+        if broker is not None:
+            broker._close_dialog(request.request_id)
+
+
+def _delete_bridge(bridge: _Bridge) -> None:
+    """broker 没了：把 bridge 交回它自己的线程销毁（`deleteLater` 线程安全）。
+
+    bridge 的 C++ 父宿主是 `QApplication`，所以就算这一步在哪根线程上被调到，
+    `~QObject` 仍只在 GUI 线程发生。应用已经收尾时 C++ 可能早被父对象带走——那种情况下
+    没有第二次删除可做，静默跳过不是吞错。
+    """
+    try:
+        bridge.deleteLater()
+    except RuntimeError:
+        return
 
 
 class ExecConfirmDialog(QDialog):
@@ -600,6 +641,15 @@ class QtConfirmBroker(ConfirmBroker):
         self._pending: dict[str, _Pending] = {}
         self._closed: dict[str, str] = {}
         self._bridge: _Bridge | None = None
+        #: bridge 的 GUI 侧强引用与投递 token（协调器只拿 token，不拿 QObject）。
+        self._bridges = qt_delivery.SurfaceRegistry("exec-confirm-bridge")
+        #: broker 没了就把 bridge 交回 GUI 线程销毁（父宿主已经在 GUI 侧兜底）。
+        self._bridge_finalizer = None
+        self._post_show = None
+        self._post_close = None
+        #: 这一次展示出来的卡（GUI 线程侧唯一的持有者）。键是 `request_id`：一次请求只
+        #: 可能有一张卡，迟到/重复的展示请求不会认错人。
+        self._dialogs = qt_delivery.SurfaceRegistry("exec-confirm")
         self.presented: list[ConfirmPresentation] = []
         # **必须在这里（GUI 线程）建 bridge**：`ask()` 是从协调器线程调进来的，在那儿
         # 懒建 QObject 会让它的线程亲和性落在协调器线程上，queued signal 于是永远等不到
@@ -610,7 +660,7 @@ class QtConfirmBroker(ConfirmBroker):
 
     def dialog_for(self, request_id: str):
         """当前展示中的对话框（测试与诊断用；产品代码不依赖它）。"""
-        return getattr(self, "_dialogs", {}).get(request_id)
+        return self._dialogs.get(request_id)
 
     # ---- 生命周期 --------------------------------------------------------
 
@@ -620,6 +670,12 @@ class QtConfirmBroker(ConfirmBroker):
         在别的线程里建 `QObject`，它的线程亲和性就落在那个线程上，`show_requested` 的
         queued 槽永远等不到事件循环（窗口建不出来、`ask()` 只能等 `_SHOW_TIMEOUT_S` 后
         按 `no_surface` 拒绝——那是「没有可用界面」，比「悄悄吞掉确认请求」诚实）。
+
+        **父宿主与投递口（2026-12-13，审计 P1-3）**：bridge 挂在 `QApplication` 下，
+        broker 只被弱引用；协调器拿到的是 `borrowed_channel` 的记号句柄。于是
+        「`ask()` 的帧里握着 broker 与投递口」不再等于「bridge 的 C++ 生命由那根线程
+        决定」——broker 一没（无论在哪根线程），`weakref.finalize` 就把 bridge 交回
+        GUI 线程 `deleteLater()`；最坏情况也只是陪父宿主到应用收尾，仍在 GUI 线程。
         """
         app = QApplication.instance()
         if app is None:
@@ -627,8 +683,17 @@ class QtConfirmBroker(ConfirmBroker):
         if self._bridge is None:
             if app.thread() is not QThread.currentThread():
                 return None
-            self._bridge = _Bridge()
-            self._bridge.broker = self
+            bridge = _Bridge(app)
+            bridge.broker = weakref.ref(self)
+            token = next(_BRIDGE_TOKENS)
+            self._bridges.track(token, bridge)
+            self._bridge_finalizer = weakref.finalize(self, _delete_bridge, bridge)
+            self._bridge = bridge
+            # 投递口在这里（GUI 线程）建好：协调器拿到的闭包只认 token + 纯 Python 登记表。
+            self._post_show = qt_delivery.borrowed_channel(
+                self._bridges, token, "show_requested")
+            self._post_close = qt_delivery.borrowed_channel(
+                self._bridges, token, "close_requested")
         return self._bridge
 
     def surface_available(self) -> bool:
@@ -674,7 +739,11 @@ class QtConfirmBroker(ConfirmBroker):
         with self._lock:
             self._pending[request_id] = pending
             self.presented.append(presentation)
-        bridge.show_requested.emit(pending)
+        # 投递不出去 = 确认面（bridge）已经销毁：这一次没有界面可按，不是异常。
+        if self._post_show is None or not self._post_show(pending):
+            self._forget(request_id)
+            log.info("执行确认卡没有投递口（确认面已销毁）：本次按不可展示收场")
+            return ConfirmDecision(request_id, DECISION_NO_SURFACE)
 
         if not pending.shown.wait(_SHOW_TIMEOUT_S):
             # 窗口没建出来（GUI 线程忙/父窗没了）：按「不可展示」拒绝，不扣预算。
@@ -731,12 +800,12 @@ class QtConfirmBroker(ConfirmBroker):
         except Exception:  # noqa: BLE001 - 建窗在 queued 槽里：抛出去会被 Qt 吞掉，只留得下这条日志
             logging.getLogger(__name__).exception("执行确认框建不出来（本次按不可展示处理）")
             return
-        pending.dialog = dialog
-        pending.nonce = dialog.nonce
         dialog.bind(lambda request_id, decision, nonce: self._on_dialog_decision(request_id, decision, nonce))
         dialog.finished.connect(lambda _code, rid=pending.request_id, n=dialog.nonce: self._on_dialog_closed(rid, n))
-        self._dialogs = getattr(self, "_dialogs", {})
-        self._dialogs[pending.request_id] = dialog
+        # nonce 先落地再登记：登记之后随时可能有队列里的关门请求，它要能对上这一张卡。
+        pending.nonce = dialog.nonce
+        # 卡只在 GUI 线程手里（`_dialogs`）；协调器帧里一个引用都不留，只有 nonce（纯数据）。
+        self._dialogs.track(pending.request_id, dialog)
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
@@ -755,11 +824,12 @@ class QtConfirmBroker(ConfirmBroker):
             pending.decided.set()
 
     def _on_dialog_closed(self, request_id: str, nonce: str) -> None:
-        """对话框被关掉（含父窗销毁、程序 close）：没有明确决定的一律按取消处理。"""
-        dialogs = getattr(self, "_dialogs", {})
-        # 释放由对话框自己负责（`ExecConfirmDialog.__init__` 把 `deleteLater` 挂在
-        # `finished` 上，A7），这里只摘掉 broker 这一侧的引用。
-        dialogs.pop(request_id, None)
+        """对话框被关掉（含父窗销毁、程序 close）：没有明确决定的一律按取消处理。
+
+        登记不在这一拍摘：`finished` 之后还有一次 `deleteLater`，摘早了就可能在 C++
+        还活着的时候把最后一份 Python 引用交回给调用方；`_dialogs` 用 `destroyed` 自己
+        摘（见 `pet/qt_delivery.SurfaceRegistry`）。
+        """
         with self._lock:
             pending = self._pending.get(request_id)
             if pending is None or pending.nonce != nonce:
@@ -769,10 +839,15 @@ class QtConfirmBroker(ConfirmBroker):
                 pending.decided.set()
 
     def _close_dialog(self, request_id: str) -> None:
-        dialogs = getattr(self, "_dialogs", {})
-        dialog = dialogs.pop(request_id, None)
-        if dialog is not None:
-            dialog.close()
+        """按 request_id 找回这一次的卡并关掉。找不回来 → 丢弃并留一句，不静默。"""
+        dialog = self._dialogs.take(request_id)
+        if dialog is None:
+            log.info("执行确认卡已经不在了，关闭请求丢弃（request=%s）", request_id)
+            return
+        if not isValid(dialog):
+            log.info("执行确认卡已经销毁，关闭请求丢弃（request=%s）", request_id)
+            return
+        dialog.close()
 
     # ---- 内部 ------------------------------------------------------------
 
@@ -781,9 +856,9 @@ class QtConfirmBroker(ConfirmBroker):
             self._pending.pop(request_id, None)
 
     def _request_close(self, request_id: str) -> None:
-        bridge = self._bridge
-        if bridge is not None:
-            bridge.close_requested.emit(_CloseRequest(request_id))
+        post_close = self._post_close
+        if post_close is not None:
+            post_close(_CloseRequest(request_id))
 
 
 def _decision_for_close(reason: str) -> str:

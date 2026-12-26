@@ -266,10 +266,10 @@ def _assert_task_row_height(task_log_mod) -> None:
     """
     from pet.assistant import theme as asst_theme
 
-    assert task_log_mod.TASK_ROW_HEIGHT == asst_theme.SETTINGS_ROW_MIN_H == 48, (
+    assert task_log_mod.TASK_ROW_HEIGHT == asst_theme.SETTINGS_ROW_MIN_H == 56, (
         task_log_mod.TASK_ROW_HEIGHT, asst_theme.SETTINGS_ROW_MIN_H)
     sheet = asst_theme.stylesheet(None)
-    assert "min-height: 48px" in sheet.replace("  ", " "), "QSS 的行高下限与令牌不一致"
+    assert "min-height: 56px" in sheet.replace("  ", " "), "QSS 的行高下限与令牌不一致"
 
 def test_the_task_log_page_scrolls_in_a_512_logical_workspace(tmp_path, pinned_workspace):
     """任务记录页：页头 / 返回对话 / 页内滚动区都在 512 里，行高令牌不变。
@@ -391,11 +391,11 @@ def test_the_border_token_family_aliases_line_after_the_v3_palette_migration():
     `LINE_STRONG`。谁要是把旧值写回其中一个令牌，整族就当场分叉，这条会红。
     `WINDOW_FRAME` 与调色板无关，照旧钉 1。
     """
-    assert theme.LINE == "#E3E0D9"
+    assert theme.LINE == theme.TOKENS["LINE"]
     assert theme.BORDER is theme.LINE
     assert theme.BORDER_SOFT is theme.LINE
     assert theme.BORDER_STRONG is theme.LINE_STRONG
-    assert theme.LINE_STRONG == "#CBC7BE"
+    assert theme.LINE_STRONG == theme.TOKENS["LINE_STRONG"]
     assert theme.WINDOW_FRAME == 1
 
 

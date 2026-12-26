@@ -226,7 +226,14 @@ def test_enable_all_and_recommended_suite_only_touch_pending(dialog):
     page.findChild(QPushButton, "featurePresetRecommended").click()
     app.processEvents()
     assert page.pending() == list(RECOMMENDED_SUITE)
-    assert set(page.pending()) == {"weather", "todo", "divination", "festival", "voice", "chat"}
+    # 推荐套件的口径（2026-11-30 用户裁定）：**智能整块**（对话/助手/文件解读/
+    # 看看屏幕/主动识屏）+ 灵动岛 / 快捷启动 / 待办提醒。语音、天气、节日、抽签
+    # 这类是可选小玩意，不在推荐里。
+    assert set(page.pending()) == {
+        "todo", "chat", "assistant", "file_interpret", "vision", "proactive",
+        "dynamic_island", "quick_launch",
+    }
+    assert set(page.pending()).isdisjoint({"weather", "divination", "festival", "voice"})
     page.findChild(QPushButton, "featureEnableAll").click()
     app.processEvents()
     assert page.pending() == [spec.id for spec in all_features()]

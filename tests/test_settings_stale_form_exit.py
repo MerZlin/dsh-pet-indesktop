@@ -287,9 +287,12 @@ def test_discard_from_the_save_button_also_closes(tmp_path, app, monkeypatch):
 
 
 def test_x_close_offers_the_same_discard_exit(tmp_path, app, monkeypatch):
-    """WM_CLOSE（点 X）与 Esc 同契约：冲突时同样给出口，选放弃同样只关一次窗。
+    """程序化关窗（``close()``：退出收尾的 ``closeAllWindows`` 走同一条）与 Esc 同契约：
+    冲突时同样给出口，选放弃同样只关一次窗。
 
-    实机 §4 第 5 步就是这条：X 一样走不起来（旧实现 `closeEvent` ignore，窗口卡死）。
+    实机 §4 第 5 步就是这条：旧实现里 ``closeEvent`` ignore ⇒ 窗口卡死。
+    **右上角 X（窗口系统的 spontaneous 关闭）自 2026-11-30 起是不保存那条路**，见
+    ``tests/test_settings_close_x_discards.py``；本例只钉程序化关闭这条路径的语义。
     """
     from PySide6.QtWidgets import QDialog
 
@@ -306,7 +309,7 @@ def test_x_close_offers_the_same_discard_exit(tmp_path, app, monkeypatch):
         dialog.scale_combo.setCurrentIndex(dialog.scale_combo.findData(1.0))
         _rebuild_pet(tmp_path)
 
-        dialog.close()                       # 等价于窗口管理器发 WM_CLOSE（点 X）
+        dialog.close()                       # 程序化关闭（closeAllWindows 同一条路）
         app.processEvents()
 
         assert len(seen) == 1, "X 也必须给「继续编辑 / 放弃未保存的改动并关闭」"
@@ -632,11 +635,12 @@ def test_only_a_real_write_failure_is_described_as_a_disk_failure(app, kind):
 
 # ------------------------------------------------------------ 6. finalize 纪律
 def test_normal_close_writes_once_and_does_not_rewrite_on_reject(tmp_path, app, monkeypatch):
-    """正常关窗（X）只走一遍 ``_write_config``。
+    """正常关窗（程序化 ``close()``）只走一遍 ``_write_config``。
 
     旧实现里 ``closeEvent`` 在保存成功后调 ``super().closeEvent()``，Qt 内部再转一次
-    ``reject()`` → 又一次整表写回：一次点 X 写两遍。``_close_decided`` 记下"这次关闭
-    已经做过决定"，重入只关窗（也就不会再弹第二个框）。
+    ``reject()`` → 又一次整表写回：一次关窗写两遍。``_close_decided`` 记下"这次关闭
+    已经做过决定"，重入只关窗（也就不会再弹第二个框）。右上角 X 自 2026-11-30 起走
+    不保存那条路（``tests/test_settings_close_x_discards.py``）。
     """
     _main_config(tmp_path)
     _profile_exists(tmp_path, {"scale": 0.8})

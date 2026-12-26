@@ -96,18 +96,17 @@ def test_is_transparent_at_uses_frame_alpha():
     assert window_mod.PetWindow._is_transparent_at(fake, QPoint(10, 2)) is True
 
 
-def test_input_controller_survives_init():
+def test_input_controller_survives_init(tmp_path):
     """回归：控制器必须由窗口持有，保证轮询持续运行。"""
     _qapp()
     import sys
     if sys.platform != "win32":
         pytest.skip("逐像素命中测试仅 Windows")
 
-    import tempfile
     from pet.config import Config
     from pet.library import MovieLibrary
     lib = MovieLibrary(character_id='shenshen')
-    win = window_mod.PetWindow(lib, Config(base=Path(tempfile.mkdtemp())))
+    win = window_mod.PetWindow(lib, Config(base=tmp_path))
     assert win._input_controller is not None
     win.close()
 

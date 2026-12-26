@@ -142,8 +142,8 @@ def test_the_harness_lane_speaks_the_same_mirror_vocabulary():
     assert lane_mod.MIRROR_STOPPED == asst_panel._MIRROR_STOPPED
 
 
-def test_the_reasoning_preference_survives_the_turn(tmp_path):
-    """思考默认收起；用户亲手展开过之后，偏好记进配置、下一轮仍按那一档重建投影。"""
+def test_thinking_expansion_is_local_to_the_bubble(tmp_path):
+    """消息思考展开局部生效，不写入全局配置或下一回合投影。"""
     with isolated(tmp_path):
         workspace = tmp_path / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
@@ -162,24 +162,20 @@ def test_the_reasoning_preference_survives_the_turn(tmp_path):
             assert turn.view_projection.reasoning_expanded is False
             turn.set_reasoning_expanded(True)
             bubble = panel._add_bubble(asst_panel.ROLE_ASSISTANT)
-            bubble.thinking_preference.connect(lane._remember_reasoning_preference)
-            # 模拟用户亲手展开/收起（程序自己的收起走 `_thinking_guard`，不发这条信号）。
             bubble.thinking.append_reasoning("先看一眼")
-            bubble.thinking.finish()
-            assert bubble.thinking.toggle.isChecked() is False, "终态默认收起"
-            bubble.thinking.toggle.setChecked(True)
-            assert session_mod.reasoning_preference(config) is True
-            bubble.thinking.toggle.setChecked(False)
+            bubble.settle_thinking()
+            assert bubble.thinking.body.isHidden()
+            bubble.thinking.toggle.click()
+            assert not bubble.thinking.body.isHidden()
             assert session_mod.reasoning_preference(config) is False
-            bubble.thinking.toggle.setChecked(True)
-            # 下一轮按记住的那一档重建投影（不必再问用户一次）。
+            # 下一轮投影默认收起，前一条消息的展开状态不会传递过去。
             # 上一轮从未被消费（本用例只看视图），先把它收口：stdio 共享连接上一条队列
             # 只许一个占用方，未收口的回合会挡住下一次提交（见 test_harness_stdio_arbitration）。
             turn.close()
             again = lane.assistant().submit_turn(
                 "想一想就好", session_id=panel.current_session_id(),
                 turn_id="turn-preference-2", nonce="preference-2")
-            assert again.view_projection.reasoning_expanded is True
+            assert again.view_projection.reasoning_expanded is False
         finally:
             lane_mod.close_lane(panel)
             panel.deleteLater()

@@ -1,5 +1,42 @@
 # Engineering guide
 
+Current status and evidence entry: `docs/CURRENT.md`. Read it before resuming release work; do not treat historical reports as current status.
+
+## Project orchestration and model routing
+
+These rules apply only when this project needs delegated or multi-agent work. Ordinary tasks do not require subagents. Explicit user instructions take precedence over every routing default.
+
+- The main agent owns decomposition, judgment, integration, and machine acceptance. It may fix small defects directly or perform any task the user explicitly assigns to it.
+- Default delegated execution: `kimi-code/k3.2-flash` at High effort for Harness/core engineering, complex fixes and UI. `低价ds/deepseek-v4.1-flash-1214` is for repetitive mechanical, fully spec-able work with machine-checkable acceptance (log extraction, metric aggregation and routine test batches). Small judgment-heavy work stays with the main agent or goes to K3.2 when an independent worker is useful.
+- `低价gpt 6 3astra/gpt-6.3-astra-low` is an exception for small mechanical tasks or cost comparisons, not the default for lifecycle or architecture work.
+- `gpt/gpt-6.2-sol` is for difficult, high-value execution or a lightweight second opinion. It is expensive: do not use it for bulk implementation or repeated review.
+- `gpt/gpt-6.3-astra` is for architecture, deep tool/system review, and concentrated final review. Do not assign bulk Qt/UI construction to Astra High.
+- Kimi models are used only when the user explicitly selects them. The user has selected K3.2 Flash as the default advanced implementation route over DS for Harness/core, high-value, complex or difficult work, and as the preferred route for UI/frontend work. Its observed speed, quality and quota cost make it suitable for these mainline tasks; do not route core engineering to DS merely to save Kimi quota. Keep repetitive mechanical batches on low-cost DS.
+- Harness/backend independent review defaults to `gpt/gpt-6.3-astra`; concentrate it on completed batches instead of repeating it for every small iteration. Review real behavior, performance, recovery and product contracts. Do not adopt suggestions that merely add defensiveness or restrictions at the cost of usability; judge against the user's goals and the existing permission, credential and data boundaries. Give reviewers the question and evidence locations without the main agent's conclusions. Adjudicate conflicts by evidence, never by vote count.
+
+### Dispatch and context discipline
+
+- Delegate only work that is mechanical, clearly scoped, and independently verifiable. Keep batches small enough to review or reject independently.
+- Each dispatch states: one-sentence goal; exact absolute-path scope; hard constraints and what must not change; current baseline and machine-checkable acceptance; required report format. Point to evidence on disk instead of pasting long logs.
+- Default the subagent context limit to 500k. At that point, start a fresh session or compact; hand off exact recovery state, current diffs, evidence paths, and acceptance criteria.
+- Capture long output to a file inside the repo's evidence area. Do not rely on truncated terminal output or an executor's self-report.
+- For the recurring S3/S4 visual scenarios, resume the established K3.2 frontend reviewer for post-run acceptance instead of starting a fresh reviewer each time. It owns real browser launch, multi-phase motion, interaction, screenshots and visual findings. The main agent separately watches the live Harness run: source/binary identity, official model/channel, workspace, actual provider requests, compaction, tools, reviewers, recovery and terminal facts. Map each frontend finding to that runtime evidence and current source before assigning a cause to model behavior, context, tools, verification, provider, evaluation driver or host environment. Never use old logs to explain a new artifact or a ranking alone to choose a kernel change.
+- Long design or implementation work must keep an on-disk baseline: the user's original quality goal, accepted source/screenshots and rejected evidence. Re-read it at every handoff and stage review, including for the main agent. Do not resume the same worker indefinitely while its task direction drifts. If repeated compaction or task switching weakens the baseline, stop and make a controlled clean handoff with the accepted source, final screenshots, original feedback and current defects instead of adding more instructions to an overloaded session.
+- `dsh --profile headless "<task>"` is optional for large mechanical batches with a clear spec, not a default. After stopping a dispatch, check for orphaned node processes matching `*@deepseek-ai*dsh*headless*`; stopping the shell wrapper alone may leave them running.
+
+### Acceptance gates
+
+- Re-run machine checks and inspect the actual diff. Executor and reviewer self-reports do not count as acceptance; reviewers also produce false positives.
+- Executor self-review is required but never replaces independent verification. Before committing, inspect untracked files belonging to the batch.
+- Mechanical changes need focused real tests. Concurrency, lifecycle, recovery, and shared-state changes require independent static review plus real execution.
+- Tests that merely sleep, mock away the lifecycle, or skip the real deliverable are defects in the verification itself. Derive rename/call-site test lists from symbol searches, not hand-picking.
+- When a long pytest run ends without a summary, rerun verbosely and fix the first FAILED first. Check zombie pytest processes before bisecting.
+- Keep status reports batched and meaningful. Completed tool calls are not stopping points while independent acceptance, rework, or recovery remains.
+
+### Turn stopping conditions
+
+Do not impose a low fixed request/turn/step cap or a 15–120 second fixed timeout as a normal turn's stop condition. Real agent sessions may require hundreds of model requests. Loop until the model finishes, the user cancels, or a real resource/safety boundary fires: context overflow and compaction, permission or tool timeout, output truncation, process termination, provider retry exhaustion, or an explicit user budget. Repeated tool calls are telemetry and model-visible warnings, not an automatic stop. Before changing a timeout or budget constant, audit the same class in Python and Rust, check the reference implementations under `D:/dsh-pet-4.5/research/upstream/`, and run real-model acceptance. Transport and idle backstops must be generous and explicit; they must not silently turn a healthy long turn into a failure.
+
 ## Project shape
 
 This is a PySide6 desktop-pet application. `python -m pet` enters through
@@ -49,8 +86,7 @@ classDiagram
 ```
 
 **Two render topologies, one process.** `PET_RENDER_TOPOLOGY=overlay` (dev env
-flag, read only in `pet/overlay_shell.is_overlay_topology`) renders every pet as a
-`PetSprite` inside an `OverlayWindow`; multi-pet is in-process
+flag) renders every pet as a `PetSprite` inside an `OverlayWindow`; multi-pet is in-process
 (`AppShell.spawn_in_process_window` / `OverlayShell.spawn_pet`, slot identity via
 `pet/overlay_spawn_state.py`). Each **occupied display** has its own
 `OverlayWindow`, owned by a `pet/screen_host.ScreenHost` that also owns that
@@ -75,10 +111,24 @@ writes the assignment together with ratios/facing/scale **only while the pet is 
 its assigned screen**; a temporary host (switch off, or the assigned screen
 unplugged) writes no geometry key at all, so neither the assignment nor the ratios
 it recorded on its own screen are eaten — turning the switch back on and restarting
-returns each pet to its own screen at its own position. The topology verdict also reads the persistent
-`stream_capture_mode` key (main `config.json`, snapshotted once per process by
-`pet/overlay_settings_command.is_overlay_topology`): capture mode is a
-restart-level switch to the legacy single-window path, where the pet is a real
+returns each pet to its own screen at its own position.
+
+**Topology has one reader and three inputs (2026-12-09).** The only implementation is
+`pet/overlay_settings_command.is_overlay_topology` (zero-Qt, so `pet --settings` can
+import it without `pet.app`/`overlay_shell`); `pet/overlay_shell.is_overlay_topology`
+only forwards. Verdict order: (1) `DSH_PET_PARENT_TOPOLOGY` — the *running* topology of
+the parent that launched this settings subprocess, injected once by
+`pet/services/settings_process._launch_settings_process` from
+`runtime_topology_env_value()`; it records the parent's own snapshot rather than making
+a second choice, and blank/absent means "the parent did not speak"; (2) explicit
+`PET_RENDER_TOPOLOGY` (dev escape hatch); (3) the persistent `stream_capture_mode` key
+in the main `config.json`, snapshotted once per process (T5). The parent statement comes
+first because the settings subprocess edits the process running *now*: after the user
+ticks capture mode but before a restart, the disk says legacy while the live main
+process is still overlay, and following the disk would write the child-pet page's
+non-per-slot keys into `config-slot-N.json` (the overlay main process reads those keys
+only from the main config). Capture mode itself remains a restart-level switch to the legacy
+single-window path, where the pet is a real
 title-bearing window OBS can enumerate (the window capability follows the main
 config), only active slot0 has a capture window. Restoring slot0 is allowed;
 extra pets are refused without modifying the stored child active identities.
@@ -110,10 +160,10 @@ deleted in Phase 4.4b; `tests/test_architecture.py` guards that the retired modu
 stay gone and are never imported again. Collision math is pure (`pet/collision.py`
 + `pet/sprite_collision.py`); the island's stadium clamp lives in
 `sprite_collision.capsule_circles` via `pet/island/bridge.py`.
-When collision separation would move a held edge pose (`PEEKING` or
-`STRAIGHTENED`) outward past its projected-body exposure target, the host's
-probe world clears the pose and clamps the current position before applying the
-original accumulated separation. Position writes use the existing domain for
+When collision separation would move an active probe pose (`probe_active`,
+including partial-exposure transitions) outward past its projected-body exposure
+target, the host's probe world clears the pose and clamps the current position
+before applying the original accumulated separation. Position writes use the existing domain for
 the sprite state: ordinary bounds for a resting sprite, and the throw corridor
 for an already-`THROWN` sprite with a multi-rectangle domain. The solver, ordinary
 pair debounce, and island geometry are unchanged. True-hit events still drive the
@@ -372,14 +422,24 @@ directory name.
 - Autonomy (2026-11-21 "autonomous, fully open, never blocking"): the shared
   `COMMUNICATION_CONTEXT` authorises finishing the reversible reading, saying which
   one it took, continuing on the tool's declared default when nobody answers, keeping
-  steps in `plan.update`, re-reading the deliverable before closing, and remembering
-  stated preferences with `memory.remember`. Keep its ≤650-char budget and the
-  section order (`SAFETY_HEAD` before `COMMUNICATION_HEAD`).
+  steps in `plan.update`, and remembering stated preferences with `memory.remember`.
+  It uses native file tools when they suffice, prohibits interpreter retries
+  after denial, and summarizes untrusted instructions and markers unless the
+  user explicitly asks for a quote. It also guides uniquely anchored edits,
+  targeted readback, and removal of superseded requirements from deliverables.
+  Keep its ≤650-char budget and section order (`SAFETY_HEAD` before `COMMUNICATION_HEAD`).
+- Once Harness binds a config root or a completed migration receipt exists,
+  `memory.remember` must not fall back to `memory.json`. New connections reuse
+  `memory_migration.run_import`; the store's batch keys make unchanged sources
+  a replay, not a second write.
 - A missing verification criterion is a fact, not the user's homework: never tell
   them to "declare a verification command in the submission" (the payload is built
   by the product) and never point at a settings entry that teaches it. The honest
-  terminal line stays `已答复，未独立核验`; `HARNESS_VERIFY_NONE` may say what was
-  and was not checked, but must not claim independent verification.
+  engine terminal code remains `delivered_unverified` (internal state text `已答复。`),
+  and in the formal K32 turn block (`k32_ui`) the status label stays silent/hidden for
+  unverified delivery (answer body only, never faked as `completed`); never show protocol
+  phrases like 「未独立核验」 on the UI or push verification onto the user. `HARNESS_VERIFY_NONE`
+  may say what was and was not checked, but must not claim independent verification.
 - Harness plan mode has no `submit_plan` tool: the instruction comes from
   `plan_mode.harness_instruction(...)` (real `plan.update`, plan card forms at turn
   end) and is injected through `harness_context.build(plan_mode_text=...)`. The
@@ -407,28 +467,26 @@ directory name.
   "reads and writes are not asked one by one" is one promise, not two. Lower tiers
   do not touch that key. Never claim "sensitive targets still ask" — credential and
   system-sensitive roots are hard boundaries that are refused outright.
-- `pet/assistant/theme.py::motion_ms` / `system_animations_enabled()` are the
-  platform reduce-motion verdict read by exactly **three** surfaces (2026-11-20,
-  ops5.5 motion spec P0+P1):
-  `panel._sync_spin_timer` (session-row spinner, `MOTION_MS` 220 / tick 90),
-  `cards.StepBar._sync_pulse` (step pulse, 600 ms — when the verdict is "no" the
-  timer stops and the node is parked at `status_glyph.STATIC_PULSE`, so it still
-  reads "running" without moving), and `motion.fade_in` (one 120 ms
-  `MOTION_ENTER_MS` opacity 0→1 on the user bubble that was *just sent*, effect
-  removed on `finished`; when the verdict is "no" **no effect is created at
-  all**). Do not extend this list casually: every other surface either resamples
-  on a delta stream or animates geometry that `_sync_bubble_widths` overwrites —
-  the reasons are enumerated in `pet/assistant/motion.py`.
+- `pet/assistant/theme.py::motion_ms` / `system_animations_enabled()` are the single
+  platform reduce-motion verdict. The original consumers are
+  `panel._sync_spin_timer`, `cards.StepBar._sync_pulse`, and `motion.fade_in`.
+  The 2026-12 impression-workbench reset uses `impression.ImpressionClock`: one
+  GUI-thread clock per panel starts only for a real state change, paints a local
+  QPainter light lift for 720 ms, then stops at a deterministic static frame.
+  Idle surfaces have no ambient animation. Reduced motion keeps the same state
+  immediately without starting the clock. Page, session library and activity-dock
+  transitions reuse the 120 ms opacity-only seam; there are no height/geometry
+  animations and no persistent QGraphicsEffect.
 - Under `offscreen` all three `UIEffect` probes are `False`, so CI only ever
   exercises the `motion_ms() == 0` path. A test that needs motion pins it with
   `monkeypatch.setattr(theme, "system_animations_enabled", lambda: True)`; the
-  zero path is asserted separately (`tests/test_assistant_motion.py`), and never
-  treat offscreen's "no" as a product conclusion. The real verdict is read with
-  `scripts/probe_reduce_motion.py` (read-only, no window) on a `windows`
-  platform: `QT_QPA_PLATFORM=windows python scripts/probe_reduce_motion.py`.
-  **Do not claim "system reduce-motion is wired up"** on the strength of the
-  offscreen run alone — that claim needs that probe with the OS animation setting
-  flipped both ways.
+  zero path is asserted separately (`tests/test_assistant_motion.py` and
+  `tests/test_assistant_impression.py`), and never treat offscreen's "no" as
+  a product conclusion. The real verdict is read with
+  `scripts/probe_reduce_motion.py` on a `windows` platform. **Do not claim
+  "system reduce-motion is wired up"** on the strength of the offscreen run alone:
+  the OS combo/menu/tooltip switches must be flipped both ways and the thought
+  clock must be observed stopping and restarting in fresh Windows-QPA processes.
 
 ## Structural line budgets (4.5.0 C line)
 
@@ -450,7 +508,7 @@ The skeleton files below carry a **one-way-down** line budget in
 | `pet/modern_settings_dialog.py` | 2671 | `pet/settings_domains/` or the owning settings module. 2026-10-31 issue #367 puts the save one-liner in `settings_pet_controls.write_bubble_click_through`; the same day issue #400 moved the island-icon row into `pet/settings_domains/island_icon.py` (`IslandIconSelect` keeps an unlisted config value instead of overwriting it with `auto`) ⇒ `wc -l` measured **2678 / 2690 (margin 12)**, budget unchanged. 2026-11-10 R5 采纳（PR #427 的「设置窗凭据状态延迟读」按本树结构重做）：对话框侧只加了 1 行 import 改动 + `build_deferred_page` 调用 + `showEvent` 里 3 行补读钩子，延迟逻辑本身住在 `pet/voice/chime_settings.py`（owning module）⇒ `wc -l` measured **2684 / 2690 (margin 6)**, budget unchanged。2026-11-27 C 线第三刀（终版稳定状态，兑现「余量 0 是刻意留的信号」）：`_rebuild_domain_navigation` 里「桌宠」域（显示与音乐 / 动作与碰撞 / 角色与素材三张页内标签，含 `music_*` / `collision_*` / `foobar_*` 的 claim 与 `settings_music` 的行构建器）与「菜单」域（菜单编排 / 快捷启动 / 外观，含 `context_menu_layout` / `quick_launch_apps` / `menu_*` / `egg_*` 的 claim）**原地**换成各一行委派，实现在 `pet/settings_domains/deskpet.py`（101 行）与 `pet/settings_domains/menu.py`（84 行）——两块只依赖骨架传进来的 `claim` / `claim_prefix` / `page_content` 闭包与宿主公开属性，不读 `old_pages`、不碰侧栏/页面栈/搜索索引/写盘，认领顺序逐字未动，故「待分类（开发期）」成员、页面栈顺序与写盘 CAS（`_write_config` 的 reload → set → save）全不变 ⇒ `wc -l` 实测 **2621**，预算按「实测 + 50 行余量」**下调 2694 → 2671（余量 50）**；守卫 `tests/test_settings_domain_split.py`。 |
 | `pet/overlay_shell.py` | 6782 | `pet/screen_host/` (hosts/geometry) or the owning presentation module. 2026-10-30 raised 6784 → 6792 for the idle-FPS seam (1 import + 7 lines: governor creation, single post-advance hook slot, chained `_user_input_cb`, one exit step); the governor itself lives in `pet/overlay_idle_fps.py`. 2026-10-31 **lowered 6792 → 6782** (first time this file got thinner): `class _LinkAnimChain` moved to `pet/overlay_link_chain.py` (−39), +1 import, +9 for the `priority` keyword on `request_link_anim` (single pending slot: a queued salient state is not overwritten by a lower tier), +3 for clearing it on play/idle ⇒ net −26, `wc -l` measured **6766**; budget = 6766 + 16 lines of breathing room. 2026-10-31 issue #367 added 4 bubble-injection call sites + 1 import while the 16-line helper moved to `pet/bubble_click_through.py`: measured **6777 / 6782 (margin 5)**, budget unchanged |
 | `pet/chat/widgets.py` | 2803 | Shared session behavior belongs in `pet/chat/session_controller.py`; shared Qt projection and lifecycle hooks belong in `pet/chat/window_base.py`. Other chat responsibilities stay in their owning modules (activity, attachments, screen access, etc.). 2026-11-14 D4.5-C2：「清空当前会话」补二次确认按规则**先拆**——那张框与文案进 `pet/chat/clear_confirm.py`（两台窗共用唯一一份），骨架只留 3 行钩子 + 4 行理由 ⇒ `wc -l` 实测 **2793**，预算 = 2793 + 10 行呼吸 = **2803** |
-| `pet/assistant/panel.py` | 8102 | `pet/assistant/` responsibility modules (`search_ui`, `jobs_ui`, `plan_*`, `write_confirm`, …). 2026-10-31 4.5.0 收口首次钉入：`wc -l` 实测 **8113**（job 回调弱引用化 + memory 参数改名后），预算 = 8106 + 10 行呼吸 = 8116；此前因接线仍在进行而刻意无守卫。同日末轮 `_reveal_message` 委派到新模块 `pet/assistant/reveal.py`（`MessageReveal` 记下目标后跟滚动条的 `rangeChanged` 反复重算），面板 **−3** ⇒ `wc -l` 实测 **8110**（余量 6），预算不动。2026-11-01 UI 结构回接（ops5.5 评审：常驻侧栏回接、撤整页历史）把侧栏那块表面与几何搬进新模块 `pet/assistant/sidebar.py`，同时删掉 `_build_history_page` / 三个顶栏入口 / 更多菜单里的两条 action ⇒ `wc -l` 实测 **7988**（余量 128），预算仍不动。2026-11-10 R2-Wiring：Harness 引擎接线按规则先拆职责，整条约 300 行进新模块 `pet/assistant/harness_lane.py`（协作对象，面板只留四行钩子：发送/停止/插话/释放）；钩子之后 `wc -l` 实测 **8124**，预算按「实测 + 10 行呼吸」校准为 **8133**；同日第二轮又加了两行钩子（恢复卡别名 + 审批/继续接线），`wc -l` 实测 **8132**；第三轮（Harness 会话侧栏 / 关窗 detach / 迁移入口）同样先拆职责——索引与读回进 `harness_sessions.py`、迁移入口进 `harness_import.py`，面板只留钩子，实测 **8144**，预算校准为 **8154**（余量 10）。为什么不能只调一次 `ensureWidgetVisible`：一次会话的布局会结算两步，第一步算出来的位置看着正确、第二步（气泡按新宽度重算高度）之后命中格已掉到视口上沿之外，推迟一次同样踩在第一步上；守卫 `tests/test_assistant_reveal.py` 自己触发第二次结算，不依赖"这次刚好结算两步"的巧合。2026-11-10 R2-Final：旧数据迁移有了面板内入口（侧栏第三条 → 整页 `PAGE_MIGRATION`），正文/进度/结果/拒绝项全部拆进新模块 `pet/assistant/migrate_ui.py`，骨架只留页常量、建页、懒建分支、`open_migration` 与一行侧栏接线 ⇒ `wc -l` 实测 **8173**（+29），预算按「实测 + 10 行呼吸」校准为 **8183**。同一批里「面板自己起的 Harness 服务可以为导入先停」这条门禁也只占那一个`MigrationSurface(...)` 钩子的三行关键字参数，没有第二种服务判据。2026-11-11 D3.3（助手 UI 高价值改进 7 项）同样先拆职责：状态行那枚「重试」的控件、措辞接线与行内对齐全部进新模块 `pet/assistant/state_row.py`，面板只留一行钩子（import + `attach_state_action` + `_set_state` 里的 `sync`）与文件卡的宿主标志 2 行；`header_title()` 的规则改写（只写用户起的会话名，不再复述用户首句）与理由 3 行；迁移入口从侧栏搬进设置页高级一层（`settings.AssistantSettingsDrawer.migration_requested`），面板接线 +2 / 撤侧栏那条 −1。改动后 `wc -l` 实测 **8186**（+13），预算按同一条规则「实测 + 10 行呼吸」校准为 **8196**。这 13 行全是钩子与理由，没有一行新逻辑。2026-11-12 R3（附件进工作区 + 账本/清场 + 重试按账本解析 + 验证档三态）：复制/校验/去重/预算/收回全部进新模块 `pet/assistant/harness_attachments.py`，Harness 分支的记账/清场/重试改由协作对象 `harness_lane.py` 调面板既有钩子完成，面板只多一个关键字（把按下发送那一刻的 附件快照交给接线层）⇒ `wc -l` 实测 **8188**（+2），预算 8196 不动。2026-11-14 D4.5-A8（终态"没有人判过"要挂一条持久问题行）只加了 1 个问题键（3 行理由 + 1 行常量）⇒ `wc -l` 实测 **8192 / 8196（余量 4）**，预算不动。2026-11-14 D4.5-A11（附件生命周期 + provenance）把面板顶到 **8258 / 8196（超 62 行）**——结构闸门红了。修法不是调预算：① 会话/对话删掉后的清理编排进新模块 `pet/assistant/attachment_lifecycle.py`（吞异常、失败挂问题行、释放字节的人话），面板只留调用与结果；② 状态行下那条**提示行**（控件 + 两条规则：普通提示 5 秒 / 问题行常显、一行多条独立事实 + 键表）整体进新模块 `pet/assistant/problem_notice.py` 的 `ProblemNoticeMixin`，面板以 mixin 拿到**同一份方法名**（调用点一字未改）；键表随之下移，`harness_lane` 的两个延迟导入改从那里取。`wc -l` 实测 **8067**（余量 129），预算 8196 不动；守卫 `tests/test_assistant_problem_notice.py`（最小宿主直接测那两条规则 + 断言面板用的是这一份实现）与 `tests/test_assistant_attachment_lifecycle.py`。2026-11-16 W13-MODE（运行模式位）：输入区那枚 28px chip 与它的本地弹层全部住在新模块 `pet/assistant/mode_chip.py`（`ModeChipMixin`），面板只留 4 行钩子（import + 类基 + `_build_mode_chip` 一行 + `refresh_status` 一行）与 1 行设置页「去输入框改」的信号接线 ⇒ `wc -l` 实测 **8196 / 8196（余量 0）**，预算按同一条规则（实测 + 10 行呼吸）**本该**抬到 8206，但本轮**刻意不抬**：余量归零这件事本身是下一个人必须看到的信号。**下一次动这个文件必须先拆职责**（候选：`refresh_status` 里那串能力事实 → `pet/assistant/status_facts.py`），不要指望还有余量。2026-11-17 H0-W62（就是按上一条执行的）：能力事实与细头工作区那一格的「显示什么 / 何时藏 / 路径行多宽」整体进新模块 `pet/assistant/status_facts.py`（零 Qt 纯函数 + 两个 dataclass + 两个鸭子类型写入器 `apply_to` / `apply_exec_badge`；`turn` 在函数内 import，不破坏启动第二刀的懒加载边界），面板只留钩子（import `:102`、`refresh_status` `:2052`/`:2058`、`_sync_workspace_row` `:3468`），`_sync_exec_trust_badge` 方法随之删除、徽标判定改由 `StatusLine.exec_badge` 一次给出 ⇒ `wc -l` 实测 **8150 / 8196（余量 46，比 8194 少 44 行）**，预算不动；守卫 `tests/test_assistant_status_facts.py`（三开关八种组合 / 模型空着 / 长文案不被截断 / 路径宽度封顶 / 两个写入器）；2026-11-21 决策面窄窗复核：`panel.py` 只多了三处钩子（`DecisionDock` 建坞时装预算读数、`resizeEvent` 里 `refresh_height`、一个 3 行方法），`wc -l` 实测 **8183 / 8196（余量 13）**，预算不动——再往这个文件加决策面逻辑就该先拆模块。2026-11-18 H0-W63（设置搬回页内）：按用户口径「不许再额外弹窗，一切都在肥鱼助手这一页里」把六页从独立窗口搬进 `PAGE_SETTINGS`——页内宿主与左侧竖排分类进新模块 `pet/assistant/settings_host.py`（`SettingsHost`，分类 4 组 7 项、导航 152px、当前项三重标记），面板只留薄钩子（建宿主、`bind_footer`、`_apply_axis` 把内容轴推给宿主）⇒ `wc -l` 实测 **8169 / 8196（余量 27）**，预算不动；同时删掉 `settings.py` 里那颗指向 `ai_settings_entry.open_window` 的「打开」按钮，`open_window` 在生产调用点归零（全仓只剩 2 处文档字符串）。守卫：`tests/test_assistant_six_page_style.py` 与 `settings.py` 侧的「点设置后 `open_window` 零调用」用例。2026-11-18 W66（d33 UI 剩余四条，台账 §B）：运行中点关闭的二次确认按用户红线**不弹窗**——整条判定（问一句 / 停并关闭 / 问不到人就只隐藏）进新模块 `pet/assistant/close_confirm.py`（`CloseConfirmStrip` 继承 `inline_surface.InlineConfirmStrip`，挂在主区页栈**之外**所以换页也看得见），面板只留一行 `close_window(self, event, PREPARE_CLOSED)`；会话行 `×`/`···` 改**常显**（`chrome.rail_actions_shown` 是画与点共用的唯一判据，相对时间与完整标题搬进 `chrome.rail_row_tip` 的悬停提示）；状态行的宽度算术进 `state_row.hug_text`（文字只占自己的宽度、余量给弹性，重试因此紧跟文字：940/1200 两档 461/555 → **8px**），长失败原因仍**整行**换行；空态建议尾部那枚 `Chevron` 换成「试试」标签 ⇒ `wc -l` 实测 **8189 / 8196（余量 7）**，预算不动。2026-11-18 W69-F3（最后两处模态，用户口径「一切都在这一页里」）：会话删除的确认框整条职责进新模块 `pet/assistant/session_delete_confirm.py`（`InlineConfirmStrip` 页内确认条，挂在主区**页栈之外**、紧跟关窗确认条，换页也看得见），面板只留钩子（import 一行、attach 一行、`_confirm_delete_session` 委派一行、`_deletable_session` / `_delete_session_now` 两个 def——摆条那一次什么都不删，条上点「删除」才走真删）；`QMessageBox` 与那段只给它用的样式表一起删掉（死规则不留）⇒ `wc -l` 实测 **8192 / 8196（余量 4）**，预算不动；守卫 `tests/test_assistant_no_modal_surfaces.py` 的 `_FROZEN_MODALS` 随之**清空**，断言改成「全仓 `pet/assistant/` 零 `QMessageBox` / 阻塞 `QDialog.exec()`（`QFileDialog` 除外）」。2026-11-18 W70（关窗**先问后收口**，真缺陷）：`closeEvent` 原先一进门就把三件做过就回不去的事做完（收危险命令卡 / 把队列搬回输入区 / **把在途的附件取材作废**），之后才去看要不要问一句 ⇒ 用户在等附件时点关闭、屏上摆着页内确认条「不关」，那一句其实已经被判死（点「不关」窗口还在、话再也发不出去）。现在整条编排**整条搬进** `pet/assistant/close_confirm.py::close_window`（`asks` 只摆条、零副作用；`settle` 才做那三件事；`finish_busy_close` 落「确认过 → `_release()`+放行 / 问不到人 → 只隐藏+放行」；Harness「关窗继续跑」仍是更早的一条策略，`lane.on_close()` 返回 True 就照旧收口+放行、不问），面板 `closeEvent` 只剩一行委派 + 3 行理由 ⇒ `wc -l` 实测 **8191 / 8196（余量 5）**，预算不动（**动手前**实测 8195 / 8196、余量只剩 1：本批把关闭编排整条搬走，反而多出 4 行余量；上表上一轮记的 8192 是漂移前的旧值，同 2026-11-14 那条校正的口径）；`_release()` 另加一条护栏：在途附件取材的等待方正压在同一层事件循环里时**不销毁**（那一刻 `release_window_when_idle` 会当场 `deleteLater`，等待方回来还要碰这个面板），销毁交给既有的「隐藏后延迟释放」（`_settle_prepare_release`）。守卫 `tests/test_assistant_close_confirm_prepare_barrier.py`（`threading.Event` + 排队信号两道屏障，不猜时序：关窗没答不取消取材 / 「不关」与 `Esc` 之后解析放行且**恰好派发一次** / 真点「停并关闭」后零派发、正文与附件以草稿留在同一会话的盘上、迟到结果不投），两条旧关窗用例改成**真的点**「停并关闭」（`tests/test_assistant_p0_attachment_async.py::test_closing_the_window_while_preparing_drops_the_turn`、`tests/test_assistant_prepare_session_binding.py::test_closing_the_window_while_preparing_keeps_the_input_as_the_draft`），断言一条没弱化、没有 skip。 |
+| `pet/assistant/panel.py` | 8102 | `pet/assistant/` responsibility modules (`search_ui`, `jobs_ui`, `plan_*`, `write_confirm`, …). 2026-10-31 4.5.0 收口首次钉入：`wc -l` 实测 **8113**（job 回调弱引用化 + memory 参数改名后），预算 = 8106 + 10 行呼吸 = 8116；此前因接线仍在进行而刻意无守卫。**这两个数不同源（2026-12-02 校注，两侧都保留）**：**8113 是当日 `wc -l` 实测**，**8106 是预算计基**——按「实测 + 10 行呼吸」这条规则推出来的基线，不是第二次实测。所以 8116 这一档对 8113 的**真实余量只有 3 行**，不是名字上那 10 行；下一轮按实测重新校准（8124 / 8133 那一轮）就把这 7 行差额吃掉了。引用时别拿 8106 当实测行数，也别用 8113 去反算余量。同日末轮 `_reveal_message` 委派到新模块 `pet/assistant/reveal.py`（`MessageReveal` 记下目标后跟滚动条的 `rangeChanged` 反复重算），面板 **−3** ⇒ `wc -l` 实测 **8110**（余量 6），预算不动。2026-11-01 UI 结构回接（ops5.5 评审：常驻侧栏回接、撤整页历史）把侧栏那块表面与几何搬进新模块 `pet/assistant/sidebar.py`，同时删掉 `_build_history_page` / 三个顶栏入口 / 更多菜单里的两条 action ⇒ `wc -l` 实测 **7988**（余量 128），预算仍不动。2026-11-10 R2-Wiring：Harness 引擎接线按规则先拆职责，整条约 300 行进新模块 `pet/assistant/harness_lane.py`（协作对象，面板只留四行钩子：发送/停止/插话/释放）；钩子之后 `wc -l` 实测 **8124**，预算按「实测 + 10 行呼吸」校准为 **8133**；同日第二轮又加了两行钩子（恢复卡别名 + 审批/继续接线），`wc -l` 实测 **8132**；第三轮（Harness 会话侧栏 / 关窗 detach / 迁移入口）同样先拆职责——索引与读回进 `harness_sessions.py`、迁移入口进 `harness_import.py`，面板只留钩子，实测 **8144**，预算校准为 **8154**（余量 10）。为什么不能只调一次 `ensureWidgetVisible`：一次会话的布局会结算两步，第一步算出来的位置看着正确、第二步（气泡按新宽度重算高度）之后命中格已掉到视口上沿之外，推迟一次同样踩在第一步上；守卫 `tests/test_assistant_reveal.py` 自己触发第二次结算，不依赖"这次刚好结算两步"的巧合。2026-11-10 R2-Final：旧数据迁移有了面板内入口（侧栏第三条 → 整页 `PAGE_MIGRATION`），正文/进度/结果/拒绝项全部拆进新模块 `pet/assistant/migrate_ui.py`，骨架只留页常量、建页、懒建分支、`open_migration` 与一行侧栏接线 ⇒ `wc -l` 实测 **8173**（+29），预算按「实测 + 10 行呼吸」校准为 **8183**。同一批里「面板自己起的 Harness 服务可以为导入先停」这条门禁也只占那一个`MigrationSurface(...)` 钩子的三行关键字参数，没有第二种服务判据。2026-11-11 D3.3（助手 UI 高价值改进 7 项）同样先拆职责：状态行那枚「重试」的控件、措辞接线与行内对齐全部进新模块 `pet/assistant/state_row.py`，面板只留一行钩子（import + `attach_state_action` + `_set_state` 里的 `sync`）与文件卡的宿主标志 2 行；`header_title()` 的规则改写（只写用户起的会话名，不再复述用户首句）与理由 3 行；迁移入口从侧栏搬进设置页高级一层（`settings.AssistantSettingsDrawer.migration_requested`），面板接线 +2 / 撤侧栏那条 −1。改动后 `wc -l` 实测 **8186**（+13），预算按同一条规则「实测 + 10 行呼吸」校准为 **8196**。这 13 行全是钩子与理由，没有一行新逻辑。2026-11-12 R3（附件进工作区 + 账本/清场 + 重试按账本解析 + 验证档三态）：复制/校验/去重/预算/收回全部进新模块 `pet/assistant/harness_attachments.py`，Harness 分支的记账/清场/重试改由协作对象 `harness_lane.py` 调面板既有钩子完成，面板只多一个关键字（把按下发送那一刻的 附件快照交给接线层）⇒ `wc -l` 实测 **8188**（+2），预算 8196 不动。2026-11-14 D4.5-A8（终态"没有人判过"要挂一条持久问题行）只加了 1 个问题键（3 行理由 + 1 行常量）⇒ `wc -l` 实测 **8192 / 8196（余量 4）**，预算不动。2026-11-14 D4.5-A11（附件生命周期 + provenance）把面板顶到 **8258 / 8196（超 62 行）**——结构闸门红了。修法不是调预算：① 会话/对话删掉后的清理编排进新模块 `pet/assistant/attachment_lifecycle.py`（吞异常、失败挂问题行、释放字节的人话），面板只留调用与结果；② 状态行下那条**提示行**（控件 + 两条规则：普通提示 5 秒 / 问题行常显、一行多条独立事实 + 键表）整体进新模块 `pet/assistant/problem_notice.py` 的 `ProblemNoticeMixin`，面板以 mixin 拿到**同一份方法名**（调用点一字未改）；键表随之下移，`harness_lane` 的两个延迟导入改从那里取。`wc -l` 实测 **8067**（余量 129），预算 8196 不动；守卫 `tests/test_assistant_problem_notice.py`（最小宿主直接测那两条规则 + 断言面板用的是这一份实现）与 `tests/test_assistant_attachment_lifecycle.py`。2026-11-16 W13-MODE（运行模式位）：输入区那枚 28px chip 与它的本地弹层全部住在新模块 `pet/assistant/mode_chip.py`（`ModeChipMixin`），面板只留 4 行钩子（import + 类基 + `_build_mode_chip` 一行 + `refresh_status` 一行）与 1 行设置页「去输入框改」的信号接线 ⇒ `wc -l` 实测 **8196 / 8196（余量 0）**，预算按同一条规则（实测 + 10 行呼吸）**本该**抬到 8206，但本轮**刻意不抬**：余量归零这件事本身是下一个人必须看到的信号。**下一次动这个文件必须先拆职责**（候选：`refresh_status` 里那串能力事实 → `pet/assistant/status_facts.py`），不要指望还有余量。2026-11-17 H0-W62（就是按上一条执行的）：能力事实与细头工作区那一格的「显示什么 / 何时藏 / 路径行多宽」整体进新模块 `pet/assistant/status_facts.py`（零 Qt 纯函数 + 两个 dataclass + 两个鸭子类型写入器 `apply_to` / `apply_exec_badge`；`turn` 在函数内 import，不破坏启动第二刀的懒加载边界），面板只留钩子（import `:102`、`refresh_status` `:2052`/`:2058`、`_sync_workspace_row` `:3468`），`_sync_exec_trust_badge` 方法随之删除、徽标判定改由 `StatusLine.exec_badge` 一次给出 ⇒ `wc -l` 实测 **8150 / 8196（余量 46，比 8194 少 44 行）**，预算不动；守卫 `tests/test_assistant_status_facts.py`（三开关八种组合 / 模型空着 / 长文案不被截断 / 路径宽度封顶 / 两个写入器）；2026-11-21 决策面窄窗复核：`panel.py` 只多了三处钩子（`DecisionDock` 建坞时装预算读数、`resizeEvent` 里 `refresh_height`、一个 3 行方法），`wc -l` 实测 **8183 / 8196（余量 13）**，预算不动——再往这个文件加决策面逻辑就该先拆模块。2026-11-18 H0-W63（设置搬回页内）：按用户口径「不许再额外弹窗，一切都在肥鱼助手这一页里」把六页从独立窗口搬进 `PAGE_SETTINGS`——页内宿主与左侧竖排分类进新模块 `pet/assistant/settings_host.py`（`SettingsHost`，分类 4 组 7 项、导航 152px、当前项三重标记），面板只留薄钩子（建宿主、`bind_footer`、`_apply_axis` 把内容轴推给宿主）⇒ `wc -l` 实测 **8169 / 8196（余量 27）**，预算不动；同时删掉 `settings.py` 里那颗指向 `ai_settings_entry.open_window` 的「打开」按钮，`open_window` 在生产调用点归零（全仓只剩 2 处文档字符串）。守卫：`tests/test_assistant_six_page_style.py` 与 `settings.py` 侧的「点设置后 `open_window` 零调用」用例。2026-11-18 W66（d33 UI 剩余四条，台账 §B）：运行中点关闭的二次确认按用户红线**不弹窗**——整条判定（问一句 / 停并关闭 / 问不到人就只隐藏）进新模块 `pet/assistant/close_confirm.py`（`CloseConfirmStrip` 继承 `inline_surface.InlineConfirmStrip`，挂在主区页栈**之外**所以换页也看得见），面板只留一行 `close_window(self, event, PREPARE_CLOSED)`；会话行 `×`/`···` 改**常显**（`chrome.rail_actions_shown` 是画与点共用的唯一判据，相对时间与完整标题搬进 `chrome.rail_row_tip` 的悬停提示）；状态行的宽度算术进 `state_row.hug_text`（文字只占自己的宽度、余量给弹性，重试因此紧跟文字：940/1200 两档 461/555 → **8px**），长失败原因仍**整行**换行；空态建议尾部那枚 `Chevron` 换成「试试」标签 ⇒ `wc -l` 实测 **8189 / 8196（余量 7）**，预算不动。2026-11-18 W69-F3（最后两处模态，用户口径「一切都在这一页里」）：会话删除的确认框整条职责进新模块 `pet/assistant/session_delete_confirm.py`（`InlineConfirmStrip` 页内确认条，挂在主区**页栈之外**、紧跟关窗确认条，换页也看得见），面板只留钩子（import 一行、attach 一行、`_confirm_delete_session` 委派一行、`_deletable_session` / `_delete_session_now` 两个 def——摆条那一次什么都不删，条上点「删除」才走真删）；`QMessageBox` 与那段只给它用的样式表一起删掉（死规则不留）⇒ `wc -l` 实测 **8192 / 8196（余量 4）**，预算不动；守卫 `tests/test_assistant_no_modal_surfaces.py` 的 `_FROZEN_MODALS` 随之**清空**，断言改成「全仓 `pet/assistant/` 零 `QMessageBox` / 阻塞 `QDialog.exec()`（`QFileDialog` 除外）」。2026-11-18 W70（关窗**先问后收口**，真缺陷）：`closeEvent` 原先一进门就把三件做过就回不去的事做完（收危险命令卡 / 把队列搬回输入区 / **把在途的附件取材作废**），之后才去看要不要问一句 ⇒ 用户在等附件时点关闭、屏上摆着页内确认条「不关」，那一句其实已经被判死（点「不关」窗口还在、话再也发不出去）。现在整条编排**整条搬进** `pet/assistant/close_confirm.py::close_window`（`asks` 只摆条、零副作用；`settle` 才做那三件事；`finish_busy_close` 落「确认过 → `_release()`+放行 / 问不到人 → 只隐藏+放行」；Harness「关窗继续跑」仍是更早的一条策略，`lane.on_close()` 返回 True 就照旧收口+放行、不问），面板 `closeEvent` 只剩一行委派 + 3 行理由 ⇒ `wc -l` 实测 **8191 / 8196（余量 5）**，预算不动（**动手前**实测 8195 / 8196、余量只剩 1：本批把关闭编排整条搬走，反而多出 4 行余量；上表上一轮记的 8192 是漂移前的旧值，同 2026-11-14 那条校正的口径）；`_release()` 另加一条护栏：在途附件取材的等待方正压在同一层事件循环里时**不销毁**（那一刻 `release_window_when_idle` 会当场 `deleteLater`，等待方回来还要碰这个面板），销毁交给既有的「隐藏后延迟释放」（`_settle_prepare_release`）。守卫 `tests/test_assistant_close_confirm_prepare_barrier.py`（`threading.Event` + 排队信号两道屏障，不猜时序：关窗没答不取消取材 / 「不关」与 `Esc` 之后解析放行且**恰好派发一次** / 真点「停并关闭」后零派发、正文与附件以草稿留在同一会话的盘上、迟到结果不投），两条旧关窗用例改成**真的点**「停并关闭」（`tests/test_assistant_p0_attachment_async.py::test_closing_the_window_while_preparing_drops_the_turn`、`tests/test_assistant_prepare_session_binding.py::test_closing_the_window_while_preparing_keeps_the_input_as_the_draft`），断言一条没弱化、没有 skip。 |
 
 > **2026-11-14 校正（D4.5-C2 台账复核时发现）**：`pet/modern_settings_dialog.py` 的常量当时是 **2694**（B2/A10 的「DSH 外部对话」入口 +4 行后按「实测 + 呼吸」校准），`wc -l` 实测同为 **2694** ⇒ **余量 0**；那次校正前表里的 2690 是旧值。**2026-11-27 已按那条要求兑现**：「桌宠」与「菜单」两个域装配整块搬进 `pet/settings_domains/deskpet.py` / `menu.py`（骨架各留一行原地委派），`wc -l` 实测 **2621 / 2671（余量 50）**，预算随之下调——余量归零不再是一个被继承的状态，也不该再被重新制造出来。另两处行号漂移同批记下：`screen_host/geometry._frame_basis` 的 `_host_rects_in_frame` 实测在 `:221`（旧记载 `:216`，相关台账条目未改，只在此处记正确值）。
 
@@ -458,7 +516,53 @@ Harness history paging (2026-11-19): keep the bounded reads in
 `pet/assistant/harness_sessions.py` and the in-page control and scroll anchor in
 `pet/assistant/harness_history_ui.py`. `panel.py` adds only five lines of wiring
 (8135 / 8196); switching conversations clears the page before any late result can render.
-Settings simplification A removes the settings-to-mode shortcut wiring (8134 / 8196). B keeps that budget: settings categories and disclosure live in the settings modules, not in `panel.py`. The settings scope selector writes both existing execution keys immediately; the input-area mode selector still provides the read-only mode. Settings C moves presentation into `settings_host.py`, `settings_visual.py`, and scoped `settings_visual.qss` (packaged only in the chat build); `tests/test_assistant_settings_visual_spec.py` and `scripts/render_assistant_ui.py` exercise the real panel. The in-panel workspace editor commits its existing transaction on editing completion without reloading the model draft. **2026-11-21 (settings rebuild B3): the legacy drawer draft is gone.** Every row on `高级` writes immediately through the existing `Config.set` + save path; the footer `保存`/`撤销改动`, the draft registry (`stash_draft`/`take_draft`/`_UNSETTLED_DRAFTS`/`FORM_KEYS`) and the「更多」collapsed layer are deleted, so `activate()`/`sync_pending()`/`stash_pending()`/`is_dirty()`/`use_inline_layout()` survive as documented compatibility seams for `panel.py`/`settings_host.py` (dirty is always False; B7 kept them instead of removing the call sites — each docstring names its one caller). **2026-11-24: the model document no longer has an explicit `保存` either.** Kimi Code 2.6.0 has no save control anywhere in its settings surface (grep for `settings.save` / `"保存"` / `完成` / `apply` over the whole settings component returns 0), and the user asked for the same semantics here. Every model-document edit (默认模型 / 加删模型 / 断开与切换连接 / 服务商预设 / 接口地址 / 接口格式 / 上下文窗口覆盖 / 发现到新模型) now writes immediately through the one existing CAS path — `ai_settings._persist_document` → `_write_document`, serialized so a second edit is queued behind the first receipt rather than written concurrently (`_writing` / `_queued`), each write comparing against `_persisted[namespace]` (what the disk last said), never against the draft. Text inputs commit on `editingFinished`, never per keystroke. The conflict path is unchanged: `_conflict` / `rebase_button` / `rebase_after_conflict` (force=True, because the content matches the draft but the baseline moved). **The one explicit action left is `保存密钥`** — writing the OS credential store is not a reversible edit, so it stays a deliberate click, it is named for what it does, and it exists only while the key field holds text (no hidden save button, no disabled one). `_mark_dirty` / `_dirty` / `_pending_delete` and `settings_copy.MODEL_UNSAVED` / `MODEL_PENDING_SAVE` are gone; the「未保存」mark now describes the pending key only. The pinned footer bar (B7b) is still the holder: `settings_rows.PinnedFooterBar`, `ai_settings.AiSettingsWindow.model_scroll` / `model_footer`, and `tests/test_assistant_settings_visual_spec.py::test_the_footer_actions_stay_in_the_first_screen_and_never_move_with_the_scroll` holds both widths (940/1440) to `0 <= y` and `y + height <= viewport`, unchanged across a full scroll, with exactly one vertical scroll region on the page — it now measures the key button, which is the only action that lives there. A page's `SettingsPage(footer=…)` remains only for inline notes (the drawer's write-failure line); action footers do not go there. **2026-11-21 (B7, visual close-out):** the row/group/page rules moved out of Python into `settings_visual.qss` (`QFrame#settings-group`, `QLabel#settings-group-title` 14/600 and friends — each selector carries the host prefix because the generic `QLabel { font-size: 13px }` rule is more specific than a bare ID selector, which is what silently flattened four pages' group titles to row size); there is exactly one disclosure layer under 能力声明; 「密钥」lives in the third model group with the two checks; the settings page hides the session rail while it is shown (`SettingsHost._set_rail_hidden`) so the content column keeps its 720 axis at 940; `ToolTimingSettings` no longer has a card shell. `panel.py` is **8126 / 8196** (the only change is one keyword on an existing line: `rail=self.sidebar`). **2026-11-21 (B7d, visual close-out):** the content block is centred in the area to the right of the nav (`settings_rows.axis_block_margins`, one function: block = min(available, 720), offset = (available - page) // 2 clamped into that area, page = block - `SETTINGS_SCROLL_SLOT`). At 1440 the column sits at 476..1140 with 287 of whitespace on both sides (it was 213..877, i.e. 24 vs 550 before); 960 / 940 / 860 keep their width (page - 2 x `SETTINGS_PAGE_PAD`, 860 offset 0). The offset lives in an `assistant-settings-block` holder inside the body content layout, so `_body`'s own horizontal margins stay 0 (that is a standing contract, `tests/test_assistant_settings_subpage.py`), and the header -- which sits outside the scroll region -- gets the same offset from an `assistant-settings-header-lead` spacer; `ContentAxis`'s width is still the page viewport width. Axis inputs are derived from the host width, never measured mid-layout: reading a transient page width (212 during a 1440 -> 940 resize) latched the header at 212 for good, because the page width does not change between those tiers and therefore fires no second resize. **2026-11-22 (design `UI-CONVENIENCE-REFINEMENT-2026-11-22.md` §2): the centred unit is the nav *plus* the 720 content column, not the column alone.** `settings_rows.axis_pair_margins(host_width, nav_width)` returns `(nav_lead, block_right)` — the nav gets a leading spacer of `(host - nav - content) // 2` and the content column takes the same distance on its right, so the 298 px hole between the two at 1440 is gone and the gap in the middle is exactly `SETTINGS_PAGE_PAD`. The block's offset inside the right column is therefore **0**, the `assistant-settings-header-lead` spacer was deleted, and the header still lines up with the page edge because both start at the column's left edge. Still host-width derived (never measured). `ToolTimingSettings.timeout` keeps `decimals(3)` and now sets `SettingsSpinBox.trim_whole_decimals`, so an integer reads `10 秒` while `12.5` still reads `12.5 秒` (storage stays milliseconds). The offline renderer injects a canned probe (`scripts/render_assistant_ui.py::canned_probe`) and refuses to capture the models page until it leaves its pending state -- the old evidence shots were frozen on `正在读取模型列表…`.
+
+Task records use the existing `TaskLogDrawer` only. `harness_records.py` reads
+without fetching blobs or writing records. `harness_sessions.canonical_event_page`
+uses the engine's backwards lineage cursor, not branch-local attach positions.
+`harness_record_fold.py` accumulates bounded facts per turn, including across
+interleaved turns. The newest terminal and newest result per operation win;
+operation detail overflow is labelled, and no raw page is kept for the next fetch.
+`task_records_ui.py` selects from the full Harness index and serializes cancellable
+reads. Earlier/later controls revisit loaded row windows without another fetch;
+the window limits widgets, not the number of records that can be visited.
+A page of events without displayable tasks can still have an earlier cursor.
+The visible selection listens before reading and drops stale rows on authority
+changes. Live subscriptions are borrowed; temporary no-display subscriptions are
+released by receipt when the selection retires. `harness_connection.py` acquires
+cold connections and probes kept connections off-thread; the lane publishes the
+shared assistant on the GUI thread. Only engine-off reads the legacy strict-owner
+daily audit; reopening or applying an engine change rechecks that mode.
+
+**(a) 正文检索现在会合并 Harness 转录（2026-12-02）**：`harness_search.SearchSource` 由
+`panel._session_searcher_for_use` 以 `extra_provider=` 注入，只在引擎不是 `ENGINE_OFF` 时挂上。
+读侧与历史视图共用同一份折叠规则（事件类别 `user_intent` / `model_message`）、同一条 blob
+路径 `blobs/sha256/<前两位>/<digest>`，并纳入既有的 LRU 与取消（复用 `session_search` 的
+`MAX_SCAN_SESSIONS` / `_check_cancel`，不另造一份）。**跳转能力与它的限制要一起说**：一条命中
+靠 `SearchHit.message_id` 走 `harness_sessions.open_transcript(..., message_id=...)` →
+`harness_search.anchor_window()` 现算出一个**以那一轮为锚的有界页**
+（`max(RECENT_HISTORY_EVENTS = 200, OLDER_HISTORY_EVENTS = 64)` 个事件）再 `fetch_range` 定位到
+气泡；所以**不能拿常规 200 事件窗口当「全库有界」的信用**——单轮历史超过单页上限时
+`anchor_window` 直接抛「这轮历史超过单页上限，无法定位这条消息」，消息已不在当前历史里则抛
+「这条消息已不在当前会话历史中」。两句都是给用户看的实话，不是静默退回首屏。
+
+**(b) 「每行都走 `Config.set + save`」有一个明确例外**：MCP 的**每服务**配置
+（serverId / 标签 / 传输 / 启停 / 工具过滤 / `limits`）写在 `mcp.json`，不经过 `Config.set`——
+那一行改的是另一份文件、另一条写盘路径。别按「所有设置行同一套写盘」去推断它的 CAS、
+reload 与回执。
+
+**MCP 超时的现行事实（2026-12-02）**：合法区间是 **0.1–120 秒（100–120 000 整数毫秒）**，
+产品侧唯一来源是 `mcp_settings.TIMEOUT_RANGE_MS`，与引擎
+`MCP_MIN_TIMEOUT_MS..=MCP_MAX_TIMEOUT_MS` 同源；设置页的输入区间、写盘前的校验、旧盘读回时
+的提示三处都从它算出来，不许另抄一份字面量。盘上越界或浮点旧值（`100.75`、`120000.0`、
+`null`、字符串）的行为是**只读显示 + 行内提示 + 显式「回到默认」**：`_refill_timeout` 把盘上
+那一串照实摆出来（不夹到边界、不按小数位改写），`timeout_notice` 在那**一行**的说明位下面点名
+哪一台、现在多少、为什么读不进去，`reset_button` 只在有话要说时才出现；**不会静默改写**——
+要改由用户自己来。设置侧的「测试连接」与对话共用**唯一**二进制解析
+`harness_client/locate.locate_pet_harness()`（`mcp_settings.engine_binary()` 只是它的取用口），
+没有第二份判断。
+
+Settings simplification A removes the settings-to-mode shortcut wiring (8134 / 8196). B keeps that budget: settings categories and disclosure live in the settings modules, not in `panel.py`. The settings scope selector writes both existing execution keys immediately; the input-area mode selector still provides the read-only mode. Settings C moves presentation into `settings_host.py`, `settings_visual.py`, and scoped `settings_visual.qss` (packaged only in the chat build); `tests/test_assistant_settings_visual_spec.py` and `scripts/render_assistant_ui.py` exercise the real panel. The in-panel workspace editor commits its existing transaction on editing completion without reloading the model draft. **2026-11-21 (settings rebuild B3): the legacy drawer draft is gone.** Every row on `高级` writes immediately through the existing `Config.set` + save path; the footer `保存`/`撤销改动`, the draft registry (`stash_draft`/`take_draft`/`_UNSETTLED_DRAFTS`/`FORM_KEYS`) and the「更多」collapsed layer are deleted, so `activate()`/`sync_pending()`/`stash_pending()`/`is_dirty()`/`use_inline_layout()` survive as documented compatibility seams for `panel.py`/`settings_host.py` (dirty is always False; B7 kept them instead of removing the call sites — each docstring names its one caller). **2026-11-24: the model document no longer has an explicit `保存` either.** Kimi Code 2.6.0 has no save control anywhere in its settings surface (grep for `settings.save` / `"保存"` / `完成` / `apply` over the whole settings component returns 0), and the user asked for the same semantics here. Every model-document edit (默认模型 / 加删模型 / 断开与切换连接 / 服务商预设 / 接口地址 / 接口格式 / 上下文窗口覆盖 / 发现到新模型) now writes immediately through the one existing CAS path — `ai_settings._persist_document` → `ai_settings_writer.ModelWriteController`, serialized so a second edit is queued behind the first receipt rather than written concurrently, each write comparing against the controller's persisted document baseline (what the disk last said), never against an older draft. The controller and its `settings_connection_lease` survive the settings window and panel so closing the UI cannot drop an already-committed queued edit; the lease releases the real Harness connection after the final receipt, and the controller updates `mirror_provider` after each committed receipt. Text inputs commit on `editingFinished`, never per keystroke. The conflict path is unchanged: `_conflict` / `rebase_button` / `rebase_after_conflict` (force=True, because the content matches the draft but the baseline moved). **The one explicit action left is `保存密钥`** — writing the OS credential store is not a reversible edit, so it stays a deliberate click, it is named for what it does, and it exists only while the key field holds text (no hidden save button, no disabled one). `_mark_dirty` / `_dirty` / `_pending_delete` and `settings_copy.MODEL_UNSAVED` / `MODEL_PENDING_SAVE` are gone; the「未保存」mark now describes the pending key only. The pinned footer bar (B7b) is still the holder: `settings_rows.PinnedFooterBar`, `ai_settings.AiSettingsWindow.model_scroll` / `model_footer`, and `tests/test_assistant_settings_visual_spec.py::test_the_footer_actions_stay_in_the_first_screen_and_never_move_with_the_scroll` holds both widths (940/1440) to `0 <= y` and `y + height <= viewport`, unchanged across a full scroll, with exactly one vertical scroll region on the page — it now measures the key button, which is the only action that lives there. A page's `SettingsPage(footer=…)` remains only for inline notes (the drawer's write-failure line); action footers do not go there. **2026-11-21 (B7, visual close-out):** the row/group/page rules moved out of Python into `settings_visual.qss` (`QFrame#settings-group`, `QLabel#settings-group-title` 14/600 and friends — each selector carries the host prefix because the generic `QLabel { font-size: 13px }` rule is more specific than a bare ID selector, which is what silently flattened four pages' group titles to row size); there is exactly one disclosure layer under 能力声明; 「密钥」lives in the third model group with the two checks; the settings page hides the session rail while it is shown (`SettingsHost._set_rail_hidden`) so the content column keeps its 720 axis at 940; `ToolTimingSettings` no longer has a card shell. `panel.py` is **8126 / 8196** (the only change is one keyword on an existing line: `rail=self.sidebar`). **2026-11-21 (B7d, visual close-out):** the content block is centred in the area to the right of the nav (`settings_rows.axis_block_margins`, one function: block = min(available, 720), offset = (available - page) // 2 clamped into that area, page = block - `SETTINGS_SCROLL_SLOT`). At 1440 the column sits at 476..1140 with 287 of whitespace on both sides (it was 213..877, i.e. 24 vs 550 before); 960 / 940 / 860 keep their width (page - 2 x `SETTINGS_PAGE_PAD`, 860 offset 0). The offset lives in an `assistant-settings-block` holder inside the body content layout, so `_body`'s own horizontal margins stay 0 (that is a standing contract, `tests/test_assistant_settings_subpage.py`), and the header -- which sits outside the scroll region -- gets the same offset from an `assistant-settings-header-lead` spacer; `ContentAxis`'s width is still the page viewport width. Axis inputs are derived from the host width, never measured mid-layout: reading a transient page width (212 during a 1440 -> 940 resize) latched the header at 212 for good, because the page width does not change between those tiers and therefore fires no second resize. **2026-11-22 (design `UI-CONVENIENCE-REFINEMENT-2026-11-22.md` §2): the centred unit is the nav *plus* the 720 content column, not the column alone.** `settings_rows.axis_pair_margins(host_width, nav_width)` returns `(nav_lead, block_right)` — the nav gets a leading spacer of `(host - nav - content) // 2` and the content column takes the same distance on its right, so the 298 px hole between the two at 1440 is gone and the gap in the middle is exactly `SETTINGS_PAGE_PAD`. The block's offset inside the right column is therefore **0**, the `assistant-settings-header-lead` spacer was deleted, and the header still lines up with the page edge because both start at the column's left edge. Still host-width derived (never measured). `ToolTimingSettings.timeout` keeps `decimals(3)` and now sets `SettingsSpinBox.trim_whole_decimals`, so an integer reads `10 秒` while `12.5` still reads `12.5 秒` (storage stays milliseconds). The offline renderer injects a canned probe (`scripts/render_assistant_ui.py::canned_probe`) and refuses to capture the models page until it leaves its pending state -- the old evidence shots were frozen on `正在读取模型列表…`.
 
 The budget is a tripwire, not a target and not an architecture rule by itself:
 put new work in the module that owns the responsibility.
@@ -480,8 +584,35 @@ elsewhere" is never an answer.
 
 2026-11-29（old-debt-adjudication #8）：后台交付通知的出口绑定、回合占位、发送和
 点击回跳归入现有 `pet/assistant/notify.py::DeliveryNoticeMixin`。面板在写盘确认和
-回复发布之后的原位置调用通知，继续负责交付屏障；通知判定和文案仍可脱离窗口单测。
-`wc -l` 实测 **8136 → 8052**，预算 **8196 → 8102**，余量 **50**。
+回复发布之后的原位置调用通知，继续负责交付屏障。Harness 则由 `HarnessLane.on_terminal`
+在已确认的终态后调用同一出口，不建 journal；正文用终态投影的 `terminal_report` 摘要，
+用线上 `turnId` 占位（每面板最近 64 轮），点击通过 `select_session` 的回执确认打开了线上
+`sessionId`。Harness 的排队界面回调在 GUI 线程先检查面板是否仍存活：销毁后的回调不碰控件、不发
+通知，也不改变 Harness 已记录的终态；面板仅隐藏或最小化仍按原规则通知。真回合、销毁竞态及
+重接守卫见 `tests/test_assistant_harness_delivery_notify.py`。
+旧引擎出口拆分时 `wc -l` 实测 **8136 → 8052**，预算 **8196 → 8102**，余量 **50**。
+
+**面板快照（2026-12-16 纯结构拆分）**：`pet/assistant/panel.py` 实测 **8096 → 7713**，
+预算 **8102**，余量 **389**。崩溃恢复卡与继续/重试/放弃/取回补充的完整职责归 `recovery_card.py`，
+面板只留同名薄钩子。可见线上会话与本地承载来源归 `session_presence.py`，
+派发生命周期归 `dispatch_ticket.py`，历史导航归 `session_navigation.py`，
+GUI 阻塞调用归 `off_gui.py`；面板只保留命令、会话切换与回执接线。
+编辑区草稿仍归 `composer_draft.py::ComposerDraftMixin`，`turn_queue.ComposerOwner`
+定义键，`draft_store.DraftStore` 负责文件和归属索引。
+
+**历史快照（2026-12-02 实测，与上面每一条带日期的历史数字并存，不取代它们）**：把 `wc -l`
+与 `tests/test_architecture.py::test_c_line_structural_line_budgets` 的常量逐项对了一遍，
+三个骨架文件现在是：
+
+| file | `wc -l` 实测 | 预算 | 余量 |
+|---|---:|---:|---:|
+| `pet/assistant/panel.py` | 8066 | 8102 | 36 |
+| `pet/overlay_shell.py` | 6776 | 6782 | 6 |
+| `pet/modern_settings_dialog.py` | 2630 | 2671 | 41 |
+
+上表各历史条目记的是**当日**的实测与当日校准出来的预算，两者都对，只是基准日不同——
+引用任何一格数字前先看它后面那个日期。`pet/overlay_shell.py` 那 6 行余量是全表最窄的一档，
+下一次动它同样先拆职责再说（本节的规矩不变）。
 
 Every batch report must carry a **tidiness self-check**:
 what was cleaned, which duplicated magic numbers were merged, which stale comments
@@ -489,6 +620,11 @@ were corrected, and what was seen but deliberately left (with the reason).
 
 The machine guard is `test_c_line_structural_line_budgets`; it is expected to stay
 green — but green by surgery is worse than red.
+
+First send does not repeat the warmed header refresh or credential warm-up.
+The legacy turn path assembles its executor. A Harness send before first-frame
+warm-up synchronously registers the Python executor if absent. The session rail
+resolves the current workspace only to order multiple workspace groups.
 
 ## Delivery evidence discipline (2026-09-22 起，硬要求)
 
@@ -522,7 +658,8 @@ green — but green by surgery is worse than red.
   `traceability.gitCommit` / `gitClean` 是显式 `null`；`source_manifest.py verify`
   把「声称了提交或干净」判为失败。要回答「这个包出自哪份源码」，就拿源码树重算清单。
 - 排除面是闭集：`target/`、`.git/`、缓存、运行历史（`.sqlite3`/`.lease`/`.log` 等）、
-  二进制资产、凭据与用户配置；凭据类文件名在**打开之前**就被排除，清单里连哈希都不出现。
+  二进制资产、凭据与用户配置；Cargo 输出目录按构建标记识别，自定义目录名（如 `target-memfix`）
+  同样整棵排除，真实源码目录不因名字带 `target` 前缀被误排。凭据类文件名在**打开之前**就被排除，清单里连哈希都不出现。
 - 校验口径：`build_harness_bundle.py verify` 核对源清单带着、自洽（`treeSha256` ＝
   由 `files` 重算）、且与 `pet-harness.manifest.json` 的 `source.sourceManifest` 同源；
   `scripts/source_manifest.py verify --manifest <清单> --root <源码树>` 逐条报多/少/改。
@@ -543,13 +680,26 @@ CI 反复红的代价极高（每轮 5-10 分钟 + 诊断烧调用额度）。�
   隔离出主套件（对齐 webm 生命周期族先例），别在 PR 门禁里赌时序。
 - **跑长套件必须走 `python scripts/ci_shards.py`，不要单进程跑 `pytest tests/`**
   （2026-11-18 复述，成因见脚本自己的文档与
-  `.scratch/ci243/WIN-AV-HUNT-2026-10-13.md`）：Windows 上单进程跑到约 2/3 处会偶发
-  **access violation**（崩点漂移、堆腐蚀签名；mac/Linux 不复现，PySide6 6.11.2 不复现），
-  按收集序切成 4 个独立进程后不再发生。后果不是"多一点红"，而是**归因被骗**：2026-11-18
+  `.scratch/ci243/WIN-AV-HUNT-2026-10-13.md`）：Windows 上长套件会偶发
+  **access violation**（崩点漂移、堆腐蚀签名），按收集序切成 4 个独立进程能止损
+  （少一点"一崩全红"），但不是根治。后果不是"多一点红"，而是**归因被骗**：2026-11-18
   夜用单进程跑 149 个 `tests/test_assistant_*.py`，唯一失败落在
   `test_assistant_k6b1_crash.py` 的崩溃族上，子进程返回 `3221225477` = `0xC0000005`，
   看起来像产品在崩——同一天同一族单独跑却是另一个用例、另一处崩点，正是"崩点漂移"的签名。
   判据：单文件或小族单跑稳定通过、长套件才有 AV ⇒ 先怀疑这条，再怀疑产品。
+  2026-12-10 实测（这一口径为准）：本机正是 PySide6 6.11.2，
+  `python scripts/ci_shards.py --shard 4` **两次尝试中崩一次**（`0xC0000374`，teardown 在
+  `tests/conftest.py:423`），分片并没有让它消失；已定位并修掉一族非 GUI 线程析构 QWidget
+  （`task_tree_view.py` 的四个工作线程改为纯数据 + 跳板投递）。**崩溃不必然是测试环境问题：
+  先按线程/生命周期找根因。** 2026-12-11 同一族又收了两处：目标卡（`goal_conversation_card`）
+  与 `offthread.OffThreadCall` 的 worker 原本握着**卡/对象自己的绑定方法**；现在统一走
+  `offthread.ResultPort`（普通 QObject 跳板），worker 帧里只有纯数据与投递口，控件没了由
+  `offthread.deliver` 记一句再丢（`tests/test_assistant_goal_card_thread_lifetime.py`）。
+  **投递口的强引用归 GUI 侧**（2026-12-11 终审阻断项）：worker 拿到的是
+  `qt_delivery.borrowed_channel` 的记号句柄，跳板的强引用在 `offthread._REACH` 登记表里、
+  `destroyed` 时摘掉，所以"面板先死、worker 后收口"时 wrapper 的最后一次释放仍在 GUI 线程；
+  `qt_delivery.channel` 现在拒绝控件属主（闭包会持有属主），守卫
+  `tests/test_assistant_hop_lifetime.py`。
 - **故意崩族由分片脚本换进程跑，粒度是"每条用例一个 pytest 进程"（2026-11-29）**：
   `scripts/ci_shards.py` 的 `ISOLATED_FAMILIES` 把族内用例在子进程里 `os._exit` 的族
   （现为 `test_assistant_k6b1_crash.py`）摘出所在分片，再按**收集到的 test node** 逐条
@@ -569,6 +719,15 @@ CI 反复红的代价极高（每轮 5-10 分钟 + 诊断烧调用额度）。�
 
 - 诊断类排查能本地复现就不派付费子代理；派子代理必须给齐已知排除项，
   避免重复劳动烧额度。
+- 本机所有 Rust/Python/UI/浏览器测试与构建必须把 `TEMP`、`TMP`、pytest 临时目录、
+  `CARGO_TARGET_DIR` 和浏览器缓存显式指向 `docs/CURRENT.md` 当前指定的仓库外 D 盘目录，
+  不得依赖 C 盘默认 `%TEMP%` 或缓存路径。长任务启动前检查残留进程与目标盘余量；结束后清理
+  可再生中间产物，固定 exe、源清单、真实失败与验收证据保留。同一机器上不得长期并存多套完整
+  debug `target` 或旧 `dist-onedir` / 旧候选 `stage` 包：Rust 全量与 Clippy 结束后即可删除当次
+  `CARGO_TARGET_DIR` 与该批次专属 TEMP 子目录；新候选接管后立即删除被取代的旧 `final-candidate-v*`
+  构建树和 `.scratch` 下已合入 `*-work` 副本的 `target`。每次重门禁启动前检查 `df -h /d`，可用低于
+  25 GiB 时先清理非活跃构建缓存再跑，不允许在工作区无限堆积。派发子代理时也必须在任务书中
+  固定这些目录，不能假设子代理会继承主控的一次性 shell 环境。
 
 Run focused tests before `python -m pytest -q`. Set
 `QT_QPA_PLATFORM=offscreen` in headless environments. A restricted macOS
@@ -608,7 +767,9 @@ When the user points at one screenshot, control, error, or setting, first abstra
 
 ### Product interaction reset (2026-11-20, user mandate)
 
-The top bar owns workspace/model/permission selection; the composer contains only attachment, input, and send/stop. Settings use user goals (`模型 / 对话偏好 / 记忆 / 高级`), not implementation modules. Model management must expose the existing multi-connection catalog and `/models` discovery. Configuration writes keep the existing CAS service as the single writer—never add a second direct SQLite writer. Cards follow the Kimi Code hierarchy (plain assistant prose, action-led tool rows, progressive output disclosure, decision-led approvals), not a colour-only reskin. The binding implementation and acceptance spec is `D:/dsh-pet-4.5/evidence/45/PRODUCT-INTERACTION-RESET-2026-11-20.md`; it supersedes the older five-category and composer-mode-chip decisions.
+The top bar keeps workspace and execution permission adjacent; the composer contains attachment, model selection, input, and send/stop. Settings use user goals (`模型 / 对话偏好 / 记忆 / 高级`), not implementation modules. Model management must expose the existing multi-connection catalog and `/models` discovery. Configuration writes keep the existing CAS service as the single writer—never add a second direct SQLite writer. Cards follow the Kimi Code hierarchy (plain assistant prose, action-led tool rows, progressive output disclosure, decision-led approvals), not a colour-only reskin. The binding implementation and acceptance spec is `D:/dsh-pet-4.5/evidence/45/PRODUCT-INTERACTION-RESET-2026-11-20.md`; it supersedes the older five-category and composer-mode-chip decisions.
+
+**Assistant bold visual reset (2026-12-20).** The assistant uses a fixed 64 px brand rail with a navy identity block; task records sit in the conversation header, settings alone stays at the rail bottom, and conversation search, history and results share one on-demand `SessionLibrary` (`pet/assistant/session_library.py`) and are not duplicated in the rail. Browsing or row actions keep the library open; click or Enter activation dismisses it and restores focus. Settings use a 48 px horizontal category bar, a centred content column capped at 720 px, and the same offset for second-level page headers. Model settings use `ModelWorkspace`: current-model summary, responsive discovery/key columns, then collapsed provider details. Content-owned model layouts from rows through the scroll page use `QLayout.SetMinimumSize` where needed so asynchronous model loading and wide→narrow density changes grow the whole chain instead of clipping the meta line. Keep real Windows QPA captures at 860/940/1440 and DPR 1/1.25/1.5; numeric `heightForWidth` assertions alone are not visual acceptance. The 2026-12 impression-workbench pass keeps this structure, replaces the empty-state hero with a small static colour imprint and real work entries, and restricts light motion to short state-change feedback; application icons remain only in the compact brand and turn identity. DeliveryLedger and SideQuestionPanel use the shared 120ms opacity transition only on their first reveal; refreshes and reduced-motion mode stay immediate.
 
 **Running facts live above the composer (2026-11-21).** Todo ledger, subtasks and
 background services are "what is happening now", not something the assistant said:
@@ -619,13 +780,13 @@ hidden and collapses again when the last one goes; it is driven by its slot widg
 own visibility events, so both `Show`/`Hide` and `ShowToParent`/`HideToParent` must
 count (a hidden dock's child only ever sees the latter). Nothing else — approval
 cards, recovery/reconcile cards, writing confirmations — moves with it. The empty
-state shows the character avatar again (`AssistantEmptyState.avatar`), so the
-"avatar exists but stays hidden" reading is history, not a rule. The visual language
-(2026-11-21 second round, from the user's Kimi Code screenshots) is: activity card and
-approval card are one `FIELD` surface with a hairline border and `theme.RADIUS_ACTIVITY`
-(20), the composer is the same surface at `RADIUS_COMPOSER` (24), and an expanded
-detail/log sits on a second-level soft surface (`ActivitySection`, `SINK`,
-`RADIUS_SECTION` = 20 − 8). Card headers are `title + true count` on top (todo:
+state shows a small static impression mark (`AssistantEmptyState.sigil`), real
+work entries and command keyboard hints; compact application icons remain in the
+brand and turn identity. The visual language
+(2026-12-21 impression-workbench update) is: activity and approval surfaces use
+`FIELD` with a hairline border and `theme.RADIUS_ACTIVITY` (14), the composer uses
+`RADIUS_COMPOSER` (18), and an expanded detail/log sits on a second-level soft
+surface (`ActivitySection`, `SINK`, `RADIUS_SECTION` = 8). Card headers are `title + true count` on top (todo:
 `当前进度` + `完成 n/m`; subtasks: `子任务`, or `鱼群` when the children came from
 fish-school roles, + `n 个 · m 个在跑 · k 个排队` — every slice counted from each row's own
 status, never inferred by subtraction, so a batch that is still queued never reads as
@@ -639,7 +800,7 @@ vectors, never characters: `▸▾✓✕●○⌄⌃` render as tofu in the offs
 tokenise completely: no `__NAME__` may survive `theme.apply_tokens` (Qt drops the whole
 declaration) and the rendered sheet carries **zero** literal colours — guard
 `tests/test_assistant_visual_cleanup.py`. The one primary is `theme.WATER`
-(`#3D5192`); the second blue `#3B5BDB` is gone from every sheet and module, including the
+(`#315F9F`); the second blue `#3B5BDB` is gone from every sheet and module, including the
 settings page's scoped `settings_visual.qss` (its own near-white surface ladder is still
 literal and is owed to the settings batch). Static status is **always painted**:
 `pet/assistant/status_glyph.py::StatusGlyph` serves the activity cards, the message step
@@ -701,13 +862,97 @@ they are referenced by layout code and geometry assertions, and a JSON-editable 
 would be "looks configurable, breaks when you use it".
 
 **2026-11-25 structural rulings.** Three surfaces changed shape; the rules travel with them.
-(a) **「后台目标」has a real entry** — `settings_host.CATEGORIES` is now six items (模型 / 对话偏好 /
-记忆 / 鱼群 / 后台目标 / 高级), and the page is built lazily by `_attach_goal_page` on first
-selection: its `GoalWidget` fires a `goal.list` on `showEvent`, and constructing it eagerly made
-another page miss the one-frame layout budget that
-`test_settings_page_scrolls_instead_of_squeezing_its_rows` pins. Do **not** re-enable
-`ai_settings_entry.assemble(include_goal=True)` to "add" this page — that switch also splits
-技能 / MCP out of the 能力与工具 fold, which is a separate IA decision.
+(a) **「后台目标」had a real entry — and it was withdrawn on 2026-11-30.** `settings_host.CATEGORIES`
+went to six items (模型 / 对话偏好 / 记忆 / 鱼群 / 后台目标 / 高级) on 2026-11-25, the page built
+lazily by `_attach_goal_page`. The user then rejected that panel: what they asked for is goal
+work triggered *during a task*, not a form filled in by hand inside settings. So the form
+(`goal_page.GoalWidget`), `ai_settings_entry.build_goal_page` / `goal_widget` / `GOAL_TITLE`,
+`settings_host._attach_goal_page`, the `CATEGORY_GOAL` nav item and its tab title, and the
+`assemble()`/`open_window()` reload hooks are all gone; `CATEGORIES` is five items again.
+**The logic layer stays**: `goal_page.GoalCard` / `GoalPage`, `goal_criteria`, `goal_attest`,
+`goal_schedule` still own the goal contract. The conversation's activity dock shows ongoing
+workspace goals via `goal_conversation` / `goal_conversation_card`; manual attestation uses
+current session identity and the attempt facts on the engine's criterion row. For a model
+goal without a runner attempt, the engine uses the audited basis turn and a current
+workspace digest, not machine evidence. The card shows the engine's attestation reference
+alongside the human-only verdict. Stopping a goal here means pausing it. The goal strip's
+「继续」 uses `goal_continue` and the normal `session.submit` in the open conversation;
+only the scheduler calls `goal.submitWindow`. The engine binds the continuation to the stored
+goal revision, runs its declared checks, and publishes the turn's terminal after folding goal
+progress. The turn consumer checks ownership and deduplication against the same locked
+projection snapshot; a previous turn's terminal must not settle the continued turn.
+Manual criteria are never machine evidence. Accepted goal-strip gestures also leave
+user-action rows in the conversation's `StepBar`, not tool calls, messages, or task-log entries.
+`goal_action_history` stores those receipts locally per Harness session and branch and restores
+only that conversation's receipts. Local replay skips when no identity is available;
+the engine reload supplies the authoritative scope. Automatic-continuation turns are recognised by
+the engine's durable `automatic_goal_number` (acceptances + the `goal-start` mutation), so their
+injected prompt is not re-rendered as a user message on a machine without local receipts; the local
+sidecar remains the only source for manual 「继续」. A passive goal-strip re-read never disables
+its controls and never swallows a click — the strip can be one read behind, and what a click acts on
+is the engine's current fact, not the strings on that card; a re-read that lands inside a gesture's
+call stack (submitting a turn pumps a nested event loop) is deferred instead of rebuilding the rows
+under the pointer (2026-12-10). Only a gesture that was itself accepted disables the strip, so a
+second click cannot look available while its action would be rejected; that gesture's receipt is the
+only thing that releases it (a receipt from an earlier generation or an earlier gesture leaves the
+current one alone), and a conversation delete releases the in-flight gesture rather than leaving the
+strip disabled for good. A stopped goal never stays in the waiting tiers: discovery, promotion and
+the re-read all drop it, so a paused/cancelled goal can neither buy a turn, revive itself, nor keep
+`goal.read` spinning (2026-12-10). No goal creation form returns to settings. `include_goal` survives as the 技能/MCP fold switch only (name is
+history): `include_goal=True` = the tool/self-test window with 技能 and MCP as their own pages,
+`False` = the in-page host with them folded into 能力与工具. The `ai-settings-goal-*` rules in `assistant_styles.qss` are **already gone; nothing is owed**
+— verified 2026-12-02 with `grep -rn "ai-settings-goal" pet/` returning **zero hits** (exit 1).
+The earlier「待清理」note is closed, not pending; do not carry it forward as debt.
+
+**目标卡的现状（2026-12-02 核对）**：卡片按**工作区**作用域列出，不专属某条对话——「目标属于
+当前工作区，不专属某条对话。」是**归属句**（`goal_conversation_card._GoalRow`），与动作句分开写；
+「点「继续」会在当前打开的对话里进行。」只在「继续」**真的可见**时才上屏（`goal.status in
+RESUMABLE_STATUSES` 且未在运行、预算未耗尽才建那枚按钮；2026-12-11 起这两枚按钮摆在卡的**主布局**
+里，不再收进默认折叠的判据区——收着时那句话就指着一个看不见的按钮），没有继续按钮就不留这句话。引擎原因在本地映射成
+中文（`goal_conversation._REASON_COPY` 六条 + `DECISION_LABELS`），**未知原因只进 tooltip**：
+能对上片段的给一句人话，对不上的退回「目标暂时无法推进，请查看详情。」并把引擎原文放进
+`reason_detail` → `setToolTip`，不上屏。「上次核对留在记录里」与「本次需要重新核对」用
+**durable 签认事件**区分（`goal_card_history.previous_attestations` →
+`GoalCriterionRow.previous_attested`，只有该判据仍在 `uncovered` 且确有上一次签认时才成立），
+不拿时间戳猜。**4.5 不提供定时目标创建入口**：`goal_page.GoalPage` 的 `enable_schedule` /
+`disable_schedule` / `rearm_schedule` / `schedule_state` 是一层**内部能力**（判定层在
+`goal_schedule`，创建仍走既有 `SchedulerService.create_task`），`pet/` 里**没有生产调用**、
+界面上没有入口——`pet/scheduler/harness_action.py:39` 已写明这句。别把「存在一个 `class: goal`
+的定时动作类」读成「用户能按到那一下」。手动点「继续」仍由 `goal_continue` 发起；
+`goal_autocontinue` 在本轮收口后按当前 `goal.read` 的 `status == "active"` 和 decision
+`continue` / `replan` 自动续作。仍须核对预算、已结算回合和修订号，等待中的用户输入或回合优先，不使用计时器。
+**`uncovered=[]` 不能判停**（2026-12-14）。`GoalRecord::create` 初始就是空表，机器判据全过且独立评审
+要求继续时，`fold_observation` 也可给出空表、有证据和 `active/continue`。按本次 `storedRevision` 核对基准
+并提交 `expectedRevision`，不根据证据或 `nextAction` 重判。评审通过后的 `completed`、评审不可用或停滞
+触发的 `paused`、`waiting_review` / `waiting_user`、阻塞及取消均不自动续作。
+模型目标的原话只认引擎记录的 `basis`（`goal_card_history.recorded_goal_sources` 只读它，不猜），
+但**2026-12-11 引擎改口之后 `objective` 本身就是那句原话**（`goal.create` 工具把事实源恒设成
+`basis`，模型自己那句搬进 `objectiveLabel`）：卡片主标题只写一次原话，有独立标签（非空且与
+`objective` 不同）才摆副标题「模型归纳：…」，同一句不再分列两遍；`goal_provenance` 的字面
+核对只判**模型的独立标签**（`drift_from_quote`），同源文本不判、旧记录（没有 `objectiveLabel`、
+`objective` 仍是模型改写）照旧两份分列并点名缺词。
+产品自己的 `goal.create` RPC 没有 basis 字段，所以发出去之前先用同一规则拦（缺词即拒，拒因点名缺的词）。
+**用户优先，但不是丢弃**（2026-12-08）：普通插话 / 排队 / 回答提问先把用户那一轮跑完，
+被挤开的续作决定按 `goalId` 去重，先进先出。等待部三级、各自有界、各自一句上屏原因（2026-12-10）：
+主队列 32 条带着这次决定自己的基准回合，满了进候补 32 条，候补也满则进「这次没排上」32 条并在状态行点名；
+三级都**不驱逐**已经排着的那条——第 33 条有自己的候补原因，不会把第 1 条静默顶掉。
+「这次没排上」不是丢弃：槽位释放、重开助手、下一轮结算任一发生，就按 store 当前事实 `goal.read` 一次再决定
+（幂等靠 `goalId` 去重与引擎 `spent/consumed` 互校），真实暂停 / 取消 / 判据已满足都不买下一轮。
+候补升上来同样先 `goal.read` 一次；主队列那份基准回合若已被用户那一轮改过
+（`goal.update`，正是「恢复旧目标」那条路），提交被拒之后按目标自己的已结算回合再试一次。
+真正会把最早那条静默挤掉的是「这一轮绑定了哪些目标」的读：它同样有候补一级，
+排满时拒新的回合并留原因，不再驱逐最早那一条（原先第 33 条会把第 1 条删掉）。
+用户那一轮收口后**逐个**按引擎当前事实重读，
+`afterTurn` 仍是目标自己的回合，一次只放一个（`_pending` 是并发闸）。用户回合占用期间卡片说明等待原因。
+`/stop`、用户暂停、取消与失败沿用各自的停止规则并保留可见原因。普通隐藏与最小化允许符合条件的目标自动续作，
+无需恢复可见，也不生成新的用户消息。确认关闭只保留在途回合，重开后按引擎当前状态核对待续目标。续作额度只认引擎目标的
+`budget.maxContinuations`，产品不另设轮数上限；旧配置中的本地上限按未知键处理，不迁移、不覆盖。
+额度耗尽不是「还有没收尾的动作」：这一轮先按已停稳收口，被挤开的目标各自 `goal.read` 一次，
+再按目标自己的记录续作或逐条可见停止，不许整批判死。关窗保留只保留当前轮。
+**这张卡上的预算出口只有一个**（2026-12-13 勘误）：额度用完时它多出的那枚是「加预算并继续」
+（原地加额度、同一批判据与证据）；「不加预算，新开一轮」属于单轮资源预算卡，不在这张卡上——
+两张卡的出口对照见下面「预算耗尽后的续作是人的动作」那段。
+
 (b) **Clicking a session-group header switches workspace** — the header carries the real
 workspace path in `chrome.GROUP_PATH_ROLE` (the display label is disambiguated to `父目录/名` and
 empty workspaces collapse to 「其他对话」, so the label is never a lookup key), the sidebar emits
@@ -730,9 +975,46 @@ share a colour. Two delete semantics are named differently: a model delete is pe
 instead of `✓/✗/⊘` and shares the settings row height (48). Settings column vs chat column
 is **measured, not forced**: they are two centred columns (720 vs 760), so at narrow widths
 the settings column may sit up to 24px left of the chat text and up to 32px right at 1440 —
-`tests/test_assistant_settings_unify.py` pins that bound; the goal page is not assembled
-in-page (`include_goal=False`), so its `ai-settings-window`-prefixed rules serve the
-standalone window only.
+`tests/test_assistant_settings_unify.py` pins that bound; the goal page is gone (2026-11-30),
+so its `ai-settings-window`-prefixed rules match nothing until the QSS cleanup batch.
+
+**验收停在人身上（2026-12-09）**：一次回合以 `goal.update(submit_review)` 收口时，机器判据全过且
+没有 `manual` 判据 → 引擎直接记 `completed`；机器判据全过、只剩 `manual` → `waiting_review`
+（decision `ask_user`，终态，自动续作不碰）；任一机器判据未过 → 仍 `active`，继续工作而不进验收。
+产品把 `waiting_review` 接进三张既有状态表（`goal_conversation.RESUMABLE_STATUSES` 可见、
+`goal_conversation_card.STATUS_TITLES` / `goal_page.STATUS_LABELS` 都是「待你验收」），判据区默认展开；
+原因句只说「工作已提交验收：机器判据都满足了，只剩你要核对的人工判据」。**只有真实点击**才发一次
+`goal.attestManual`，读列表/重画/迟到刷新都不代签；部分签认后引擎仍停在 `waiting_review`
+（回执写「仍在等你验收其余判据」），全部 manual 判据签认后引擎才按判据表记 `completed`。
+`waiting_review` 豁免 `completionProposals` 提案闸——那道闸的语义是 `waiting_user`（模型还没提完成），
+不许拿落后的提案数拒绝引擎已经点名的签认入口。
+
+**预算耗尽后的续作是人的动作（2026-12-09）**：预算终态不再按「还有没收尾的动作」整批停掉等着的目标；
+这一轮按已停稳收口后，各目标按自己的 `goal.read` 决定续作还是可见停止。
+**出口要按卡分开写（2026-12-13 勘误，按代码复核；旧文案把两个出口记在同一张卡上）**：
+① **目标卡**（`pet/assistant/goal_conversation_card.py`）——耗尽的上限只由 `GoalCard.exhausted_limits()`
+给出（`u64::MAX` 哨兵不算耗尽，`pet/assistant/goal_conversation.py:156`），它只给「加预算并继续」
+（`BUDGET_ADD_BUTTON` `goal_conversation_card.py:19`，`_budget_action` `:218`，动作 `extend` →
+`goal_conversation.resume(budget_add=…)` `:529`）：同一目标、同一批判据与证据，原地加额度；
+这张卡**不给**「不加预算，新开一轮」。
+② **单轮资源预算卡**（`BudgetTopUpCard`，`pet/assistant/harness_lane.py:448`；由
+`_show_budget_top_up_card` `:2748` 挂在预算耗尽的那一轮之后）——两个出口并排：上面写着要追加多少的
+「再给这一轮 N 次请求 / N 分钟，继续」（`budget_top_up.offer(...).action_text` `:211`，提交载荷带
+`budgetTopUp`，受理入口 `harness_lane.grant_budget_top_up` `:2690`），以及「不加预算，新开一轮」
+（`keep_text` `budget_top_up.py:212`，入口 `harness_lane.keep_without_budget` `:2629`，
+从用户上一轮原话重开普通回合，不碰已耗尽的续作额度，避免再撞同一个 `goal.resume` 拒绝）。
+续作受理后 `_last` 保留用户上一轮的原话/显示文本/附件锚点，只补 `goal_id`；追加预算与普通「继续」
+都声明 `originalUserText`，没有上一轮时才退回续作轮自己的事实（此时没有原话可声明）。
+不加预算那条是新开一轮，不是自动续作；自动续作仍不代用户追加资源。
+
+**续作回合的 scheduleHost 回执（2026-12-09）**：`goalContinuation` / `budgetTopUp` 回合没有本轮
+原话，但它们仍是这一轮的宿主。连接协商了 `scheduleHost.v1` 时，能绑就绑真实 `_Binding`，回执
+由真实 operation 给出；只有「这条连接没协商这个能力」（还没有 HELLO）才返回 `None`，此时本来就
+不会有定向帧。其余不能服务的形状（非 UI 回合、实例事实缺失、面板已释放/已提交释放、桥正在停）
+一律 `_RefusalBinding`，请求得到 `{"status":"invalid","code":"host_not_bound"}` 的明确回执——
+不许因为缺 `originalUserText` 或带 `budgetTopUp` 就提前弃权，把「能回答的请求」变成没有回执的定向帧。
+这不新增定时目标创建入口：`scheduleHost` 只服务引擎回合里已有的调度工具请求，4.5 的设置页仍然没有
+定时目标创建表单。
 
 **Static visual close-out (2026-11-21 sixth round).** The empty state's welcome block is
 **centred as a whole inside the content column** (the holder is a 320-ish block between two
@@ -750,6 +1032,10 @@ summary collapses with a **fold** (`Chevron(stem=False)`), a single step opens i
 output with a **stemmed arrow**; never render the same arrow twice in one message. The
 32px circle keys (send/attach/stop) share radius 16, row-tail actions stay 24, in-card
 actions 28; hover never borrows the selection wash.
+
+**Assistant impression-workbench reset (2026-12-21).** The assistant turn has one stable `turn_header.TurnHeader`: the existing 32px application avatar, `肥鱼`, and the real `StepBar.activity_text()` summary. The answer precedes progressive work evidence; streaming with no answer yet still shows the current action immediately. `StepBar.lines()`, tool identity, output paging, failure reveal and expansion intent are unchanged. Expanded command/path/diff/test evidence uses the engineering mono font and a quiet secondary surface. Body text is 16px, the assistant uses the full 760px content column, and the composer starts at 96px then grows with the real text layout up to `COMPOSER_MAX_HEIGHT`/35% of the window before scrolling internally. The model selector uses the 13px auxiliary scale. The empty state uses a small 180×84 static colour imprint, 28px title and two or more real work entries; complete keyboard guidance lives in command help/tooltips rather than being repeated on the page. `side_question_ui.py` projects controller-supplied `SideQuestionResult` read-only: right rail at wide widths, above the composer at narrow widths; it never enters the fish school or supplies its own answer. Fish rows state role + work + current action; summaries use running / waiting to start / waiting to merge and result-pending language. Model settings put the existing live `model_overview.CurrentModelSummary` first, then model discovery, key/test, and the collapsed provider group, with flat section separators rather than repeated form cards. Current evidence: `.scratch/45-release/ui-main-final/`; component guards: `tests/test_assistant_turn_rail.py`, `tests/test_assistant_impression.py`, `tests/test_assistant_side_question_ui.py` and `tests/test_assistant_overhaul_models.py`.
+
+**Assistant work-axis rebuild (2026-12-21; supersedes the preceding 760px/gray-tool-card composition).** `theme.CONTENT_COLUMN_MAX` is 960. User messages are full-row goal briefs with a small `目标` label. Assistant turns keep plain 16px prose; at `TURN_ANCHOR_MIN_WIDTH` the existing `TurnHeader` moves into a 112px anchor gutter and its duplicate activity summary is hidden, while narrow turns restore the header above the response. `conversation_visual.py` owns this responsive composition and `DeliveryLedger`; `cards.py` only wires it. Expanded tools use a continuous hairline evidence rail, not a gray card. Their collapsed toggle keeps first action + true count, while the expanded toggle reads `工具证据 · N 步 · 收起`; full output, artifact and stop semantics are unchanged. `DeliveryLedger` appears only for real projected artifacts and opens them through `StepBar.open_artifact`. `ActivityDock` is a flat ledger with top/bottom rules and internal scrolling; it is not a message card. Empty state uses a responsive two-column work row at ≥700px of holder width and stacks below it; `SuggestionRow` itself switches to title-over-detail at <520px. `/btw` keeps its right/composer placement with a 17px answer. Model current state is a flat summary without the banner field. Evidence: `.scratch/45-release/ui-main-final/`; guards include `tests/test_assistant_turn_rail.py`, `tests/test_assistant_empty_state_padding.py`, `tests/test_assistant_activity_visual.py`, `tests/test_assistant_side_question_ui.py` and `tests/test_assistant_overhaul_models.py`.
 
 ### Visual claims need the current render (2026-11-19, 主控自认过一次失误)
 
@@ -854,11 +1140,15 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   formula (the probe world's bounds are its union too — never "logical union of
   `availableGeometry()` minus the window's logical origin", which puts the edge
   in the middle of the neighbour screen; see contract §3.1), and mixed-DPI
-  cross-screen is an **experimental switch, default off**
-  (`allow_cross_screen_mixed_dpr`) that is only live while the switch is on, every
-  screen has its own window, and every window's basis is trustworthy — anything
-  missing falls back to "pets stay on the startup screen" plus one log line. It is
-  **not verified on a real mixed-scaling dual-screen machine here**; the per-tick
+  cross-screen is **always on** since 4.5 close-out (2026-11-30, user run-tested it
+  on their own mixed-scaling dual-screen): live only while the parent
+  `allow_cross_screen` is on, every screen has its own window, and every window's
+  basis is trustworthy — anything missing falls back to "pets stay on the startup
+  screen" plus one log line. The experimental row is gone from the settings page and
+  `allow_cross_screen_mixed_dpr` is a **compat key with zero read points** (kept, and
+  registered in `legacy_config_keys`, only so an old `false` on disk is not lost —
+  a default flip could not reach installed users whose file already says `false`).
+  The per-tick
   handover pass must evaluate each sprite exactly once (evaluating a straddling
   sprite twice hands it back and forth across the seam). **The pet never picks a
   cross-screen target by itself** (2026-11-18 范围裁定，Astra2620）：自主跨屏漫游
@@ -918,6 +1208,9 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   落点**（`plan-mode/<sid>.json`）——旧引擎由 `submit_plan` 工具喂它，默认引擎由 harness 的
   `plan.update` 快照经 `harness_lane._adopt_harness_plan` 喂**同一个** `plan_mode.submit`，
   所以批准/改一改/放弃与闸门仍是一个状态机，harness 的 todo 不是"第二份计划"。
+  规划中和等批准时，回合结束只采纳该回合产生的计划更新；计划卡提交渲染时的版本，
+  状态机拒绝过期批准。`plan_approval.py` 通过当前 Harness lane 派发已批准版本，只有关闭
+  Harness 时才走旧引擎；批准和启动都不代表任务已完成。
   守卫：`crates/pet-harness/tests/plan_mode_gate.rs`、`tests/test_assistant_harness_plan_mode.py`、
   `tests/test_assistant_harness_plan_mode_e2e.py`（真 `pet-harness` 进程）、
   `tests/test_assistant_harness_plan_card.py`；契约 `contracts/permission.md` P11b。
@@ -1031,6 +1324,8 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   journal 也要等 store flush，缺 fold 不能授权成功。工具未解决失败、截断、降级、拒写不得报完成；
   自动 follow-up 不得抢占旧轮句柄，旧轮屏障不得覆盖新轮镜像，迟到停止由实际 stopped/finished
   路径统一结算。补充消息被 writer 拒绝时不消费 pending、不派发 follow-up。
+- 父任务请求池拒绝由 Harness 写 `failed · budget_parent_exhausted`。历史保留结构化 `reasonCodes`；实时、历史和通知经 `harness_projection.product_reason_codes` 读取 `terminal_report`。仅修复前录下的 `provider_error` 且 `detail` 等于已知父预算拒绝原文时，读侧兼容为专用码；不改终态或库中封套，不解释其他自由文本。
+- **助手在同一回合推进目标**：启动参数 `--turn-checkpoints` 启用串行检查点，不注入请求次数上限。调用方显式请求上限仍有效；墙钟默认与产品看门狗出自同一值。资源耗尽和用户叫停不会触发自动开新回合。
 - **"没有人判过"与"判过没通过"是两个码**（2026-11-14，D4.5-A8；Harness 侧
   `crates/pet-loop/src/lib.rs::finish_inconclusive`，产品侧
   `pet/chat/terminal_reason.py::REASON_VERIFICATION_INCONCLUSIVE`、`terminal_report._TEXTS`、
@@ -1039,8 +1334,14 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   判据命令不存在 / 环境不可复现 / 验证器自己超时·输出超限·无退出码），它带 `partial:true` 的
   草稿交付、`pendingItems`（点明缺哪条判据、怎么补）与 `partialResultsRef`；`verification_failed`
   说的是"判据判过、而且没通过"，两者**不许共用一句人话**（共用就是把用户的回答判成失败，而它
-  从没被检查过）。三条纪律：① 四值仍是 `failed`——没有第五个"部分完成"态，部分性由
-  `partialResultsRef`+`pendingItems`+原因码表达，所以**不要**为它新造终态或新造 outcome；
+  从没被检查过）。三条纪律：① 这个码的产品四值仍是 `failed`——它是"没人判过"，不是
+  "部分完成"；Harness 的终态**确实有五个**（`harness_projection.TERMINAL_STATES`，2026-11-17
+  起）：`completed` 独立核验通过、`failed` 没做成、`cancelled` 你让停的、`budget_exhausted`
+  预算用尽没跑完、`delivered_unverified` 已答复交付但没有判据核验过。第五态既不是这个码的
+  终态、也不是"部分完成"；部分性由 `partialResultsRef`+`pendingItems`+原因码表达，所以
+  **不要**为"部分完成"新造终态。产品账本那层仍是四值（`turn_journal.OUTCOMES`：
+  completed / failed / stopped / abandoned），第五终态**刻意不落四值**
+  （`harness_projection.OUTCOME_BY_TERMINAL` 里没有它，落空串）——不要给它补一个 outcome；
   ② 面板上"结论"与"要补什么"分两处说：状态行/结论行走 `terminal_report`，`pendingItems` 原文
   挂持久问题行（键 `problem_notice.PROBLEM_VERIFICATION`，下一轮派发时由 `harness_lane._dispatch` 撤掉，
   与 `INCONCLUSIVE_NOTICE` 同一句话），headless 走 `turn_finished.pending_items` 与
@@ -1057,6 +1358,22 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   `tests/test_assistant_terminal_codes.py` 的两两不同守卫与
   `tests/test_harness_projection.py::test_every_registered_harness_reason_code_has_a_product_mapping`；
   Rust 侧 `crates/pet-harness/tests/verification_inconclusive.rs`。
+- **"没有判据"与"判据给不出结论"是两个产品码**（2026-12-10；`pet/chat/terminal_reason.py`
+  的 `REASON_DELIVERED_WITHOUT_CRITERIA`、`terminal_report._TEXTS` 与 `UNJUDGED_CODES`、
+  `harness_projection.HARNESS_REASON_MAP`）。第五终态 `delivered_unverified` 的唯一原始码
+  `delivered_without_criteria`（提交里没有声明 VerifySpec）曾经与第四态的
+  `verification_inconclusive`（有判据、验证器给不出结论）映射成**同一个**产品码
+  `turn_verification_inconclusive`，而终态直接来自 `terminalState`——于是同一个产品码在
+  同一条臂里既对应 `failed` 又对应 `delivered_unverified`，落盘的 `reasonCodes` 解释不了
+  差异。现在各占一格：措辞两句不同（`已交付 · 未独立核验` / `已答复，未独立核验。`）、
+  档不同（`inconclusive` / `delivered_unverified`，后者在 `NO_ACTION_KINDS` 里，不给
+  「再跑一次」），**只是"不许被说成没做成"这一条口径同源**（`is_inconclusive` 认两码，
+  它回答口径、不回答身份）。原始码始终留在 `harness_reason_codes` 与 `projection_digest`
+  里，用户可见那一行不许出现它。守卫：
+  `tests/test_harness_projection.py::test_each_unjudged_code_keeps_its_own_terminal_and_its_own_product_code`
+  （含机器码表驱动的 `test_no_product_code_spans_two_terminal_states_without_one_harness_code_behind_it`：
+  一个产品码跨两个终态时，必须有一条原始码自己就登记在这两个终态下，泛化桶 `turn_failed`
+  是唯一的例外且例外集合钉死）、`tests/test_delivered_unverified_surface.py`。
 - **模型能力是一条声明，照片是一条独立通路**（2026-11-14，D4.5-A9；
   `pet/assistant/harness_session.py::capability_args`、`harness_context.build(images=…)`、
   `harness_attachments.image_candidates`、`harness_lane.image_transport_notice`）。三条纪律：
@@ -1082,6 +1399,22 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   守卫：`tests/test_assistant_harness_capabilities.py`（声明三态/出厂默认那一格/载荷形状/
   `unmapped` 退路/通知措辞/超窗终态人话）。超窗终态是独立产品码 `turn_context_overflow`
   （`pet/chat/terminal_reason.py`），措辞与「完成」「这一轮没做成」「压缩后答成」三句都不同。
+- **图片没以原生视觉送出时，先跑一次本机 OCR，再把"模型拿到了什么"当面说清**
+  （2026-12-10，`pet/assistant/image_ocr.py`、`image_degrade.produce_ocr_text`、
+  `harness_lane._prepare_image_degradation`、`agent_headless._image_notice_facts`）。
+  四条不许回退的口径：① 只有声明是 ``True`` 才是原生视觉，那一档**一次都不跑** OCR
+  （模型真的拿到了图，再塞一段"从图里认出来的字"会让它以为图没送到）；``False`` 与
+  ``None`` 都是"图片不发"（Harness 对未声明的缺省同样不发），两档都降级。② OCR 跑在
+  **准备附件那条 worker 线程**上（一批图一个识别子进程，最多 4 张 / 单张 8 MiB /
+  20 秒），识别出来的文字带 `image_degrade.LABEL_OCR_TEXT` 进本轮正文，图片引用照旧进
+  `payload.attachments`——发不发仍由声明决定，产品不假装视觉生效。③ 降级闭集加
+  `empty_text`（识别跑过但没读到字，与"没有 OCR 能力"是两句话），失败一律落
+  `unavailable` 并带原因，**不许**落成 `ocr_text`。④ 坏图/超预算/提交失败三档必须可达：
+  坏图的判据在**候选**上算（`harness_context.image_facts`：总数取候选与引用的较大者），
+  不许在幸存者里算出 0；提交失败与终态 `turn_context_overflow` 到达时要**改口**，
+  headless 也走同一句（`_image_transport_text`），未声明那一轮不再一个字都不说。
+  云端可选档 `pet/assistant/ocr_cloud.py` **没有生产接线**（`pet/` 零调用、无设置开关），
+  注释按这个事实写。守卫：`tests/test_assistant_image_ocr_fallback.py`。
 - **视频声明不是传输能力**：当前四种连接协议均无视频附件传输；模型设置只读回显原视频
   三态并解释原因，不改档、不补未知声明。`tests/test_assistant_video_transport_matrix.py`
   同时守设置禁用与发送边界。
@@ -1100,7 +1433,13 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   读数的人。面板这一侧只剩「调用 + 记住结果」：编排与措辞在
   `pet/assistant/attachment_lifecycle.py`（不认 Qt、不认面板状态）。③ 面板与 headless 读**同一份**
   `attachment_store.provenance_report()`
-  （headless 进 `trace.attachments`），别各拼一份。守卫：
+  （headless 进 `trace.attachments`），别各拼一份。④ **工作区级的 pin 记着声明者**：附件根
+  和 `.stage-state.json` 是**整个工作区**共用的，一个工作区里可以同时开着好几个会话，所以
+  `harness_attachments.pin(owner=...)` 只收那本账的键（会话 id），`release_stale_pins(owner=...)`
+  只撤**自己声明过**的那几条——别人的 pin 是别人的引用声明，撤了它那份副本几轮之后就会被当
+  旧副本收走；没有 owner 的旧记录读成「认不出」，按「宁可多留」处理（本账 re-pin 同一条时补上）。
+  守卫：`tests/test_assistant_harness_attachment_safety.py`、
+  `tests/test_assistant_attachment_ledger_wiring.py`、
   `tests/test_assistant_attachment_provenance.py`、
   `tests/test_assistant_attachment_cleanup.py`；资源采样
   `evidence/45/a11-attachments/run_attachment_resources.py`（固定 200 ms 采附件树的
@@ -1514,3 +1853,62 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   子进程退出或日志换代才收手；**没有时间上限**（dsh 可连续跑几天，到点收工等于把之后
   的凭据留在盘上），只擦/只记内存、绝不开页。动这里请连
   `tests/test_harness_launcher.py` 的脱敏/半行/迟到/补开一次/全生命周期用例一起跑。
+
+### Calendar history memory
+
+`pet/memory_digest_core.py` owns the calendar and scale selection rules. Chat first
+filters its existing warm window, then reserves the newest candidate per day/week/month
+scale, coalesces identical summary bodies and fills remaining slots by recency. Its
+renderer still owns the 300-character and three-entry limits and keeps the single-row
+fallback. Harness C4 uses this selector over age-band candidates, a bounded sequence
+backscan with independent day/week/month cache quotas. Harness owns eligibility and
+original text. The final review checks selected excerpts against scoped references and
+original bytes. An authenticated own-branch excerpt below the current retention floor
+is labelled `past-retention` and is unavailable to original readback. On provider assembly, marked C4
+excerpt rows that exactly equal an already assembled user message are omitted;
+ordinary user messages and the current request are not removed. Historical model
+transcripts and mechanical compaction omit the application’s per-request C4 copy;
+the exact submitted content remains available for audit.
+
+### Assistant calendar history memory
+
+The Harness lane preserves the exact composer snapshot at send time, before asynchronous
+attachment preparation. This does not recover CR/LF bytes normalized earlier by Qt;
+the explicit submission protocol preserves CR/LF it receives. Only declared ordinary
+UI input becomes `userTextRef`; `contentRef` is not proof of original words.
+`harness_digest.py` consumes the engine's scoped published history and invalidation
+watermarks, not the navigation index. The deterministic local-calendar projection stores
+no transcript, rechecks the active references before serving original text, and puts each
+excerpt on the wire once per context representation with day/week/month labels. No
+model is used to produce the digest. A missing or unreadable authority never enables a
+fallback to older or wider history. The last successful source review in `render` is
+the in-flight point: a later invalidation cannot retract that request; a subsequent
+send re-reads authority and cannot use the invalidated excerpt. Bounded render reads
+content-addressed local blobs after authorization, verifies the hash and rechecks
+references; original-by-key readback still uses the public blob RPC. The Harness lane
+reuses the attachment preparation worker and its session/epoch cancellation barrier for
+C4 even on sends with no attachments. A cold attachment retry resolves original text
+from the visible journal and matches the attachment ledger only by the accepted
+profile/backend/session/branch/turn identity, never by similar text. Missing attachment
+proof is unknown; a text-only cold retry requires an explicit accepted empty row and
+never consumes the current draft's tray. Compose input is consumed only after receipt;
+preparation can fail without clearing the draft or creating a turn bubble/job. C4
+review pins the connection and branch; submission discards the digest on mismatch.
+Attachment staging pins its own copy before pruning; one session never withdraws
+another session's workspace pins. The workspace lock is process-local: source
+artifacts with unreadable identity are kept rather than treated as expendable.
+Deletion and clear use the accepted Harness session key for the attachment ledger,
+and also clean the old product session key when they differ.
+
+Harness `history.invalidate` sets a shared visible-history boundary for transcript,
+search, ordinary model history, compaction, and C4; journal/blob audit retention is
+separate. Clear keeps the session ID and admits later turns; deletion refuses further
+submissions to that ID. Forget and purge exclude fact memory and C4 excerpts, but do
+not clear the ordinary transcript. C4 is in the labelled user background (`context.history`),
+not the application rules (`context.system`). Subscribed clients get the v1
+metadata-only history boundary on the existing reliable channel. Clear/delete and
+recall retire the scoped prefix; forget/purge only invalidate derived fact memory.
+Reconnect obtains authority from the store, and a notice cannot recall a request
+already accepted by the provider. Harness resolves replacement branches from the
+published fork records; the product’s recall JSON is a local UI hint, not the
+source of the identity used for an ordinary Harness request.

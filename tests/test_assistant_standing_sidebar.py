@@ -1,16 +1,5 @@
 # -*- coding: utf-8 -*-
-"""常驻侧栏骨架回接（2026-11-01，本版唯一一刀 UI 结构回退）。
-
-ops5.5 评审的结论是"单列外壳丢了导航"，本版按 10-26 的常驻侧栏骨架回接，但一条新
-能力都不许丢：改名/删除/搜索、草稿与滚动/焦点恢复、忙时导航、设置与任务记录页。
-
-**红测试先行的理由**：这里钉的是**导航与几何行为**（宽度、接缝、入口位置、点一条会话
-真的换会话、输入区两种状态同一个底部、用户气泡贴右），不是 QSS 字符串。只有行为红过
-一次、改完再绿，才能证明"回接骨架"不是一次重新排版。
-
-被本文件取代的旧断言（原文保留在各用例 docstring 里）：A1 的"没有常驻侧栏 / 顶栏三个
-入口 / 整页历史"那一组——它们记录的是当时那一版的决定，本版按评审把结构回退。
-"""
+"""64px 品牌栏与按需会话库的导航、几何和既有会话行为。"""
 from __future__ import annotations
 
 import os
@@ -68,28 +57,20 @@ def _blocks(sheet: str) -> list[tuple[str, dict[str, str]]]:
 
 
 # ============================================================ 一、宽度与接缝
-def test_the_sidebar_width_is_208_and_200_on_the_narrow_end():
-    """宽度策略是**纯函数**：208，860–1099 收 200，不给第三档。
-
-    为什么上限写在 1099：这一版的三档截图里 860 与 940 都是窄端（200），1100 起才回到
-    208；把它写成纯函数，几何测试与 QSS 之外的自绘零件读的是同一处真值。
-    """
+def test_the_brand_rail_is_64_at_every_window_width():
+    """品牌栏宽度只有一个来源，不随窗口宽度跳动。"""
     from pet.assistant.sidebar import sidebar_width
 
-    assert sidebar_width(1200) == 208
-    assert sidebar_width(1100) == 208, "1100 已经越过窄端"
-    assert sidebar_width(1099) == 200
-    assert sidebar_width(940) == 200, "940 是基准窄窗"
-    assert sidebar_width(860) == 200
-    assert sidebar_width(800) == 200, "比设计下限还窄也只有 200 这一档"
+    for width in (1200, 1100, 1099, 940, 860, 800):
+        assert sidebar_width(width) == 64
 
 
 @pytest.mark.parametrize(
     "width,height,expected",
-    ((860, 580, 200), (940, 680, 200), (1099, 680, 200),
-     (1100, 680, 208), (1200, 800, 208)),
+    ((860, 580, 64), (940, 680, 64), (1099, 680, 64),
+     (1100, 680, 64), (1200, 800, 64)),
 )
-def test_the_standing_sidebar_keeps_its_width_and_the_main_area_starts_at_its_edge(
+def test_the_brand_rail_keeps_its_width_and_the_main_area_starts_at_its_edge(
         tmp_path, width, height, expected):
     """侧栏贯穿整窗高度，主区紧贴它的右缘（两列之间只有 1px 接缝，没有空隙）。"""
     panel, _service, _cfg = _panel(tmp_path)
@@ -111,8 +92,8 @@ def test_the_standing_sidebar_keeps_its_width_and_the_main_area_starts_at_its_ed
         _pump_deferred()
 
 
-def test_the_sidebar_paints_canvas_and_the_main_area_stays_white(tmp_path):
-    """侧栏是 CANVAS、主区是 SURFACE、两者之间 1px BORDER：三种表面各归各位。
+def test_the_sidebar_paints_page_surface_and_the_main_area_stays_white(tmp_path):
+    """品牌栏与主区共用 SURFACE，右侧只有 1px BORDER 接缝。
 
     只判**上屏的那一份样式表**（令牌已替换），不判模板文本——所以色值漂了会红。
     """
@@ -122,7 +103,7 @@ def test_the_sidebar_paints_canvas_and_the_main_area_stays_white(tmp_path):
         blocks = dict(_blocks(sheet))
         rail = blocks.get("QFrame#assistant-rail")
         assert rail is not None, "侧栏没有自己的样式块"
-        assert rail.get("background") == theme.CANVAS
+        assert rail.get("background") == theme.SURFACE
         assert rail.get("border-right") == f"1px solid {theme.BORDER}"
         main = blocks.get("QFrame#assistant-main")
         assert main is not None and main.get("background") == theme.SURFACE
@@ -132,32 +113,27 @@ def test_the_sidebar_paints_canvas_and_the_main_area_stays_white(tmp_path):
 
 
 # ============================================================ 二、侧栏里有什么
-def test_the_sidebar_carries_brand_new_chat_search_list_and_the_two_bottom_entries(tmp_path):
-    """五块内容按顺序落在侧栏里：品牌 → 新对话 → 搜索 → 会话列表 → 底部两个入口。
-
-    这一条同时钉住"底部"这件事：入口贴着侧栏下沿，而且排在会话列表下面。
-
-    2026-11-11 D3.3 第 7 条改写：底部从三颗变两颗——「旧数据迁移」是一次性维护动作，
-    不该与「设置」「任务记录」平级常驻，入口搬进设置页高级一层。旧断言读的
-    `rail.migration_button` 现在**不存在**，这是本批要钉的新事实。
-    """
+def test_the_sidebar_carries_brand_actions_and_two_bottom_entries(tmp_path):
+    """品牌栏依次放品牌、新对话、按需会话入口与底部两个页面入口。"""
     panel, _service, _cfg = _panel(tmp_path)
     try:
         _showing(panel, 940, 680)
         rail = panel.sidebar
-        assert rail.wordmark.text() == "肥鱼助手"
+        assert rail.wordmark.text() == "肥鱼"
         assert rail.brand_mark.objectName() == "assistant-pet-avatar"
-        assert rail.brand_mark.width() == theme.AVATAR_BRAND == 36
+        assert rail.brand_mark.width() == theme.AVATAR_BRAND == 44
 
         assert rail.new_session_button.objectName() == "assistant-new-session"
         assert "新对话" in rail.new_session_button.text()
 
         assert rail.session_search.objectName() == "assistant-session-search"
         assert rail.session_search.placeholderText() == "搜索会话"
-        assert panel.session_search is rail.session_search, "搜索框就是侧栏那一个（不复制第二份）"
+        assert panel.session_search is rail.session_search, "搜索框复用会话库里的同一份"
         assert panel.session_list is rail.session_list
         assert rail.session_list.objectName() == "assistant-session-list"
-        assert rail.sessions_heading.text() == "会话"
+        assert rail.sessions_button.text() == "会话"
+        assert not rail.session_search.isVisibleTo(panel)
+        assert not rail.session_list.isVisibleTo(panel)
 
         assert rail.settings_button.objectName() == "assistant-rail-settings"
         assert rail.settings_button.text() == "设置"
@@ -168,16 +144,14 @@ def test_the_sidebar_carries_brand_new_chat_search_list_and_the_two_bottom_entri
 
         order = [
             _top_in_rail(panel, widget) for widget in (
-                rail.brand_mark, rail.new_session_button, rail.session_search,
-                rail.sessions_heading, rail.session_list, rail.settings_button,
+                rail.brand_mark, rail.new_session_button, rail.sessions_button,
+                rail.settings_button,
             )
         ]
         assert order == sorted(order), order
-        # 列表吃掉中间所有的空：底部入口贴在侧栏下沿（最后一条是任务记录）
-        tail = (rail.task_log_button.mapTo(rail, rail.task_log_button.rect().bottomLeft()).y())
-        assert rail.height() - tail <= 16, f"底部入口离下沿 {rail.height() - tail}px"
-        assert _top_in_rail(panel, rail.settings_button) < _top_in_rail(
-            panel, rail.task_log_button)
+        tail = rail.settings_button.mapTo(rail, rail.settings_button.rect().bottomLeft()).y()
+        assert 0 < rail.height() - tail <= 24
+        assert rail.task_log_button.parentWidget() is panel.header
     finally:
         panel.close()
         panel.deleteLater()
@@ -218,8 +192,7 @@ def test_the_header_no_longer_carries_new_chat_history_or_more(tmp_path):
 def test_the_search_entry_stays_alive_without_a_whole_page(tmp_path):
     """`open_history()` 保留为"去搜会话"这一条活路径：不切页，焦点进搜索框。
 
-    旧断言是"切到 history 页 + 「返回对话」把它退回对话页"。侧栏常驻之后搜索一直在
-    眼前，切一整页去看一个输入框才是多余的那一步。
+    会话搜索住在按需会话库里，入口负责展开并把焦点送进去，不新增历史页。
     """
     panel, _service, _cfg = _panel(tmp_path)
     try:
@@ -269,11 +242,13 @@ def test_a_row_click_switches_the_conversation_while_the_sidebar_stands(tmp_path
         assert first in rows, rows
         panel.open_settings()
         app.processEvents()
+        panel.open_history()
+        app.processEvents()
         panel.session_list.setCurrentRow(rows[first])
         _pump_deferred()
         assert panel.current_session_id() == first
         assert panel.current_page() == "conversation", "选中一条就回对话看它"
-        assert panel.rail_visible() is True, "侧栏常驻：会话列表一直在屏上"
+        assert panel.rail_visible() is True, "品牌栏始终在屏上"
     finally:
         panel.close()
         panel.deleteLater()
@@ -348,7 +323,7 @@ def test_the_composer_sits_at_the_bottom_in_both_states(tmp_path, width, height)
         assert panel.empty_state_visible()
         page = panel.conversation_page
         empty_top = _composer_top_in_page(panel)
-        assert 100.0 * empty_top / page.height() > 82.0, (
+        assert 0 <= page.height() - empty_top - panel.composer.height() <= 24, (
             f"{width}×{height}：空态输入区没贴底（{empty_top}/{page.height()}）")
         assert page.height() - (empty_top + panel.composer.parent().height()) <= 48
 
@@ -372,7 +347,7 @@ def test_the_composer_sits_at_the_bottom_in_both_states(tmp_path, width, height)
 
 
 # ============================================================ 六、用户气泡
-def test_a_user_message_is_a_right_aligned_soft_bubble(tmp_path):
+def test_user_goal_brief_spans_the_reading_axis(tmp_path):
     """用户消息右对齐软气泡（PRIMARY_SOFT 底 + 四角 12），助手仍然无卡。
 
     被取代的旧断言：A3 的"用户是左引文（左对齐 + 左侧 3px 竖线 + 只有右侧两个角圆）"。
@@ -389,24 +364,25 @@ def test_a_user_message_is_a_right_aligned_soft_bubble(tmp_path):
 
         assert user.alignment() == "right"
         assert assistant.alignment() == "left"
-        assert user._row.itemAt(0).spacerItem() is not None, "弹性在前 = 右对齐"
-        assert user._row.itemAt(1).widget() is user.surface
-        assert assistant._row.itemAt(0).widget() is assistant.avatar
+        assert user._row.itemAt(0).widget() is user.surface
+        assert user.user_brief_label.text() == "目标"
+        assert assistant._row.itemAt(0).widget() is assistant.turn_anchor
         assert assistant._row.itemAt(1).widget() is assistant.surface
+        assert assistant.turn_header.isAncestorOf(assistant.avatar), "头像归回合头，不占正文列"
 
         viewport = panel.conversation.viewport()
         margins = panel.conversation_layout.contentsMargins()
         left = user.surface.mapTo(viewport, QPoint(0, 0)).x()
         right = left + user.surface.width()
-        assert abs(right - (viewport.width() - margins.right())) <= 4, (
+        assert left == margins.left() and right == viewport.width() - margins.right() - 8, (
             f"气泡右缘 {right} 没有贴住内容轴右缘 {viewport.width() - margins.right()}")
 
         blocks = dict(_blocks(panel.styleSheet()))
         bubble = blocks['QFrame#assistant-bubble[role="user"]']
-        # 用户气泡的浅底走令牌（2026-11-21 清账：`SINK`），不再抄字面色
-        assert bubble.get("background").upper() == theme.SINK.upper(), bubble.get("background")
+        # 用户气泡的浅底与当前选中语义共用 `PRIMARY_SOFT`，不抄字面色。
+        assert bubble.get("background").upper() == theme.PRIMARY_SOFT.upper(), bubble.get("background")
         assert "border-left" not in bubble, "软气泡不再用左侧竖线"
-        assert bubble.get("border-radius") == "10px", "四个角同一档"
+        assert bubble.get("border-radius") == f"{theme.RADIUS_FIELD}px", "四个角同一档"
         assistant_rule = blocks['QFrame#assistant-bubble[role="assistant"]']
         assert assistant_rule.get("border") == "none", "助手仍然无卡"
     finally:
@@ -535,7 +511,9 @@ def test_the_new_session_fill_and_the_selected_row_fill_are_different(tmp_path):
         app.processEvents()
         assert panel.session_list.count() >= 1
 
-        item = panel.session_list.item(0)
+        item = next(
+            panel.session_list.item(r) for r in range(panel.session_list.count())
+            if panel.session_list.item(r).data(Qt.ItemDataRole.UserRole))
         panel.session_list.setCurrentItem(item)
         app.processEvents()
         assert item.isSelected(), "选中态是这条用例的前提"

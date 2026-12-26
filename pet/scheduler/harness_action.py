@@ -32,20 +32,16 @@ Rust 侧 `Harness::submit_goal_window` 用它做幂等：同一 window 只受理
 **生产投递口已接上**：`pet-rpc` 有 `goal.submitWindow`（`crates/pet-rpc/src/envelope.rs:208`
 的方法表、`crates/pet-rpc/src/server.rs:1985` 的分派、
 `crates/pet-harness/src/goals/rpc.rs:115` 的 `GoalPort::submit_window`），产品侧
-`pet/scheduler/goal_submit.py::make_goal_submit` 产出的 submit 真发这个方法，由 `pet/scheduler/runtime.py:508` 的
+`pet/scheduler/goal_submit.py::make_goal_submit` 产出的 submit 真发这个方法，由 `pet/scheduler/runtime.py::build_service` 的
 `make_goal_submit(app)` 注入到 `SchedulerService`——走的是助手那条既有 Harness 连接，没有
 第二条 RPC 通道。
 
-**创建面也有了**：目标卡上的「按计划自动推进」开关（`pet/assistant/goal_schedule.py` +
-`goal_page.py`）会建一条 `class: goal` 定时项——默认关，开了才建，关掉就撤，文案（"错过
-的时间窗不补跑"）也在那个模块里。它走 `SchedulerService.create_task`，所以校验、凭据闸、
-确定性确认卡、审计、`rearm()` 全都还是同一份实现，没有第二套定时机制。
+`goal_page.GoalPage.enable_schedule()` 保留经 `goal_schedule` 创建 `class: goal`
+定时项的 API，目前 `pet/` 没有生产调用，也没有创建入口。
 
-顺带修掉一个挡在这条路前面的缺陷：`model._validate_action` 早先把 goal_id 整串按
-`submissionId` 的字符集卡死（不许冒号），而生产目标 id 是 `goal:<16 hex>`
-（`crates/pet-harness/src/goals/rpc.rs:325`）——于是**每一个真实目标 id 都建不出来**。
-现在允许一个命名空间前缀，尾段仍按原判据卡（Rust 拼 submissionId 用的是
-`crate::suffix()`，`crates/pet-harness/src/lib.rs:1311`）。
+定时项保存并传递原始 `goalId`（`goal:<hex>` 或 `goal:model-<hex>`）。
+产品不拼投递身份；引擎的 `crate::suffix()` 统一剥去命名空间，再拼 `sessionId`、
+`branchId`、`submissionId`。
 """
 
 from __future__ import annotations
@@ -147,7 +143,7 @@ class HarnessGoalAction:
                 on_done(
                     _report(
                         engine.END_FAILED,
-                        "goal_unavailable",
+                        engine.GOAL_UNAVAILABLE,
                         detail="no_goal_id",
                     )
                 )
@@ -156,13 +152,8 @@ class HarnessGoalAction:
                 ok, code, detail = self._submit(goal_id, window, timeout_s=self._wait_s)
             except Exception as exc:  # noqa: BLE001 - 投递边界，不许炸 tick
                 log.warning("后台目标投递失败：%s（%s）", goal_id, type(exc).__name__)
-                on_done(
-                    _report(
-                        engine.END_FAILED,
-                        "goal_submit_error",
-                        detail=f"{type(exc).__name__}",
-                    )
-                )
+                status, error_code, error_detail = _classify_submit_error(exc)
+                on_done(_report(status, error_code, detail=error_detail))
                 return
             if ok:
                 on_done(_report(engine.END_DELIVERED, "ok", detail=str(detail or window)))
@@ -170,12 +161,32 @@ class HarnessGoalAction:
                 on_done(
                     _report(
                         engine.END_FAILED,
-                        "goal_submit_failed",
+                        engine.GOAL_SUBMIT_FAILED,
                         detail=str(code or "unknown"),
                     )
                 )
 
         self._spawn("scheduler-goal", _run)
+
+
+def _classify_submit_error(exc: BaseException) -> tuple[str, str, str]:
+    """按结构事实区分写前失败/明确拒绝与写后未确认，不按异常类型一刀切。
+
+    - `not_sent` 标记：客户端确认本次调用尚未进入 `transport.write`（结构化写前事实，
+      `SubmitNotSent` 与写前 `HarnessBackpressure` 都带这个标记）；
+    - `HarnessRpcError`：服务端明确拒绝，没有受理；
+    - 其余异常（`HarnessTimeout` 写后等回包超时、未带写前标记的
+      `HarnessTransportClosed`、写中/写后的 `HarnessBackpressure`、未知异常）：可能已经
+      写出并受理，按 `outcome_unknown` 保守收口，不冒称失败。
+    """
+    from ..harness_client.client import SubmitNotSent
+    from ..harness_client.errors import HarnessRpcError
+
+    detail = f"{type(exc).__name__}"
+    if (isinstance(exc, (SubmitNotSent, HarnessRpcError))
+            or getattr(exc, "not_sent", False) is True):
+        return engine.END_FAILED, engine.GOAL_SUBMIT_ERROR, detail
+    return engine.END_UNKNOWN, engine.GOAL_OUTCOME_UNKNOWN, detail
 
 
 def _report(status: str, code: str, *, detail: str = ""):

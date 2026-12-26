@@ -14,7 +14,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import tempfile
+import uuid
 
 from PySide6.QtCore import QRect, QTime
 from PySide6.QtWidgets import QApplication
@@ -79,7 +79,7 @@ def _sample(down, up, latency):
         latency_lost=False, sampled_at=float(_SEQ["n"]))
 
 
-def _island(monkeypatch, screen_width):
+def _island(monkeypatch, tmp_path, screen_width):
     made = []
 
     def net_factory(_self, interval):
@@ -96,7 +96,7 @@ def _island(monkeypatch, screen_width):
     monkeypatch.setattr(QTime, "currentTime", staticmethod(lambda: QTime(11, 41)))
     screen = _FakeScreen(screen_width)
     monkeypatch.setattr(island_mod.DynamicIsland, "_current_screen", lambda self: screen)
-    cfg = Config(base=tempfile.mkdtemp())
+    cfg = Config(base=tmp_path / f"cfg-{uuid.uuid4().hex[:8]}")
     cfg.set("dynamic_island", {
         "enabled": True, "show_icon": True, "show_name": True, "show_info": True,
         "info_mode": "time", "custom_text": "", "show_status": True,
@@ -123,9 +123,9 @@ def _critical_width(island, screen):
     raise AssertionError("1500px 内找不到折叠边界（字体太窄？）")
 
 
-def test_beyond_envelope_readings_never_change_the_plan(monkeypatch):
+def test_beyond_envelope_readings_never_change_the_plan(monkeypatch, tmp_path):
     """包络外读数推进 50 拍：计划键/岛宽/折叠态/订阅全程不变（宽度不变量）。"""
-    island, _m, made, screen = _island(monkeypatch, 800)
+    island, _m, made, screen = _island(monkeypatch, tmp_path, 800)
     try:
         island.show()
         app.processEvents()
@@ -170,9 +170,9 @@ def test_beyond_envelope_readings_never_change_the_plan(monkeypatch):
         island.close()
 
 
-def test_plan_and_geometry_stay_consistent_across_ticks(monkeypatch):
+def test_plan_and_geometry_stay_consistent_across_ticks(monkeypatch, tmp_path):
     """临界预算下读数任意跳：窗口宽始终 == 当刻行计划宽（几何不会落后于计划）。"""
-    island, _m, made, screen = _island(monkeypatch, 800)
+    island, _m, made, screen = _island(monkeypatch, tmp_path, 800)
     try:
         island.show()
         app.processEvents()

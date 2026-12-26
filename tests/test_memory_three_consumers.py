@@ -30,6 +30,7 @@ import pytest  # noqa: E402
 
 from pet.chat import memory_client as mc  # noqa: E402
 from pet.chat.memory import ChatMemory, reject_notice  # noqa: E402
+from tests.test_harness_client_support import write_script  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -40,6 +41,19 @@ def _binary() -> Path | None:
 
 
 BINARY = _binary()
+
+
+def _script(tmp_path: Path, name: str = "memory-three-script.json") -> Path:
+    """一条 `serve` 要的**模型后端**：这一族只读写记忆、从不提交回合，但引擎的启动契约是
+    "既没 provider 也没 script 就拒绝启动"（"nothing could answer a turn"）——那是产品的
+    安全默认，不改。所以给一份真脚本（`write_script` 的既有形状，e2e 那条路用的也是它），
+    不是替引擎绕过判据。
+    """
+    return write_script(
+        tmp_path,
+        [{"text": "memory suite never submits a turn", "finishReason": "stop"}],
+        name=name,
+    )
 
 
 @pytest.fixture()
@@ -54,6 +68,7 @@ def service(tmp_path):
     client = HarnessClient.open_stdio(
         str(root),
         binary=str(BINARY),
+        script=str(_script(tmp_path)),
         profile_id="profile:memory-three",
         workspace=str(workspace),
         approval="deny",
@@ -144,6 +159,7 @@ def test_one_fact_read_by_all_three_consumers(service, tmp_path):
     again = HarnessClient.open_stdio(
         str(root),
         binary=str(BINARY),
+        script=str(_script(tmp_path, "memory-three-restart.json")),
         profile_id="profile:memory-three",
         workspace=str(workspace),
         approval="deny",

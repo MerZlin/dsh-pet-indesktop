@@ -76,6 +76,8 @@ EDGE_TOLERANCE_PX = 1
 # 取整（``probe_target_x`` 用 bounds.right() 的含入坐标），留 2px 吸收它——域没变
 # 时这条判据恒成立，姿态一个像素都不许动（不是"每拍重排"）。
 EDGE_SETTLE_SLACK_PX = 2
+# 稳态受挤后复用可见性判据，节流挂在现有 tick 上。
+EDGE_VISIBILITY_CHECK_SECONDS = 1.0
 
 OFF = "OFF"
 ENTERING = "ENTERING"
@@ -182,6 +184,7 @@ class SpriteEdgeProbeWorld:
         #: 换域标记（见 ``set_bounds``）：几何事务里 sprite 的落点可能在本方法之后
         #: 才写，故"夹回可见区"要点两次——换域当场一次，下一拍再确认一次。
         self._geometry_dirty = False
+        self._next_visibility_check = self._clock() + EDGE_VISIBILITY_CHECK_SECONDS
 
     # ---------------------------------------------------------------- 查询
     @property
@@ -268,6 +271,11 @@ class SpriteEdgeProbeWorld:
                 self._tick_reentry(sprite, st, now)
             else:
                 self._tick_pre_entry(sprite, now)
+        if now >= self._next_visibility_check:
+            self._next_visibility_check = now + EDGE_VISIBILITY_CHECK_SECONDS
+            for sprite, st in list(self._states.items()):
+                if st.mode in _RELAXED_EDGE_HOLD_MODES:
+                    self._settle_into_visible(sprite, st)
 
     # ---------------------------------------------------------------- 事件入口
     def on_sprite_drag_started(self, sprite: Any) -> None:
@@ -310,10 +318,10 @@ class SpriteEdgeProbeWorld:
         return True
 
     def on_collision_separation(self, sprite: Any, dx: float) -> bool:
-        """Exit a held edge pose before applying outward travel past its exposure target."""
+        """碰撞向外推过当前曝光目标时，先退出探头并恢复常规钳制。"""
         st = self._states.get(sprite)
-        if (st is None or st.mode not in _RELAXED_EDGE_HOLD_MODES or self._hidden
-                or not self._enabled() or not st.side):
+        if (st is None or st.mode == OFF or not getattr(sprite, "probe_active", False)
+                or self._hidden or not self._enabled() or not st.side):
             return False
         outward = -1 if st.side == "left" else 1
         if outward * dx <= 0:
@@ -472,8 +480,7 @@ class SpriteEdgeProbeWorld:
             st.idle_remaining = max(0.0, st.idle_remaining - dt)
             if st.idle_remaining <= 0.0:
                 self._begin_return(sprite, st, now)
-        # PEEKING 稳态：不推进、不需要 timer（等点击/取消），同旧机
-        # ——因此这里**不**请求活动：状态是稳态，请求了就是永久 T0。
+        # PEEKING 稳态不推进动画；可见性由世界低频复核，无需请求满速 tick。
 
     @staticmethod
     def _request_tick_activity(sprite: Any) -> None:
@@ -620,7 +627,7 @@ class SpriteEdgeProbeWorld:
                 self._settle_into_visible(sprite, st)
 
     def _settle_into_visible(self, sprite: Any, st: _ProbeState) -> bool:
-        """换域后把姿态夹回可见区，返回是否真的位移。**水平与垂直同一份投影**。
+        """把曝光不足或完全出屏的姿态夹回，返回是否真的位移。水平与垂直共用投影。
 
         判据是同一个设计口径，两个轴各按自己的语义：
 
@@ -631,8 +638,8 @@ class SpriteEdgeProbeWorld:
           纵向仍有交集；为 0（整只落在工作区上方/下方）时把**身体框**按可见区夹回。
 
         两条判据都用 :meth:`_projected_local` 那一份投影、都以 :meth:`_visible_area`
-        为可见区（不是探头域的并集）；域没变时两条都恒成立，姿态一个像素都不许动。
-        三条入口（``set_bounds`` / ``resume`` / 脏标记 ``tick``）走的是同一实现。
+        为可见区（不是探头域的并集）；正常曝光且仍可见时，姿态一个像素都不动。
+        换域、恢复和稳态低频复核共用这份判据。
         """
         if st.side is None:
             return False
@@ -668,7 +675,7 @@ class SpriteEdgeProbeWorld:
         if abs(sprite.pos.x() - pos.x()) <= 0.5 and abs(sprite.pos.y() - pos.y()) <= 0.5:
             # 目标被钳制域夹回原处（例如探头域比本窗还大、贴不到那条边）：不重复告警
             return False
-        log.warning("[边缘探头] 换域后姿态落在可见区外，已按曝光/身体框夹回 side=%s "
+        log.warning("[边缘探头] 姿态可见范围不足，已按曝光/身体框夹回 side=%s "
                     "mode=%s 曝光=%.2f 可见=%.0fx%.0f 投影=%.0fx%.0f "
                     "x %.1f→%.1f y %.1f→%.1f 可见区=%s 探头域=%s",
                     st.side, st.mode, exposure, shown.width(), shown.height(),

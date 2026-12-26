@@ -278,7 +278,7 @@ class FileInterpretController(QObject):
     # ---------------------------------------------------------- 主链路
     def _start(self, paths: list[Path]) -> None:
         try:
-            from ..chat.models import ChatMessage
+            from ..chat.models import ChatMessage, resolve_provider_key_soft
             from ..chat.prompt import PromptBuilder
             from ..chat.service import ChatService
             from ..chat.session_store import SessionStore
@@ -292,7 +292,11 @@ class FileInterpretController(QObject):
         provider = copy.copy(settings.active_config)
         # 文件内容已随消息给出，不走联网检索（省一次检索请求和等待）
         provider.web_search = None
-        provider.api_key = self._win.cfg.resolve_api_key(provider)
+        problem = resolve_provider_key_soft(self._win.cfg, provider)
+        if problem:
+            self._state = "idle"
+            self._bubble(problem, 6000)
+            return
         if not str(provider.api_key or "").strip():
             self._state = "idle"
             self._bubble("还没配置 AI 模型的 API Key，先到设置里配好吧")

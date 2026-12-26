@@ -56,6 +56,14 @@ READ_DISABLED = "disabled"
 
 #: 同一进程里的读改写锁：两个回合可能同时写各自的记录（同一会话同一时刻只有一轮）。
 _LOCK = threading.Lock()
+_GENERATION_LOCK = threading.Lock()
+_GENERATIONS: dict[Path, int] = {}
+
+
+def _invalidate(path):
+    if path is not None:
+        with _GENERATION_LOCK:
+            _GENERATIONS[path] = _GENERATIONS.get(path, 0) + 1
 
 
 def _now() -> str:
@@ -78,14 +86,14 @@ def ledger_path(config, session_id, *, character_id=ASSISTANT_NAMESPACE) -> Path
     folder = attachments_dir(config, session_id, character_id=character_id)
     if folder is None:
         return None
-    return folder / f"{session_id}.json"
+    return folder / f"{turn_journal.safe_dir_name(session_id)}.json"
 
 
 def snapshots_root(config, session_id, *, character_id=ASSISTANT_NAMESPACE) -> Path | None:
     folder = attachments_dir(config, session_id, character_id=character_id)
     if folder is None:
         return None
-    return folder / f"{session_id}.files"
+    return folder / f"{turn_journal.safe_dir_name(session_id)}.files"
 
 
 @dataclass(frozen=True)
@@ -98,6 +106,8 @@ class TurnAttachments:
     display_text: str = ""
     refs: tuple = ()
     created_at: str = ""
+    harness_anchor: tuple[str, ...] = ()
+    harness_empty: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -107,6 +117,8 @@ class TurnAttachments:
             "display_text": self.display_text,
             "refs": [ref.to_dict() for ref in self.refs],
             "created_at": self.created_at,
+            **({"harness_anchor": list(self.harness_anchor)} if self.harness_anchor else {}),
+            **({"harness_empty": True} if self.harness_empty else {}),
         }
 
     def names(self) -> tuple:
@@ -146,6 +158,17 @@ def _read(path: Path) -> tuple[list | None, str]:
     return turns, READ_OK
 
 
+def _norm_path(path) -> str:
+    """→ 比较用的路径键（大小写/分隔符无关）；空路径或拿不到就空串。"""
+    text = str(path or "")
+    if not text:
+        return ""
+    try:
+        return os.path.normcase(os.path.abspath(text))
+    except (OSError, ValueError):
+        return ""
+
+
 def _parse_turns(raw_turns, session_id: str) -> tuple:
     """→ 只属于**本会话**、形状说得通的记录（别的会话/孤儿引用直接丢掉）。"""
     clean = []
@@ -160,8 +183,14 @@ def _parse_turns(raw_turns, session_id: str) -> tuple:
         refs = raw.get("refs")
         if not isinstance(refs, list):
             continue
+        anchor = raw.get("harness_anchor")
+        if not isinstance(anchor, list) or len(anchor) != 5 or not all(
+                isinstance(part, str) and part for part in anchor):
+            anchor = ()
         clean.append(TurnAttachments(
             turn_id=turn_id,
+            harness_anchor=tuple(anchor),
+            harness_empty=raw.get("harness_empty") is True and not refs,
             session_id=owner,
             text=_clean_text(raw.get("text")),
             display_text=_clean_text(raw.get("display_text")),
@@ -169,6 +198,14 @@ def _parse_turns(raw_turns, session_id: str) -> tuple:
             created_at=_clean_text(raw.get("created_at")),
         ))
     return tuple(clean)
+
+
+def harness_anchor(identity, turn_id) -> tuple[str, ...]:
+    if identity is None or not turn_id:
+        return ()
+    scope = tuple(getattr(identity, key, '') for key in (
+        'profile_id', 'backend_id', 'session_id', 'branch_id'))
+    return (*scope, turn_id) if all(scope) else ()
 
 
 class AttachmentLedger:
@@ -180,6 +217,12 @@ class AttachmentLedger:
         self.path = ledger_path(config, self.session_id, character_id=self.character_id)
         self.files_root = snapshots_root(config, self.session_id, character_id=self.character_id)
         self.enabled = self.path is not None
+        with _GENERATION_LOCK:
+            self.generation = _GENERATIONS.get(self.path, 0)
+
+    def is_current(self):
+        with _GENERATION_LOCK:
+            return self.generation == _GENERATIONS.get(self.path, 0)
 
     # ------------------------------------------------------------ 读
     @property
@@ -220,9 +263,45 @@ class AttachmentLedger:
         turn, _state = self.lookup(display_text)
         return turn
 
+    def lookup_harness(self, anchor: tuple[str, ...]) -> tuple[TurnAttachments | None, bool]:
+        if len(anchor) != 5 or not all(anchor):
+            return None, False
+        turns, state = self._load()
+        if turns is None or state not in (READ_OK, READ_MISSING):
+            return None, False
+        matches = [turn for turn in turns if turn.harness_anchor == anchor]
+        if len(matches) == 1:
+            return matches[0], True
+        return None, False
+
+    def bind_harness(self, turn_id: str, anchor: tuple[str, ...], *, confirmed_empty=False) -> bool:
+        if self.path is None or len(anchor) != 5 or not all(anchor):
+            return False
+        with _LOCK:
+            if not self.is_current():
+                return False
+            rows, _ = _read(self.path)
+            if rows is None:
+                return False
+            matches = [row for row in rows if isinstance(row, dict)
+                       and row.get("turn_id") == turn_id and row.get("session_id") == self.session_id]
+            if not matches and confirmed_empty:
+                row = TurnAttachments(turn_id=turn_id, session_id=self.session_id,
+                                      harness_anchor=anchor, harness_empty=True, created_at=_now()).to_dict()
+                fitted = self._fit([*rows, row])
+                return bool(fitted) and turn_journal._supplement_write(
+                    self.path, {"version": 1, "turns": fitted})
+            if len(matches) != 1 or (confirmed_empty and matches[0].get("refs")):
+                return False
+            previous = matches[0].get("harness_anchor")
+            if previous is not None and previous != list(anchor):
+                return False
+            matches[0]["harness_anchor"] = list(anchor)
+            return turn_journal._supplement_write(self.path, {"version": 1, "turns": rows})
+
     # ------------------------------------------------------------ 写
     def record(self, *, turn_id: str, text: str, display_text: str, paths,
-               staged=None) -> RecordResult:
+               staged=None, prior_refs=()) -> RecordResult:
         """把这一轮的附件落成 `AttachmentRef` 列表并**原子**写盘。
 
         `accepted=False` 只说明"账本没记下"，不代表这一轮不能发：面板照常发送，
@@ -232,6 +311,10 @@ class AttachmentLedger:
         "副本那份事实"（工作区相对路径 / 副本 digest / 副本大小 / 当时的工作区根）跟
         源文件那份**一起**记下来；没给（headless、旧调用方）就只记源文件那份，副本字段
         留空 = 未知——**绝不**事后拿磁盘现状补算。
+
+        `prior_refs` 是「重试」时被重做的那一轮的引用：重试后的新回合仍然是**同一份
+        附件**，所以粘贴图这类临时物化的附件不能因为这次的路径是快照文件就退化成普通
+        文件（身份、`transient`、快照语义都要跟着走）。
         """
         if self.path is None:
             return RecordResult(
@@ -241,6 +324,8 @@ class AttachmentLedger:
         if not wanted:
             return RecordResult(True, count=0)
         with _LOCK:
+            if not self.is_current():
+                return RecordResult(False, "ledger_invalidated", reason="附件准备已被清理作废")
             raw, state = _read(self.path)
             if raw is None:
                 return RecordResult(
@@ -253,7 +338,7 @@ class AttachmentLedger:
             items = [item for item in raw
                      if isinstance(item, dict)
                      and str(item.get("turn_id") or "").strip() != str(turn_id or "").strip()]
-            refs, notes = self._build_refs(turn_id, wanted, staged=staged)
+            refs, notes = self._build_refs(turn_id, wanted, staged=staged, prior=prior_refs)
             items.append(TurnAttachments(
                 turn_id=str(turn_id or "").strip(),
                 session_id=self.session_id,
@@ -308,18 +393,39 @@ class AttachmentLedger:
             source = str(getattr(entry, "source", "") or "")
             if not source:
                 continue
-            try:
-                key = os.path.normcase(os.path.abspath(source))
-            except (OSError, ValueError):
+            key = _norm_path(source)
+            if not key:
                 continue
             index[key] = entry
         return index, root
 
-    def _build_refs(self, turn_id: str, paths, *, staged=None) -> tuple[list, list]:
+    @staticmethod
+    def _prior_index(prior) -> dict:
+        """→ 重试前那一轮的引用，按**它这次被挂回来的路径**建索引。
+
+        路径归一化与 `_staged_index` 同一口径：大小写/分隔符不同不该让"这一份就是
+        那一份"丢失（丢了的后果是快照身份退化成普通文件）。
+        """
+        index: dict = {}
+        for ref in prior or ():
+            raw = str(getattr(ref, "retry_path", lambda: "")() or "")
+            if not raw:
+                continue
+            key = _norm_path(raw)
+            if not key:
+                continue
+            index[key] = ref
+        return index
+
+    def _build_refs(self, turn_id: str, paths, *, staged=None, prior=()) -> tuple[list, list]:
         """→ (refs, notes)。剪贴板图**复制**一份自己的快照，普通文件只存引用。
 
         D4.5-A11：源文件那份（`make_ref`）与 staged 副本那份（`staged_*`）**各记各的**，
         谁也不冒充谁；副本只在真有那一份时才写。
+
+        `prior`（重试那一轮的引用）只影响**身份**：模板说是临时物化的，这一次照样按
+        快照记（`transient=True`、`path=""`），名字/类型/MIME/`file_id` 沿用模板，
+        快照落到新回合自己的目录里（旧轮次被淘汰也带不走这一份）。
         """
         try:
             from ..chat.attachments import is_clipboard_cache_file
@@ -335,16 +441,13 @@ class AttachmentLedger:
                 str(turn_id or "").strip() or "turn"))
         budget = [MAX_TURN_SNAPSHOT_BYTES]
         staged_index, staged_root = self._staged_index(staged)
+        prior_index = self._prior_index(prior)
         refs: list = []
         notes: list = []
 
         def with_staged(ref, source_path):
             """把副本那份事实贴上去（没有就原样返回：未知，不补算）。"""
-            key = ""
-            try:
-                key = os.path.normcase(os.path.abspath(str(source_path or "")))
-            except (OSError, ValueError):
-                key = ""
+            key = _norm_path(source_path)
             entry = staged_index.get(key) if key else None
             if entry is None:
                 return ref
@@ -362,29 +465,40 @@ class AttachmentLedger:
             )
 
         for index, path in enumerate(paths):
-            transient = bool(is_clipboard_cache_file(path))
+            template = prior_index.get(_norm_path(path))
+            transient = bool(getattr(template, "transient", False)) or bool(
+                is_clipboard_cache_file(path))
             if not transient:
                 refs.append(with_staged(attachment_ref.make_ref(path), path))
                 continue
+            name = str(getattr(template, "name", "") or path.name)
+            kind = str(getattr(template, "kind", "") or attachment_ref.classify(path))
             stored = self._snapshot(path, turn_dir, index, budget) if turn_dir is not None else ""
             if not stored:
-                notes.append(f"{path.name} 没能留下副本，重试时无法沿用")
+                notes.append(f"{name} 没能留下副本，重试时无法沿用")
                 refs.append(with_staged(attachment_ref.AttachmentRef(
-                    name=path.name, kind=attachment_ref.classify(path),
-                    transient=True, legacy=False), path))
+                    name=name, kind=kind, transient=True, legacy=False), path))
                 continue
             refs.append(with_staged(attachment_ref.AttachmentRef(
-                name=path.name,
-                kind=attachment_ref.classify(path),
+                name=name,
+                kind=kind,
                 digest=attachment_ref.digest_of(stored),
                 stored_path=str(stored),
                 transient=True,
                 size=_size_of(stored),
+                mime=str(getattr(template, "mime", "") or ""),
+                mime_source=str(getattr(template, "mime_source", "") or ""),
+                file_id=str(getattr(template, "file_id", "") or ""),
             ), path))
         return refs, notes
 
     def _snapshot(self, path: Path, turn_dir: Path, index: int, budget: list) -> str:
-        """复用补充存储的「这是我们自己的临时文件吗 / 预算够不够」判定，只补一份副本。"""
+        """给这一轮留一份**自己的**快照（重试的源是上一轮快照时也要复制一份）。
+
+        `_copy_attachment` 只在源是剪贴板缓存时才复制；重试时源是上一轮自己的快照，
+        它原样返回。这一轮要的是自己那份——上一轮被淘汰时不能连带收走别人还在引用的
+        文件，所以这里补一次复制，并走同一份预算。
+        """
         try:
             made = turn_journal._copy_attachment(path, turn_dir, "", int(index), budget)
         except OSError:
@@ -395,6 +509,21 @@ class AttachmentLedger:
             stored = Path(str(made.get("path") or ""))
         except (OSError, ValueError):
             return ""
+        if stored == path:
+            try:
+                size = path.stat().st_size
+            except OSError:
+                return ""
+            if budget[0] <= 0 or size > budget[0]:
+                return ""
+            try:
+                turn_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, turn_dir / path.name)
+            except OSError:
+                return ""
+            budget[0] -= size
+            copy = turn_dir / path.name
+            return str(copy) if copy.is_file() else ""
         # `_copy_attachment` 会在名字前加序号；快照改回原名，这样重试重新拼出来的
         # `display_text`（"附件：<name>"）与当初那一轮一字不差。
         target = turn_dir / path.name
@@ -472,6 +601,44 @@ def _human_bytes(count: int) -> str:
     return f"{size:.1f} GB"
 
 
+def _named_subject(display_text) -> str:
+    """→ 拒绝理由里的附件主语（`甲、乙：`）；上屏没点名附件 → 空串。"""
+    names = attachment_ref.display_names(display_text)
+    return "、".join(names) + "：" if names else ""
+
+
+def retry_record(ledgers, display_text) -> tuple:
+    """在**这一会话的几本账**里找"这句落盘正文是哪一轮"→ (记录 | None, 拒绝理由 | "")。
+
+    为什么要多本：Harness 回合把账记在 `session:<token>` 名下，更早的进程内回合记在产品
+    会话 id 名下——**同一条会话的两个键**（见 `harness_lane.attachment_ledger_keys`）。先当前
+    身份那本、再旧写法那本；"读不懂"当场收口，绝不退成"这轮没有附件"（那会让重试静默
+    丢掉附件）。
+
+    **上屏点名了附件、账本里却没有**同样是拒绝理由，不是"纯文字轮"：记账失败、账本被
+    删掉、换了引擎读不到对方那本账，都不能让一次重试悄悄换成纯文字。
+    """
+    for ledger in ledgers:
+        if not ledger.enabled:
+            continue
+        try:
+            turn, state = ledger.lookup(display_text=display_text)
+        except Exception:  # noqa: BLE001 - 读账本失败不许猜
+            log.exception("附件账本读取失败")
+            return None, (f"{_named_subject(display_text)}附件记录读不出来，没法确认这一轮用的是"
+                          "哪份附件；请重新附上文件后再发一次")
+        if state in (READ_CORRUPT, READ_UNSUPPORTED):
+            return None, (f"{_named_subject(display_text)}附件记录读不出来（文件损坏或被改过），"
+                          "没法确认这一轮用的是哪份附件；请重新附上文件后再发一次")
+        if turn is not None:
+            return turn, ""
+    names = attachment_ref.display_names(display_text)
+    if names:
+        return None, (f"{'、'.join(names)}：这一轮发过附件，但它的附件记录已经找不到；"
+                      "不能确认还是原来那一份，请重新附上文件后再发一次")
+    return None, ""
+
+
 def _staged_roots(records) -> dict:
     """→ {工作区根: [回合 id…]}（按记录里的 `staged_root` 分组，不猜当前配置）。"""
     grouped: dict = {}
@@ -503,6 +670,12 @@ def _drop_staged(records) -> tuple[list, int, list]:
 
 def discard_turns(config, session_id, turn_ids, *,
                   character_id=ASSISTANT_NAMESPACE) -> DiscardResult:
+    _invalidate(ledger_path(config, session_id, character_id=character_id))
+    with _LOCK:
+        return _discard_turns(config, session_id, turn_ids, character_id=character_id)
+
+
+def _discard_turns(config, session_id, turn_ids, *, character_id) -> DiscardResult:
     """收走**点名的那几轮**的 staged 副本，并从账本里删掉它们的记录。
 
     这是"回合没了"的唯一原语：会话删除与清空对话都调它。别的回合、别的会话、账本里
@@ -523,28 +696,38 @@ def discard_turns(config, session_id, turn_ids, *,
     remaining = [record for record in raw if record.turn_id not in wanted]
     ledger_removed = False
     if len(remaining) != len(raw):
-        with _LOCK:
-            items = [record.to_dict() for record in remaining]
-            if remaining:
-                ok = turn_journal._supplement_write(
-                    ledger.path, {"version": 1, "turns": items})
-            else:
-                ok = _unlink(ledger.path)
-            if not ok:
-                problems.append("账本没能改写成剩下的记录（原文件保留）")
+        items = [record.to_dict() for record in remaining]
+        if remaining:
+            ok = turn_journal._supplement_write(ledger.path, {"version": 1, "turns": items})
+        else:
+            ok = _unlink(ledger.path)
+        if not ok:
+            problems.append("账本没能改写成剩下的记录（原文件保留）")
         ledger_removed = not remaining
         ledger._prune_snapshots(keep=[record.turn_id for record in remaining])
     return DiscardResult(not problems, tuple(removed), freed, ledger_removed, False,
                          tuple(problems))
 
 
+def invalidate_session(config, session_id, *, character_id=ASSISTANT_NAMESPACE):
+    _invalidate(ledger_path(config, session_id, character_id=character_id))
+
+
 def discard_session(config, session_id, *, character_id=ASSISTANT_NAMESPACE) -> DiscardResult:
+    invalidate_session(config, session_id, character_id=character_id)
+    with _LOCK:
+        return _discard_session(config, session_id, character_id=character_id)
+
+
+def _discard_session(config, session_id, *, character_id) -> DiscardResult:
     """收走**这个会话**的全部附件副本、账本文件与剪贴板快照。
 
     幂等：会话本来就没有附件（或已经删过一次）→ `ok=True`、删 0 个、0 问题。
     """
     ledger = AttachmentLedger(config, session_id, character_id=character_id)
-    records = ledger.turns()
+    records, state = ledger._load()
+    if records is None:
+        return DiscardResult(False, problems=(f"附件账本读不懂（{state}）：未删除原文件",))
     removed, freed, problems = _drop_staged(records)
     ledger_removed = False
     if ledger.path is not None and ledger.path.exists():

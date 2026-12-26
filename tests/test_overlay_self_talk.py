@@ -182,7 +182,7 @@ def test_image_branch_reaches_follower_show_image(tmp_path):
 
 
 def test_deleted_absolute_image_dir_degrades_to_text(tmp_path):
-    """用户删掉的外部图片目录不再回退内置彩蛋池（window.py:123 语义）。"""
+    """用户删掉的外部图片目录不再回退内置彩蛋池（`window.py::_resolve_self_talk_image_dir` 语义）。"""
     shell, _config = _make_shell(tmp_path, _talk_values(
         self_talk_image_dir=str(tmp_path / "gone"),
         self_talk_image_chance=100,

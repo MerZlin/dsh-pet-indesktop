@@ -42,6 +42,7 @@ import os
 import sys
 import time
 from dataclasses import dataclass
+from importlib.machinery import PathFinder
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -96,15 +97,24 @@ def ocr_model_digest() -> str:
 
     取三个模型文件登记摘要的稳定拼接，不读磁盘（读盘会把"文件在不在"混进"用哪套
     模型"这个问题里，而前者有 ``model_problem()`` 专门回答）。
+
+    取的是 ``ocr_models``（零 Qt）而不是 ``ocr``：这两个函数由**父进程**在声明 host tools
+    时调用，而父进程可能就是 headless —— `ocr` 模块顶层 import 了 ``QImage``。
     """
-    from pet.screen_capture import ocr
+    from pet.screen_capture import ocr_models as ocr
 
     joined = "|".join(f"{name}:{ocr.MODEL_SHA256[name]}" for name in sorted(ocr.MODEL_SHA256))
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()
 
 
 def text_layer_reader() -> Callable[[str], Any] | None:
-    """QtPdf 的 ``QPdfDocument`` 构造器；这套部署没有 QtPdf 时为 ``None``。"""
+    """QtPdf 的 ``QPdfDocument`` 构造器；这套部署没有 QtPdf 时为 ``None``。
+
+    这里是**诚实的探测**：有 QtPdf 就给构造器，没有就给 ``None``。所以它只许在"问的就是
+    这一件事"的地方调用——worker 自己（`capabilities()`）与需要渲染的调用方。
+    没有 Qt 的宿主进程**不要在这里拦**（那会让 worker 在真正要干活时也说自己没有 QtPdf，
+    见 `host_capabilities()` 的说明）。
+    """
     try:
         from pet.chat import pdf_document
 
@@ -115,21 +125,68 @@ def text_layer_reader() -> Callable[[str], Any] | None:
         return None
 
 
-def capabilities() -> dict:
-    """这个 worker 现在**真的**能做什么。声明与事实同一份函数。"""
-    from pet.screen_capture import ocr
+def qt_deployable() -> bool:
+    """这套**部署**里有没有 PySide6：回答"文档 worker 子进程能不能渲染"，且零导入。
 
-    problem = ocr.model_problem()
-    document_class = text_layer_reader()
+    `qt_delivery.qt_loaded()` 回答的是另一件事——"本进程加载了没有"。宿主给引擎写 host
+    tools 声明时问的是**子进程**能不能渲染，而 worker 与本进程共用同一份解释器/打包，
+    所以"这套部署装没装 PySide6"才是那个问题的答案；拿本进程的加载状态去答，headless
+    就会把自己的 worker 说成不能渲染（4.5 回归：`textLayer` 恒假、整段声明消失）。
+
+    为什么不用一次试探性 import（**连 `importlib.util.find_spec` 也不用**）：headless
+    契约是连 PySide6 都不导入，而 `tests/test_agent_headless.py` 的守卫把 `sys.meta_path`
+    上任何对 PySide6 的查找都记成一次导入尝试。所以判据只落在两个**已经存在的部署事实**上：
+
+    * 源码态 / onedir：`PathFinder` 查 `sys.path`（文件层查找器，不经过 `sys.meta_path`）。
+      spec 必须带 `origin`——`--add-data` 留下的空目录会给出一个命名空间 spec，那不算装了。
+    * 冻结件：`.py` 在 PYZ 归档里，磁盘上看不见，改查冻结模块表（`module_present` 是同一条
+      "有 spec 且有 origin" 判据的既有实现）。
+
+    这不改变"能力是事实"：worker 自己仍走 `capabilities()` 的真探，每次答复也带着它真实的
+    `capabilities`；这里只回答部署层面的"能不能"。
+    """
+    if "PySide6" in sys.modules:
+        return True
+    if getattr(sys, "frozen", False):
+        from pet.module_manifest import module_present
+
+        return module_present("PySide6")
+    spec = PathFinder.find_spec("PySide6", None)
+    return spec is not None and spec.origin is not None
+
+
+def _description(*, has_render: bool) -> dict:
+    """能力表本身（两个入口共用同一份形状，别让声明与事实各长一份）。"""
+    from pet.screen_capture import ocr_models
+
+    problem = ocr_models.model_problem()
     return {
-        "textLayer": document_class is not None,
-        "render": document_class is not None,
-        "ocr": document_class is not None and not problem,
+        "textLayer": has_render,
+        "render": has_render,
+        "ocr": has_render and not problem,
         "ocrProblem": problem or None,
         "dpi": DEFAULT_DPI,
         "maxPixelsPerPage": MAX_PIXELS_PER_PAGE,
         "localOnly": True,
     }
+
+
+def capabilities() -> dict:
+    """**本进程**现在真的能做什么（worker 自己用这一档：真探一次 QtPdf）。
+
+    声明与事实同一份函数：worker 每次答复里的 `capabilities` 就是它。
+    """
+    return _description(has_render=text_layer_reader() is not None)
+
+
+def host_capabilities() -> dict:
+    """宿主替引擎写 host tools 声明时用的能力：只问**部署**，不 import、不探本进程的 Qt。
+
+    `capabilities()` 那一档会 import QtPdf（worker 的活本来就是它，无所谓）；宿主不行——
+    headless 的契约是连 PySide6 都不导入。所以这里换 `qt_deployable()`：同一份部署里的
+    另一个子进程能不能渲染，看部署事实就够了。
+    """
+    return _description(has_render=qt_deployable())
 
 
 # ---------------------------------------------------------------- 渲染 / 识别（两条缝）

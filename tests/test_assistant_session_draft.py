@@ -21,19 +21,26 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QMimeData, Qt  # noqa: E402
 from PySide6.QtGui import QImage  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pet.assistant import draft_store as draft_mod  # noqa: E402
 from pet.assistant import session as asst_session  # noqa: E402
 from pet.assistant import turn_journal  # noqa: E402
+from pet.assistant.turn_queue import ComposerOwner  # noqa: E402
 from pet.chat import memory_extract as memory_extract_mod  # noqa: E402
+from pet.chat.paste_fold import fold_label  # noqa: E402
 from pet.config import Config  # noqa: E402
 from tests.test_assistant_panel import (  # noqa: E402
     _FakeService,
     _panel,
     _pump_deferred,
+)
+from tests.test_assistant_harness_attachments import (  # noqa: E402
+    _panel as _harness_panel,
+    _release as _release_harness_panel,
 )
 
 app = QApplication.instance() or QApplication([])
@@ -281,9 +288,11 @@ def test_a_draft_write_failure_does_not_block_typing_or_sending(tmp_path):
         assert drafts.is_file()
 
         _type(panel, "写不进去也要能打字", cursor=3)
-        panel.new_session()  # 切会话 = 保存时机；这里写盘必然失败
+        panel.new_session()  # 切会话 = 保存时机；这里写盘失败 —— F2：不切会话、草稿不丢
         _pump_deferred()
 
+        assert panel._current_session_id() == first, "草稿写失败时新建会话必须被挡下（F2）"
+        assert panel.input_text() == "写不进去也要能打字", "切换被挡后草稿仍留在输入区"
         assert panel.attachment_notice_is_persistent() is True, "写失败要有可见提示"
         assert "草稿" in _notice(panel)
 
@@ -291,7 +300,6 @@ def test_a_draft_write_failure_does_not_block_typing_or_sending(tmp_path):
         panel.send_message()
         assert len(service.sent) == 2, "草稿写不进去不许阻断发送"
         assert "照样发得出去" in repr(service.sent[-1][0])
-        assert first != panel._current_session_id()
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -612,12 +620,12 @@ def test_a_disabled_draft_channel_states_the_reason_once(tmp_path):
         _pump_deferred()
 
 
-def test_a_leftover_draft_failure_keeps_saying_it_once_after_a_session_switch(tmp_path,
-                                                                            monkeypatch):
-    """换会话之后重说一遍时也不许叠第二层状态词（`（上一条会话）` 那句）。
+def test_a_leftover_draft_failure_is_stated_once_after_a_reload(tmp_path, monkeypatch):
+    """重述上一次没存下来的草稿时也不许叠第二层状态词（`（上一条会话）` 那句）。
 
-    场景取"每一次写盘都被拒"：只有那样下一条会话才真的没有草稿文件
-    （`READ_MISSING`），`_report_leftover_draft_problem` 才会把上一条会话的失败接着说。
+    F2 之后"输入区还有正文时新建会话"会被挡下（草稿不丢），所以这里走**同会话重载**
+    （删除后重建 / 重连都经过 `_load_session`）：`_restore_draft` 读回 READ_MISSING 时
+    把上一次的失败接着说，且只能出现一次。
     """
     from pet.assistant import terminal_report as report_mod
 
@@ -627,18 +635,272 @@ def test_a_leftover_draft_failure_keeps_saying_it_once_after_a_session_switch(tm
         monkeypatch.setattr(turn_journal, "_supplement_write",
                             lambda _path, _body: False)
         _type(panel, "上一条会话没存下来的一句")
-        panel.new_session()
-        _pump_deferred()
+        assert panel._stash_draft() is False, "写盘被拒"
         assert _draft_rows(panel), "这一次就得说"
 
-        _type(panel, "这一条会话也没存下来")
-        panel.new_session()   # 再换一条：`_restore_draft` 走 READ_MISSING → 重说
+        panel._load_session()   # 同会话重载：`_restore_draft` 走 READ_MISSING → 重说
         _pump_deferred()
         rows = _draft_rows(panel)
         assert len(rows) == 1, panel.attachment_notice_text()
         assert rows[0].count(report_mod.DRAFT_FAILED_STATE) == 1, rows[0]
         assert rows[0].count("：") == 1, rows[0]
         assert "上一条会话" in rows[0], rows[0]
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+# ------------------------------------------------------------------ Harness 会话删除清分支草稿
+def _online_session(seed: str) -> str:
+    return "session:" + seed * 24
+
+
+def _write_branch_draft_through_panel(panel, lane, owner_session, branch, text):
+    """走面板真实的 `_draft_store()` / `_stash_draft()`（连归属登记一起验证）。"""
+    original = lane.composer_owner
+    lane.composer_owner = lambda: ComposerOwner(owner_session, branch)
+    try:
+        panel._restore_draft()
+        panel.set_input_text(text)
+        assert panel._stash_draft() is True
+        key = ComposerOwner(owner_session, branch).draft_key
+        path = draft_mod.draft_path(panel.config, key)
+        assert path is not None and path.is_file()
+        return path
+    finally:
+        lane.composer_owner = original
+
+
+def test_attachment_alone_pins_loaded_draft_until_explicit_fork_rebind(tmp_path, monkeypatch):
+    panel, lane, _fake, _workspace = _harness_panel(tmp_path)
+    try:
+        main = ComposerOwner(_online_session("a"), "branch:main")
+        fork = ComposerOwner(main.session_id, "branch:fork-1")
+        monkeypatch.setattr(lane, "composer_owner", lambda: main)
+        panel._restore_draft()
+        doc = _doc(tmp_path)
+        assert panel.add_attachments([doc])
+        assert not panel.input_text() and not panel.queue_count()
+
+        monkeypatch.setattr(lane, "composer_owner", lambda: fork)
+        assert panel._stash_draft()
+        original = draft_mod.DraftStore(panel.config, main.draft_key).read().draft
+        assert [ref.name for ref in original.refs] == [doc.name]
+        target = draft_mod.DraftStore(panel.config, fork.draft_key)
+        assert target.read().state == draft_mod.READ_MISSING
+
+        panel._rebind_draft_for_owner(fork)
+        assert panel._stash_draft_for_owner(fork)
+        assert target.read().draft.refs == original.refs
+    finally:
+        _release_harness_panel(panel)
+
+
+def test_deleting_a_harness_session_clears_all_its_branch_drafts_and_keeps_others(
+        tmp_path, monkeypatch):
+    panel, lane, fake, _workspace = _harness_panel(tmp_path)
+    try:
+        a = _online_session("a")
+        b = _online_session("b")
+        fake.client().sessions.update({a, b})
+        a_main = _write_branch_draft_through_panel(panel, lane, a, "branch:main", "A 主分支")
+        a_fork = _write_branch_draft_through_panel(panel, lane, a, "branch:fork-1", "A 分支")
+        b_main = _write_branch_draft_through_panel(panel, lane, b, "branch:main", "B 主分支")
+        legacy = draft_mod.DraftStore(panel.config, "legacy-local-p")
+        assert legacy.write("旧本地 P 草稿", cursor_pos=2).saved is True
+        assert legacy.path.is_file()
+
+        monkeypatch.setattr(panel, "_confirm_delete_session", lambda _title: True)
+        assert panel.delete_session(a) is True
+        assert not a_main.exists() and not a_fork.exists(), "A 的所有分支草稿都必须一起走"
+        assert b_main.is_file(), "B 的草稿一份都不许动"
+        assert legacy.path.is_file(), "旧本地 P 草稿不许被删 A 顺手清掉"
+
+        assert panel.delete_session(a) is False, "已删的会话再次删除不报成功"
+        assert b_main.is_file() and legacy.path.is_file()
+
+        assert panel.delete_session(b) is True
+        assert not b_main.exists()
+        assert legacy.path.is_file()
+    finally:
+        _release_harness_panel(panel)
+
+
+def test_deleting_the_current_harness_session_does_not_recreate_its_branch_draft(
+        tmp_path, monkeypatch):
+    panel, lane, fake, _workspace = _harness_panel(tmp_path)
+    try:
+        online = lane.harness_session_id()
+        fake.client().sessions.add(online)
+        panel.set_input_text("还没发出去的一句")
+        assert panel._stash_draft() is True
+        key = panel._composer_owner().draft_key
+        path = draft_mod.draft_path(panel.config, key)
+        assert path is not None and path.is_file()
+
+        monkeypatch.setattr(panel, "_confirm_delete_session", lambda _title: True)
+        assert panel.delete_session(online) is True
+        _pump_deferred()
+        assert not path.exists(), "删掉当前 Harness 会话之后不许把输入区草稿又写回去"
+    finally:
+        _release_harness_panel(panel)
+
+
+def test_deleting_a_local_session_clears_its_harness_branch_drafts_too(tmp_path, monkeypatch):
+    panel, lane, fake, _workspace = _harness_panel(tmp_path)
+    try:
+        local = panel._current_session_id()
+        online = lane.harness_session_id()
+        fake.client().sessions.add(online)
+        online_main = _write_branch_draft_through_panel(
+            panel, lane, online, "branch:main", "线上主分支草稿")
+        online_fork = _write_branch_draft_through_panel(
+            panel, lane, online, "branch:fork-1", "线上分支草稿")
+        legacy = draft_mod.DraftStore(panel.config, local)
+        assert legacy.write("本地旧草稿", cursor_pos=1).saved is True
+        assert panel._ensure_session_created() is True
+
+        monkeypatch.setattr(panel, "_confirm_delete_session", lambda _title: True)
+        assert panel.delete_session(local) is True
+        assert not online_main.exists() and not online_fork.exists()
+        assert not legacy.path.exists()
+    finally:
+        _release_harness_panel(panel)
+
+
+def _offer_queue(panel, text, *, session_id, branch_id):
+    result = panel._turn_queue.offer(
+        text, session_id=session_id, branch_id=branch_id, raw_text=text)
+    assert result.accepted, result
+    return result.message_id
+
+
+def test_foreign_queue_stash_via_close_is_owned_by_session_and_cleared_on_delete(
+        tmp_path, monkeypatch):
+    panel, lane, fake, _workspace = _harness_panel(tmp_path)
+    try:
+        a = _online_session("a")
+        b = _online_session("b")
+        fake.client().sessions.update({a, b})
+        for text, owner, branch in (
+                ("A 主分支外来排队", a, "branch:main"),
+                ("A 分支外来排队", a, "branch:fork-1"),
+                ("B 主分支外来排队", b, "branch:main")):
+            _offer_queue(panel, text, session_id=owner, branch_id=branch)
+        legacy = draft_mod.DraftStore(panel.config, "legacy-local-p")
+        assert legacy.write("旧本地 P 草稿", cursor_pos=2).saved is True
+
+        moved = panel.flush_queue_to_input()
+        assert moved == 0
+        assert panel.queue_count() == 0, "外来队列在关窗兜底时已合并进各自草稿"
+
+        a_main_key = ComposerOwner(a, "branch:main").draft_key
+        a_fork_key = ComposerOwner(a, "branch:fork-1").draft_key
+        b_main_key = ComposerOwner(b, "branch:main").draft_key
+        paths = {key: draft_mod.draft_path(panel.config, key)
+                 for key in (a_main_key, a_fork_key, b_main_key)}
+        for key, path in paths.items():
+            assert path.is_file(), f"外来队列合并的草稿必须落盘：{key}"
+        assert draft_mod.DraftStore(panel.config, a_fork_key).read().draft.text == "A 分支外来排队"
+        assert legacy.path.is_file()
+
+        monkeypatch.setattr(panel, "_confirm_delete_session", lambda _title: True)
+        assert panel.delete_session(a) is True
+        assert not paths[a_main_key].exists()
+        assert not paths[a_fork_key].exists()
+        assert paths[b_main_key].is_file(), "B 的外来队列草稿不许被删 A 带走"
+        assert legacy.path.is_file(), "旧本地 P 草稿不许被删 A 带走"
+    finally:
+        _release_harness_panel(panel)
+
+
+def test_foreign_queue_stash_without_branch_keeps_legacy_local_key_behavior(tmp_path):
+    panel, lane, fake, _workspace = _harness_panel(tmp_path)
+    try:
+        local_other = "legacy-local-other"
+        _offer_queue(panel, "旧引擎外部排队", session_id=local_other, branch_id="")
+        assert panel.flush_queue_to_input() == 0
+        assert panel.queue_count() == 0
+
+        store = draft_mod.DraftStore(panel.config, local_other)
+        assert store.path.is_file()
+        assert store.read().draft.text == "旧引擎外部排队"
+        index = draft_mod.owner_index_path(panel.config, local_other)
+        assert index is not None and not index.exists(), (
+            "旧引擎无分支本地键仍按本地键存取，不新增归属索引")
+        assert store.clear().ok is True and not store.path.exists()
+    finally:
+        _release_harness_panel(panel)
+
+
+# ------------------------------------------------------------------ UTF-16 / 折叠光标
+def _utf16_cases():
+    return (
+        ("甲🐟", 3, "甲🐟Z"),
+        ("🐟甲", 3, "🐟甲Z"),
+        ("中文", 1, "中Z文"),
+    )
+
+
+def test_utf16_cursor_restore_and_real_typing_never_split_a_surrogate(tmp_path):
+    for text, cursor, expected in _utf16_cases():
+        panel, service, _cfg = _panel(tmp_path / expected)
+        try:
+            first, second = _two_sessions(panel, service)
+            panel.select_session(first)
+            _type(panel, text, cursor=cursor)
+            assert _cursor(panel) == cursor
+            panel.select_session(second)
+            panel.select_session(first)
+            assert panel.input_text() == text
+            assert _cursor(panel) == cursor, f"{text!r} 的 UTF-16 光标没有原样恢复"
+            QTest.keyClicks(panel.input, "Z")
+            assert panel.input_text() == expected
+            assert _cursor(panel) == cursor + 1
+        finally:
+            panel.deleteLater()
+            _pump_deferred()
+
+
+def test_empty_composer_restores_empty_and_types_the_first_char(tmp_path):
+    panel, service, _cfg = _panel(tmp_path)
+    try:
+        first, second = _two_sessions(panel, service)
+        panel.select_session(first)
+        _type(panel, "", cursor=0)
+        panel.select_session(second)
+        panel.select_session(first)
+        assert panel.input_text() == ""
+        assert _cursor(panel) == 0
+        QTest.keyClicks(panel.input, "Z")
+        assert panel.input_text() == "Z"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_folded_paste_draft_keeps_the_full_text_cursor_for_restore(tmp_path):
+    panel, service, _cfg = _panel(tmp_path)
+    try:
+        first, second = _two_sessions(panel, service)
+        panel.select_session(first)
+        body = "abc" * 1100
+        mime = QMimeData()
+        mime.setText(body)
+        panel.input.insertFromMimeData(mime)
+        assert panel.input.display_text() == fold_label(len(body))
+        assert panel.input.textCursor().position() == 1, "折叠对象在文档里只占 1 个位置"
+
+        panel.select_session(second)  # 存草稿：光标必须换算成全文坐标
+        stored = draft_mod.DraftStore(panel.config, first).read().draft
+        assert stored.text == body
+        assert stored.cursor_pos == len(body), "折叠草稿存的是折叠文档位置，不是全文光标"
+
+        panel.select_session(first)
+        assert panel.input_text() == body
+        assert _cursor(panel) == len(body)
+        QTest.keyClicks(panel.input, "Z")
+        assert panel.input_text() == body + "Z"
     finally:
         panel.deleteLater()
         _pump_deferred()

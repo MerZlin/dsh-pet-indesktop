@@ -4,7 +4,7 @@
 契约正文见 ``docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md``。本文件钉住其中
 可机器判定的部分：
 
-1. **全 1 倍多屏**：试验开关开着也与今天逐位一致（这张窗覆盖整个虚拟桌面，
+1. **全 1 倍多屏**：能力恒开也与今天逐位一致（这张窗覆盖整个虚拟桌面，
    跨屏本来就没有障碍，新能力没有对象）；
 2. **1x + 2x、副屏在右**：能力生效时需要多出「副屏换算到本窗」的那块矩形，
    人话就是抛出去能过缝、交接后落点连续；
@@ -15,7 +15,7 @@
    「只留启动屏」并留一条说清原因的提示，**不许静默把宠放到错位置**；
 6. **用户报告的那台机器的布局**（issue #361：主 2560×1440@150% + 副 1920×1080@100%，
    中间 1280px 空洞）：抛掷要**飞过空洞**落到副屏、落进空洞要被吸回显示器、
-   缝上静止不许来回移交；开关关着时同一布局必须还是那堵墙（红/绿两条一起钉）。
+   缝上静止不许来回移交；换算基准不可信时同一布局必须还是那堵墙（红/绿两条一起钉）。
    同一组还钉住范围边界：自主移动（溜达）在任何拓扑下都**不**过缝——可达域仍是
    ``PetSprite.standing_rect()``，跨屏只属于用户动作（拖拽/抛掷）；
 7. **探头边界**（``_probe_bounds``）只许走同一套基准：它是「整张虚拟桌面换算到
@@ -48,11 +48,14 @@ TICK_S = 1 / 60.0
 
 
 # ---------------------------------------------------------------- 装配与取证
-def _shell(tmp_path, screen, monkeypatch, *, experimental, screens=(), values=None):
-    """建壳：假屏枚举 + 真 OverlayShell（``allow_cross_screen`` 恒开）。"""
+def _shell(tmp_path, screen, monkeypatch, *, screens=(), values=None):
+    """建壳：假屏枚举 + 真 OverlayShell（``allow_cross_screen`` 恒开）。
+
+    能力是否生效不再有开关：只看父开关 + 换算基准可信（契约 §6）。要造"没生效"
+    的世界，就让基准不可信（不接管原生窗矩形），见 ``trustworthy=False`` 的布局构造器。
+    """
     H._install_screens(monkeypatch, screen, *screens)
-    merged = {"allow_cross_screen": True,
-              "allow_cross_screen_mixed_dpr": experimental}
+    merged = {"allow_cross_screen": True}
     merged.update(values or {})
     return H._make_shell(tmp_path, screen, merged)
 
@@ -85,7 +88,7 @@ def _activity_of(shell, host) -> list:
 
 
 def _snapshot(shell) -> dict:
-    """几何层可逐位比较的公开结果（开关两态对照用）。"""
+    """几何层可逐位比较的公开结果（能力生效 / 回退两态对照用）。"""
     return {
         "hosts": len(shell.hosts()),
         "window": QRect(shell.overlay.geometry()),
@@ -134,43 +137,42 @@ def _throw(shell, sprite, velocity, *, ticks=240, until_screen=None):
 
 
 # ---------------------------------------------------------------- (a) 全 1 倍双屏
-def test_unit_dpr_multi_screen_is_bit_identical_with_the_experimental_switch_on(
+def test_unit_dpr_multi_screen_has_no_object_for_the_capability(
         tmp_path, monkeypatch):
-    """全 1 倍双屏：新开关两态**逐位一致**（活动区、窗矩形、宿主活动区全同）。
+    """全 1 倍双屏：能力没有对象（同窗内本来就自由移动），几何逐位不变。
 
-    这张机器上一张合成窗就铺满整个虚拟桌面，跨屏本来就是同窗内自由移动——
-    混合 DPI 的能力在这里没有对象，开关不许产生任何差别。
+    这张机器上一张合成窗就铺满整个虚拟桌面，跨屏本来就是同窗内移动——混合 DPI
+    的能力在这里没有对象，恒开也**不许**产生任何差别（单窗、可站立域仍是两块屏）。
     """
-    shots = {}
-    for flag in (False, True):
-        a, b = H._two_screens()
-        H._install_screens(monkeypatch, a, b)
-        shell = H._make_shell(tmp_path / f"unit-{flag}", a, {
-            "allow_cross_screen": True,
-            "allow_cross_screen_mixed_dpr": flag,
-        })
-        try:
-            assert shell._mixed_dpr() is False, "前提：两屏 DPR 相同"
-            assert shell._mixed_cross_screen_live() is False, (
-                "不是混合 DPR 就没有这条能力")
-            shots[flag] = _snapshot(shell)
-            assert shots[flag]["hosts"] == 1, "全 1 倍多屏仍是一张合成窗"
-            assert [name for name, _r in shots[flag]["activity_rects"]] == ["A", "B"]
-        finally:
-            H._cleanup(shell)
-    assert shots[False] == shots[True], "全 1 倍多屏的几何被新开关改动了"
+    a, b = H._two_screens()
+    H._install_screens(monkeypatch, a, b)
+    shell = H._make_shell(tmp_path / "unit", a, {"allow_cross_screen": True})
+    try:
+        assert shell._mixed_dpr() is False, "前提：两屏 DPR 相同"
+        assert shell._mixed_cross_screen_live() is False, (
+            "不是混合 DPR 就没有这条能力")
+        shot = _snapshot(shell)
+        assert shot["hosts"] == 1, "全 1 倍多屏仍是一张合成窗"
+        assert [name for name, _r in shot["activity_rects"]] == ["A", "B"]
+    finally:
+        H._cleanup(shell)
 
 
 # ---------------------------------------------------------------- (b) 1x + 2x，副屏在右
-def _mixed_right(tmp_path, monkeypatch, *, experimental=True):
-    """主屏 A 1920×1080@100%（原点 0,0）+ 副屏 B 1920×1080@200%（原点原生 1920,0）。"""
+def _mixed_right(tmp_path, monkeypatch, *, trustworthy=True):
+    """主屏 A 1920×1080@100%（原点 0,0）+ 副屏 B 1920×1080@200%（原点原生 1920,0）。
+
+    ``trustworthy=False``：不接管两张 OS 边界读数（原生窗矩形 / 窗 DPR）——offscreen
+    下产品如实报 ``None``，于是换算基准不可信、能力自动回退（契约 §6 第 5 条）。
+    """
     a = H.FakeScreen((0, 0, 1920, 1080), (0, 0, 1920, 1040), name="A")
     b = H.FakeScreen((1920, 0, 1920, 1080), (1920, 0, 1920, 1040),
                      dpr=2.0, name="B")
-    shell = _shell(tmp_path, a, monkeypatch, experimental=experimental, screens=(b,))
-    _frames(shell, monkeypatch,
-            origins={"A": (0, 0), "B": (1920, 0)},
-            scales={"A": 1.0, "B": 2.0})
+    shell = _shell(tmp_path, a, monkeypatch, screens=(b,))
+    if trustworthy:
+        _frames(shell, monkeypatch,
+                origins={"A": (0, 0), "B": (1920, 0)},
+                scales={"A": 1.0, "B": 2.0})
     return shell, a, b
 
 
@@ -183,7 +185,7 @@ def test_mixed_dpr_secondary_on_the_right_gets_the_converted_neighbour_rect(
     """
     shell, a, b = _mixed_right(tmp_path, monkeypatch)
     try:
-        assert shell._mixed_cross_screen_live() is True, "开关开 + 基准可信 = 能力生效"
+        assert shell._mixed_cross_screen_live() is True, "父开关开 + 基准可信 = 能力生效"
         assert [screen.name() for screen, _r in shell._activity_rects()] == ["A", "B"]
 
         rects = dict((screen.name(), _qrect(rect))
@@ -249,7 +251,7 @@ def test_mixed_dpr_secondary_on_the_left_keeps_the_negative_origin(
     a = H.FakeScreen((0, 0, 1920, 1080), (0, 0, 1920, 1040), name="A")
     b = H.FakeScreen((-1920, 0, 1536, 864), (-1920, 0, 1536, 864),
                      dpr=1.25, name="B")
-    shell = _shell(tmp_path, a, monkeypatch, experimental=True, screens=(b,))
+    shell = _shell(tmp_path, a, monkeypatch, screens=(b,))
     try:
         _frames(shell, monkeypatch,
                 origins={"A": (0, 0), "B": (-1920, 0)},
@@ -292,7 +294,7 @@ def test_mixed_dpr_both_screens_scaled_convert_with_each_window_dpr(
     a = H.FakeScreen((0, 0, 1920, 1080), (0, 0, 1920, 1040), dpr=2.0, name="A")
     b = H.FakeScreen((1920, 0, 1920, 1080), (1920, 0, 1920, 1040),
                      dpr=1.5, name="B")
-    shell = _shell(tmp_path, a, monkeypatch, experimental=True, screens=(b,))
+    shell = _shell(tmp_path, a, monkeypatch, screens=(b,))
     try:
         _frames(shell, monkeypatch,
                 origins={"A": (0, 0), "B": (3840, 0)},
@@ -332,7 +334,7 @@ def test_capability_falls_back_when_the_native_rect_is_unavailable(
 
     Windows 的逻辑桌面是「屏的孤岛」（负原点屏的原生 x + 逻辑宽高，#310）：没有
     原生矩形就没有可信的跨窗换算，此时允许跨屏 = 静默把宠放到错位置。回退后的
-    活动区必须与开关关着时逐位相同，而且甩不过缝（宠不会画到窗外看不见的地方）。
+    活动区必须与回退态逐位相同，而且甩不过缝（宠不会画到窗外看不见的地方）。
     """
     a = H.FakeScreen((0, 0, 1920, 1080), (0, 0, 1920, 1040), name="A")
     b = H.FakeScreen((1920, 0, 1920, 1080), (1920, 0, 1920, 1040),
@@ -340,10 +342,7 @@ def test_capability_falls_back_when_the_native_rect_is_unavailable(
     H._install_screens(monkeypatch, a, b)
     # 不接管 `_window_physical_origin`：offscreen 下没有原生窗，产品如实报 None
     with caplog.at_level(logging.INFO):
-        shell = H._make_shell(tmp_path, a, {
-            "allow_cross_screen": True,
-            "allow_cross_screen_mixed_dpr": True,
-        })
+        shell = H._make_shell(tmp_path, a, {"allow_cross_screen": True})
     try:
         assert shell._mixed_dpr() is True, "前提：缩放不一致"
         assert shell._active_multi() is True, "前提：每屏一窗（#307 的正解）"
@@ -371,27 +370,35 @@ def test_capability_falls_back_when_the_native_rect_is_unavailable(
         H._cleanup(shell)
 
 
-def test_the_experimental_switch_is_off_by_default_and_keeps_todays_behaviour(
-        tmp_path, monkeypatch, caplog):
-    """开关缺省（老配置没有这个键）= 今天的行为，连日志都不许多一句。
+def test_a_leftover_false_in_an_old_config_no_longer_turns_the_capability_off(
+        tmp_path, monkeypatch):
+    """老配置里残留 ``allow_cross_screen_mixed_dpr: false`` 不再关掉这条能力。
 
-    默认关是这次交付的核心安全边界：本机无法验证真实双屏混合缩放，所以不可验证
-    的路径不许变成默认。升级用户读到的仍是既有那条「每块屏一张合成窗」的说明。
+    试验开关在 4.5 收口删除（2026-11-30）：键与默认值还留在配置 schema 里，只为
+    不丢旧用户的值，但**零读点**。已装用户的盘上写着 false，如果它还能关掉能力，
+    "改成常开"就等于对老用户没生效——所以这条钉的是"读它但不认它"。
     """
     a = H.FakeScreen((0, 0, 1920, 1080), (0, 0, 1920, 1040), name="A")
     b = H.FakeScreen((1920, 0, 1920, 1080), (1920, 0, 1920, 1040),
                      dpr=2.0, name="B")
     H._install_screens(monkeypatch, a, b)
-    with caplog.at_level(logging.INFO):
-        shell = H._make_shell(tmp_path, a, {"allow_cross_screen": True})
+    shell = H._make_shell(tmp_path, a, {
+        "allow_cross_screen": True,
+        "allow_cross_screen_mixed_dpr": False,   # 老配置的残留值
+    })
     try:
-        assert shell._mixed_cross_screen_experimental is False
-        assert shell._mixed_cross_screen_live() is False
+        _frames(shell, monkeypatch,
+                origins={"A": (0, 0), "B": (1920, 0)},
+                scales={"A": 1.0, "B": 2.0})
+        assert shell._mixed_dpr() is True, "前提：缩放不一致"
+        assert shell._active_multi() is True, "前提：每屏一窗"
+        assert shell._mixed_cross_screen_live() is True, (
+            "残留的 false 不再有否决权：基准可信就该生效")
         host_a = shell.host_for_screen(a)
-        assert _activity_of(shell, host_a) == [("A", QRect(0, 0, 1920, 1040))]
-        texts = "\n".join(record.getMessage() for record in caplog.records)
-        assert "试验" not in texts, "开关关着时不许冒出试验能力的说明"
-        assert "每块屏一张合成窗" in texts, "既有那条说明照旧"
+        assert _activity_of(shell, host_a) == [
+            ("A", QRect(0, 0, 1920, 1040)),
+            ("B", QRect(1920, 0, 3840, 2080)),
+        ], "可站立域必须含副屏那块（与能力生效时逐位相同）"
     finally:
         H._cleanup(shell)
 
@@ -404,7 +411,7 @@ def test_the_cross_screen_notice_is_logged_once_per_process(tmp_path, monkeypatc
     ``_notice_mixed_cross_screen`` 靠 ``_mixed_cross_screen_logged`` 闩住自己，闩一旦
     失效，每次缩放变化/屏变化都会再灌一条「这台机器的缩放组合暂不支持跨屏」——真机上
     重复几十次就等于没有。同时钉住**记录里含回落原因**：只说"不支持"而不说"仍只留在
-    启动那块屏"，用户无从判断要不要关掉试验开关。
+    启动那块屏"，这一次说清楚它为什么没生效。
 
     三个触发点都是产品真实路径：``pet/screen_host/hosts.py::ScreenHosts._settle_mixed_cross_screen``、
     ``pet/screen_host/geometry.py::ScreenGeometry._sync_host_geometry`` 的两个分支。
@@ -416,10 +423,7 @@ def test_the_cross_screen_notice_is_logged_once_per_process(tmp_path, monkeypatc
     # 不接管 `_window_physical_origin`：offscreen 下产品如实报 None ⇒ 走回落那一支，
     # 这样记录里才该带回落原因（生效那一支的文案不带"暂不支持"）。
     with caplog.at_level(logging.INFO):
-        shell = H._make_shell(tmp_path, a, {
-            "allow_cross_screen": True,
-            "allow_cross_screen_mixed_dpr": True,
-        })
+        shell = H._make_shell(tmp_path, a, {"allow_cross_screen": True})
     try:
         def notices() -> list:
             return [record for record in caplog.records
@@ -459,15 +463,20 @@ MAIN_PHYS = QRect(0, 0, 2560, 1440)
 SEC_PHYS = QRect(3840, 0, 1920, 1080)
 
 
-def _reported_layout(tmp_path, monkeypatch, *, experimental=True):
+def _reported_layout(tmp_path, monkeypatch, *, trustworthy=True):
     """issue #361 的现场：主 2560×1440@150%（原生原点 0,0）+ 副 1920×1080@100%
-    （原生原点 3840,0）。Qt 逻辑宽高 = 物理 / 该屏 DPR，故主屏报 1706×960。"""
+    （原生原点 3840,0）。Qt 逻辑宽高 = 物理 / 该屏 DPR，故主屏报 1706×960。
+
+    ``trustworthy=False``：不接管原生窗矩形（换算基准不可信）⇒ 能力自动回退成
+    「只留启动那块屏」，用来钉住那堵"看不见的墙"仍在（契约 §6 第 5 条、§7）。
+    """
     a = H.FakeScreen((0, 0, 1706, 960), (0, 0, 1706, 920), dpr=1.5, name="MAIN")
     b = H.FakeScreen((3840, 0, 1920, 1080), (3840, 0, 1920, 1040), name="SEC")
-    shell = _shell(tmp_path, a, monkeypatch, experimental=experimental, screens=(b,))
-    _frames(shell, monkeypatch,
-            origins={"MAIN": (0, 0), "SEC": (3840, 0)},
-            scales={"MAIN": 1.5, "SEC": 1.0})
+    shell = _shell(tmp_path, a, monkeypatch, screens=(b,))
+    if trustworthy:
+        _frames(shell, monkeypatch,
+                origins={"MAIN": (0, 0), "SEC": (3840, 0)},
+                scales={"MAIN": 1.5, "SEC": 1.0})
     return shell, a, b
 
 
@@ -547,27 +556,29 @@ def test_reported_layout_throw_crosses_the_1280px_void(tmp_path, monkeypatch):
         H._cleanup(shell)
 
 
-def test_reported_layout_with_the_switch_off_is_still_the_invisible_wall(
+def test_reported_layout_without_a_trustworthy_basis_is_still_the_invisible_wall(
         tmp_path, monkeypatch):
-    """开关关 = 4.4.0 的行为（默认路径与改动前逐位一致）：同一布局甩过去撞墙。
+    """换算基准不可信 = 4.4.0 的行为：同一布局甩过去撞墙（兜底一字未改）。
 
-    这就是 issue #361 的现象本身。它与上一条是同一份现场的两态：能力一旦退回
-    「mixed 过滤照旧丢弃非家屏」，上一条红在这里（本条的断言即那条的反面）。
+    这就是 issue #361 的现象本身，如今它只在回退态出现。它与上一条是同一份现场
+    的两态：能力一旦退回「mixed 过滤照旧丢弃非家屏」，上一条红在这里（本条的断言
+    即那条的反面）。兜底是硬约束——拿不到可信坐标就把宠收回启动屏，绝不放到看不见
+    的地方。
     """
-    shell, a, b = _reported_layout(tmp_path, monkeypatch, experimental=False)
+    shell, a, b = _reported_layout(tmp_path, monkeypatch, trustworthy=False)
     try:
         assert shell._mixed_cross_screen_live() is False
         assert [screen.name() for screen, _r in shell._activity_rects()] == ["MAIN"]
         host_a = shell.host_for_screen(a)
         assert _activity_of(shell, host_a) == [("MAIN", QRect(0, 0, 1706, 920))], (
-            "关着时可站立域只有启动那块屏")
+            "回退时可站立域只有启动那块屏")
 
         sprite = shell.sprite
         sprite.set_pos(QPointF(1200.0, 500.0))
         H._hittable(sprite)
         rows = _throw_trail(shell, sprite, (3600.0, 0.0), ticks=240)
         assert {name for name, _center, _v in rows} == {"MAIN"}, (
-            "关着时一帧都不许跨到副屏的窗")
+            "回退态下一帧都不许跨到副屏的窗")
         assert shell.host_for_sprite(sprite).screen is a
         body = sprite.body_rect()
         assert QRect(host_a.bounds).contains(QRect(body)), (
@@ -769,7 +780,7 @@ def _layout_mixed_left(tmp_path, monkeypatch):
     a = H.FakeScreen((0, 0, 1920, 1080), (0, 0, 1920, 1040), name="A")
     b = H.FakeScreen((-1920, 0, 1536, 864), (-1920, 0, 1536, 864),
                      dpr=1.25, name="B")
-    shell = _shell(tmp_path, a, monkeypatch, experimental=True, screens=(b,))
+    shell = _shell(tmp_path, a, monkeypatch, screens=(b,))
     _frames(shell, monkeypatch,
             origins={"A": (0, 0), "B": (-1920, 0)},
             scales={"A": 1.0, "B": 1.25})
@@ -781,7 +792,7 @@ def _layout_both_scaled(tmp_path, monkeypatch):
     a = H.FakeScreen((0, 0, 1920, 1080), (0, 0, 1920, 1040), dpr=2.0, name="A")
     b = H.FakeScreen((1920, 0, 1920, 1080), (1920, 0, 1920, 1040),
                      dpr=1.5, name="B")
-    shell = _shell(tmp_path, a, monkeypatch, experimental=True, screens=(b,))
+    shell = _shell(tmp_path, a, monkeypatch, screens=(b,))
     _frames(shell, monkeypatch,
             origins={"A": (0, 0), "B": (3840, 0)},
             scales={"A": 2.0, "B": 1.5})
@@ -862,17 +873,17 @@ def test_single_window_probe_bounds_is_still_the_window_itself(tmp_path, monkeyp
         H._cleanup(shell)
 
 
-def test_probe_bounds_with_the_switch_off_keeps_the_outer_edges(
+def test_probe_bounds_in_the_fallback_state_keeps_the_outer_edges(
         tmp_path, monkeypatch):
-    """开关关着（默认）：桌面外缘照旧判得出来，缝照旧**不**算边缘。
+    """换算基准不可信（回退态）：桌面外缘照旧判得出来，缝照旧**不**算边缘。
 
-    这条是"默认配置逐位不变"的可执行形式：探头域换算法之后，宠真正走得到的范围
-    （= 自己那块屏）里那两条判据一个都不许变——真正的桌面外缘仍然是边，与邻屏相接
-    的缝仍然不是边（否则宠会在自己窗的右缘探头/被拉直）。
+    这条是"兜底不走样"的可执行形式：宠真正走得到的范围（= 自己那块屏）里那两条
+    判据一个都不许变——真正的桌面外缘仍然是边，与邻屏相接的缝仍然不是边（否则宠
+    会在自己窗的右缘探头/被拉直）。探头域与能力是否生效无关，回退态也照样要完整。
     """
-    shell, a, b = _mixed_right(tmp_path, monkeypatch, experimental=False)
+    shell, a, b = _mixed_right(tmp_path, monkeypatch, trustworthy=False)
     try:
-        assert shell._mixed_cross_screen_live() is False, "前提：能力没生效"
+        assert shell._mixed_cross_screen_live() is False, "前提：基准不可信、能力回退"
         host_a = shell.host_for_screen(a)
         probe = shell._probe_bounds(host_a)
         assert QRect(probe).contains(QRect(host_a.bounds)), (
@@ -921,8 +932,7 @@ def test_probe_bounds_are_complete_as_soon_as_the_last_host_exists(
     H._install_screens(monkeypatch, a, b)
     _frames_before_build(monkeypatch, origins={"A": (0, 0), "B": (1920, 0)},
                          scales={"A": 1.0, "B": 2.0})
-    shell = H._make_shell(tmp_path, a, {"allow_cross_screen": True,
-                                       "allow_cross_screen_mixed_dpr": True})
+    shell = H._make_shell(tmp_path, a, {"allow_cross_screen": True})
     try:
         assert len(shell.hosts()) == 2, "前提：每屏一窗"
         for host in shell.hosts():

@@ -94,6 +94,12 @@ _META_FIELDS = frozenset({
 })
 #: pending 快照里「这个文件不在待写队列」的哨兵——与「待删（payload 为 None）」区分。
 _MISSING = object()
+#: 会话目录里与会话同放、但不属于会话命名空间的保留文件名（小写比较）：
+#: ``memory.json`` 是对话全局记忆；``recall-branches.json`` 是
+#: ``pet/assistant/message_recall.py::BRANCHES_FILE`` 的撤回分支登记表。
+#: 核心侧不能反向 import 助手模块，字面量在这里收口，测试钉住它与
+#: ``message_recall.BRANCHES_FILE`` 一致。
+_RESERVED_SESSION_FILES = frozenset({'memory.json', 'recall-branches.json'})
 
 #: 交付票据保留的失败序号窗口（按操作序号算）。票据生命周期就是一轮对话的几秒，
 #: 2048 足够覆盖任何在飞的屏障；更旧的票据按"保守失败"处理（见 `ticket_state`）。
@@ -413,6 +419,16 @@ def _read_meta(
     return meta, True, signature
 
 
+def _is_reserved_session_file(name: str) -> bool:
+    """单个保留文件名判据：会话目录里的非会话文件（大小写不敏感）。
+
+    入参是完整的文件名（磁盘上的 ``memory.json``）或按会话 id 推出的存储文件名
+    （``<session_id>.json``）。扫描跳过它们，按同名会话读写/删除也拒绝——保留文件
+    不参与会话命名空间，否则会被当损坏会话隔离改名（见 ``_RESERVED_SESSION_FILES``）。
+    """
+    return str(name or '').lower() in _RESERVED_SESSION_FILES
+
+
 def _scan_sessions_dir(
     folder: Path,
 ) -> tuple[dict[str, os.DirEntry], dict[str, os.DirEntry], dict[str, os.DirEntry]]:
@@ -427,6 +443,10 @@ def _scan_sessions_dir(
     名字比较一律转小写：``Path.glob`` 在 Windows 上的大小写敏感性随版本变，
     ``*.json`` 曾能匹到 ``S1.JSON``；这里显式转小写，行为不依赖宿主实现。会话 id
     仍取原文件名（``load()`` 认的是存储键，不能被改小写）。
+
+    会话目录里的保留旁路文件（``_RESERVED_SESSION_FILES``：记忆与撤回分支登记）由
+    ``_is_reserved_session_file`` 统一跳过，不进入会话命名空间，也就不会被当损坏
+    会话隔离改名。本函数恒为**非递归**枚举，不会扫进子目录。
     """
     sessions: dict[str, os.DirEntry] = {}
     sidecars: dict[str, os.DirEntry] = {}
@@ -444,8 +464,8 @@ def _scan_sessions_dir(
                 continue  # 枚举期间被删：当作不存在
             name = entry.name
             lowered = name.lower()
-            if lowered == 'memory.json':
-                continue  # 对话全局记忆不是会话（同 list()）
+            if _is_reserved_session_file(name):
+                continue  # 对话记忆/撤回分支登记不是会话（同 list()）
             if lowered.endswith(_LEGACY_META_SUFFIX):
                 session_id = name[:-len(_LEGACY_META_SUFFIX)]
                 # ``x.meta.json`` 既是上一版的 sidecar，也长得像「id 恰好以 .meta
@@ -1547,6 +1567,9 @@ class SessionStore:
         判据认出来（``_sidecar_is_current``：它的 mtime 落后于会话文件）并重建，
         所以半截状态活不过下一次列表刷新。这里不做跨文件事务，也不假装能防住它。
         """
+        if _is_reserved_session_file(f'{session.session_id}.json'):
+            log.warning("会话保存被拒绝（保留文件名不是会话）: %s", session.session_id)
+            return False
         session.updated_at = utc_now()
         payload = json.dumps(session.to_dict(), ensure_ascii=False, indent=2).encode("utf-8")
         meta = _meta_to_bytes(_meta_from_session(session, session.session_id))
@@ -1764,6 +1787,8 @@ class SessionStore:
 
         Unlike load(), a deletion probe leaves corrupt or inaccessible files untouched.
         """
+        if _is_reserved_session_file(f'{session_id}.json'):
+            return None, "missing"
         for path, op in _pending_paths(self.root, session_id, character_id).items():
             if _is_sidecar(path) or op.guarded:
                 continue
@@ -2063,6 +2088,9 @@ class SessionStore:
         return None
 
     def delete(self, session) -> bool:
+        if _is_reserved_session_file(f'{session.session_id}.json'):
+            log.warning("会话删除被拒绝（保留文件名不是会话）: %s", session.session_id)
+            return False
         w = _writer_for(self.root)
         if w is None:
             log.warning("会话删除被拒绝（写盘已全局关闭）: %s", session.session_id)

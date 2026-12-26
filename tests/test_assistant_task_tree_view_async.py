@@ -234,8 +234,9 @@ def test_a_read_that_failed_is_asked_again_when_the_row_is_reopened():
 
     _expand(row)
     detail = row.detail_text()
-    assert "读不出来" in detail, detail
-    assert "链路断了一次" in detail, detail
+    assert "没能读取子任务调用记录" in detail, detail
+    assert "链路断了一次" in row.tool_log.toolTip()
+    assert "链路断了一次" not in detail
     assert row.child_view() is None
 
     row.toggle()                      # 收起

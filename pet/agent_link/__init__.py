@@ -63,6 +63,7 @@ from .legacy_event_mapping import (
     opencode_event_state,
     opencode_event_tool,
 )
+from .opencode_stream import OpenCodeStreamBridge, default_opencode_db_path, default_service_file
 from .tailers import (
     _BRIDGE_INSTANCE_FILE_RE,
     _BRIDGE_NON_EVENT_FILE_PATTERNS,
@@ -639,6 +640,8 @@ class AgentEvent:
     #: 写者归属（多 DSH 实例分区；见 :func:`record_owner`）。"" = 该记录没有写者
     #: 归属（无主桶，旧桥/非摄入路径），消费侧按"无主条目"处理，不是通配。
     owner: str = ""
+    #: 非空表示生命周期语义（如 turn_succeeded / turn_failed / interrupted / stream_disconnected）；空为旧默认。
+    cause: str = ""
 
 
 class BaseAgentMonitor(QObject):
@@ -875,8 +878,8 @@ class BaseAgentMonitor(QObject):
         if worker.is_alive():
             log.warning("Agent 监视器 [%s] 销毁兜底 worker 退出超时", agent_key)
 
-    def _emit_state(self, state: str, gen: int, owner: str = "") -> None:
-        event = AgentEvent(self.agent_key, "state", gen=gen, state=state, owner=owner)
+    def _emit_state(self, state: str, gen: int, owner: str = "", cause: str = "") -> None:
+        event = AgentEvent(self.agent_key, "state", gen=gen, state=state, owner=owner, cause=cause)
         self._emit_pair(
             self.state_changed, (self.agent_key, state),
             self.state_event, (event,), state=state,
@@ -2319,19 +2322,43 @@ class CursorMonitor(BaseAgentMonitor):
 class OpenCodeMonitor(BaseAgentMonitor):
     """OpenCode 监视器。
 
-    直接只读 OpenCode 本地 SQLite 事件库（~/.local/share/opencode/opencode.db
-    的 event 表，rowid 偏移增量轮询）——**无需安装任何插件**。
-    同时保留统一 jsonl 通道（agent-events/opencode.jsonl）作为兼容路径。
+    OpenCode v2 默认只读订阅官方公共 SSE（托管 service.json 发现 + Basic 鉴权，
+    无需安装插件）；同时保留旧 SQLite event 表轮询与统一 jsonl 通道作为兼容路径。
+    显式注入 db_path 的测试默认不启用 SSE，除非同时显式传入 service_file。
     """
 
-    def __init__(self, config_dir: Path, parent=None, db_path: Path | None = None) -> None:
+    def __init__(self, config_dir: Path, parent=None, db_path: Path | None = None,
+                 service_file: Path | None = None) -> None:
         super().__init__("opencode", config_dir, parent)
-        self.db_path = db_path or (
-            Path.home() / ".local" / "share" / "opencode" / "opencode.db"
+        self.db_path = Path(db_path) if db_path is not None else default_opencode_db_path()
+        self.service_file = Path(service_file) if service_file is not None else (
+            default_service_file() if db_path is None else None
         )
+        self._stream_bridge: OpenCodeStreamBridge | None = None
         self._last_rowid: int = 0
         self._db_ready: bool = False
         self._db_file_id: tuple[int, ...] | None = None
+
+    def start(self) -> bool:
+        if self._stream_bridge is not None:
+            self._stream_bridge.stop(self._STOP_JOIN_TIMEOUT_S)
+        ok = super().start()
+        if ok and self.service_file is not None:
+            self._stream_bridge = OpenCodeStreamBridge.for_monitor(self.service_file, self.db_path, self, self._gen)
+            self._stream_bridge.start()
+        return ok
+
+    def begin_stop(self) -> None:
+        super().begin_stop()
+        if self._stream_bridge is not None:
+            self._stream_bridge.request_stop()
+
+    def finish_stop(self, deadline: float | None = None) -> None:
+        if deadline is None:
+            deadline = time.monotonic() + self._STOP_JOIN_TIMEOUT_S
+        super().finish_stop(deadline)
+        if self._stream_bridge is not None:
+            self._stream_bridge.join(max(0.0, deadline - time.monotonic()))
 
     def _worker_started(self) -> None:
         self._db_ready = False
@@ -2343,7 +2370,7 @@ class OpenCodeMonitor(BaseAgentMonitor):
         super()._poll(gen=gen)
         emit_gen = self._emit_gen if gen is None else gen
 
-        if not self.db_path.is_file():
+        if self.db_path is None or not self.db_path.is_file():
             return
         import sqlite3
 
@@ -3111,7 +3138,7 @@ class AgentLinkManager(QObject):
         return gen is None or self._gen_current("dsh", gen)
 
     def _on_agent_state_event(self, event: AgentEvent) -> None:
-        self._on_agent_state(event.agent, event.state, event.gen, owner=event.owner)
+        self._on_agent_state(event.agent, event.state, event.gen, owner=event.owner, cause=event.cause)
 
     def _on_agent_activity_event(self, event: AgentEvent) -> None:
         self._on_agent_activity(event.agent, event.tool, event.gen)
@@ -3614,14 +3641,23 @@ class AgentLinkManager(QObject):
         return closed
 
     def _on_agent_state(self, agent_key: str, state: str, gen: int = 0,
-                        owner: str | None = None) -> None:
+                        owner: str | None = None, cause: str = "") -> None:
         """接收 Agent 状态变更并调度桌宠动作/气泡（带去抖与节流）。
 
         ``owner`` 是状态的写者归属（多 DSH 实例分区）：给了归属就按**写者分片**
         记账并折叠（见 :func:`dsh_state.fold_writer_states`），呈现层只读折叠值；
         ``None`` = 归属未知（直调/收敛器的聚合输出），沿用旧的整条覆盖口径。
+        ``cause`` 仅承载显式生命周期事实（OpenCode SSE）：终态失败、非成功中止/断流与已验证成功完成；
+        空串保持旧版 busy→idle / busy→error 完成确认行为。
         """
         if not self._gen_current(agent_key, gen):
+            return
+        if cause == "turn_failed":
+            # 失败气泡/动画已由 execution_failed 信号经 _on_execution_failed 呈现；这里只落终态账：
+            # _last_raw 不停在 error，下一回合 busy 入口按 prev_raw != error 清掉失败标记，不污染后续会话。
+            self._last_raw[agent_key] = state
+            if self._done_cause.get(agent_key) != "success":
+                self._cancel_done_check(agent_key)
             return
         # 这一写者更新前的分片值（清标记的"同周期重试"判据要用它，必须在下面写分片之前取）
         prev_owner = self._owner_raw.get((agent_key, owner), ("", 0))[0] if owner is not None else ""
@@ -3694,6 +3730,15 @@ class AgentLinkManager(QObject):
             # 并按失败口径打标。上一条 elif 已经吃掉「来向是 busy」的 error
             # （那里的确认由 error 自己排定），所以到这里的一定是收尾之后才爆的雷。
             self._abort_done_check_on_error(agent_key, owner or "")
+        elif cause in ("turn_succeeded", "interrupted", "stream_disconnected") and state == "idle":
+            # 显式终态事实优先于 busy→idle 边沿猜测：已验证成功复用 success 来源 800ms 确认；
+            # 中止/断流只撤非 success 来源确认（不误撤另一会话已排下的真实完成），绝不新排确认。
+            if cause == "turn_succeeded":
+                self._saw_error.discard(agent_key)
+                self._saw_alert.discard(agent_key)
+                self._schedule_done_check(agent_key, cause="success", owner=owner or "")
+            elif self._done_cause.get(agent_key) != "success":
+                self._cancel_done_check(agent_key)
         elif state in ("idle", "sleeping") and prev_raw in self._BUSY_STATES:
             # working/thinking → idle：疑似任务完成，800ms 稳定确认
             # （过滤 working→idle→working 抖动；确认期间回忙则取消）
@@ -4011,7 +4056,7 @@ class AgentLinkManager(QObject):
         # 源头截断：用户自定义文案模板可能很长，过程汇报气泡只做
         # 一句提示，超过 _ACTIVITY_TEXT_LIMIT 字就截断加「…」（不进分页/滚动）。
         text = truncate_bubble_text(
-            self._dialogue(key, f"{name} {label}…", agent_key=agent_key, **values),
+            self._phrase_picker.activity_fallback(name, label, values, str(self.cfg.get("dialogue_mode", "legacy")), key) or self._dialogue(key, f"{name} {label}…", agent_key=agent_key, **values),
             self._ACTIVITY_TEXT_LIMIT,
         )
         self._show_link_bubble(text, important=False, duration_ms=2600)
@@ -5686,14 +5731,16 @@ class AgentLinkManager(QObject):
         就违背「审批、报错照常提醒」的规格。隐藏态走灵动岛改道，那条改道要求
         ``not buttons and not bubble_blocked``，本提醒本就无按钮、非 sticky，不受影响。
         """
-        owner = self._record_writer_owner(payload if isinstance(payload, dict) else {})
+        payload = payload if isinstance(payload, dict) else {}
+        if payload.get("source") == "opencode_sse" and (self._shutdown or not self._gen_current(agent_key, int(payload.get("gen") or 0))):
+            return
+        owner = self._record_writer_owner(payload)
         self._saw_error.add(agent_key)
         self._saw_alert.add(agent_key)
         self._mark_owner(self._owner_error_marks, agent_key, owner or "", on=True)
         self._mark_owner(self._owner_alert_marks, agent_key, owner or "", on=True)
         if not hasattr(self.win, "isVisible") or not self.win.isVisible():
             return
-        payload = payload if isinstance(payload, dict) else {}
         name = self.AGENT_NAMES.get(agent_key, agent_key)
 
         session_key = str(payload.get("sessionId") or agent_key)
@@ -5731,7 +5778,9 @@ class AgentLinkManager(QObject):
             if value not in (None, ""):
                 conditional[field] = value
         conditional.update(self._session_conditional(payload))
-        if retry_exhausted or failure_type == "model_retry_exhausted":
+        if payload.get("source") == "opencode_sse":
+            text = self._dialogue("agent.error", f"{name} 本轮运行失败，请检查后再运行。", agent_key=agent_key, name=name)
+        elif retry_exhausted or failure_type == "model_retry_exhausted":
             text = self._dialogue("failure.retry", f"{name} 本轮运行失败——模型请求多次重试后仍未成功，需要检查或重新运行", agent_key=agent_key, name=name, **conditional)
         elif failure_type == "tool_failed":
             text = self._dialogue("failure.tool", f"{name} 本轮运行失败——工具执行最终失败，需要检查或重新运行", agent_key=agent_key, name=name, **conditional)

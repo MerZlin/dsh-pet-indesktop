@@ -3,6 +3,13 @@
 import json
 import sys
 
+# Same as pet_entry: Qt plugin path sanitising has to run before any PySide6 import
+# (issue #323). Without it an inherited QT_PLUGIN_PATH / QT_QPA_PLATFORM_PLUGIN_PATH
+# can make Qt load a foreign platform plugin and fail to start.
+from pet.qt_plugin_sanitizer import sanitize_plugin_path as _sanitize_plugin_path
+
+_sanitize_plugin_path()
+
 from pet.startup_failure_log import install as _install_startup_failure_log
 
 # 启动早期异常钩子（issue #411）：同 pet_entry.py——冻结入口是 pythonw 的 GUI 进程，

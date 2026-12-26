@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import threading
 from datetime import datetime
+from functools import partial
+from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QIntValidator
@@ -29,11 +31,11 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import ROLEPLAY_CAST_MAX_CHARS, ROLEPLAY_SCENE_MAX_CHARS
+from ..assistant import offthread
 from ..settings_widgets import (
     ModernSelect,
     _line_edit,
     BrowserSpinBox,
-    BrowserDoubleSpinBox,
     ToggleSwitch,
     ResourcePathPicker,
     ResponsiveActionRow,
@@ -41,13 +43,60 @@ from ..settings_widgets import (
     SettingRow,
     SettingsCard,
 )
-from . import agent_progress
 from .memory import LAYERS, ChatMemory, layer_of, memory_path
 from . import memory_binding
 from .memory_dream import DISPLAY_CONFLICT_TOP
 from .memory_recall import LAYER_LABELS, PAIRWISE_SCAN_PER_LAYER, is_archived
 from .themes import CHAT_UI_STYLE_LABELS, CHAT_UI_VIEW_ASPECT, theme_names
-from .utils import _safe_emit
+from .utils import probe_offthread
+
+
+#: 旧数值设置一次性提示的"已读"旁车文件（配置目录内，不新增配置键、不参与 reset）。
+_LEGACY_NOTICE_FILE = ".legacy-numeric-notice"
+_LEGACY_NOTICE_SEEN: set[str] = set()
+_LEGACY_NOTICE_LOCK = threading.Lock()
+
+
+def _legacy_notice_text(raw) -> str:
+    """有"盘上旧值已不再生效"时给一句可见说明；没有则空串。"""
+    from .models import legacy_numeric_settings
+
+    items = legacy_numeric_settings(raw)
+    if not items:
+        return ""
+    parts = []
+    for kind, label, disk, product in items:
+        if kind == "temperature":
+            parts.append(f"「{label}」的 Temperature 旧值 {disk:g}（现在固定 {product:g}）")
+        else:
+            parts.append(f"每次搜索结果数旧值 {disk:g}（现在固定 {product:g}）")
+    return (
+        "旧版设置已不再影响普通对话：" + "；".join(parts)
+        + "。盘上的这些值会原样保留，不会因为保存设置被改写。"
+    )
+
+
+def _claim_legacy_notice(config) -> bool:
+    """只放行一次：配置目录里留一个旁车标记；写不了就退化为进程内一次。"""
+    base = getattr(config, "dir", None)
+    if base is None:
+        return True
+    path = Path(base) / _LEGACY_NOTICE_FILE
+    key = str(path)
+    with _LEGACY_NOTICE_LOCK:
+        if key in _LEGACY_NOTICE_SEEN:
+            return False
+        try:
+            # 独占创建：两个设置窗同时打开时也只有一个能拿到"首次"。
+            with open(path, "x", encoding="utf-8") as marker:
+                marker.write("1")
+        except FileExistsError:
+            _LEGACY_NOTICE_SEEN.add(key)
+            return False
+        except OSError:
+            pass
+        _LEGACY_NOTICE_SEEN.add(key)
+        return True
 
 
 class _AiSettingsPage(QWidget):
@@ -78,6 +127,11 @@ class _AiSettingsPage(QWidget):
         self._deleted_provider_ids: set[str] = set()
         self._loading_provider = False
         self.test_done.connect(self._on_test_done)
+        #: 连接测试的结局落点：线程里只有它的记号句柄，本页面的强引用在
+        #: `offthread._REACH`（`destroyed` 时摘掉），所以"页面先死、线程后收口"
+        #: 时最后一次释放仍在 GUI 线程。
+        self._test_port = offthread.ResultPort(self)
+        self._test_port.posted.connect(self._on_test_posted)
 
         self.provider_combo = ModernSelect(self, width=230)
         self.add_provider_btn = QPushButton("添加", self)
@@ -104,10 +158,9 @@ class _AiSettingsPage(QWidget):
         self.timeout.setRange(1, 600)
         self.timeout.setSuffix(" 秒")
         self.timeout.setValue(int(provider.timeout))
-        self.temperature = BrowserDoubleSpinBox()
-        self.temperature.setRange(0.0, 2.0)
-        self.temperature.setSingleStep(0.1)
-        self.temperature.setValue(provider.temperature)
+        # Temperature 曾经是这一页的一行（逐服务商）。2026-11-30 起温度是产品固定值
+        # （`pet/chat/models.CHAT_TEMPERATURE`）：读口已经收在模型层，摆一个改了也不生效
+        # 的输入框就是假旋钮，所以控件与行一起删掉。
         # Compatibility-only preference: keep existing per-provider values intact without
         # exposing a model-output limit control to ordinary users.
         self._max_tokens_preference = int(provider.max_tokens)
@@ -158,10 +211,8 @@ class _AiSettingsPage(QWidget):
         fill_search_sources(self.web_search_engine, web.engine)
         self.web_search_key = _line_edit(password=True)
         self.web_search_key.setPlaceholderText("已保存则留空；输入新值将覆盖")
-        self.web_search_results = BrowserSpinBox()
-        self.web_search_results.setRange(1, 10)
-        self.web_search_results.setSuffix(" 条")
-        self.web_search_results.setValue(int(web.max_results))
+        # 「每次搜索结果数」那一行/控件已删（2026-11-30）：条数是产品固定值
+        # （`pet/chat/models.WEB_SEARCH_RESULT_LIMIT`），两条搜索链都读它。
         self.web_search_fetch = ToggleSwitch()
         self.web_search_fetch.setChecked(bool(web.fetch_pages))
         # 助手回复朗读（全局，默认关）：复用语音报时那条音频通道，只念对话不念歌词。
@@ -288,10 +339,21 @@ class _AiSettingsPage(QWidget):
         self.test_button.clicked.connect(self._run_test)
         self.test_result = QLabel("验证当前 Provider、API 地址和凭据是否可用。")
         self.test_result.setWordWrap(True)
+        # 旧温度 / 旧搜索条数：读侧已收口为产品值，盘上旧值原样保留。只在第一次打开
+        # 设置时说明一次（旁车标记），避免每次保存或每次开页都重复打扰。
+        self.legacy_numeric_notice = QLabel(self)
+        self.legacy_numeric_notice.setObjectName("legacyNumericNotice")
+        self.legacy_numeric_notice.setWordWrap(True)
+        self.legacy_numeric_notice.hide()
+        note = _legacy_notice_text(config.get("chat") or {})
+        if note and _claim_legacy_notice(config):
+            self.legacy_numeric_notice.setText(note)
+            self.legacy_numeric_notice.show()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(18)
+        root.addWidget(self.legacy_numeric_notice)
         provider_row = ResponsiveActionRow(
             self.provider_combo,
             [self.add_provider_btn, self.delete_provider_btn],
@@ -351,7 +413,6 @@ class _AiSettingsPage(QWidget):
                 self.web_search_engine,
             ),
             SettingRow("web_search_key", "搜索 API Key", "博查 / Tavily 的 API Key，优先保存到系统钥匙串。", self.web_search_key),
-            SettingRow("web_search_max_results", "每次搜索结果数", "单次搜索交给模型的结果条数。", self.web_search_results),
             SettingRow("web_search_fetch_pages", "允许阅读网页正文", "搜索摘要不够时，允许模型打开网页读取正文（更准，但更慢）。", self.web_search_fetch),
         ]
         root.addWidget(SettingsSection("深度思考与联网", thinking_web_rows, self))
@@ -420,7 +481,6 @@ class _AiSettingsPage(QWidget):
         )
         root.addWidget(SettingsSection("生成参数（高级）", [
             SettingRow("timeout", "请求超时", "等待模型服务响应的最长时间。", self.timeout),
-            SettingRow("temperature", "Temperature", "数值越高，回答越随机。", self.temperature),
             context_window_row,
             SettingRow("skip_ssl", "跳过 SSL 证书验证", "仅用于本地网关或自签名证书。", self.skip_ssl),
         ], self, advanced=True))
@@ -668,7 +728,6 @@ class _AiSettingsPage(QWidget):
             # 否则 _load_provider_ui() 清空输入框后会把草稿 Key 覆盖成空。
             "key": key_text if key_text else existing.get("key", ""),
             "timeout": float(self.timeout.value()),
-            "temperature": float(self.temperature.value()),
             "max_tokens": existing.get("max_tokens", self.settings.providers[pid].max_tokens),
             # 0/空 = 未声明：草稿里存 None（不是 0），与配置语义一致。
             "context_window": window_value,
@@ -694,7 +753,6 @@ class _AiSettingsPage(QWidget):
         self.protocol.setCurrentData(draft.get("protocol", p.protocol))
         self.key.clear()
         self.timeout.setValue(int(draft.get("timeout", p.timeout)))
-        self.temperature.setValue(float(draft.get("temperature", p.temperature)))
         self._max_tokens_preference = int(draft.get("max_tokens", p.max_tokens))
         self._set_context_window_value(draft.get("context_window", p.context_window))
         self.vision_model.setText(draft.get("vision_model", p.vision_model))
@@ -759,7 +817,6 @@ class _AiSettingsPage(QWidget):
             "protocol": base_draft.get("protocol", new.protocol),
             "key": "",
             "timeout": new.timeout,
-            "temperature": new.temperature,
             "max_tokens": base_draft.get("max_tokens", new.max_tokens),
             "context_window": base_draft.get("context_window", new.context_window),
             "max_output_tokens": base_draft.get("max_output_tokens", new.max_output_tokens),
@@ -816,7 +873,6 @@ class _AiSettingsPage(QWidget):
         p.model = draft.get("model") or p.model
         p.protocol = str(draft.get("protocol", p.protocol) or "openai")
         p.timeout = float(draft.get("timeout", p.timeout))
-        p.temperature = float(draft.get("temperature", p.temperature))
         p.max_tokens = int(draft.get("max_tokens", p.max_tokens))
         # 模型能力：草稿里存 None 就是"用户清空了"——写回 None，不保留旧值。
         p.context_window = draft.get("context_window", p.context_window) or None
@@ -844,7 +900,8 @@ class _AiSettingsPage(QWidget):
         web = self.settings.web_search
         web.enabled = self.web_search_enabled.isChecked()
         web.engine = str(self.web_search_engine.currentData() or "baidu")
-        web.max_results = int(self.web_search_results.value())
+        # 结果条数不在这里写：它是产品固定值（`pet/chat/models.WEB_SEARCH_RESULT_LIMIT`），
+        # 这一页没有控件，也就不该有任何一条把它从表单搬进配置的路径。
         web.fetch_pages = self.web_search_fetch.isChecked()
         key = self.web_search_key.text().strip()
         if key:
@@ -869,7 +926,7 @@ class _AiSettingsPage(QWidget):
             # 表单未填时回退钥匙串：凭据默认存系统钥匙串，直接读 api_key 为空
             self.key.text() or provider.api_key or self._secret_store_type().get(provider.api_key_ref),
             float(self.timeout.value()),
-            float(self.temperature.value()),
+            provider.temperature,          # 产品固定值（`models.CHAT_TEMPERATURE`），无控件
             self._max_tokens_preference,
             context_window=self._context_window_value(),
             max_output_tokens=provider.max_output_tokens,
@@ -887,26 +944,23 @@ class _AiSettingsPage(QWidget):
         self.test_button.setEnabled(False)
         self.test_button.setText("测试中…")
         self.test_result.setText("正在连接模型服务…")
+        # 临时配置在 GUI 线程读（它在读表单），线程里只跑模块级函数 + 纯数据；
+        # 结局落到 `ResultPort` 的记号句柄上，页面被销毁时那一投直接丢弃并记一句。
+        call = partial(self._test_connection, self.provisional_config(), timeout=10.0)
         self._test_thread = threading.Thread(
-            target=self._run_test_worker,
-            args=(self.provisional_config(),),
+            target=partial(probe_offthread, call, self._test_port.port()),
             daemon=True,
             name="pet-modern-settings-connection-test",
         )
         self._test_thread.start()
 
-    def _run_test_worker(self, provider) -> None:
-        # 任何意外异常都必须变成**可见的失败结果**：这里是后台线程，异常一旦逃出去
-        # 线程直接死掉，按钮永远停在"测试中…"（issue #375 的现场）。错误文本过凭据
-        # 闸（与 providers 的 HTTP 错误正文同一道闸），绝不把 key 明文带上屏。
+    def _on_test_posted(self, payload) -> None:
+        """GUI 线程：连接测试的结局到了（载荷只有纯数据）。"""
         try:
-            result = self._test_connection(provider, timeout=10.0)
-        except Exception as exc:  # noqa: BLE001 - worker 必须有失败出口
-            message = agent_progress.safe_error_text(exc) or "连接测试失败"
-            result = (False, f"测试连接失败：{message}")
-        # 对话框可能在测试在飞时被关闭销毁（WA_DeleteOnClose）：直接
-        # self.test_done.emit 会对已删 C++ 对象 RuntimeError。
-        _safe_emit(self, "test_done", *result)
+            ok, message = payload
+        except (TypeError, ValueError):
+            return
+        self.test_done.emit(bool(ok), str(message))
 
     def _on_test_done(self, ok: bool, message: str) -> None:
         self.test_button.setEnabled(True)

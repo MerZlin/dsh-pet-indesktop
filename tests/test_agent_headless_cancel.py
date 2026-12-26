@@ -113,7 +113,10 @@ def test_an_answer_without_any_signal_is_delivered_unverified(tmp_path):
     assert len(verdict["finished"]) == 1, verdict["kinds"]
     finished = verdict["finished"][0]
     assert finished["status"] == "delivered_unverified", finished
-    assert finished["code"] == "turn_verification_inconclusive", finished
+    # 第五终态自己的产品码（不是第四态那一格）：两者压成一个码时，headless 的
+    # 脚本只能读到"同码两种终态"，终态无法从 `code` 解释（2026-12-10）。
+    assert finished["code"] == "turn_delivered_without_criteria", finished
+    assert finished["code"] != "turn_verification_inconclusive", finished
     assert finished["job_status"] == "delivered_unverified", finished
     assert finished["exit_code"] == verdict["exit"] == 1
     assert verdict["records"] == []

@@ -342,7 +342,7 @@ def test_gui_and_headless_share_one_profile_service_without_kicking_each_other(t
         try:
             first = lease.client
             # 第二个客户端（headless 侧）：同一个服务、另一条连接
-            second = HarnessClient(NamedPipe(profile), profile_id=profile)
+            second = HarnessClient(NamedPipe(profile, store_root=root), profile_id=profile)
             second.start()
             try:
                 identity_a = make_identity("session:multi-a", profile=profile)
@@ -400,7 +400,7 @@ def test_two_concurrent_turns_both_finalize(tmp_path):
                                    transport="pipe", env=child_env(tmp_path))
         try:
             first = lease.client
-            second = HarnessClient(NamedPipe(profile), profile_id=profile)
+            second = HarnessClient(NamedPipe(profile, store_root=root), profile_id=profile)
             second.start()
             try:
                 identity_a = make_identity("session:cc-a", profile=profile)
@@ -441,7 +441,8 @@ def test_a_third_client_connects_while_the_first_two_are_busy(tmp_path):
             results = {}
 
             def connect(name):
-                transport = NamedPipe(profile, connect_timeout=10.0, wait_for_server=True)
+                transport = NamedPipe(
+                    profile, store_root=root, connect_timeout=10.0, wait_for_server=True)
                 try:
                     transport.start()
                     client = HarnessClient(transport, profile_id=profile)

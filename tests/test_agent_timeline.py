@@ -193,51 +193,18 @@ def test_timeline_never_contains_screen_content(tmp_path):
     assert "screen_region" in rendered  # 只允许区域/尺寸这类元信息
 
 
-def test_timeline_shows_basename_with_full_path_in_detail(tmp_path):
-    """隐私断言打在**真实渲染**上：卡片只露 basename，完整路径只在展开详情里。
+def test_legacy_task_row_never_exposes_the_audit_path(tmp_path):
+    from pet.assistant.task_log import _task_line
 
-    旧断言读的是 ``TimelineTask.summary_text``——产品代码里没有任何消费者（死属性），
-    断言再多绿也保护不了用户看到的东西（v1-beta 三路盲审中 9）。
-    """
-    from PySide6.QtWidgets import QApplication, QLabel, QToolButton, QWidget
-
-    from pet.chat.agent_timeline_dialog import AgentTimelineDialog
-
-    qapp = QApplication.instance() or QApplication([])
-    day = TODAY
-    full_path = r"C:\Users\me\Documents\secret\report.txt"
+    full_path = "C:/Users/me/Documents/secret/report.txt"
     _write_audit(tmp_path, [
-        _audit_row(ts=_iso(day, 10, 0), tool="fs_read", args={"path": full_path}),
+        _audit_row(ts=_iso(TODAY, 10, 0), tool="fs_read", args={"path": full_path}),
     ])
-
-    result = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
-    tool = result.tasks[0].tools[0]
+    task, = load_day(tmp_path, "", CHAR, TODAY, now=FROZEN_NOW).tasks
+    tool, = task.tools
     assert tool.path_basename == "report.txt"
-    assert tool.path_full == full_path
-    assert full_path in tool.detail
-
-    dialog = AgentTimelineDialog(tmp_path, "", CHAR)
-    try:
-        card = dialog._task_card(result.tasks[0])
-        face = [label.text() for label in card.findChildren(QLabel)]
-        assert any("1 次工具调用" in text for text in face)
-        # 卡片正面（时间/标题/元信息）不许出现完整路径的任何一段。
-        assert not any("Users" in text or "secret" in text or "report.txt" in text
-                       for text in face), face
-
-        toggle = card.findChild(QToolButton, "timelineTaskToggle")
-        assert toggle is not None
-        toggle.setChecked(True)
-        qapp.processEvents()
-        detail = card.findChild(QWidget, "timelineTaskDetail")
-        assert detail is not None
-        detail_texts = [label.text() for label in detail.findChildren(QLabel)]
-        assert any("fs_read" in text for text in detail_texts), detail_texts
-        # 完整路径（basename 也在其中）只在展开后的详情里。
-        assert any(full_path in text for text in detail_texts), detail_texts
-    finally:
-        dialog.close()
-        dialog.deleteLater()
+    assert tool.path_full == full_path and full_path in tool.detail
+    assert "report.txt" not in _task_line(task)
 
 
 def test_timeline_aggregates_proactive_memory_without_window_title(tmp_path):

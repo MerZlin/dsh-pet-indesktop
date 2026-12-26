@@ -38,6 +38,7 @@ from __future__ import annotations
 import logging
 
 from ..harness_client.errors import HarnessRpcError, RpcCode
+from . import off_gui
 from . import turn_rewind
 from .namespace import ASSISTANT_NAMESPACE
 
@@ -174,7 +175,9 @@ class ExecutionRewind:
         from types import SimpleNamespace
 
         try:
-            read = self.client.read_rewind(self.identity, self.turn_id)
+            read = off_gui.run(
+                lambda: self.client.read_rewind(self.identity, self.turn_id),
+                name="assistant-rewind-read")
         except Exception:  # noqa: BLE001 - a failed read must not offer a restore
             return (SimpleNamespace(path="", restorable=False, reason="无法读取这一轮的撤回记录"),)
         availability = str(read.get("availability") or "")

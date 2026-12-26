@@ -1,3 +1,4 @@
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextLayout
 from PySide6.QtWidgets import QAbstractButton, QLabel, QWidget
 
@@ -33,12 +34,12 @@ def test_diagnostics_has_no_verification_switch(tmp_path):
 def test_shared_row_and_short_control_tokens():
     """这两档"共享令牌"只有一处真源，不是各页各抄一个数。
 
-    P0 把动作/字段行高收成一个令牌 `theme.ACTION_ROW_HEIGHT = 24`（CHAT-PAGE-FORM §7
-    第 10 条：折叠态动作行 24px），`background_view.ROW_HEIGHT` 与
+    P0 把动作/字段行高收成一个令牌 `theme.ACTION_ROW_HEIGHT = 28`（CHAT-PAGE-FORM §7
+    第 10 条：折叠态动作行 28px），`background_view.ROW_HEIGHT` 与
     `cards.ACTION_ROW_HEIGHT` 必须是**同一个**值，不许谁再抄一份字面量——上一版这条
     用例钉的就是字面量 28，令牌一收口它就变成"旧值 vs 新值"的对账，不再守任何关系。
     """
-    assert theme.ACTION_ROW_HEIGHT == 24
+    assert theme.ACTION_ROW_HEIGHT == 28
     assert ROW_HEIGHT == asst_cards.ACTION_ROW_HEIGHT == theme.ACTION_ROW_HEIGHT
     assert SHORT_WIDTH == 280
 
@@ -58,7 +59,9 @@ def test_tool_disclosure_does_not_make_a_message_header():
         bubble._sync_action_row()
         assert bubble.avatar.isVisible()
         assert not any(head.isVisible() for head in bubble.findChildren(QWidget, 'assistant-bubble-head'))
-        assert bubble.copy_button.isHidden()
+        assert not bubble.copy_button.isHidden()
+        assert bubble.copy_button.graphicsEffect().opacity() == 0.0
+        assert bubble.copy_button.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         toggle = bubble.findChild(QAbstractButton, 'assistant-step-output')
         arrow = toggle.findChild(Chevron)
         assert toggle.text() == "" and arrow.angle() == 90

@@ -244,9 +244,14 @@ class BalanceAssembly:
             return
         now = time.monotonic()
         import hashlib
+        from ..chat.models import resolve_provider_key_soft
+
         settings = self.config.chat_settings()
         provider = settings.active_config
-        provider.api_key = self.config.resolve_api_key(provider)
+        problem = resolve_provider_key_soft(self.config, provider)
+        if problem:
+            island.set_balance_info(self._island_tier_hint(), problem)
+            return
         if not provider.api_key:
             island.set_balance_info(
                 self._island_tier_hint(), "未配置 API Key（设置 → 聊天）")
@@ -307,9 +312,14 @@ class BalanceAssembly:
         # 余额缓存绑定 provider 身份（id + base_url + key 摘要）：同地址不同账号也不串号；
         # 摘要不可逆推原 key，不落敏感信息。
         import hashlib
+        from ..chat.models import resolve_provider_key_soft
+
         settings = self.config.chat_settings()
         provider = settings.active_config
-        provider.api_key = self.config.resolve_api_key(provider)
+        problem = resolve_provider_key_soft(self.config, provider)
+        if problem:
+            win.show_bubble(problem, duration_ms=6000)
+            return
         key_digest = hashlib.sha256(str(provider.api_key or '').encode()).hexdigest()[:12]
         provider_key = '|'.join([
             str(getattr(provider, 'id', '') or ''),

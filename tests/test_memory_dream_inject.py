@@ -91,6 +91,19 @@ _OTHER_MEMORY_TEXT_PARAMS = {
     "related_memory_text",
 }
 
+#: 署过名的形参**允许出现的地方**：定义处一个，以及它的调用方。
+#:
+#: 2026-12-01：原来这里写死"只许出现在 `pet/assistant/prompt.py`"，而
+#: `pet/assistant/harness_context.py` 是这个函数的**正式调用方**（Harness 那一轮的
+#: prompt facts 就在那里装配，`related_memory_text=_related_memory(...)`），于是守卫
+#: 把正常调用点判成违规。守卫的本意是"名字里带 memory_text 的新路径必须署名"——那条
+#: 继续由 `_OTHER_MEMORY_TEXT_PARAMS` 守；出现地点放宽到「定义处 + 已知调用方」，
+#: 第三个地方出现仍要红。
+_MEMORY_TEXT_PARAM_HOMES = frozenset({
+    "pet/assistant/prompt.py",          # 定义
+    "pet/assistant/harness_context.py",  # Harness 那一轮的调用方
+})
+
 
 def _git_grep(pattern: str, root) -> list[str]:
     import subprocess
@@ -125,8 +138,9 @@ def test_g2_only_payload_entry_is_used():
         identifier = f"{name}memory_text"
         assert identifier in _OTHER_MEMORY_TEXT_PARAMS, (
             f"未署名的 memory_text 系参数 {identifier}：{line}")
-        assert path.replace("\\", "/") == "pet/assistant/prompt.py", (
-            f"{identifier} 只属于 assistant 那一套契约，出现在别处就要重新论证：{line}")
+        assert path.replace("\\", "/") in _MEMORY_TEXT_PARAM_HOMES, (
+            f"{identifier} 只属于 assistant 那一套契约（定义处 + 已知调用方），"
+            f"出现在第三个地方就要重新论证：{line}")
 
 
 # ---------------------------------------------------------------- G3 首轮不召回

@@ -253,7 +253,11 @@ def test_a_failure_never_reads_like_success():
     for code in CODES:
         body = notify_mod.build_notice(
             outcome=journal_mod.OUTCOME_FAILED, code=code).body
-        assert "完成" not in body and "做完了" not in body, body
+        # 「没做完 · 还有未完成项」里的「完成」是**否定**用法（`terminal_report` 那一句
+        # 状态行原文——P1-3 之后具体码压过四值，它不再被吞掉）。摘掉这半句之后正文里
+        # 还剩「完成」，才说明它真的在报成功。
+        claimed = body.replace("未完成项", "")
+        assert "完成" not in claimed and "做完了" not in claimed, body
 
 
 def test_the_payload_carries_the_four_identifiers_and_the_wording():

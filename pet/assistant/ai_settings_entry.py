@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""「AI 与助手」六页的**装配**（W16-ENTRY → 2026-11-17 W63 起住在页面里）。
+"""「AI 与助手」五页的**装配**（W16-ENTRY → 2026-11-17 W63 起住在页面里）。
 
 ## 先说这一版的事实：**已不再打开独立窗口**
 
 用户口径（原话）：「**不许再额外弹窗处理任何东西，一切都在「肥鱼助手」这个页面里显示与
 完成**」。所以 W16-ENTRY 那一版"抽屉里一枚「打开」按钮 → 一扇 `QDialog`"已经拆掉：
 
-- 六页住进面板 `PAGE_SETTINGS` 的**页内宿主** `pet/assistant/settings_host.py`
+- 五页住进面板 `PAGE_SETTINGS` 的**页内宿主** `pet/assistant/settings_host.py`
   （左列竖排分类、右列当前分类正文），`assemble()` 是两边共用的那一份装配；
 - `open_window()` 保留但**产品内没有任何调用点**（只剩工具、截图脚本与那几组"窗口装配面"
   的自测）。它的文档字符串里写着这件事，`tests/test_assistant_ai_window_entry.py` 钉着
@@ -26,15 +26,18 @@ W14/W15 两批都登记着同一处缺口：窗口本体（`pet/assistant/ai_set
 ## 连接从哪来（唯一一份实现）
 
 不新起 serve：一条连接一个 store lease，多起一个只会互相撞锁。这里沿面板**已经建出来的
-那条接线**（`ModeChipMixin._config_link()`，`:341`），拿不到就给六页一条"读不到设置"的
-连接——六页照常装配、每一页写明原因，而不是拒绝装配或者画一份空白当默认。
+那条接线**（`ModeChipMixin._config_link()`，`:341`），拿不到就给五页一条"读不到设置"的
+连接——五页照常装配、每一页写明原因，而不是拒绝装配或者画一份空白当默认。
 
-## 六页从哪来
+## 五页从哪来
 
 窗口自带前两页（模型与连接 / 工作区与执行）；本模块按 §15.1 的顺序补上记忆、技能、
-MCP，再按 §16.4 补第六页「后台目标」：技能与 MCP 两页由 `agent_pages.extra_pages`
-装配（那一份实现只有一处），记忆页在 `pet/assistant/memory_page.py`，目标页在
-`pet/assistant/goal_page.py`。**顺序与设计一致**，加页不需要动窗口的判据。
+MCP：技能与 MCP 两页由 `agent_pages.extra_pages` 装配（那一份实现只有一处），记忆页在
+`pet/assistant/memory_page.py`。**顺序与设计一致**，加页不需要动窗口的判据。
+
+第六页「后台目标」2026-11-30 撤掉了（用户否掉那张表单，要的是"任务过程中自动触发"）：
+判据层 `pet/assistant/goal_page.py` 的 `GoalCard` / `GoalPage` 由对话里的目标条复用，
+设置页不再装配它。
 
 ## 样式从哪来（W61）
 
@@ -47,6 +50,7 @@ MCP，再按 §16.4 补第六页「后台目标」：技能与 MCP 两页由 `ag
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -61,9 +65,6 @@ WINDOW_TITLE = "AI 与助手"
 
 #: 第三页（记忆）。技能 / MCP 的页名由 `agent_pages` 给，这里不复制那份常量。
 MEMORY_TITLE = "记忆"
-
-#: 第六页（后台目标）。§16.4 的产品面；页名与 `goal_page` 无关，是窗口的事。
-GOAL_TITLE = "后台目标"
 
 #: 没有活连接时状态行读到的那句话。它是"为什么读不到"，前面那句"读不到设置："
 #: 由窗口自己加（`AiSettingsWindow.reload`），所以这里不重复。
@@ -154,20 +155,133 @@ def current_session_id(widget: Any, override: str | None = None) -> str:
     return ""
 
 
+_MISSING = object()
+
+
+def _existing_client(assistant: Any, connection: Any):
+    """只用已经握上的连接；不在这里调 `assistant.client()` 懒建进程或连接。"""
+    client = getattr(assistant, "_client", _MISSING)
+    if client is _MISSING:
+        finder = getattr(connection, "client", None)
+        if not callable(finder):
+            return None
+        try:
+            client = finder()
+        except Exception:  # noqa: BLE001 - 拿不到连接就是没有这一半
+            return None
+    if client is None or getattr(client, "failure", None) is not None:
+        return None
+    usable = getattr(client, "connection_usable", True)
+    if callable(usable):
+        usable = usable()
+    return client if usable else None
+
+
+def _identity_matches(identity: Any, session_id: str, wire: dict) -> bool:
+    """本地身份必须完整、属于当前线上会话，并且与连接报告的 profile/backend 一致。"""
+    from ..harness_client.identity import is_namespaced_id
+
+    if identity is None:
+        return False
+    fields = {
+        "profile": str(getattr(identity, "profile_id", "") or ""),
+        "backend": str(getattr(identity, "backend_id", "") or ""),
+        "session": str(getattr(identity, "session_id", "") or ""),
+        "branch": str(getattr(identity, "branch_id", "") or ""),
+    }
+    if not all(fields.values()) or fields["session"] != session_id:
+        return False
+    if not is_namespaced_id(fields["branch"]):
+        return False
+    for wire_key, local_key in (("profileId", "profile"), ("backendId", "backend")):
+        expected = str(wire.get(wire_key) or "")
+        if expected and expected != fields[local_key]:
+            return False
+    return True
+
+
+def _known_lane_identity(lane: Any, client: Any, session_id: str, wire: dict):
+    """同一连接上已知的当前回合 / 历史页身份（与后台刷新同一口径）。"""
+    turn = getattr(lane, "turn", None)
+    pager = getattr(lane, "_history_pager", None)
+    for source in (turn, pager):
+        if source is None or client is None:
+            continue
+        if getattr(source, "client", None) is not client:
+            continue
+        if getattr(source, "_refresh", None) is not None:
+            continue
+        identity = getattr(source, "identity", None)
+        if not _identity_matches(identity, session_id, wire):
+            continue
+        if source is turn:
+            try:
+                if lane._selected_branch(session_id) != identity.branch_id:
+                    continue
+            except Exception:  # noqa: BLE001 - 分支核不准就不采信旧回合
+                continue
+        return identity
+    return None
+
+
+def _local_attest_identity(lane: Any, assistant: Any, connection: Any,
+                           session_id: str, wire: dict):
+    """只用同连接已知回合/历史身份或离线分支登记；绝不发在线 `history.memorySources`。"""
+    client = _existing_client(assistant, connection)
+    identity = _known_lane_identity(lane, client, session_id, wire)
+    if identity is not None:
+        return identity
+    resolver = getattr(assistant, "_history_identity", None)
+    if not callable(resolver):
+        return None
+    identity = resolver(session_id, client=None)
+    if identity is None:
+        return None
+    if not _identity_matches(identity, session_id, wire):
+        raise ValueError("离线分支身份不完整或不属于当前会话")
+    return identity
+
+
 def attest_identity_source(owner: Any, connection: Any, *, session_id: str | None = None):
-    """「后台目标」页要的身份源（**惰性**：每次问才读一次）。
+    """目标判据层要的身份源（**惰性**：每次问才读一次）。
 
     `goal_page.GoalPage` 只认一个映射或一个取值函数，判断"缺哪一维"在
     `goal_attest.identity_gaps`。这里给的是函数而不是现成的映射：连接可能在这一页开着的
     时候才握上手，会话也可能被换掉，而"读一次就存起来"会把一次过期读数当作事实。
     读不到的那一维不出现（见 `goal_attest.connection_identity`），页面照实说缺哪一维。
+
+    身份分支只从同一连接上已核实的回合/历史页身份或离线分支登记读；这里不调用在线
+    `assistant.identity()`（它会同步等 `history.memorySources`，默认 125 秒）。无法确认
+    时抛 `GoalIdentityUnavailable` 让卡片写出可见原因，不拿默认分支或别的会话顶替。
+
+    对话里的目标条用它给 `GoalPage.attest()` 提供身份，签认时读当前会话；设置页不挂目标。
     """
-    from . import goal_attest
+    from . import goal_attest, goal_conversation
 
     def source() -> dict:
-        return goal_attest.connection_identity(
-            connection, session_id=current_session_id(owner, session_id)
-        )
+        selected = current_session_id(owner, session_id)
+        host = host_of(owner)
+        lane = getattr(host, "_harness_lane", None)
+        harness_session_id = getattr(lane, "harness_session_id", None)
+        if session_id is None and selected and callable(harness_session_id):
+            selected = harness_session_id()
+        wire = goal_attest.connection_identity(connection, session_id=selected)
+        assistant = getattr(lane, "_assistant", None)
+        if selected and assistant is not None:
+            online_session = str(wire.get("sessionId") or "")
+            try:
+                identity = _local_attest_identity(
+                    lane, assistant, connection, online_session, wire)
+            except Exception as error:  # noqa: BLE001 - 身份不明必须可见，不猜分支
+                log.info("目标条无法确认当前对话身份：%s", error)
+                raise goal_conversation.GoalIdentityUnavailable(
+                    goal_conversation.UNKNOWN_GOAL_IDENTITY) from error
+            if identity is None:
+                log.info("目标条无法确认当前对话身份：没有已知回合/历史身份或离线分支登记")
+                raise goal_conversation.GoalIdentityUnavailable(
+                    goal_conversation.UNKNOWN_GOAL_IDENTITY)
+            wire["branchId"] = identity.branch_id
+        return wire
 
     return source
 
@@ -197,21 +311,20 @@ def connection_for(widget: Any, link: Any = None):
 
 
 # ---------------------------------------------------------------------------
-# 六页
+# 五页
 # ---------------------------------------------------------------------------
 
 
 def extra_pages(config: Any, *, connection: Any = None, probe: Any = None,
-                attest_identity: Any = None, turn_source: Any = None,
-                include_goal: bool = True) -> list:
-    """窗口的前两页之外那四页：记忆 / 技能 / MCP / 后台目标（顺序即 §15.1 的顺序，加 §16.4 那页）。
+                turn_source: Any = None, include_goal: bool = True) -> list:
+    """窗口的前两页之外那三页：记忆 / 技能 / MCP（顺序即 §15.1 的顺序）。
 
-    技能与 MCP 的装配实现只有 `agent_pages.extra_pages` 那一份；这里只负责插进记忆页与
-    目标页并把顺序摆对，不复制它们的扫描/清单逻辑。
+    技能与 MCP 的装配实现只有 `agent_pages.extra_pages` 那一份；这里只负责插进记忆页
+    并把顺序摆对，不复制它们的扫描/清单逻辑。
 
-    `attest_identity` 只给第六页用：人工核对（`goal.attestManual`）要的那几维身份只能由
-    **这条连接**读出来（见 `goal_attest.connection_identity`），页面自己不会编。不给它就
-    等于"这一屏拿不到身份"——那一行照实说缺哪一维，而不是画一个能按的按钮。
+    `include_goal` 现在只决定技能/MCP 是**两个独立页**（工具面）还是折进「能力与工具」
+    一页（页内宿主）。名字是历史：2026-11-30 撤掉的「后台目标」页原先挂在同一个开关上，
+    而那个开关从来没有"只加一页"的意思（它会同时拆开技能/MCP 的折叠）。
 
     `turn_source` 只给记忆页用：**同一面板**的回合来源（`turn_source_for(owner)` 给的惰性
     取数器）。它把"这一轮是哪一轮"按归属交给页面，所以同一 store 的另一个窗口、另一个
@@ -223,44 +336,14 @@ def extra_pages(config: Any, *, connection: Any = None, probe: Any = None,
     # 记忆页的"这一轮"只认**同一面板**的 lane（`turn_source` 惰性取）：同一 store 的
     # 另一个窗口、另一个 store 的另一个面板都碰不到它。
     memory = memory_page.MemoryWidget(
-        memory_page.MemoryPage(connection, turn_source=turn_source))
+        memory_page.MemoryPage(connection, turn_source=turn_source), config=config)
     pages = [(MEMORY_TITLE, memory)]
     tools = agent_pages.extra_pages(config, probe=probe, compact=not include_goal)
     if include_goal:
         pages.extend(tools)
     else:
         pages.append((agent_pages.CAPABILITIES_TITLE, agent_pages.CapabilitiesWidget(config, tools)))
-    if include_goal:
-        pages.append((GOAL_TITLE, goal_widget(connection, attest_identity)))
     return pages
-
-
-def goal_widget(connection: Any, attest_identity: Any = None):
-    """「后台目标」页那一个控件：**唯一**构造点。
-
-    两条路都用它——`extra_pages(include_goal=True)`（工具/自测面的整窗）与
-    `settings_host._attach_goal_page`（产品面板里那扇设置页）。构造只有四行，但它带着
-    `attest_identity` 这一条容易漂的接线（人工核对要的那几维身份只能从**这条连接**读出来），
-    两处各写一份就是两处会分叉的地方。
-    """
-    from . import goal_page
-
-    return goal_page.GoalWidget(
-        goal_page.GoalPage(connection, attest_identity=attest_identity))
-
-
-def build_goal_page(owner: Any, *, link: Any = None, session_id: str | None = None):
-    """给产品面板的设置页造一页「后台目标」：连接与身份源都在这里定。
-
-    2026-11-25 用户裁定「后台目标接线」——此前 `settings_host` 用 `include_goal=False`
-    装配，那一页只有工具/自测面能到，产品里**没有任何入口**（第二轮 UI 评审 P0-2）。
-    这里不改成 `include_goal=True`：那个开关同时把技能/MCP 从「能力与工具」折叠页拆成
-    两个独立页签，是另一处 IA 决定，不该被"加一页"顺手带出来。
-    """
-    connection = connection_for(owner, link)
-    return goal_widget(
-        connection,
-        attest_identity_source(owner, connection, session_id=session_id))
 
 
 # ---------------------------------------------------------------------------
@@ -286,8 +369,8 @@ def assemble(owner: Any, *, config: Any = None, link: Any = None,
     """装配「AI 与助手」（不显示、不挂宿主属性）。
 
     两条路径共用这一份：面板设置页的**页内宿主**（`settings_host.SettingsHost`，产品唯一
-    入口）与 `open_window`（工具 / 自测面）。后台目标仅保留在工具面。共用页对象、样式表、「保存模型之后刷新
-    状态行」的接线都只在这里写一次——两条路径各写一份，就是两套会分叉的六页。
+    入口）与 `open_window`（工具 / 自测面）。共用页对象、样式表、「保存模型之后刷新
+    状态行」的接线都只在这里写一次——两条路径各写一份，就是两套会分叉的页。
     """
     from . import agent_pages
     from .ai_settings import AiSettingsWindow
@@ -299,7 +382,6 @@ def assemble(owner: Any, *, config: Any = None, link: Any = None,
     client = AiSettingsClient(connection, config=config)
     pages = extra_pages(
         config, connection=connection, probe=probe,
-        attest_identity=attest_identity_source(owner, connection, session_id=session_id),
         turn_source=turn_source_for(owner), include_goal=include_goal,
     )
     window = AiSettingsWindow(client, session_id=session_id, config=config,
@@ -326,7 +408,6 @@ def assemble(owner: Any, *, config: Any = None, link: Any = None,
     tool_pages = dict(window.capabilities_widget.pages) if window.capabilities_widget else by_title
     window.skills_widget = tool_pages.get(agent_pages.SKILLS_TAB_TITLE)
     window.mcp_widget = tool_pages.get(agent_pages.MCP_TAB_TITLE)
-    window.goal_widget = by_title.get(GOAL_TITLE)
     window.entry_connection = connection
     return window
 
@@ -339,19 +420,16 @@ def _refresh_of(owner: Any):
 
 def open_window(owner: Any, *, config: Any = None, link: Any = None,
                 probe: Any = None, session_id: str | None = None):
-    """把六页装成一扇**独立窗**并显示（已经开着就抬起来，不建第二扇）。
+    """把五页装成一扇**独立窗**并显示（已经开着就抬起来，不建第二扇）。
 
-    **产品里已经没有这条路径**（2026-11-17 W63）：六页住进面板 `PAGE_SETTINGS` 的页内
+    **产品里已经没有这条路径**（2026-11-17 W63）：五页住进面板 `PAGE_SETTINGS` 的页内
     宿主（`settings_host.SettingsHost`），用户点设置看到的是页面里的左列分类，不再是
     一扇窗。这个函数留给工具、截图脚本与那几组"窗口装配面"的自测用——它与页内宿主
     共用 `assemble()`，所以两边复用其余页面。
     """
     existing = window_of(owner)
     if existing is not None:
-        goal = getattr(existing, "goal_widget", None)
-        if goal is not None:
-            goal.reload()
-        # 记忆页也要重读（2026-11-17）：窗口开着不动的时候，对话里刚记下的一条事实在页面上
+        # 记忆页要重读（2026-11-17）：窗口开着不动的时候，对话里刚记下的一条事实在页面上
         # 根本看不到——"再点一次入口"是用户唯一想得到的那一步，它必须真的重新查一次。
         # 只 show/raise 等于让用户等重启才看见自己刚说过的话。
         memory = getattr(existing, "memory_widget", None)
@@ -372,7 +450,7 @@ def open_window(owner: Any, *, config: Any = None, link: Any = None,
 def turn_source_for(owner: Any):
     """「记忆页」的回合来源：**同一面板的 lane**，惰性取（没有就返回 None）。
 
-    为什么是函数而不是现成对象：`panel._harness_lane` 是懒建的槽，装配六页时它可能还
+    为什么是函数而不是现成对象：`panel._harness_lane` 是懒建的槽，装配五页时它可能还
     没建（用户先打开设置、后发消息）。读一次存起来就等于把"还没接线"记成事实——这与
     `attest_identity_source` 同一个理由，所以走同一条路。
 
@@ -406,6 +484,15 @@ def _model_facts(connection, model_id):
     return None
 
 
+#: 连接文档里的线格式 → 启动配置里的 `--provider` 短名（`HARNESS_PROTOCOLS`）。
+WIRE_PROVIDER_PROTOCOL = {
+    "openai_chat": "openai",
+    "anthropic_messages": "anthropic",
+    "gemini_generate_content": "gemini",
+    "openai_responses": "responses",
+}
+
+
 def mirror_provider(config, document):
     if config is None:
         return
@@ -416,55 +503,188 @@ def mirror_provider(config, document):
         return
     settings = config.chat_settings()
     provider = settings.active_config
-    provider.model = str(reference.get("modelId") or provider.model)
-    provider.base_url = str(selected.get("baseUrl") or provider.base_url)
+    # 窗口与输出上限是**模型事实**，必须跟着切换走：只换 model 名，`--context-window`
+    # 就还是上一只模型的数；切到没声明的新模型更要清掉（None），不许继承。
+    from . import harness_session as session_mod
+    from . import model_caps
+
+    model_id = str(reference.get("modelId") or "")
+    target_model = model_id or str(provider.model or "")
+    base_url = str(selected.get("baseUrl") or provider.base_url or "")
+    same_model = bool(target_model) and (
+        target_model == str(provider.model or "").strip())
+    provider.model = target_model
+    provider.base_url = base_url
     credential_ref = selected.get("credentialRef")
     if credential_ref is not None:
         provider.api_key_ref = str(credential_ref)
     else:
         provider.api_key_ref = ""
     provider.api_key = ""
-    provider.protocol = str(selected.get("protocol") or provider.protocol)
-    # 窗口与输出上限是**模型事实**，必须跟着切换走：只换 model 名，`--context-window`
-    # 就还是上一只模型的数；切到没声明的新模型更要清掉（None），不许继承。
-    from . import model_caps
-
-    facts = _model_facts(selected, str(reference.get("modelId") or ""))
-    provider.context_window = model_caps.limit_value(facts, model_caps.CONTEXT_WINDOW_KEY)
-    provider.max_output_tokens = model_caps.limit_value(facts, model_caps.MAX_OUTPUT_TOKENS_KEY)
+    wire_protocol = str(selected.get("protocol") or provider.protocol or "openai")
+    provider.protocol = WIRE_PROVIDER_PROTOCOL.get(wire_protocol, wire_protocol)
+    facts = _model_facts(selected, model_id)
+    # 与启动共用同一份解析：用户/连接事实优先，精确 (provider, model) 目录兜底；
+    # 同一模型才保留旧 provider 窗口/输出，切换模型时不继承上一只模型的数。
+    resolved = session_mod.resolve_launch_facts(
+        facts, model=target_model, base_url=base_url, provider=provider,
+        legacy_limits=same_model)
+    provider.context_window = model_caps.limit_value(resolved, model_caps.CONTEXT_WINDOW_KEY)
+    provider.max_output_tokens = model_caps.limit_value(resolved, model_caps.MAX_OUTPUT_TOKENS_KEY)
     config.set_chat_settings(settings)
     if config.save() is False:
         raise RuntimeError("连接已保存，但本机启动设置保存失败")
 
 
+def _bare_model_error(exc: BaseException) -> BaseException:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        try:
+            current.__traceback__ = None
+        except Exception:  # noqa: BLE001 - 清不掉也不影响失败原因回传
+            pass
+        nxt = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
+        current = nxt if isinstance(nxt, BaseException) else None
+    return exc
+
+
+def _run_model_command_job(work, ticket, port, what: str) -> None:
+    from . import offthread
+
+    try:
+        result = work()
+    except Exception as exc:  # noqa: BLE001 - 失败原因必须回显，不许静默
+        offthread.deliver(port, (ticket, None, _bare_model_error(exc)), what=what)
+    else:
+        offthread.deliver(port, (ticket, result, None), what=what)
+
+
+def _model_command_bridge(panel):
+    """`/model` 的后台落点（挂在面板上的 `ResultPort`；不持有面板之外的 Qt 对象）。"""
+    port = getattr(panel, "_model_command_port", None)
+    state = getattr(panel, "_model_command_bridge_state", None)
+    if port is not None and isinstance(state, dict):
+        return port, state
+    from PySide6.QtCore import Qt
+
+    from . import offthread
+
+    port = offthread.ResultPort(panel)
+    state = {"job_seq": 0, "generation": 0, "busy": False}
+    setattr(panel, "_model_command_port", port)
+    setattr(panel, "_model_command_bridge_state", state)
+
+    def handle(payload, owner=panel):
+        _finish_model_command(owner, payload)
+
+    port.posted.connect(handle, Qt.ConnectionType.QueuedConnection)
+    return port, state
+
+
+def _model_command_say(panel, message: str) -> None:
+    setter = getattr(panel, "_set_state", None)
+    if callable(setter):
+        setter(message)
+
+
+def _model_command_current(panel) -> str:
+    try:
+        return str(panel.settings.active_config.model or "默认模型")
+    except Exception:  # noqa: BLE001 - 读不到就用本机配置的当前模型
+        try:
+            return str(panel.config.chat_settings().active_config.model or "默认模型")
+        except Exception:  # noqa: BLE001 - 再读不到就如实说默认模型
+            return "默认模型"
+
+
+def _finish_model_command(panel, payload) -> None:
+    try:
+        ticket, result, error = payload
+        _job_id, generation = ticket
+    except Exception:  # noqa: BLE001 - 不认识的回执丢掉
+        log.warning("模型切换收到不认识的后台结局：%r", payload)
+        return
+    state = getattr(panel, "_model_command_bridge_state", None)
+    if not isinstance(state, dict) or generation != state.get("generation"):
+        return
+    state["busy"] = False
+    if error is not None:
+        message = (f"现在用的是 {_model_command_current(panel)}；"
+                   f"这里还不能切换：设置服务不可用（{error}）")
+        _model_command_say(panel, message)
+        return
+    if not isinstance(result, tuple) or not result:
+        _model_command_say(panel, "现在还不能切换：后台没有返回模型切换结果")
+        return
+    kind = result[0]
+    if kind == "show":
+        _model_command_say(panel, str(result[1]))
+        return
+    if kind == "commit":
+        model = str(result[1])
+        document = result[2]
+        try:
+            mirror_provider(panel.config, document)
+            refresh = getattr(panel, "refresh_status", None)
+            if callable(refresh):
+                refresh()
+        except Exception as exc:  # noqa: BLE001 - 切换失败可见
+            message = (f"现在用的是 {_model_command_current(panel)}；"
+                       f"这里还不能切换：设置服务不可用（{exc}）")
+            _model_command_say(panel, message)
+            return
+        _model_command_say(panel, f"已切换为 {model} · 下一回合生效")
+        return
+    _model_command_say(panel, "现在还不能切换：后台返回了未知结果")
+
+
 def command_model(panel, argument):
-    from .ai_settings_client import AiSettingsClient, Draft, PAGE_MODELS
+    """`/model`：读/写 config 文档走后台线程，GUI 线程立刻返回 pending 并等回执。
+
+    目录读取、跨连接解析、引号参数、CAS 冲突重读与真实回执都走与顶栏菜单同一个
+    `model_switch_service.ModelSwitchService`；这里只保留后台线程与结果上屏。
+    """
+    from .model_switch_service import (
+        ModelSwitchService,
+        command_help_text,
+        parse_model_argument,
+    )
 
     if getattr(panel, "_busy", False):
         return "这一轮还在跑，结束后再切模型"
-    client = AiSettingsClient(connection_for(panel))
+    port, state = _model_command_bridge(panel)
+    if state.get("busy"):
+        return "上一个模型切换还在进行，等它结束再试"
+    model = parse_model_argument(argument)
     try:
-        draft = client.load(PAGE_MODELS)
-        reference = draft.document.get("assistantModelRef") or {}
-        model = str(argument or "").strip()
-        connections = draft.document.get("connections") or []
-        selected = next((row for row in connections
-                         if row.get("connectionId") == reference.get("connectionId")), {})
-        available = [str(row.get("id")) for row in selected.get("models", [])]
-        if not model:
-            return f"当前模型：{reference.get('modelId', '未配置')}；可选：{'、'.join(available)}。用 /model 模型ID 切换"
-        if model not in available:
-            return "这个连接没有登记该模型；请先在连接表单添加模型"
-        patch = {"assistantModelRef": dict(reference, modelId=model, protocol=selected["protocol"])}
-        result = client.save_with_receipt_retry(Draft(PAGE_MODELS, patch, draft.revision))
-        if not result.committed:
-            return result.difference_text()
-        mirror_provider(panel.config, dict(draft.document, **patch))
-        panel.refresh_status()
-        return f"已切换为 {model} · 下一回合生效"
+        connection = connection_for(panel)
     except Exception as exc:  # noqa: BLE001 - 切换失败可见
-        current = str(panel.settings.active_config.model or "默认模型")
-        return f"现在用的是 {current}；这里还不能切换：设置服务不可用（{exc}）"
+        return (f"现在用的是 {_model_command_current(panel)}；"
+                f"这里还不能切换：设置服务不可用（{exc}）")
+    service = ModelSwitchService(connection, config=getattr(panel, "config", None))
+
+    def work():
+        if not model:
+            return ("show", command_help_text(service.load()))
+        outcome = service.switch(model)
+        if outcome.committed:
+            return ("commit", outcome.model_id, outcome.document)
+        return ("show", outcome.message)
+
+    state["generation"] += 1
+    state["job_seq"] += 1
+    state["busy"] = True
+    ticket = (state["job_seq"], state["generation"])
+    port_handle = port.port()
+    threading.Thread(
+        target=_run_model_command_job,
+        args=(work, ticket, port_handle, "模型切换"),
+        name="assistant-model-command",
+        daemon=True,
+    ).start()
+    return "正在读取模型设置…" if not model else "正在切换模型…"
 
 
 def close_window(owner: Any) -> None:

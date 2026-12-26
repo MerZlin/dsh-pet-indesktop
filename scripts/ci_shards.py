@@ -3,9 +3,17 @@
 
 为什么存在：Windows CI（hosted runner，Python 3.11.9 toolcache + PySide6 6.12.0）上
 整套件单进程跑到 ~2/3 处会偶发 access violation（崩点漂移、堆腐蚀签名，mac/Linux
-不复现，本机 6.11.2 不复现；取证见 .scratch/ci243/WIN-AV-HUNT-2026-10-13.md）。
-按收集序切成 4 个独立 pytest 进程后崩溃不再发生（诊断分支两轮零崩）——每个分片
-进程的堆状态从头开始，跨族腐蚀没有积累窗口。这不是掩盖失败：任何分片里的测试
+不复现；取证见 .scratch/ci243/WIN-AV-HUNT-2026-10-13.md）。**本机同样会崩**
+（2026-12-10 全量门实测：本机 PySide6 正是 6.11.2，2 次尝试崩 1 次，退码
+`0xC0000374`，崩点在 teardown `tests/conftest.py::_close_qt_top_level_widgets`，
+崩溃时该次 JUnit 报告整份丢失）——此前"本机 6.11.2 不复现"的结论已作废，别拿
+版本号当免疫证明。原地重跑之前先确认崩点不是产品缺陷（换机器或换分片仍复现即另案），
+再把它当成平台噪声。
+两种形态的观察要分开记（2026-12-13 校注）：**单进程**形态仍会偶发上面那种 AV（2026-12-10
+本机 2 次尝试崩 1 次就是它）；**4 片**形态（按收集序切成 4 个独立 pytest 进程）下，诊断分支
+的两轮执行里**没有观察到**该崩溃。
+「每个分片进程的堆状态从头开始、跨族腐蚀没有积累窗口」是对那两轮观察的解释，不是已证的
+根因——切片不改任何用例，也不说明单进程形态已经安全。这不是掩盖失败：任何分片里的测试
 失败照常红，只是崩溃归因更准（崩在哪个分片、哪个用例，日志直接点名）。
 
 分片按收集序等分（pytest --collect-only 的真实顺序），新测试文件自动入片；
@@ -22,13 +30,27 @@ PySide6，族内子进程会起 QApplication）因此不跨用例共享，一条
 下一条的堆——"崩点漂移"在进程边界上被切断。
 
 这不是豁免——用例一条不少地跑，任何节点返回非零就是门红，分片边界也不因此改动。
+
+全量门的读数必须能对应到具体引擎：收集前用产品定位器解析候选并运行 `version`
+与 `reason-codes`（产品侧码表守卫要问的就是这份导出；旧构建没有它就当场失败，而不是
+让用例跳过）；解析到的绝对路径钉进子进程的 `PET_HARNESS_BIN`，分片、隔离族与用例
+查询的都是同一份二进制。没有可用候选不启动 pytest，即使只跑单片。每片前后用同一份子进程环境解析身份，
+记录覆盖变量、绝对路径、SHA-256 和 UTC 修改时间。片内身份变化或跨片 SHA-256 与候选
+不一致均不放行；身份记录是定位器的快照，不是对每次 spawn 的跟踪。pytest 的 JUnit 账目由脚本临时读取，
+主片与隔离族分开汇总；跳过含 xfail，未收到报告的进程不冒充零。`--shard N` 只跑
+指定主片（不跑隔离族），用于本地诊断，不是全量放行结果。
 """
 from __future__ import annotations
 
+import argparse
 import os
+import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter
+from pathlib import Path
+from xml.etree import ElementTree
 
 #: 与主套件一致的忽略清单（webm 生命周期族在独立步骤跑，见 workflow 注释）。
 #: 与 `ISOLATED_FAMILIES` 的区别是**责任方**：这里列的文件本脚本一概不跑，
@@ -118,60 +140,217 @@ def partition(nodes: list[str]) -> tuple[list[list[str]], list[list[str]]]:
     return shards, families
 
 
-def _run(paths: list[str], child_env: dict[str, str]) -> int:
-    """一个 pytest 子进程跑一组目标；返回它的退出码（原样，不改写）。"""
-    return subprocess.call([sys.executable, "-m", "pytest", "-q", *paths], env=child_env)
+# 定位在无 Qt 的独立进程内完成，仍用 pytest 子进程的环境和 cwd；父进程不导入 pet。
+_IDENTITY_PROBE = """
+import hashlib
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+sys.path.insert(0, sys.argv[1])
+from pet.harness_client.locate import ENV_BIN, HarnessBinaryMissing, locate_pet_harness
+
+value = os.environ.get(ENV_BIN)
+print(f'{ENV_BIN}={value!r}' if value is not None else f'{ENV_BIN}=<unset>', end=' ')
+try:
+    path = locate_pet_harness().resolve(strict=True)
+    stamp = path.stat()
+    with path.open('rb') as handle:
+        sha = hashlib.file_digest(handle, 'sha256').hexdigest()
+    if sys.argv[2] == 'version':
+        for command in ('version', 'reason-codes'):
+            out = subprocess.run([str(path), command], capture_output=True, timeout=60)
+            if out.returncode:
+                raise OSError(f'{path}: {command} exit={out.returncode} '
+                              f'stderr={out.stderr.decode("utf-8", "replace").strip()!r}'
+                              + ('（这个构建没有 reason-code 导出，重建 pet-harness）'
+                                 if command == 'reason-codes' else ''))
+            if command == 'reason-codes':
+                digest = hashlib.sha256(out.stdout).hexdigest()
+                print(f'{path}: reason-codes exit=0 sha256={digest}', file=sys.stderr)
+            else:
+                print(f'{path}: version exit=0', file=sys.stderr)
+    after = path.stat()
+    if (after.st_ino, after.st_size, after.st_mtime_ns) != (stamp.st_ino, stamp.st_size, stamp.st_mtime_ns):
+        raise OSError('binary changed during the identity probe')
+    mtime = datetime.fromtimestamp(stamp.st_mtime, timezone.utc).isoformat()
+    print(f'path={path!s} sha256={sha} mtime={mtime}')
+    print(sha)
+except HarnessBinaryMissing as error:
+    print(f'path=<unresolved> reason={str(error.args[0])!r}')
+    sys.exit(1)
+except (OSError, subprocess.TimeoutExpired) as error:
+    print(f'path=<unverified> reason={error!r}')
+    sys.exit(1)
+"""
+
+
+def _resolve_identity(child_env: dict[str, str], *, check_version: bool = False) -> tuple[str | None, str]:
+    args = [sys.executable, "-B", "-X", "utf8", "-c", _IDENTITY_PROBE,
+            str(Path(__file__).resolve().parents[1]), "version" if check_version else "identity"]
+    override = repr(child_env["PET_HARNESS_BIN"]) if "PET_HARNESS_BIN" in child_env else "<unset>"
+    fallback = f"PET_HARNESS_BIN={override} path=<unverified>"
+    try:
+        with subprocess.Popen(args, env=child_env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                              errors="replace") as proc:
+            stdout, stderr = proc.communicate()
+    except OSError as error:
+        return None, f"{fallback} reason={error!r}"
+    details, _, sha = stdout.strip().partition("\n")
+    identity = details or fallback
+    if stderr.strip():
+        identity += f" ({stderr.strip()})"
+    if proc.returncode or len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+        return None, f"{identity} probe_exit={proc.returncode}"
+    return sha, identity
+
+
+def _identity_path(identity: str) -> str | None:
+    """身份行里的 `path=...`：定位器解析到的那一份，子进程一律查询它。
+
+    「可复现传参」落在这里：分片、隔离族与用例子进程都拿同一个绝对路径，而不是各自
+    再调一次定位器（同槽比 mtime，正好能在两次 spawn 之间换成另一份二进制）。
+    """
+    match = re.search(r"\bpath=(.+?) sha256=", identity)
+    return match.group(1) if match else None
+
+
+def _shard_identity(index: int, phase: str, child_env: dict[str, str]) -> tuple[str | None, str]:
+    sha, identity = _resolve_identity(child_env)
+    print(f"[shard {index}/{SHARDS} {phase}] {identity}", flush=True)
+    return sha, identity
+
+
+def _report_counts(report: Path) -> Counter[str] | None:
+    try:
+        tree = ElementTree.parse(report)
+    except (OSError, ElementTree.ParseError) as error:
+        print(f"pytest 账目不可用：{error}", flush=True)
+        return None
+    outcomes: dict[tuple[str, str], str] = {}
+    for case in tree.iter("testcase"):
+        key = case.get("classname", ""), case.get("name", "")
+        if case.find("failure") is not None or case.find("error") is not None:
+            outcomes[key] = "failed"
+        else:
+            outcomes.setdefault(key, "skipped" if case.find("skipped") is not None else "passed")
+    return Counter(outcomes.values())
+
+
+def _run(paths: list[str], child_env: dict[str, str]) -> tuple[int, Counter[str] | None]:
+    """同一 pytest 子进程写机器账目，原样保留退出码与控制台输出。"""
+    with tempfile.TemporaryDirectory(prefix="ci-shards-") as directory:
+        report = Path(directory) / "pytest.xml"
+        code = subprocess.call(
+            [sys.executable, "-m", "pytest", f"--junitxml={report}", "-q", *paths],
+            env=child_env,
+        )
+        return code, _report_counts(report)
 
 
 def _run_family(index: int, total: int, family: list[str],
-                child_env: dict[str, str]) -> list[str]:
-    """一个隔离族：**每条用例一个 pytest 进程**，返回失败清单（空 = 全绿）。
+                child_env: dict[str, str]) -> tuple[list[str], int, int]:
+    """一个隔离族：**每条用例一个 pytest 进程**，返回失败清单、通过数与缺账数。
 
     一条红了继续跑下一条：计数完整性优先于尽早收工（"3 条用例 = 3 个进程"要在日志里
     一次看全），门的红绿不受影响——有任何一条红，本函数就返回非空。
     """
     failed: list[str] = []
+    passed = missing = 0
     print(f"\n===== 隔离族 {index}/{total}"
           f"（{len(family)} 条用例，每条一个 pytest 进程）=====", flush=True)
     for offset, node in enumerate(family, start=1):
         print(f"--- 隔离用例 {index}.{offset}/{len(family)}：{node} ---", flush=True)
-        code = _run([node], child_env)
+        code, counts = _run([node], child_env)
         print(f"--- 隔离用例 {index}.{offset}/{len(family)} exit={code} ---", flush=True)
+        if counts is None:
+            missing += 1
+        else:
+            passed += counts["passed"]
         if code != 0:
             failed.append(f"隔离族 {index} 用例 {node}（exit {code}）")
-    return failed
+    return failed, passed, missing
 
 
-def main() -> int:
+def main(shard_index: int | None = None) -> int:
     child_env = os.environ.copy()
+    candidate_sha, candidate = _resolve_identity(child_env, check_version=True)
+    print(f"[candidate preflight] {candidate}", flush=True)
+    if candidate_sha is None:
+        print("没有可用的候选引擎，这次全量门不成立；未启动 pytest。", flush=True)
+        return 1
+    pinned = _identity_path(candidate)
+    if pinned:
+        child_env["PET_HARNESS_BIN"] = pinned
+        print(f"[candidate] 子进程 PET_HARNESS_BIN={pinned}", flush=True)
     nodes = _collect_nodes(child_env)
     shards, families = partition(nodes)
     family_nodes = sum(len(family) for family in families)
-    print(f"PET_HARNESS_BIN={child_env.get('PET_HARNESS_BIN', '<unset>')}", flush=True)
     print(f"收集 {len(nodes)} 条用例 = "
           f"{sum(len(shard) for shard in shards)} 个文件（{SHARDS} 个分片）+ "
           f"{family_nodes} 条用例（{len(families)} 个隔离族，每条用例一个进程）",
           flush=True)
     # 隔离族先跑：自己的进程从干净堆开始，且"故意崩"的族的结论不必等几十分钟的分片。
     failed: list[str] = []
-    for index, family in enumerate(families, start=1):
-        failed += _run_family(index, len(families), family, child_env)
+    isolated_passed = isolated_missing = 0
+    if shard_index is None:
+        for index, family in enumerate(families, start=1):
+            family_failed, passed, missing = _run_family(index, len(families), family, child_env)
+            failed += family_failed
+            isolated_passed += passed
+            isolated_missing += missing
+
+    totals: Counter[str] = Counter()
+    missing_reports = 0
+    shard_shas: dict[int, tuple[str | None, str | None]] = {}
     for index, shard in enumerate(shards, start=1):
+        if shard_index is not None and index != shard_index:
+            continue
         if not shard:   # 整块都被隔离族摘空：不跑（空参数会变成"跑全量"），但要说出来
             print(f"\n===== shard {index}/{SHARDS}：整块都是隔离族，本分片无文件 =====",
                   flush=True)
+            if shard_index is not None:
+                failed.append(f"shard {index} 无文件")
             continue
         print(f"\n===== shard {index}/{SHARDS}（{len(shard)} 个文件"
               f"：{shard[0]} … {shard[-1]}）=====", flush=True)
-        if _run(shard, child_env) != 0:
-            failed.append(f"shard {index}")
+        before_sha, before = _shard_identity(index, "before", child_env)
+        try:
+            code, counts = _run(shard, child_env)
+        finally:
+            after_sha, after = _shard_identity(index, "after", child_env)
+        shard_shas[index] = before_sha, after_sha
+        if before_sha is None or after_sha is None or before_sha != after_sha or before != after:
+            failed.append(f"shard {index} 引擎身份读取失败或发生变化")
+        if counts is None:
+            missing_reports += 1
+        else:
+            totals.update(counts)
+        if code != 0:
+            failed.append(f"shard {index}（exit {code}）")
+    if any(pair != (candidate_sha, candidate_sha) for pair in shard_shas.values()):
+        failed.append("跨片引擎 SHA-256 不一致（含候选预检）")
+        print(f"候选 SHA-256：{candidate_sha}", flush=True)
+        for index, (before_sha, after_sha) in shard_shas.items():
+            print(f"shard {index}/{SHARDS} SHA-256：before={before_sha or '<unverified>'} "
+                  f"after={after_sha or '<unverified>'}", flush=True)
+    scope = f"{SHARDS} 个主分片" if shard_index is None else f"单片诊断 shard {shard_index}/{SHARDS}"
+    print(f"\n{scope}合计：passed={totals['passed']} failed={totals['failed']} "
+          f"skipped={totals['skipped']} missing_reports={missing_reports}", flush=True)
+    if shard_index is None:
+        print(f"隔离族合计：passed={isolated_passed} missing_reports={isolated_missing}", flush=True)
+    else:
+        print("隔离族：未运行（单片诊断）", flush=True)
     if failed:
         print(f"\n分片/隔离族失败：{failed}", flush=True)
         return 1
-    print(f"\n全部 {SHARDS} 个分片与 {len(families)} 个隔离族"
-          f"（{family_nodes} 条用例，逐条独立进程）通过", flush=True)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--shard", type=int, choices=range(1, SHARDS + 1),
+                        help="只执行指定主片，不运行隔离族")
+    sys.exit(main(parser.parse_args().shard))

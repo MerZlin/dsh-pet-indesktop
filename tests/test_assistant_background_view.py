@@ -201,7 +201,7 @@ def test_a_running_service_is_listed_with_command_state_and_age():
     text = row.text_label.text()
     assert text == "python -m http.server", text
     assert row.glyph_state() == "running", row.glyph_state()
-    assert row.state_text() == "正在运行", row.state_text()
+    assert row.state_text() == "进行中", row.state_text()
     assert row.lifetime_label.text() == "65 秒"
     assert "本轮" not in text and "pid 4242" not in text, text
     row.expand_button.click()
@@ -303,6 +303,52 @@ def test_a_read_failure_does_not_draw_an_empty_block():
     assert lane._background_busy is False, "读失败之后还挂在「在飞」状态，连一次都读不回来了"
 
 
+def test_first_failed_refresh_reports_unknown_instead_of_an_empty_list(tmp_path):
+    panel = _real_panel(tmp_path)
+    client = _FakeClient(error=ConnectionError("background.list disconnected"))
+    lane, _ = _wire(panel, client)
+    try:
+        panel.show()
+        assert _pump(lambda: client.list_calls > 0 and not lane._background_busy)
+        assert lane._background_panel is None
+        assert panel.attachment_notice.isVisible()
+        assert "后台服务状态未更新" in panel.attachment_notice_text()
+        client.error = None
+        assert lane.refresh_background_services()
+        assert _pump(lambda: not lane._background_busy)
+        assert "后台服务状态未更新" not in panel.attachment_notice_text()
+    finally:
+        panel.close()
+
+
+def test_failed_refresh_marks_previous_rows_stale_until_the_next_success():
+    client = _FakeClient(services=[_service_wire()])
+    lane, panel = _lane(client)
+    panel.activity_dock.show()
+    try:
+        assert lane.refresh_background_services()
+        assert _pump(lambda: lane._background_panel is not None)
+        block = lane._background_panel
+        row, = block.row_widgets()
+        block.header.click()  # 即使折叠旧行，也能看见刷新失败。
+        client.error = ConnectionError("background.list disconnected")
+        assert lane.refresh_background_services()
+        assert _pump(lambda: not lane._background_busy)
+        assert block.header.title_label.isVisible()
+        assert "状态未更新" in block.header_title()
+        block.header.click()
+        assert "状态未更新" in block.header_title()
+        assert block.row_widgets() == (row,)
+
+        client.error = None
+        assert lane.refresh_background_services()
+        assert _pump(lambda: not lane._background_busy)
+        assert "状态未更新" not in block.header_title()
+        assert "1 个在跑" in block.header_meta()
+    finally:
+        panel.activity_dock.close()
+
+
 def test_unknown_child_count_leaves_only_pid_in_the_footer():
     client = _FakeClient(services=[_service_wire(activeProcesses=None)])
     lane, _panel = _lane(client)
@@ -399,7 +445,7 @@ def test_background_output_shows_only_nonempty_content_and_no_lifetime_label(bac
     card, row = background_card()
     text = _visible_background_text(card)
     assert row.log.toPlainText().splitlines() == ["serving"]
-    assert row.detail_label.font().pixelSize() == 12
+    assert row.detail_label.font().pixelSize() == 13
     assert row.detail_label.geometry().top() > row.log.geometry().bottom()
     for term in ("预览保留", "字节", "进程树", "开头部分已保留", "还没有输出",
                  "到期会停止", "标准输出", "错误输出"):
@@ -695,7 +741,7 @@ def test_background_disclosure_is_one_line_and_hides_pid_and_logs():
         collapsed = _visible_background_text(card)
         print(f"background: collapsed height={card.height()}px")
         assert collapsed.splitlines() == [
-            "后台服务", "1 个 · 1 个在跑", "python -m http.server", "正在运行", "65 秒", "停止",
+            "后台服务", "1 个 · 1 个在跑", "python -m http.server", "进行中", "65 秒", "停止",
         ]
         assert row.stop_button.isVisible() and not row.retain_button.isVisible()
         row.expand_button.click()
@@ -717,6 +763,24 @@ def test_no_pid_hides_the_entire_footer_even_with_a_known_child_count(background
     card, row = background_card(pid=None)
     assert not row.detail_label.isVisible()
     assert "子进程" not in _visible_background_text(card)
+
+
+@pytest.mark.parametrize(("reason", "copy"), [("turn_end", "本轮已结束"), ("new_reason", "停止原因未知")])
+def test_background_diagnostics_stay_in_tooltips(background_card, reason, copy):
+    wire = _service_wire()
+    _, row = background_card(
+        state="stopped", stopReason=reason, exitCode=7,
+        stdout=dict(wire["stdout"], blobError="write_failed"),
+        stderr=dict(wire["stderr"], blobError="disk_full"),
+    )
+    text = row.detail_text()
+    assert copy in text and copy in row.expand_button.accessibleDescription()
+    assert "serving" in text and "退出码 7" in text and "日志未能保存" in text
+    assert reason in row.expand_button.toolTip()
+    for error in ("write_failed", "disk_full"):
+        assert error in row.log.toolTip()
+    for code in (reason, "write_failed", "disk_full"):
+        assert code not in text + row.expand_button.accessibleDescription()
 
 
 def test_expanded_background_log_is_bounded_but_keeps_earlier_lines(background_card):
@@ -745,3 +809,41 @@ def test_expired_stop_confirmation_cannot_send_a_request(monkeypatch):
     assert calls == []
     row.stop_button.click()
     assert calls == [("bg-1", 1)]
+
+
+def test_the_bridge_hands_the_worker_a_port_not_itself(monkeypatch):
+    """`background.*` 的结局由模块级函数投回：worker 帧里没有投递桥（→ 面板）。
+
+    改前的形状是 `run_action(callable_, lambda result, error: self.refreshed.emit(...))`：
+    那个 lambda 捕获 `self`（`BackgroundBridge`，QObject）。同一族里它比"握面板"轻一档，
+    但仍是"worker 持有 QObject、由它决定最后一次释放发生在哪根线程"。
+    """
+    from functools import partial
+
+    from pet.assistant import background_view
+
+    _qapp()
+    captured: list = []
+    monkeypatch.setattr(
+        background_view, "run_action", lambda call, on_result: captured.append(on_result))
+    bridge = background_view.BackgroundBridge()
+    try:
+        bridge.request_refresh(lambda: None)
+        bridge.request_action("stop", "bg-1", lambda: None)
+        assert len(captured) == 2, captured
+        for on_result in captured:
+            assert isinstance(on_result, partial), on_result
+            assert on_result.func is background_view._post_outcome, on_result.func
+            assert not any(isinstance(arg, background_view.BackgroundBridge)
+                           for arg in on_result.args), on_result.args
+
+        refreshed, acted = [], []
+        bridge.refreshed.connect(lambda result, error: refreshed.append((result, error)))
+        bridge.acted.connect(
+            lambda action, task_id, result, error: acted.append((action, task_id, result, error)))
+        captured[0]("列表", "")
+        captured[1]("停止回执", "")
+        assert refreshed == [("列表", "")], refreshed
+        assert acted == [("stop", "bg-1", "停止回执", "")], acted
+    finally:
+        bridge.deleteLater()

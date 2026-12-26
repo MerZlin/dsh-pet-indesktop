@@ -172,6 +172,10 @@ $ cargo run --locked -p xtask -- generate --check                  → rc=0
 
 - **产品全量门**：已在最终树上跑通（第 5 轮）——四片 **5239 / 5105 / 4732 / 5696**（合计 **20775 passed**）、skipped 5/11/9/5（合计 30）、**0 failed**，隔离族（k6b1）3 条逐条独立进程通过，脚本自报「全部 4 个分片与 1 个隔离族通过」，exit 0。此前第 1 轮 exit 1（三个失败：pid 复用断言 / e2e 基线未登记 / citation 数据串，均已修），第 4 轮 exit 1（35 failed：见 §3.1 的 skip 掩盖与额度核对过严，均已修）。
 - **物理双屏 / mixed-DPI**：本机单屏，**无任何证据**。只能写"开关默认关、单屏路径与纯函数已测"。
-- **真实本地模型**：只验过 `authMode=none` + `127.0.0.1:8123` 的 OpenAI 兼容**假服务**契约；真实权重 / 推理延迟 / 上下文长度端到端未验。
+- **真实本地模型**：**已验**（2026-11-30 17:57）。用本机 Ollama 的 `qwen2.5:0.5b`（398 MB）经产品自己的启动路径跑通一轮：`HarnessSupervisor.acquire(--provider openai_chat --base-url http://127.0.0.1:11434/v1 --auth-mode none --context-window 32768)` → 事件链 `context_projection` 记录 `endpoint=http://127.0.0.1:11434/v1`、`model=qwen2.5:0.5b`、`provider=openai-compatible:…`；`model_message` 为真实回复（783 B）；`verification_evidence` 通过；`turn_terminal = completed / completed_verified`；整轮 **1.7 s**（09:57:40.500 → 09:57:42.194）。**仍是模型能力问题**：0.5 B 的模型对中文提示答非所问（回了英文 Git 建议），这只说明链路通、不说明模型好用。
 - **DSH 真实 session 续跑、真实审批 latch**：未验；`369 passed` 无日志承载，不得引用。已验的只有 CLI 形状、一次 headless `local ok`、桥事件真写真消费、monitor 在线→离线→重启在线。
-- **#456 的真实 ETW 释放**：**已在真机观察到部分证据**（2026-11-30 15:42，部署后首次启动）：日志 `WARNING 帧率采集：清理 1 个残留 ETW 会话（异常退出留下的）：dsh-pet-fps-27592-19-0321dc05` —— 正是此前取证里那个"Running 而 PresentMon 已不存在"的残留会话被新版本清掉了；同时新会话命名为 `dsh-pet-fps-30360-1-…`（**seq=1**，不再是 19），证明跨启动不再累积。**仍未验**：应用正常退出时是否发出终止（只观察到启动期清理），以及上报的 55 GB 分页池量级（本机只见 64 KB buffer、1.32 GB 全机分页池）。
+- **#456 的真实 ETW 释放**：**两半都已验证**（2026-11-30 18:05，部署版实机）。
+  ① **启动期清理**：`WARNING 帧率采集：清理 1 个残留 ETW 会话（异常退出留下的）：dsh-pet-fps-27592-19-…` —— 正是旧版本异常退出留下的那个残留。
+  ② **停采时配对关闭**：对运行中的实例发 `CloseMainWindow`（进程按既定行为不退出），`logman query -ets` 里 `dsh-pet-fps-30360-…` **当场消失**（AFTER 为空），而旧版本正是这一步会留下残留。
+  ③ **量化**：该实例 2 小时内开过 **44 次**会话（7 个目标：Kimi 17、msedge 10、MuMuNxDevice 9、QQ 5…），**全部关掉、零残留**。
+  **已知限制（不写成缺陷）**：会话名只记"上一次命名的目标"，因此 A→B→A 的前台切换会重建会话。用户切窗口本来就换了目标，重建是合理的；真正的病（只开会、不配对关）已消除。

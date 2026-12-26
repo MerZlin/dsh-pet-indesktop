@@ -6,22 +6,28 @@
 1. **索引**（`<config.dir>/harness/sessions.json`）：只记"有哪些 Harness 会话、显示名、
    最后活动时间、最后一次终态摘要、是不是关窗后仍在跑"。它**不含消息、不含事件、不含正文**
    —— 侧栏要的只是"能列出、能点开"，正文永远从投影读回来。
-2. **读回**：首屏使用 `live_only` attach 的高水位与有界 `event.fetch`，用 canonical
-   投影恢复末轮；往前翻只读历史，不把旧证据送进当前回合的实时投影。用户正文通过
+2. **读回**：`live_only` attach 的高水位只属于当前分支。跨分支或修订后的历史使用
+   引擎的 lineage 游标，往前翻也不把旧证据送进当前回合的实时投影。用户正文通过
    `blob.read` 读回，导航发现走 `session.list`。
 """
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..harness_client.errors import HarnessProtocolError
-from ..harness_client.history import content_ref_digest, content_ref_preview
+from ..harness_client.history import (
+    content_ref_digest,
+    content_ref_preview,
+    user_text_ref_digest,
+)
+from .namespace import ROLE_ASSISTANT, ROLE_USER
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +60,7 @@ class HarnessSessionMeta:
     terminal: str = ""
     source: str = ""
     workspace: str = ""
+    branch_id: str = ""
 
     @property
     def custom_title(self) -> str:
@@ -244,24 +251,30 @@ def note_discovered(config, session_id, *, updated_at: str = "", terminal: str =
 
 
 def discover(config, assistant=None, *, page_limit: int = 50,
-             timeout: float = 5.0) -> tuple[HarnessSessionMeta, ...]:
+             timeout: float = 5.0, fallback: bool = True, cancel=None, remember=True) -> tuple[HarnessSessionMeta, ...]:
     """**以 `session.list` 为发现来源**；本地 `sessions.json` 只提供显示名缓存。
 
     索引丢失、换进程重启、甚至从没登记过——只要 Harness 的 store 里还有事件，这里就能
     列出来（标题为空时侧栏显示 id）。调用失败（老版本/服务不可用）才退回缓存，并在
-    日志里留一条：绝不"因为本地没有就当作不存在"。
+    日志里留一条。`fallback=False` 时无法验权要抛错，不能当作服务端查无此会话。
     """
     cached = {meta.session_id: meta for meta in list_sessions(config)}
-    if assistant is None:
-        return tuple(cached.values())
-    if not assistant.available():
-        return tuple(cached.values())
+    if assistant is None or not assistant.available():
+        if fallback:
+            return tuple(cached.values())
+        from .harness_session import HarnessUnavailable
+
+        reason = assistant.unavailable_reason() if assistant is not None else "执行引擎无法连接"
+        raise HarnessUnavailable(reason or "执行引擎无法连接")
     try:
         client = assistant.client()
+        options = {} if remember else {"max_pages": None, "cancel": cancel}
         summaries = client.list_all_sessions(
             backend_id=getattr(assistant, "backend_id", "") or None,
-            page_limit=page_limit, timeout=timeout)
+            page_limit=page_limit, timeout=timeout, **options)
     except Exception:  # noqa: BLE001 - 发现失败 = 退回缓存，不编造
+        if not fallback:
+            raise
         log.warning("session.list 不可用（退回本地索引）", exc_info=True)
         return tuple(cached.values())
     metas = []
@@ -276,9 +289,10 @@ def discover(config, assistant=None, *, page_limit: int = 50,
             terminal=row.terminal_state or (known.terminal if known is not None else ""),
             source=known.source if known is not None else "harness",
             workspace=known.workspace if known is not None else "",
+            branch_id=getattr(row, "branch_id", ""),
         ))
-        if (known is None or known.terminal != row.terminal_state
-                or known.updated_at != row.updated_at):
+        if remember and (known is None or known.terminal != row.terminal_state
+                         or known.updated_at != row.updated_at):
             note_discovered(config, row.session_id, updated_at=row.updated_at,
                             terminal=row.terminal_state)
     return tuple(metas)
@@ -307,6 +321,7 @@ def running_sessions(config) -> tuple[HarnessSessionMeta, ...]:
 #: 会话上：A 面板的连接不会被接给 B 面板，换一棵配置目录更不会（跨进程也接不到，
 #: 这张表本来就不落盘）。
 _KEPT: dict[str, tuple] = {}
+_KEPT_LOCK = threading.Lock()  # Never queue a GUI registry check behind index disk I/O.
 #: 一次接回前的探活上限（复用连接自己的 heartbeat 那条 `ping`，一次、有界）。
 PROBE_TIMEOUT_S = 3.0
 #: 登记表上限。正常情况下它只有 0~1 条（关窗那一刻才登记），超过这个数只说明有人的登记
@@ -344,15 +359,22 @@ def keep(config, session_id: str, assistant) -> None:
         return
     _hook_exit_cleanup()
     evicted: list = []
-    with _LOCK:
+    replaced = None
+    with _KEPT_LOCK:
+        previous = _KEPT.get(key)
+        if previous is not None and previous[0] is not assistant:
+            replaced = previous[0]
         _KEPT[key] = (assistant, index_path(config))
         while len(_KEPT) > MAX_KEPT:
             oldest = next(iter(_KEPT))
             if oldest == key:
                 break
             evicted.append(_KEPT.pop(oldest)[0])
-    # 淘汰在锁外收口：`close()` 会等线程（stdio 还要等子进程），持锁做这件事等于让
-    # 另一个线程的"接回"跟着一起卡在这里。
+    # 淘汰与替换都在锁外收口：`close()` 会等线程（stdio 还要等子进程），持锁做这件事
+    # 等于让另一个线程的"接回"跟着一起卡在这里。
+    if replaced is not None:
+        log.info("同一会话重复登记关窗保留的接线：先关掉被覆盖的旧的一条（%s）", key)
+        _close_quietly(replaced)
     for stale in evicted:
         log.info("关窗保留的接线超过 %d 条：先关掉最旧的那条", MAX_KEPT)
         _close_quietly(stale)
@@ -381,7 +403,7 @@ def _hook_exit_cleanup() -> None:
 
 def close_kept() -> None:
     """放掉**全部**登记并收口那些连接（进程退出的统一出口，也供测试用）。"""
-    with _LOCK:
+    with _KEPT_LOCK:
         assistants = [pair[0] for pair in _KEPT.values()]
         _KEPT.clear()
     for assistant in assistants:
@@ -417,17 +439,26 @@ def take(config, session_id: str, *, timeout: float = PROBE_TIMEOUT_S) -> Kept:
     三种"取不到"要分开：没有登记（什么都不说）／登记在但那条连接已经死了（丢弃 +
     `notice`，页面如实说）／登记在但配置目录或会话对不上（丢弃，没什么可对用户说的）。
     取到就**弹掉**这条登记：一条连接只归一个面板。
+
+    归属先验、再占住：配置目录对不上的登记**只关闭取出的连接**，不能"弹掉就不管"——
+    那条连接（以及它上面还在跑的一轮）会随之失去最后一个持有者。
     """
     key = str(session_id or "").strip()
     if not key:
         return Kept()
-    with _LOCK:
-        # 先**占住**（弹掉）再探活：一条连接只归一个面板，两个面板同时开也不会共用同一份。
-        entry = _KEPT.pop(key, None)
-    if entry is None:
+    mismatch = False
+    with _KEPT_LOCK:
+        entry = _KEPT.get(key)
+        if entry is None:
+            return Kept()
+        assistant, path = entry
+        _KEPT.pop(key, None)
+        mismatch = path != index_path(config)
+    if mismatch:
+        log.info("关窗保留的接线不属于当前配置目录（不接回，关闭）：%s", key)
+        _close_quietly(assistant)
         return Kept()
-    assistant, path = entry
-    if path != index_path(config) or getattr(assistant, "_closed", False):
+    if getattr(assistant, "_closed", False):
         return Kept()
     problem = _probe(assistant, timeout)
     if problem:
@@ -437,9 +468,17 @@ def take(config, session_id: str, *, timeout: float = PROBE_TIMEOUT_S) -> Kept:
     return Kept(assistant=assistant)
 
 
+def has_kept(config, session_id: str) -> bool:
+    """Check the registry without claiming, probing or closing a connection."""
+    path = index_path(config)
+    with _KEPT_LOCK:
+        entry = _KEPT.get(session_id)
+        return entry is not None and entry[1] == path
+
+
 def drop_kept(session_id: str = "") -> None:
     """放掉登记（测试与收口用；空串 = 全放）。**不关**那些连接。"""
-    with _LOCK:
+    with _KEPT_LOCK:
         if not session_id:
             _KEPT.clear()
             return
@@ -448,7 +487,7 @@ def drop_kept(session_id: str = "") -> None:
 
 def kept_ids() -> tuple:
     """此刻还挂着、没被接回的会话 id（诊断与测试读它；不探活、不改表）。"""
-    with _LOCK:
+    with _KEPT_LOCK:
         return tuple(_KEPT.keys())
 
 
@@ -463,7 +502,19 @@ class TranscriptTurn:
     reasoning: str = ""
     tools: tuple = ()
     terminal_state: str = ""
-    reason_codes: tuple = ()
+    reason_codes: tuple[dict, ...] = ()
+    user_event: object = None
+    assistant_event: object = None
+    verification_status: str = ""
+    delivery_body_empty: bool = False
+    tool_durations: tuple[int | None, ...] = ()
+    automatic_goal_number: int = 0
+
+    def body_messages(self):
+        if self.user_event is not None and self.user_text:
+            yield ROLE_USER, self.user_text, self.user_event
+        if self.assistant_event is not None and self.assistant_text:
+            yield ROLE_ASSISTANT, self.assistant_text, self.assistant_event
 
     @property
     def title(self) -> str:
@@ -477,10 +528,41 @@ class TranscriptTurn:
 
 
 # 实测 2,000 条首屏 p95 已达 1.69 s（6.45 MB），靠近 2 s 上限；取其十分之一，
-# 为长事件留下余量。首屏仍只解码末轮的用户正文，不为窗口中的其他回合逐个读 blob。
+# 为长事件留下余量。只解码本页内的用户正文。
 RECENT_HISTORY_EVENTS = 200
 # 显式翻页才恢复多轮正文：测试夹具每轮 4 条，64 条约 16 轮，限制串行 blob 请求量。
 OLDER_HISTORY_EVENTS = 64
+
+#: 历史读回这条链上**函数级** import 的模块（`_transcript_turns` 取
+#: `goal_continue` / `harness_projection`，锚点窗口取 `harness_search`，
+#: `_split_request` 取 `harness_context`）。它们不能提到模块顶层：`harness_search`
+#: 反过来 import 本模块，顶层 import 会成环。所以由调用方在**起线程之前**（GUI 线程）
+#: 调 :func:`prefetch_read_path` 把它们落地，worker 里只剩缓存命中。
+READ_PATH_MODULES = (
+    "pet.assistant.goal_continue",
+    "pet.assistant.harness_context",
+    "pet.assistant.harness_search",
+    "pet.assistant.harness_projection",
+)
+
+
+def prefetch_read_path() -> None:
+    """调用线程（GUI）：把读回路径的延迟 import 先落地，worker 只读 `sys.modules`。
+
+    为什么要它：历史读回在 worker 上跑（`assistant-history-refresh` /
+    `assistant-history-page`），而这条链上的 import 是函数级的。后台线程第一次载入
+    一个模块要 `marshal` 它的 `.pyc`，与进程里另一根线程的 GC 撞车会报
+    `0xC0000005`；import 锁修不了（崩的时候那条线程已经持锁）——机理见
+    `heavy_imports.py` 的模块 docstring。预取放在 GUI 线程，worker 的 `import` 就只是
+    一次字典命中（`tests/test_assistant_offthread_imports.py` 钉住这两件事）。
+
+    失败只记：预热是旁路，真读到时该抛的还会抛。
+    """
+    for name in READ_PATH_MODULES:
+        try:
+            importlib.import_module(name)
+        except Exception:  # noqa: BLE001 - 预取失败留给真正的读回去报
+            log.warning("历史读回没能预取 %s（真读到时再试）", name, exc_info=True)
 
 
 def _split_request(text: str) -> str:
@@ -501,13 +583,24 @@ def _split_request(text: str) -> str:
 
 
 def _user_text(client, payload, *, strict=False) -> tuple:
-    """`user_intent.payload` → `(正文, 来源)`；正文优先 `contentRef` + `blob.read`。
+    """`user_intent.payload` → `(正文, 来源)`；正文优先**用户原话**的 `userTextRef`。
 
     三种情况都要说清楚（不许拿标题冒充正文）：
-    * 有 `contentRef.digest` → `blob.read` 分页读回**逐字**正文（`blob.read`）；
-    * 没有引用 → 载荷里若有 `text` 就用它（部分实现会内联）；
-    * 都没有 → 退回 `contentRef.preview` 并标记来源为 `preview`（侧栏/对话页会注明）。
+    * `userTextRef.digest`（`userTextVersion == 1`）→ 那一份才是用户说的话，逐字读回，
+      **不再切分**：`contentRef` 是整份请求内容（人设/记忆/历史摘录 + 本轮请求），
+      按段头猜出来的"正文"会把提示词和摘要里的旧话一起当成这一轮的用户消息；
+    * 没有 `userTextRef`（旧导入束、goal 自动续作）→ 沿用 `contentRef` +
+      `【本轮请求】` 切分；没有引用 → 载荷里的 `text` → `contentRef.preview`；
+    * 原话读不回来 → strict 照常抛；非 strict 警告后**退回 `contentRef` 读法**。
     """
+    original = user_text_ref_digest(payload)
+    if original and client is not None:
+        try:
+            return client.read_blob_text(original), "blob"
+        except Exception:  # noqa: BLE001 - 非 strict 时退回 contentRef 读法
+            if strict:
+                raise
+            log.warning("user_intent 原话读回失败（退回 contentRef 切分）", exc_info=True)
     digest = content_ref_digest(payload)
     if digest and client is not None:
         try:
@@ -536,30 +629,188 @@ class TranscriptPage:
     high_watermark: int
     client: object
     identity: object
+    history_revision: tuple[int, int] = (0, -1)
+    lineage: bool = False
+    next_before: int | None = None
+
+    def is_current(self):
+        projection_for = getattr(self.client, 'projection', None)
+        return (getattr(self.client, 'failure', None) is None and
+                (projection_for is None or
+                 getattr(projection_for(self.identity), 'history_revision', (0, -1)) == self.history_revision))
 
 
-def open_transcript(assistant, session_id, *, timeout: float = 30.0) -> TranscriptPage:
-    turn = assistant.attach_turn(session_id, timeout=timeout, recent_events=RECENT_HISTORY_EVENTS)
+def _recent_history_start(high, floor):
+    return max(1, floor + 1, high - RECENT_HISTORY_EVENTS + 1)
+
+
+def refresh_transcript(client, identity, floor, *, root=''):
+    projection = client.projection(identity)
+    revision = projection.history_revision
+    high = projection.high_watermark
+    first = _recent_history_start(high, floor)
+    events = client.fetch_range(identity, first, high) if first <= high else ()
+    if first > high:
+        events = tuple(event for event in client.fetch(identity, first, limit_events=RECENT_HISTORY_EVENTS).events
+                       if event.sequence >= first)
+    turns = _transcript_turns(client, events, root=root)
+    return TranscriptPage(events, turns, None, high, client, identity, revision)
+
+
+class TranscriptAnchorUnavailable(LookupError):
+    """锚点找不到或无法完整显示；异常文本可直接向用户说明。"""
+
+
+def event_message_id(event) -> str:
+    return str((getattr(event, "envelope", None) or {}).get("eventId") or "")
+
+
+def prepare_history_retry(client, identity, key, anchor, ledgers):
+    from . import harness_digest
+
+    original = harness_digest.read_original(client, identity, key)
+    if original is None:
+        return None, None, "历史回合原话不可核对，不能安全重试。"
+    unique = {ledger.path: ledger for ledger in ledgers if ledger is not None}
+    candidates = [ledger.lookup_harness(anchor) for ledger in unique.values()]
+    records = [record for record, _ in candidates if record is not None]
+    if len(records) > 1 or (not records and any(not proven for _, proven in candidates)):
+        return None, None, "附件账本缺少可核对的回合归属，不能安全重试。"
+    if not records or not (records[0].refs or records[0].harness_empty):
+        return None, None, "原回合的附件状态不明确，不能安全重试。"
+    return original, records[0], ""
+
+
+def _uses_lineage(identity, revision):
+    from .harness_session import BRANCH_DEFAULT
+
+    return (getattr(identity, 'branch_id', BRANCH_DEFAULT) != BRANCH_DEFAULT
+            or revision[0] > 0 or revision[1] > 0)
+
+
+_MAX_LINEAGE_DEPTH = 64  # pet-store branch::MAX_LINEAGE_DEPTH
+
+
+def _lineage_anchor(config, identity, message_id, high):
+    """Translate the search window using only fork cuts. The RPC decides visibility."""
+    from . import harness_search
+
+    branch = identity.branch_id
+    cuts = {branch: high}
+    with harness_search._read(harness_search._database(config)) as db:
+        target = db.execute(
+            'SELECT branch_id, sequence FROM visible_history_events WHERE session_id=? AND event_id=?',
+            (identity.session_id, message_id)).fetchone()
+        if not target:
+            raise TranscriptAnchorUnavailable('这条消息已不在当前会话历史中')
+        for _ in range(_MAX_LINEAGE_DEPTH):
+            row = db.execute(
+                "SELECT branch_id, json_extract(envelope,'$.payload.forkedAtSequence') FROM events "
+                "WHERE session_id=? AND category='branch' AND published_at IS NOT NULL "
+                "AND json_extract(envelope,'$.payload.branchId')=? LIMIT 1",
+                (identity.session_id, branch)).fetchone()
+            if not row:
+                break
+            branch, cut = row
+            cuts[branch] = cut
+        else:
+            raise HarnessProtocolError('history lineage too deep')
+    owner, sequence = target
+    if sequence > cuts.get(owner, 0):
+        raise TranscriptAnchorUnavailable('这条消息已不在当前会话历史中')
+    offset = 0
+    for parent, cut in reversed(cuts.items()):
+        if parent == owner:
+            break
+        offset += cut
+    # Leave space after an inherited hit for messages on the child branch.
+    _, last = harness_search.anchor_window(config, replace(identity, branch_id=owner), message_id,
+                                           sum(cuts.values()) - offset, RECENT_HISTORY_EVENTS)
+    return last + offset + 1
+
+
+def _lineage_window(client, identity, message_id, config, high, timeout):
+    before = _lineage_anchor(config, identity, message_id, high) if message_id else None
+    limit = max(RECENT_HISTORY_EVENTS, OLDER_HISTORY_EVENTS) if message_id else RECENT_HISTORY_EVENTS
+    events, cursor, revision = client.canonical_history_page(
+        identity, before, limit_events=limit, timeout=timeout)
+    # A frame can end before the requested window. Complete an anchored window only
+    # within its original event budget, and never splice two visibility revisions.
+    while message_id and cursor is not None and len(events) < limit:
+        earlier, cursor, current = client.canonical_history_page(
+            identity, cursor, limit_events=limit - len(events), timeout=timeout)
+        if current != revision or not earlier:
+            raise HarnessProtocolError('history changed while reading the anchored window')
+        events = earlier + events
+    return events, cursor, revision
+
+
+def open_transcript(assistant, session_id, *, timeout: float = 30.0,
+                    message_id: str = "") -> TranscriptPage:
+    turn = assistant.attach_turn(
+        session_id, timeout=timeout, recent_events=RECENT_HISTORY_EVENTS)
     canonical = turn.canonical()
-    events = canonical.recent_events(RECENT_HISTORY_EVENTS)
-    turns = _transcript_turns(turn.client, events)
+    revision = getattr(canonical, "history_revision", (0, -1))
+    _, floor = revision
+    high = canonical.high_watermark
+    lineage = turn.client is not None and _uses_lineage(turn.identity, revision)
+    cursor = None
+    if lineage:
+        events, cursor, revision = _lineage_window(
+            turn.client, turn.identity, message_id, assistant.config, high, timeout)
+    elif turn.client is None:
+        # 离线历史：这一轮**没有可 fetch 的连接**（引擎关了、或只读回放）。这时能给你看的
+        # 就是投影已经握着的最近事件——不假装能取更早，也不因为没有 client 把整条只读
+        # 历史打不开（修前这里直接 `turn.client.fetch_range` → AttributeError）。
+        recent = getattr(canonical, "recent_events", None)
+        events = tuple(event for event in (recent(RECENT_HISTORY_EVENTS) if callable(recent) else ())
+                       if getattr(event, "sequence", 0) > floor)
+    else:
+        if message_id:
+            from .harness_search import anchor_window
+
+            first, last = anchor_window(assistant.config, turn.identity, message_id,
+                                        high, RECENT_HISTORY_EVENTS)
+        else:
+            first, last = _recent_history_start(high, floor), high
+        events = turn.client.fetch_range(turn.identity, first, last, timeout=timeout) if first <= last else ()
+        events = tuple(event for event in events if event.sequence > floor)
+    turns = _transcript_turns(turn.client, events, root=getattr(assistant, "root", ""))
+    if message_id and not any(event_message_id(event) == message_id
+                              for item in turns for _, _, event in item.body_messages()):
+        raise TranscriptAnchorUnavailable("这条消息已不在当前会话历史中")
     if turns and turns[-1].user_text and not any(
         meta.title and meta.title != session_id for meta in list_sessions(assistant.config)
         if meta.session_id == session_id
     ):
         note_discovered(assistant.config, session_id, title=turns[-1].user_text)
-    return TranscriptPage(events, turns, turn.view(), canonical.high_watermark,
-                          turn.client, turn.identity)
+    return TranscriptPage(events, turns, turn.view(), high,
+                          turn.client, turn.identity, revision, lineage, cursor)
 
 
-def older_transcript(client, identity, visible: tuple) -> tuple:
+def older_transcript(client, identity, visible: tuple, *, root="") -> tuple:
+    revision = client.projection(identity).history_revision
+    if _uses_lineage(identity, revision):
+        page = older_lineage_page(client, identity, visible, visible[0].sequence, root=root)
+        return page.events, page.turns
     last = visible[0].sequence - 1
     first = max(1, last - OLDER_HISTORY_EVENTS + 1)
     events = client.fetch_range(identity, first, last)
     if events and events[-1].sequence != last:
         raise HarnessProtocolError("older history did not reach the displayed page")
+    return events, _older_turns(client, events, visible, root)
+
+
+def older_lineage_page(client, identity, visible, before, *, root=""):
+    events, cursor, lease = canonical_event_page(client, identity, before)
+    turns = _older_turns(client, events, visible, root)
+    return TranscriptPage(events, turns, None, lease.high_watermark, client, identity,
+                          lease.history_revision, True, cursor)
+
+
+def _older_turns(client, events, visible, root):
     if not events:
-        return (), ()
+        return ()
     boundary_turn = visible[0].identity.turn_id
     if boundary_turn and events[-1].identity.turn_id == boundary_turn:
         # A page boundary can split a turn. Re-fold only the adjoining displayed turn.
@@ -568,10 +819,32 @@ def older_transcript(client, identity, visible: tuple) -> tuple:
         joined = events + visible[:end]
     else:
         joined = events
-    return events, _transcript_turns(client, joined, strict=True)
+    return _transcript_turns(client, joined, strict=True, root=root)
 
 
-def _transcript_turns(client, events, *, strict=False) -> tuple:
+def canonical_event_page(client, identity, before=None, *, timeout=10.0):
+    """Records use lineage positions; never seed those into the live projection."""
+    events, cursor, revision = client.canonical_history_page(
+        identity, before, limit_events=RECENT_HISTORY_EVENTS if before is None else OLDER_HISTORY_EVENTS,
+        timeout=timeout)
+    lease = TranscriptPage((), (), None, events[-1].sequence if events else 0, client, identity, revision)
+    return events, cursor, lease
+
+
+def _transcript_turns(client, events, *, strict=False, root="") -> tuple:
+    from .goal_continue import automatic_submission_number, recorded_automatic_turns
+    from .harness_projection import (
+        CATEGORY_DELIVERY, CATEGORY_VERIFICATION, TERMINAL_BUDGET, VERIFICATION_VERIFIED,
+        delivery_has_empty_body, terminal_independently_verified,
+    )
+
+    candidates = [(event, automatic_submission_number(event.payload.get("submissionId")))
+                  for event in events if event.category == "user_intent" and isinstance(event.payload, dict)]
+    tagged = [(event.identity.turn_id, event_message_id(event), event.payload["submissionId"])
+              for event, number in candidates if number]
+    admitted = recorded_automatic_turns(root, tagged) if tagged else set()
+    automatic = {event_message_id(event): number for event, number in candidates
+                 if number and event.identity.turn_id in admitted}
     order: list[str] = []
     buckets: dict[str, dict] = {}
 
@@ -591,68 +864,92 @@ def _transcript_turns(client, events, *, strict=False) -> tuple:
         turn_id = str(getattr(event.identity, "turn_id", "") or "")
         slot = bucket(turn_id)
         if event.category == "user_intent":
-            if not slot["user_text"]:
-                slot["user_text"], _source = _user_text(client, payload, strict=strict)
+            if "user_event" not in slot:
+                number = automatic.get(event_message_id(event), 0)
+                slot["automatic_goal_number"] = number
+                if not number:
+                    slot["user_text"], _source = _user_text(client, payload, strict=strict)
+                slot["user_event"] = event
         elif event.category == "model_message":
             text = _blocks_text(payload, "text")
             thinking = _blocks_text(payload, "reasoning_text")
             if text:
                 slot["assistant_text"] = text
+                slot["assistant_event"] = event
             if thinking:
                 slot["reasoning"] = thinking
         elif event.category == "tool_call":
             operation_id = str(payload.get("operationId") or "")
             if operation_id:
-                # 内部行多带一列 operationId（第 4 列），**公开的三元组形状不变**：
-                # 收口时 `tools = ((row[0], row[1], row[2]), ...)`。没有这一列，结果就只能
-                # 按"第一个空行"猜归属（改前正是如此：同 turn 两次调用的结果会互串）。
+                # 调用与结果只按 operationId 配对，不猜第一个空行。
                 row = [str(payload.get("toolName") or ""),
-                       str(payload.get("effectClass") or ""), "", operation_id]
+                       str(payload.get("effectClass") or ""), "", None]
                 slot.setdefault("tool_by_op", {})[operation_id] = row
                 slot["tools"].append(row)
                 # 结果先到、调用后到（页边界/重投都可能）：把等待中的那份补上。
                 pending = slot.setdefault("tool_result_pending", {})
                 if operation_id in pending:
-                    outcome, summary = pending.pop(operation_id)
+                    outcome, summary, duration = pending.pop(operation_id)
                     row[1] = outcome or row[1]
-                    row[2] = summary
+                    row[2:] = [summary, duration]
         elif event.category == "tool_result":
             operation_id = str(payload.get("operationId") or "")
             outcome = str(payload.get("outcome") or "")
             summary = str(payload.get("summary") or "")
+            duration = payload.get("durationMs")
+            if type(duration) is not int or duration < 0:
+                duration = None
             row = slot.setdefault("tool_by_op", {}).get(operation_id)
             if row is None:
                 # 这一页里没有那条调用：**宁可空着，也不许挪给别的行**。同 turn 之后
                 # 才出现的调用会从 `tool_result_pending` 里把它取走。
-                slot.setdefault("tool_result_pending", {})[operation_id] = (outcome, summary)
+                slot.setdefault("tool_result_pending", {})[operation_id] = (outcome, summary, duration)
             else:
                 # 同一个 operation 的重复结果只更新它自己（后到的那份为准）。
                 row[1] = outcome or row[1]
-                row[2] = summary
+                row[2:] = [summary, duration]
+        elif event.category == CATEGORY_DELIVERY:
+            slot.setdefault("delivery_events", []).append(event)
+        elif event.category == CATEGORY_VERIFICATION:
+            slot.setdefault("verification_events", []).append(event)
         elif event.category == "turn_terminal":
+            slot["terminal_event"] = event
             state = str(payload.get("terminalState") or "")
             if state:
                 slot["terminal_state"] = state
             codes = payload.get("reasonCodes") or ()
-            slot["reason_codes"] = tuple(
-                str(entry.get("code") or "") for entry in codes if isinstance(entry, dict))
+            slot["reason_codes"] = tuple(dict(entry) for entry in codes if isinstance(entry, dict))
 
     turns = []
     for key in order:
         slot = buckets[key]
-        # 公开形状仍是 (name, effect, summary) 三元组；第 4 列只在本函数内部用完即弃。
+        # 对话公开三元组不变；记录页从独立字段读取可选耗时。
         tools = tuple((row[0], row[1], row[2]) for row in slot["tools"] if row[0])
-        if not (slot["user_text"] or slot["assistant_text"] or tools
+        if not (slot["user_text"] or slot.get("automatic_goal_number") or slot["assistant_text"] or tools
                 or slot["terminal_state"]):
             continue
+        terminal_event = slot.get("terminal_event")
+        verified = terminal_event is not None and terminal_independently_verified(
+            slot.get("verification_events", ()), key, terminal_event.sequence,
+            terminal_event.payload.get("verificationId"),
+        )
         turns.append(TranscriptTurn(
             turn_id=slot["turn_id"],
             user_text=slot["user_text"],
+            automatic_goal_number=slot.get("automatic_goal_number", 0),
             assistant_text=slot["assistant_text"],
             reasoning=slot["reasoning"],
             tools=tools,
+            tool_durations=tuple(row[3] for row in slot["tools"] if row[0]),
             terminal_state=slot["terminal_state"],
             reason_codes=slot["reason_codes"],
+            user_event=slot.get("user_event"),
+            assistant_event=slot.get("assistant_event"),
+            verification_status=VERIFICATION_VERIFIED if verified else "",
+            delivery_body_empty=(slot["terminal_state"] == TERMINAL_BUDGET
+                                 and terminal_event is not None
+                                 and delivery_has_empty_body(
+                                     slot.get("delivery_events", ()), key, terminal_event.sequence)),
         ))
     return tuple(turns)
 

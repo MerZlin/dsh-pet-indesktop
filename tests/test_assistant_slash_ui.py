@@ -35,10 +35,13 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 from pet.assistant import commands as commands_mod  # noqa: E402
+from pet.assistant import command_center as center_mod  # noqa: E402
 from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import session as session_view  # noqa: E402
 from pet.assistant import slash_palette as palette_mod  # noqa: E402
+from pet.chat import memory_binding  # noqa: E402
 from pet.chat.models import ChatMessage  # noqa: E402
+from tests.assistant_qt_support import wait_for_command_card, wait_for_command_decision  # noqa: E402
 from tests.test_assistant_panel import _panel, _pump_deferred  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -53,6 +56,13 @@ def _open_palette(panel, text: str):
 
 def _rows(panel) -> list:
     return panel.slash_palette().row_widgets()
+
+
+def _grouped_names() -> list[str]:
+    order = {group: index for index, group in enumerate(commands_mod.GROUPS)}
+    return [spec.name for _, spec in sorted(
+        enumerate(commands_mod.BUILTIN_SPECS),
+        key=lambda pair: (order[pair[1].group], pair[0]))]
 
 
 def _row_texts(row) -> list[str]:
@@ -118,7 +128,16 @@ def test_a_bare_slash_opens_every_command_from_the_declaration(tmp_path):
         assert panel.slash_palette_open() is True
         assert palette.isHidden() is False, "候选面板要真的落成控件（不是只置了个标记）"
         names = [row.candidate().name for row in _rows(panel)]
-        assert names == [spec.name for spec in commands_mod.BUILTIN_SPECS]
+        assert names == _grouped_names(), "候选按 CommandSpec.group 稳定分组，组内保持声明序"
+        assert palette.group_headers() == commands_mod.GROUPS
+        groups = [row.candidate().spec.group for row in _rows(panel)]
+        seen = []
+        for group in groups:
+            if not seen or seen[-1] != group:
+                seen.append(group)
+        assert seen == list(palette.group_headers()), "同组候选必须连续展示"
+        labels = [label.text() for label in palette.findChildren(QLabel, "assistant-slash-group")]
+        assert set(commands_mod.GROUPS) <= set(labels), labels
     finally:
         panel.close()
         panel.deleteLater()
@@ -191,9 +210,14 @@ def test_arrow_keys_move_the_selection_and_enter_runs_the_selected_command(tmp_p
         _press(panel.input, Qt.Key.Key_Down)
         assert palette.current_index() == 2, "Up/Down 只在候选里挪，不动输入框文本"
         assert panel.input_text() == "/"
-        assert palette.selected_name() == "history"
+        assert palette.selected_name() == "model"
         # 高亮是行上的属性（QSS 靠它上色），不是"看起来像"
         assert [row.property("selected") for row in _rows(panel)].count(True) == 1
+        # 窗口高度只放得下前半屏候选：用查询收窄到 /history 再回车（同一条派发路径）。
+        _open_palette(panel, "/hist")
+        rows = [row.candidate().name for row in _rows(panel)]
+        assert rows == ["history"], rows
+        assert palette.current_index() == 0
         _press(panel.input, Qt.Key.Key_Return)
         # 2026-11-01 结构回接：没有历史页了——`/history` 把焦点放进侧栏的搜索框
         assert panel.current_page() == asst_panel.PAGE_CONVERSATION
@@ -221,7 +245,7 @@ def test_tab_completes_without_running_and_keeps_the_palette_out_of_the_way(tmp_
     panel, service, _cfg = _panel(tmp_path)
     try:
         before = panel.current_session_id()
-        _open_palette(panel, "/ne")
+        _open_palette(panel, "/新")
         _press(panel.input, Qt.Key.Key_Tab)
         assert panel.input_text() == "/new"
         assert panel.slash_palette_open() is False, "补全之后不该立刻又弹回来"
@@ -533,12 +557,13 @@ def test_slash_clear_asks_through_the_exec_confirm_card_and_a_cancel_changes_not
         panel.send_message()
         _pump_deferred()
 
-        dialog = _wait_for_clear_dialog(panel)
+        dialog = wait_for_command_card(panel)
         from pet.chat.exec_confirm import ExecConfirmDialog
 
         assert isinstance(dialog, ExecConfirmDialog), "危险动作必须复用那张确认卡"
         QTest.mouseClick(dialog.deny_button, Qt.MouseButton.LeftButton)
-        _wait_until(lambda: panel.clear_confirmation_dialog() is None)
+        wait_for_command_decision(panel)
+        assert panel.clear_confirmation_dialog() is None
         _pump_deferred()
         assert [m.content for m in panel.session.messages] == before, "取消之后数据不变"
         assert "没有清空" in panel.state_text()
@@ -558,9 +583,10 @@ def test_slash_clear_really_empties_after_the_card_is_allowed(tmp_path):
         panel.send_message()
         _pump_deferred()
 
-        dialog = _wait_for_clear_dialog(panel)
+        dialog = wait_for_command_card(panel)
         QTest.mouseClick(dialog.allow_button, Qt.MouseButton.LeftButton)
-        _wait_until(lambda: panel.clear_confirmation_dialog() is None)
+        wait_for_command_decision(panel)
+        assert panel.clear_confirmation_dialog() is None
         _pump_deferred()
         assert list(panel.session.messages) == []
         assert panel._bubbles == []
@@ -715,7 +741,10 @@ def test_the_palette_height_follows_the_row_count_and_is_capped(tmp_path):
         _open_palette(panel, "/mod")
         one = palette.preferred_height()
         assert one < full
-        assert full <= palette_mod.MAX_ROWS * palette_mod.ROW_HEIGHT + 60
+        assert full <= (palette_mod.MAX_ROWS * palette_mod.ROW_HEIGHT
+                        + len(commands_mod.GROUPS) * palette_mod.GROUP_HEADER_HEIGHT
+                        + palette_mod.CHROME_HEIGHT + palette_mod.MAX_ROWS
+                        + len(commands_mod.GROUPS) - 1)
     finally:
         panel.close()
         panel.deleteLater()
@@ -767,6 +796,72 @@ def test_slash_remember_writes_the_same_memory_as_the_text_prefix(tmp_path):
         _pump_deferred()
 
 
+@pytest.fixture
+def bound_memory_store(monkeypatch):
+    """已绑定记忆库：连接当前不可用（provider 返回 None），旧库回退被禁止。"""
+    monkeypatch.setattr(memory_binding, "_provider", None)
+    monkeypatch.setattr(memory_binding, "_harness_roots", set())
+    return memory_binding
+
+
+@pytest.mark.parametrize("entry", [
+    "/remember 周报放桌面",
+    "记住：周报放桌面",
+])
+def test_remember_rejected_when_bound_store_is_unavailable(tmp_path, bound_memory_store, entry):
+    """已绑定新记忆库且拒写旧库：创建被拒时气泡与状态都不报成功，库里无新项。"""
+    panel, service, cfg = _panel(tmp_path)
+    bound_memory_store.use_provider(lambda: None, config_dir=cfg.dir)
+    try:
+        assert session_view.memory(cfg).load() == []
+        panel.set_input_text(entry)
+        panel.send_message()
+        _pump_deferred()
+
+        assert session_view.memory(cfg).load() == [], "被拒写入不许留下任何条目"
+        assert not session_view.memory_path_for(cfg).exists(), "禁止回退写旧库文件"
+        bubble = panel._bubbles[-1].text()
+        assert "已记下" not in bubble and "我记住了" not in bubble, bubble
+        assert "记忆服务暂不可用" in bubble, bubble
+        state = panel.state_text()
+        assert "已记下" not in state, state
+        assert "没记下" in state, state
+        assert service.sent == []
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_remember_duplicate_reports_already_known_neutrally(tmp_path):
+    """重复写入显示「本来就记得」中性状态：既不报成功，也不误报「没记下」。"""
+    panel, service, cfg = _panel(tmp_path)
+    try:
+        panel.set_input_text("/remember 我的周报都放桌面")
+        panel.send_message()
+        _pump_deferred()
+        assert "已记下" in panel.state_text(), panel.state_text()
+        assert "我记住了" in panel._bubbles[-1].text(), panel._bubbles[-1].text()
+        assert len(session_view.memory(cfg).load()) == 1
+
+        for duplicate in ("/remember 我的周报都放桌面", "记住：我的周报都放桌面"):
+            panel.set_input_text(duplicate)
+            panel.send_message()
+            _pump_deferred()
+            assert len(session_view.memory(cfg).load()) == 1, "重复项不许新增条目"
+            bubble = panel._bubbles[-1].text()
+            assert "本来就记得" in bubble, bubble
+            state = panel.state_text()
+            assert "本来就记得" in state, state
+            assert "已记下" not in state, state
+            assert "没记下" not in state, state
+        assert service.sent == []
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
 def test_slash_remember_without_a_body_writes_nothing(tmp_path):
     """`/remember` 光杆一条：说清怎么写，一个字节都不写进记忆。"""
     panel, service, _cfg = _panel(tmp_path)
@@ -801,7 +896,8 @@ def test_slash_workspace_reports_the_write_root_and_writes_nothing(tmp_path):
         _pump_deferred()
         said = panel.state_text()
         assert str(root) in said, said
-        assert "/settings" in said, said
+        assert "顶栏" in said and "工作区" in said, said
+        assert "位置 › 写入目录" not in said, said
         assert repr(panel.config.data) == before, "/workspace 一个配置键都不许写"
         assert service.sent == []
     finally:
@@ -810,14 +906,18 @@ def test_slash_workspace_reports_the_write_root_and_writes_nothing(tmp_path):
         _pump_deferred()
 
 
-def test_slash_workspace_says_so_when_no_root_is_set(tmp_path):
-    panel, _service, _cfg = _panel(tmp_path)
+def test_slash_workspace_says_so_when_write_is_disabled(tmp_path):
+    panel, service, _cfg = _panel(tmp_path)
     try:
-        panel.config.data.pop("chat_agent_write_root", None)
+        panel.config.set("chat_agent_write_enabled", False)
+        before = repr(panel.config.data)
         panel.set_input_text("/workspace")
         panel.send_message()
         _pump_deferred()
-        assert "没设过" in panel.state_text(), panel.state_text()
+        said = panel.state_text()
+        assert "只读" in said or "关闭" in said, said
+        assert repr(panel.config.data) == before
+        assert service.sent == []
     finally:
         panel.close()
         panel.deleteLater()
@@ -839,15 +939,17 @@ def test_an_unavailable_command_greys_out_and_enter_explains_instead_of_running(
         _pump_deferred()
         rows = {row.candidate().name: row for row in _rows(panel)}
         assert len(rows) == len(commands_mod.BUILTIN_SPECS)
-        assert not [name for name, row in rows.items() if row.property("unavailable")], (
-            "空闲时一条都不许是灰的")
+        assert sorted(name for name, row in rows.items()
+                      if row.property("unavailable")) == ["expert", "workflow"], (
+            "空闲时只有没有运行时的 /expert /workflow 是灰的")
 
         panel._busy = True
         panel._sync_slash_palette(force=True)
         _pump_deferred()
         rows = {row.candidate().name: row for row in _rows(panel)}
-        greyed = [name for name, row in rows.items() if row.property("unavailable")]
-        assert greyed == ["new"], f"忙时只该灰掉 /new，实际：{greyed}"
+        greyed = sorted(name for name, row in rows.items() if row.property("unavailable"))
+        assert greyed == ["compact", "expert", "new", "resume", "workflow"], (
+            f"忙时该灰掉 /new /resume /compact 与两条常灰命令，实际：{greyed}")
         assert rows["new"].summary_label.text() == rows["new"].candidate().disabled
         assert "还在运行" in rows["new"].summary_label.text()
         # 灰显真的落到了样式表上（不是只设了个属性）：这条规则被删掉时这里就红，
@@ -920,26 +1022,6 @@ def test_the_busy_reason_copy_is_one_string_for_the_palette_and_the_header():
     assert asst_panel.BUSY_NEW_SESSION_REASON == commands_mod.BUSY_NEW_SESSION_REASON_COPY
 
 
-# ---------------------------------------------------------------- 等待工具
-def _wait_until(predicate, budget: float = 5.0) -> bool:
-    import time
-
-    deadline = time.time() + budget
-    while time.time() < deadline:
-        app.processEvents()
-        if predicate():
-            return True
-        time.sleep(0.005)
-    return predicate()
-
-
-def _wait_for_clear_dialog(panel):
-    assert _wait_until(lambda: panel.clear_confirmation_dialog() is not None), (
-        "等了 5 秒也没弹出清空确认卡")
-    app.processEvents()
-    return panel.clear_confirmation_dialog()
-
-
 # ---------------------------------------------------------------- 2b. 中文输入法下的斜杠
 def _key(widget, key, text=""):
     from PySide6.QtGui import QKeyEvent
@@ -977,9 +1059,9 @@ def test_a_chinese_ime_comma_commit_still_opens_the_palette(tmp_path):
             f"{panel.input_text()!r}")
         assert panel.slash_palette_open() is True, "中文输入法下打 / 必须能开候选面板"
         names = [row.candidate().name for row in _rows(panel)]
-        expected = [spec.name for spec in commands_mod.BUILTIN_SPECS]
+        expected = _grouped_names()
         assert names and names == expected[:len(names)], (
-            f"候选行必须是声明表的开头那几条（行数按可用高度收）：{names!r}")
+            f"候选行必须是分组清单的开头那几条（行数按可用高度收）：{names!r}")
     finally:
         panel.close()
         panel.deleteLater()
@@ -1118,6 +1200,164 @@ def test_an_ime_comma_query_narrows_the_candidates_like_a_slash(tmp_path):
         rows = [row.candidate().name for row in _rows(panel)]
         assert "new" in rows, rows
     finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
+# ------------------------------------------------ 2c. IME 顿号只在命中命令时才规范化
+def test_ime_comma_only_normalises_when_a_declared_command_matches():
+    """行首顿号只有在后面能匹配到声明的命令名/别名时才换回半角斜杠。
+
+    `、今天开会` 是普通正文：换成 `/今天开会` 会被当成未知命令吃掉（旧缺陷）。
+    """
+    from pet.assistant import slash_trigger as trigger_mod
+
+    assert trigger_mod.canonical_text("、今天开会") == "、今天开会"
+    assert trigger_mod.canonical_text("、苹果、梨") == "、苹果、梨"
+    assert trigger_mod.canonical_text("、new") == "/new"
+    assert trigger_mod.canonical_text("、ne") == "/ne"
+    assert trigger_mod.canonical_text("、新对话") == "/新对话"
+    assert trigger_mod.canonical_text("、attach C:/a") == "/attach C:/a"
+    assert trigger_mod.canonical_text("、") == "/"
+    assert trigger_mod.trigger_query("、今天开会") is None
+    assert trigger_mod.trigger_query("、苹果、梨") is None
+    assert trigger_mod.trigger_query("、ne") == "ne"
+
+
+def test_an_ime_comma_sentence_is_kept_verbatim_and_sent_as_text(tmp_path):
+    """中文输入法打出的行首顿号 + 普通句子：输入框原文保留，正常发给模型。"""
+    panel, service, _cfg = _panel(tmp_path)
+    try:
+        panel.set_input_text("、今天开会")
+        _pump_deferred()
+        assert panel.input_text() == "、今天开会", panel.input_text()
+        assert panel.slash_palette_open() is False
+        panel.send_message()
+        _pump_deferred()
+        assert len(service.sent) == 1, "行首顿号正文必须原样发出去"
+        users = [item for item in panel._bubbles if item.role == "user"]
+        assert users[-1].text() == "、今天开会"
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
+# ------------------------------------------------ 2d. 候选行签名覆盖展示内容
+def test_the_palette_refreshes_highlight_spans_when_names_stay_the_same():
+    """候选集合相同、高亮区间变了（/mo → /mod）也必须重画行。"""
+    palette = palette_mod.SlashPalette()
+    try:
+        before = commands_mod.suggest("mo")
+        after = commands_mod.suggest("mod")
+        assert [c.name for c in before] == [c.name for c in after] == ["model", "mode"]
+        assert before[0].spans != after[0].spans
+
+        palette.set_candidates(before)
+        row = palette.row_widgets()[0]
+        first = row.name_label.text()
+        assert ">mo</span>" in first, first
+
+        palette.set_candidates(after)
+        again = palette.row_widgets()[0]
+        assert again is row, "同一候选行仍复用"
+        second = row.name_label.text()
+        assert second != first
+        assert ">mod</span>" in second, second
+        assert row.candidate().spans == ((1, 4),)
+    finally:
+        palette.deleteLater()
+
+
+def test_the_palette_refreshes_alias_highlight_when_alias_match_changes():
+    """别名候选同样按完整展示签名刷新（`清` → `清空` 换了命中词与区间）。"""
+    palette = palette_mod.SlashPalette()
+    try:
+        before = commands_mod.suggest("清")
+        after = commands_mod.suggest("清空")
+        assert before[0].alias == "清空对话" and after[0].alias == "清空"
+        assert before[0].alias_spans != after[0].alias_spans
+
+        palette.set_candidates(before)
+        row = palette.row_widgets()[0]
+        first = row.alias_label.text()
+        assert "别名" in first and ">清</span>" in first, first
+
+        palette.set_candidates(after)
+        second = row.alias_label.text()
+        assert second != first
+        assert ">清空</span>" in second, second
+        assert row.candidate().alias == "清空"
+    finally:
+        palette.deleteLater()
+
+
+# ------------------------------------------------ 2e. 必填参数、保留输入与忙闲刷新
+def test_enter_on_a_required_argument_command_only_completes(tmp_path):
+    """ARG_REQUIRED 候选上按 Enter 只补全成 `completion_text`，不发送也不关闭成执行。"""
+    panel, service, _cfg = _panel(tmp_path)
+    try:
+        panel.show()
+        _pump_deferred()
+        _open_palette(panel, "/bt")
+        spec = commands_mod.DEFAULT_REGISTRY.get("btw")
+        assert [row.candidate().name for row in _rows(panel)] == ["btw"]
+        _press(panel.input, Qt.Key.Key_Return)
+        assert panel.input_text() == spec.completion_text == "/btw "
+        assert panel.slash_palette_open() is False
+        assert service.sent == [], "Enter 只补全，不替用户发送"
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_needs_argument_preserves_original_input_and_reports_local_usage(tmp_path):
+    """`/btw` 空参：本地 Usage、零模型、输入区原文保留，旁路栏不凭空出结果。"""
+    panel, service, _cfg = _panel(tmp_path)
+    try:
+        panel.set_input_text("/btw")
+        panel.send_message()
+        _pump_deferred()
+        assert panel.input_text() == "/btw", "缺必填参数时不执行，原文留给用户补"
+        assert panel.state_text() == center_mod.USAGE_TEXT
+        assert service.sent == []
+        assert panel.side_question_ui.panel.result() is None
+        assert panel.slash_palette_open() is False
+
+        panel.set_input_text("/btw   ")
+        panel.send_message()
+        _pump_deferred()
+        assert panel.input_text() == "/btw   ", "连空白也要原样保留"
+        assert panel.state_text() == center_mod.USAGE_TEXT
+        assert panel.slash_palette_open() is False
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_busy_change_refreshes_an_open_palette_without_another_keypress(tmp_path):
+    """忙闲切换时开着的候选面板立刻刷新灰显（/new 的 unavailable 与理由）。"""
+    panel, _service, _cfg = _panel(tmp_path)
+    try:
+        _open_palette(panel, "/")
+        rows = {row.candidate().name: row for row in _rows(panel)}
+        assert rows["new"].property("unavailable") is False
+        panel._set_busy(True)
+        _pump_deferred()
+        assert panel.slash_palette_open() is True
+        rows = {row.candidate().name: row for row in _rows(panel)}
+        assert rows["new"].property("unavailable") is True
+        assert rows["new"].candidate().disabled == commands_mod.BUSY_NEW_SESSION_REASON_COPY
+        assert commands_mod.BUSY_NEW_SESSION_REASON_COPY in rows["new"].summary_label.text()
+        panel._set_busy(False)
+        _pump_deferred()
+        rows = {row.candidate().name: row for row in _rows(panel)}
+        assert rows["new"].property("unavailable") is False
+    finally:
+        panel._busy = False
         panel.close()
         panel.deleteLater()
         _pump_deferred()

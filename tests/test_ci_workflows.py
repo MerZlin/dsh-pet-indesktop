@@ -278,6 +278,34 @@ class TestPrTestWorkflow:
         assert "actions/setup-node" in node
         assert "node-version" in node
 
+    def test_harness_registry_has_one_path_for_all_three_os(self):
+        """三端同一条注册表供应：不按 OS 分叉，两个可选输入都只受仓库变量控制。"""
+        text = _text(PR_TEST)
+        registry = _step_block(text, "Harness reason-code registry")
+        assert "scripts/ci_harness_registry.py" in registry
+        assert '--env-file "$GITHUB_ENV"' in registry
+        assert "shell: bash" in registry, "写 $GITHUB_ENV 的步骤要跑在 bash 里"
+        assert "if:" not in registry, "这一步必须三端都跑，不许按 OS 或变量分叉"
+        checkout = _step_block(text, "Checkout harness source (optional)")
+        assert _if_condition(checkout) == "${{ vars.HARNESS_REPO != '' }}"
+        build = _step_block(text, "Build harness engine (optional)")
+        assert _if_condition(build) == "${{ vars.HARNESS_REPO != '' }}"
+        assert "runner.os" not in _if_condition(checkout) + _if_condition(build)
+
+    def test_harness_registry_runs_before_every_test_suite(self):
+        """注册表要在任何 pytest 之前备好：主套件与 Windows 分片都读同一份环境变量。"""
+        text = _text(PR_TEST)
+        registry_at = text.index("- name: Harness reason-code registry")
+        assert registry_at < text.index("- name: Pytest (main suite)")
+        assert registry_at < text.index("- name: Pytest (main suite, Windows shards)")
+
+    def test_harness_build_exports_the_pinned_engine_path(self):
+        """构建步骤要把绝对路径交给后续步骤；否则分片预检还得再猜一份。"""
+        build = _step_block(_text(PR_TEST), "Build harness engine (optional)")
+        assert "cargo build --release -p pet-harness" in build
+        assert "PET_HARNESS_BIN=" in build and "GITHUB_ENV" in build
+        assert "shell: bash" in build, "三端同一段脚本要跑在同一种 shell 里"
+
     def test_summary_steps_run_on_windows_bash(self):
         # 三端同一条命令必须用同一种 shell：Windows runner 的默认 shell 是 pwsh，
         # `>> "$GITHUB_STEP_SUMMARY"` 在 pwsh 下不成立
@@ -726,12 +754,14 @@ class TestWindowsShardRunner:
     SHARD_STEP = "Pytest (main suite, Windows shards)"
 
     @staticmethod
-    def _ci_shards():
+    def _ci_shards(monkeypatch=None):
         import importlib.util
         spec = importlib.util.spec_from_file_location(
             "ci_shards", ROOT / "scripts" / "ci_shards.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        if monkeypatch is not None:
+            monkeypatch.setattr(mod, "_resolve_identity", lambda env, **kw: ("a" * 64, "stable engine"))
         return mod
 
     @classmethod
@@ -819,7 +849,7 @@ class TestWindowsShardRunner:
 
     def test_node_discovery_failure_is_fatal_not_a_zero_test_run(self, monkeypatch):
         """收集命令非零（导入炸、参数错）必须当场停：不许退化成"跑 0 条也绿"。"""
-        mod = self._ci_shards()
+        mod = self._ci_shards(monkeypatch)
         monkeypatch.setattr(mod.subprocess, "run", lambda *_a, **_k: SimpleNamespace(
             returncode=3, stdout="ERROR tests/test_x.py - RuntimeError: boom"))
         monkeypatch.setattr(mod.subprocess, "call", self._refuse_child)
@@ -830,7 +860,7 @@ class TestWindowsShardRunner:
 
     def test_node_discovery_with_zero_nodes_is_fatal(self, monkeypatch):
         """收集成功但一条用例都没有 = 结构坏了：不许当成"全绿"。"""
-        mod = self._ci_shards()
+        mod = self._ci_shards(monkeypatch)
         monkeypatch.setattr(mod.subprocess, "run", lambda *_a, **_k: SimpleNamespace(
             returncode=0, stdout="no tests ran in 0.01s\n"))
         monkeypatch.setattr(mod.subprocess, "call", self._refuse_child)
@@ -854,7 +884,7 @@ class TestWindowsShardRunner:
         老做法（整族一个进程）在这份清单上只会产生 1 次调用，断言立刻红——它就是
         "隔离粒度真的下移到用例"的机器判据；三条用例全跑完才收工，不是遇红即停。
         """
-        mod = self._ci_shards()
+        mod = self._ci_shards(monkeypatch)
         nodes = self._nodes(mod)
         crash = mod.ISOLATED_FAMILIES[0][0]
         crash_nodes = self._nodes_under(nodes, [crash])
@@ -877,7 +907,7 @@ class TestWindowsShardRunner:
 
     def test_green_run_executes_every_collected_node_once(self, monkeypatch):
         """绿路径同样核账：分片调用 + 隔离族调用合起来，每条用例恰好被执行一次。"""
-        mod = self._ci_shards()
+        mod = self._ci_shards(monkeypatch)
         nodes = self._nodes(mod)
         calls: list[list[str]] = []
 

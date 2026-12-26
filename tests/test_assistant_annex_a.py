@@ -110,8 +110,7 @@ def test_a_pending_engine_change_can_be_applied_without_losing_drafts(tmp_path):
 
     class Lane(lane_mod.HarnessLane):
         def __init__(self, panel):
-            self.panel = panel
-            self._closed = False
+            super().__init__(panel)
             self._assistant = Assistant()
             self.fake = self._assistant
 
@@ -194,6 +193,7 @@ def test_the_fault_problem_row_can_jump_to_the_log(tmp_path):
     from pet.assistant import problem_notice
 
     opened: list[str] = []
+    calls: list[tuple] = []
 
     class Panel:
         config = Config(base=tmp_path / "cfg")
@@ -201,10 +201,20 @@ def test_the_fault_problem_row_can_jump_to_the_log(tmp_path):
 
         def __init__(self):
             self.settings_host = None
+            self.pending_plan_start = "session:annex-a:1"
 
         def open_task_log_for_session(self, session_id=""):
             opened.append(session_id)
             return True
+
+        def hold_queue(self) -> None:
+            calls.append(("hold_queue",))
+
+        def _drop_pending_plan_start(self, *, fault: bool = False) -> bool:
+            calls.append(("_drop_pending_plan_start", fault))
+            had_pending = self.pending_plan_start is not None
+            self.pending_plan_start = None
+            return had_pending
 
         def _set_state(self, *_a, **_k):
             pass
@@ -215,8 +225,8 @@ def test_the_fault_problem_row_can_jump_to_the_log(tmp_path):
         def _clear_problem(self, *_a, **_k):
             pass
 
-        def _set_busy(self, *_a, **_k):
-            pass
+        def _set_busy(self, busy, *_a, **_k):
+            calls.append(("_set_busy", busy))
 
         def _mark_turn_job_unconfirmed(self, *_a, **_k):
             pass
@@ -243,5 +253,10 @@ def test_the_fault_problem_row_can_jump_to_the_log(tmp_path):
         assert "重新连接" in str(kwargs.get("detail")), "重连入口不许被替换掉"
         callback()
         assert opened == ["session:annex-a"], opened
+        assert ("hold_queue",) in calls, calls
+        assert ("_drop_pending_plan_start", True) in calls, calls
+        assert panel.pending_plan_start is None, "故障后待派发的批准计划必须撤掉"
+        assert calls.index(("hold_queue",)) < calls.index(("_set_busy", False)), calls
+        assert calls.index(("_drop_pending_plan_start", True)) < calls.index(("_set_busy", False)), calls
     finally:
         lane_mod.close_lane(panel)

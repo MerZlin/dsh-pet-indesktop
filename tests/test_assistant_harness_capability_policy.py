@@ -40,6 +40,7 @@ import pytest
 
 from pet.assistant import harness_session as session_mod
 from pet.assistant import turn as turn_mod
+from pet.chat import memory_migration
 from pet.config import Config
 
 from tests.test_harness_client_support import (
@@ -686,12 +687,20 @@ def test_a_keyed_backend_compares_in_memory_and_prints_no_key(tmp_path, caplog):
         assert session_mod.WEB_SEARCH_KEY_ENV in declaration, declaration
         assert key_one not in declaration and key_two not in declaration, declaration
 
-        # 明文一个字节都不许出现在日志里，也不许进 argv / 新增落盘
+        # 明文一个字节都不许出现在日志里，也不许进 argv / 落盘。连接记忆服务后
+        # 写出的旧记忆导入回执（memory-migration.json）是合法连接写，不因为它就
+        # 放宽凭据检查：新增文件仍然逐个过一遍明文扫描。
         assert key_one not in caplog.text and key_two not in caplog.text, caplog.text
         assert key_one not in json.dumps(assistant.args), assistant.args
         after_files = sorted(str(p) for p in tmp_path.rglob("*") if p.is_file())
-        assert after_files == before_files, (
-            "换代不许新增落盘（快照只在内存里）", set(after_files) ^ set(before_files))
+        allowed_new = {str(memory_migration.receipt_path(config.dir))}
+        added = set(after_files) - set(before_files)
+        assert added <= allowed_new, (
+            "换代只允许新增记忆导入回执（memory-migration.json）", added - allowed_new)
+        assert not (set(before_files) - set(after_files)), "换代不许删掉原有落盘"
+        for path in after_files:
+            raw = Path(path).read_bytes()
+            assert key_one.encode() not in raw and key_two.encode() not in raw, path
     finally:
         assistant.close()
 

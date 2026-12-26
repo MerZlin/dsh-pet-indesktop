@@ -348,47 +348,115 @@ def _check_parts(parts) -> None:
             raise ToolError("文件名/目录名不合法（尾点、尾空格或非法字符）", code="fs_invalid_name")
 
 
-def _protected_dirs() -> tuple[Path, ...]:
-    """拒绝列表：系统目录、盘符根、用户目录根 / AppData 根（精确命中）。"""
+#: 保护区判定读到的环境变量：缓存按它们的**当前值**作键，所以 monkeypatch 环境仍然当场生效。
+_PROTECTED_ENV_KEYS = ("USERPROFILE", "HOME", "WINDIR", "ProgramFiles", "ProgramFiles(x86)",
+                       "ProgramW6432", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP")
+
+
+def _drive_candidates() -> tuple[str, ...]:
+    """要问 `exists()` 的盘符字母。
+
+    `os.listdrives()`（3.12+）只返回**卷管理器认得的**盘符，不碰介质：所以候选从 26 个
+    降到本机那两三个。判定口径不变——仍然由 `exists()` 说了算（两者是包含关系：
+    `listdrives()` 是超集），空读卡器之类的字母照样被 `exists()` 判否，不会因为多了
+    一个字母就去 `realpath` 一个打不开的根。
+    """
+    lister = getattr(os, "listdrives", None)
+    if lister is not None:
+        try:
+            letters = tuple(text[:1].upper() for text in lister()
+                            if len(text) > 1 and text[1] == ":")
+            if letters:
+                return tuple(dict.fromkeys(letters))
+        except OSError:
+            pass
+    return tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+
+def _existing_drives() -> tuple[str, ...]:
+    """本机此刻存在的盘符根（非 Windows 恒为空）。"""
+    if not platform_facts.is_windows():
+        return ()
+    found: list[str] = []
+    for letter in _drive_candidates():
+        try:
+            if Path(f"{letter}:\\").exists():
+                found.append(letter)
+        except OSError:
+            continue
+    return tuple(found)
+
+
+#: ``(键, 保护区命中集, 严格树根, AppData 根, 临时根)``；见 :func:`_protected_state`。
+_PROTECTED_STATE: tuple | None = None
+
+
+def _protected_state():
+    """保护区判定要用到的全部真实路径，**按输入记忆**一次算齐。
+
+    为什么记忆：保护区集合是「环境变量 + 现有盘符 + 平台」的函数——同一次回合里
+    `resolve_workspace_root` 会被调用两次（工具面与执行器各一次），每次都把同一串
+    `realpath`（Windows 上是 `GetFinalPathNameByHandle`）重付一遍：本机实测一次
+    `_protected_dirs()` 11 次 realpath ≈ 2.9 ms，两个调用点合计占一发发送的近 1/4。
+    这里把 `_protected_dirs()` / `_is_protected()` 原来各算各的那几串路径收进一份。
+
+    为什么不在模块层写死：键里带着**当前**环境变量值与**当前**盘符集合，插拔盘符或
+    monkeypatch 环境都会重算，判定口径与逐次重算逐位一致。
+    """
+    global _PROTECTED_STATE
+    drives = _existing_drives()
+    key = (
+        platform_facts.is_windows(),
+        tuple((name, os.environ.get(name, "")) for name in _PROTECTED_ENV_KEYS),
+        drives,
+    )
+    cached = _PROTECTED_STATE
+    if cached is not None and cached[0] == key:
+        return cached[1:]
+
     values: list[Path] = [Path.home(), Path.home().parent]
-    for key in ("WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
-                "APPDATA", "LOCALAPPDATA"):
-        raw = os.environ.get(key)
+    for env_key in ("WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
+                    "APPDATA", "LOCALAPPDATA"):
+        raw = os.environ.get(env_key)
         if raw:
             values.append(Path(raw))
     values.append(Path.home() / "AppData")
-    if platform_facts.is_windows():
-        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-            drive = Path(f"{letter}:\\")
-            try:
-                if drive.exists():
-                    values.append(drive)
-            except OSError:
-                continue
+    if key[0]:
+        values.extend(Path(f"{letter}:\\") for letter in drives)
     else:
         values.extend(Path(item) for item in ("/", "/usr", "/etc", "/var", "/bin", "/sbin", "/boot"))
-    return tuple(_real(path) for path in values)
+    protected = tuple(_real(path) for path in values)
+
+    trees = tuple(_real(Path(os.environ[name])) for name in _STRICT_TREE_ENV
+                  if os.environ.get(name))
+    roaming = _real(Path(os.environ["APPDATA"])) if os.environ.get("APPDATA") else None
+    local = _real(Path(os.environ["LOCALAPPDATA"])) if os.environ.get("LOCALAPPDATA") else None
+    try:
+        temp_root = _real(Path(tempfile.gettempdir()))
+    except OSError:
+        temp_root = None
+    _PROTECTED_STATE = (key, protected, trees, roaming, local, temp_root)
+    return protected, trees, roaming, local, temp_root
+
+
+def _protected_dirs() -> tuple[Path, ...]:
+    """拒绝列表：系统目录、盘符根、用户目录根 / AppData 根（精确命中）。"""
+    return _protected_state()[0]
 
 
 def _is_protected(path: Path) -> bool:
-    for protected in _protected_dirs():
-        if _norm(path) == _norm(protected):
+    protected, trees, roaming, local, temp_root = _protected_state()
+    for entry in protected:
+        if _norm(path) == _norm(entry):
             return True
     # Windows/Program Files 的**子目录**同样是系统目录；AppData 同理，但放行
     # 系统临时目录（CI/测试的 tmp_path 就在 AppData\Local\Temp 下）。
-    for key in _STRICT_TREE_ENV:
-        raw = os.environ.get(key)
-        if raw and _within(path, _real(Path(raw))):
+    for root in trees:
+        if _within(path, root):
             return True
-    roaming = os.environ.get("APPDATA")
-    if roaming and _within(path, _real(Path(roaming))):
+    if roaming is not None and _within(path, roaming):
         return True
-    local = os.environ.get("LOCALAPPDATA")
-    if local and _within(path, _real(Path(local))):
-        try:
-            temp_root = _real(Path(tempfile.gettempdir()))
-        except OSError:
-            temp_root = None
+    if local is not None and _within(path, local):
         if temp_root is None or not _within(path, temp_root):
             return True
     return False

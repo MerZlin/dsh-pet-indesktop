@@ -15,6 +15,7 @@
 | `actions.py` | 三类动作适配器（notify / tool / exec） | 部分 |
 | `service.py` | 单 QTimer、三条入口、派发编排、撤回 | **是** |
 | `panel.py` / `create_confirm.py` | 任务面板 / 创建确认卡 | **是** |
+| `new_task.py` | 面板「新建」的两格输入 → `build_task` 认的 draft（不建第二套创建） | **是** |
 | `tools.py` | `schedule_*` 工具面（模型侧入口） | 否 |
 
 **`model/timeline/policy/engine` 零 Qt**（`tests/test_architecture.py` 机器化断言）：

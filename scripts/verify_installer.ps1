@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 <#
 .SYNOPSIS
     Inno Setup 安装包验收：隔离环境里的全新安装 -> 覆盖升级 -> 卸载，逐文件核对。

@@ -35,8 +35,8 @@ from pet import catalog
 
 
 def _shell(tmp_path, monkeypatch, *, mode, screens, values=None, home=None):
+    # 混合缩放跨屏自 4.5 收口起常开（试验开关已删），这里只需要父开关 + 可信基准。
     merged = {"allow_cross_screen": True,
-              "allow_cross_screen_mixed_dpr": True,
               "cross_screen_size_mode": mode}
     merged.update(values or {})
     home = home or screens[0]

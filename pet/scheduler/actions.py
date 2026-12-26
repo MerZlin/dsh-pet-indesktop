@@ -35,9 +35,10 @@ def default_thread_factory(name: str):
     return threading.Thread(target=lambda: None, name=name, daemon=True)
 
 
-def _spawn(name: str, target) -> None:
+def _spawn(name: str, target) -> threading.Thread:
     thread = threading.Thread(target=target, name=name, daemon=True)
     thread.start()
+    return thread
 
 
 @dataclass

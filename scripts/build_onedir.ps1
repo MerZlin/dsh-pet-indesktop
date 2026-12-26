@@ -801,6 +801,24 @@ if (Test-Path (Join-Path $condaBin 'Qt6Core.dll')) {
 }
 Write-Host "[Qt] Runtime validation OK" -ForegroundColor Green
 
+# ---------- App-local VC runtime for the Qt platform plugin ----------
+# qwindows.dll imports MSVCP140.dll / VCRUNTIME140*.dll. pip PySide6 keeps them
+# under _internal\PySide6, but the loader resolves a plugin's own dependencies
+# from the executable (or _internal) directory and the plugin directory, not
+# from PySide6\. A clean Windows 10 machine without the VC++ 2015-2022
+# redistributable therefore reports "no Qt platform plugin could be initialized"
+# even though QtCore imported fine. Copy them next to the plugin as well.
+$vcRuntimeDlls = @('MSVCP140.dll','MSVCP140_1.dll','MSVCP140_2.dll','VCRUNTIME140.dll','VCRUNTIME140_1.dll')
+$vcTargets = @($appDir, (Join-Path $appDir '_internal'), (Join-Path $bundlePySide 'plugins\platforms'))
+foreach ($vcName in $vcRuntimeDlls) {
+    $vcSrc = Join-Path $bundlePySide $vcName
+    if (-not (Test-Path $vcSrc)) { continue }
+    foreach ($vcDst in $vcTargets) {
+        if (-not (Test-Path $vcDst)) { New-Item -ItemType Directory -Path $vcDst -Force | Out-Null }
+        Copy-Item $vcSrc (Join-Path $vcDst $vcName) -Force
+    }
+}
+
 # DLL 冲突自检（issue: Qt6Core "procedure not found"）：若构建环境 PATH 里混入
 # conda/MiKTeX 的 Qt6 或 ICU DLL，PyInstaller 会错误打包进 onedir 目录，运行时
 # QtCore 加载报 "找不到指定的程序"。此处扫描产物，发现即中止并给出明确指引。

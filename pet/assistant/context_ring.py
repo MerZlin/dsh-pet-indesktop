@@ -52,6 +52,13 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QToolTip,
 
 from . import harness_usage as usage_mod
 from . import theme
+from .chrome import (
+    MUTED_FALLBACKS,
+    readable_colour,
+    theme_tokens,
+    token_colour,
+    widget_config,
+)
 
 log = logging.getLogger(__name__)
 
@@ -84,7 +91,8 @@ MEASURED_ARC_COLOR = theme.WATER
 #: L1/L2 共用的那句抬头（P2 #8）：说的是"这次请求的上下文"，不是实现里的"装配"。
 HEAD_LABEL = "本次请求的上下文"
 #: 剩余缺报时明细面板末行的脚注：说清"这是上游没报"，不是我们自己懒得算。
-REMAINING_FOOTNOTE = "剩余：模型服务没回报，不按窗口倒推"
+REMAINING_FOOTNOTE = "剩余用量暂不可知；服务未提供这一项"
+FACT_LABELS = {"历史": "历史对话", "动态尾": "当前消息", "预留输出": "为本轮生成预留"}
 
 #: 口径行（明细面板「已用」那一行右端）：**总量**的测量性质。
 BASIS_MEASURED = "总量实测"
@@ -99,7 +107,7 @@ BASIS_ASSEMBLY_CHARGE = "assembly_charge"
 TOOL_CHARGE_MARK = "计入"
 #: 只陈述"这一格按整份计入"这一个事实。原句后面那半句「（不是真随请求发出的部分）」是
 #: 定义式否定：用户既看不到另一半事实，也推不出该怎么用；删掉不损失信息（用户裁定）。
-TOOL_CHARGE_NOTE = "工具定义按整份计入"
+TOOL_CHARGE_NOTE = "工具说明按完整内容计入"
 #: 悬停那一行的尾句：明细在点击之后（悬停只回答"占了多少"，不摆事实表）。
 HOVER_HINT = "点开看明细"
 
@@ -481,9 +489,16 @@ def hover_text(composition: ContextComposition | None,
     else:
         # 「已用 12k（还算不出比例）」沿用既有说法，不为这一格另造一句。
         share = usage_mod.assembly_used_text(
-            composition.used(), None, partial=composition.used_partial())
+            composition.used(), None, estimated=composition.estimated,
+            partial=composition.used_partial())
     name = "" if _is_main(role_key) else f"{role_label(role_key)} · "
     return f"{HEAD_LABEL} · {name}{share} · {HOVER_HINT}"
+
+
+def _visible_fact_line(line: str) -> str:
+    for internal, visible in FACT_LABELS.items():
+        line = line.replace(internal, visible)
+    return line
 
 
 def tooltip_lines(composition: ContextComposition | None,
@@ -507,10 +522,10 @@ def tooltip_lines(composition: ContextComposition | None,
         # 所以这里说清"没有装配读数"，把"为什么没有"交给下一条已知事实去说。
         return (head, f"{subject}没有可用的装配读数", "下一次提问之后这里会显示占用")
     if state == STATE_WINDOW_PENDING:
-        head = f"{HEAD_LABEL} · {name} · 窗口未知"
-        used = composition.used()
-        number = ("至少 " if composition.used_partial() else "") + compact_text(used)
-        return (head, f"已用 {number}（还算不出比例）",
+        head = f"{HEAD_LABEL} · {name} · {basis_text(composition)}"
+        used = usage_mod.assembly_used_text(composition.used(), None, estimated=composition.estimated,
+                                            partial=composition.used_partial())
+        return (head, used,
                 "窗口大小没读到：补齐一次之后这里会显示比例")
     receipt = total_is_measured(composition)
     split_estimated = split_is_estimated(composition)
@@ -519,7 +534,8 @@ def tooltip_lines(composition: ContextComposition | None,
     used_line = usage_mod.assembly_used_text(
         composition.used(), composition.window,
         estimated=state == STATE_ESTIMATED, partial=composition.used_partial())
-    facts = composition_facts(composition)
+    facts = [(FACT_LABELS.get(label, label), value)
+             for label, value in composition_facts(composition)]
     lines = [head, used_line]
     if state == STATE_OVERFLOW:
         lines.append("超过窗口：按实情显示，不做截断")
@@ -588,8 +604,8 @@ def basis_text(composition: ContextComposition | None) -> str:
     """
     state = ring_state(composition)
     if state == STATE_WINDOW_PENDING:
-        return BASIS_WINDOW_UNKNOWN
-    if state == STATE_ESTIMATED:
+        return f"估算·{BASIS_WINDOW_UNKNOWN}" if composition.estimated else BASIS_WINDOW_UNKNOWN
+    if state != STATE_NO_DATA and composition.estimated:
         return "估算"
     if state == STATE_MEASURED:
         return BASIS_MEASURED if total_is_measured(composition) else ""
@@ -643,10 +659,10 @@ def sheet_head(composition: ContextComposition | None,
     if state != STATE_NO_DATA:
         used = usage_mod.assembly_used_text(
             composition.used(), composition.window, with_percent=False,
-            estimated=state == STATE_ESTIMATED, partial=composition.used_partial())
+            estimated=composition.estimated, partial=composition.used_partial())
         if composition.window and composition.used() is not None:
             percent = percent_text(composition.used() / composition.window)
-        if state == STATE_ESTIMATED:
+        if composition.estimated:
             percent = f"约 {percent}" if percent else ""
     return title_text(composition, role_key), percent, used, basis_text(composition)
 
@@ -662,6 +678,8 @@ def sheet_text(composition: ContextComposition | None,
                role_key: str = ROLE_MAIN) -> str:
     """明细面板的**文字**（渲染器与用例读它；控件按同一份内容摆）。"""
     lines = list(tooltip_lines(composition, role_key))
+    if ring_state(composition) == STATE_OVERFLOW and composition.estimated:
+        lines[0] += " · 估算"
     footnote = sheet_footnote(composition)
     if footnote:
         lines.append(footnote)
@@ -676,9 +694,10 @@ def role_text(label: str, composition: ContextComposition | None, *, has_totals:
         if state != STATE_NO_DATA:
             used = composition.used()
             number = ("至少 " if composition.used_partial() else "") + compact_text(used)
+            prefix = '约' if composition.estimated else '已用'
             if composition.window:
-                return f"{label} · 已用 {number} / {compact_text(composition.window)}"
-            return f"{label} · 已用 {number} · 窗口未知"
+                return f"{label} · {prefix} {number} / {compact_text(composition.window)}"
+            return f"{label} · {prefix} {number} · 窗口未知"
     return f"{label} · {'没有装配读数' if has_totals else '读不到'}"
 
 
@@ -852,12 +871,24 @@ class ContextRingButton(QWidget):
     def used_partial(self) -> bool:
         return bool(self._composition is not None and self._composition.used_partial())
 
+    def _tokens(self) -> dict[str, str]:
+        return theme_tokens(widget_config(self))
+
     def arc_color(self) -> str:
-        """当前弧色（**悬停/聚焦时加深一档**：`WATER` → `PRIMARY_DEEP`）。"""
-        color = arc_color(self._composition)
-        if color and color == MEASURED_ARC_COLOR and (self._hover or self.hasFocus()):
-            return theme.PRIMARY_DEEP
-        return color
+        """当前弧色（按生效令牌；悬停/聚焦时加深一档：`PRIMARY` → `PRIMARY_DEEP`）。"""
+        state = ring_state(self._composition)
+        if state not in (STATE_MEASURED, STATE_OVERFLOW, STATE_ESTIMATED):
+            return ""
+        tokens = self._tokens()
+        background = token_colour("SURFACE", tokens)
+        if state == STATE_ESTIMATED:
+            return readable_colour(
+                "INK_3", background, tokens=tokens, minimum=3.0,
+                fallbacks=MUTED_FALLBACKS).name().upper()
+        preferred = "PRIMARY_DEEP" if (self._hover or self.hasFocus()) else "PRIMARY"
+        return readable_colour(
+            preferred, background, tokens=tokens, minimum=3.0,
+            fallbacks=("PRIMARY", "PRIMARY_DEEP", "INK")).name().upper()
 
     def arc_dashed(self) -> bool:
         return arc_dashed(self._composition)
@@ -870,7 +901,24 @@ class ContextRingButton(QWidget):
         return marker_center(self._composition)
 
     def track_color(self) -> str:
-        return track_color(self._composition)
+        name = "LINE_STRONG" if ring_state(self._composition) == STATE_WINDOW_PENDING else "LINE"
+        return token_colour(name, self._tokens()).name().upper()
+
+    def marker_color(self) -> str:
+        """过载记号色：按生效令牌挑一个在顶栏底上 ≥3 的可读警告色。"""
+        tokens = self._tokens()
+        background = token_colour("SURFACE", tokens)
+        return readable_colour(
+            "WARN", background, tokens=tokens, minimum=3.0,
+            fallbacks=("WARN_TEXT", "INK")).name().upper()
+
+    def focus_ring_color(self) -> str:
+        """键盘焦点描边：透明顶栏上用当前主色或可读令牌，对比度 ≥3。"""
+        tokens = self._tokens()
+        background = token_colour("SURFACE", tokens)
+        return readable_colour(
+            "PRIMARY", background, tokens=tokens, minimum=3.0,
+            fallbacks=("PRIMARY_DEEP", "INK", "INK_2", "INK_3")).name().upper()
 
     def track_dashed(self) -> bool:
         return track_dashed(self._composition)
@@ -914,6 +962,9 @@ class ContextRingButton(QWidget):
         （保守回主脑），也不把空值当通配。
         """
         if key != self._session_key or not certain:
+            sheet = self.opened_sheet()
+            if sheet is not None:
+                sheet.hide()
             self._session_key = key
             self._role_key = ROLE_MAIN
         self._view = view
@@ -939,6 +990,8 @@ class ContextRingButton(QWidget):
         composition = self._composition
         detail = self.detail_text()
         hover = hover_text(composition, self._role_key)
+        if ring_state(composition) == STATE_OVERFLOW and composition.estimated:
+            hover = f"估算 · {hover}"
         if not hover and self._has_any_reading():
             # 环留着（别的角色有读数），但选中的这一格自己没数：悬停至少要说清是谁、
             # 为什么空——不然就又回到"一枚什么都没说的圈"。
@@ -1019,10 +1072,10 @@ class ContextRingButton(QWidget):
         marker = self.marker_center()
         if marker is not None:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(MARKER_COLOR))
+            painter.setBrush(QColor(self.marker_color()))
             painter.drawEllipse(QPointF(*marker), MARKER_RADIUS, MARKER_RADIUS)
         if self.hasFocus():
-            ring = QPen(QColor(theme.PRIMARY))
+            ring = QPen(QColor(self.focus_ring_color()))
             ring.setWidthF(FOCUS_WIDTH)
             painter.setPen(ring)
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -1106,7 +1159,7 @@ class ContextRingButton(QWidget):
         （写 `107,655` 还是 `未报`，右缘都不动）。
         """
         label = self._label(name, text, height=height)
-        label.setFixedWidth(SHEET_VALUE_COLUMN)
+        label.setFixedWidth(max(SHEET_VALUE_COLUMN, label.fontMetrics().horizontalAdvance(text)))
         label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         label.setProperty("rightColumn", True)
         return label
@@ -1163,10 +1216,12 @@ class ContextRingButton(QWidget):
             self._right_cell("assistant-context-title", percent, height=SHEET_TITLE_ROW),
             height=SHEET_TITLE_ROW))
         if state == STATE_NO_DATA:
-            subject = "这个会话" if self._role_key in (ROLE_MAIN, "") else "这个角色"
-            layout.addWidget(self._note_row(f"{subject}还没有跑过真实请求"))
-            layout.addWidget(self._note_row("下一次提问之后这里会显示占用"))
+            for note in tooltip_lines(composition, self._role_key)[1:]:
+                layout.addWidget(self._note_row(note))
             return block
+        if state == STATE_WINDOW_PENDING:
+            # 下一行单独解释比例为何未知，数值列只保留读数。
+            used = used.partition('（')[0]
         layout.addWidget(self._row(
             self._label("assistant-context-value", used),
             self._right_cell("assistant-context-fact", basis)))
@@ -1179,7 +1234,8 @@ class ContextRingButton(QWidget):
             layout.addWidget(self._note_row(split_note))
         layout.addWidget(self._rule())
         for label, value in composition_facts(composition):
-            layout.addWidget(self._row(self._label("assistant-context-fact", label),
+            visible_label = FACT_LABELS.get(label, label)
+            layout.addWidget(self._row(self._label("assistant-context-fact", visible_label),
                                        self._right_cell("assistant-context-value", value)))
         footnote = sheet_footnote(composition)
         if footnote:
@@ -1274,7 +1330,7 @@ class ContextRingButton(QWidget):
 
 # ---------------------------------------------------------------- 接线（两个既有接缝）
 def mount(panel, parent):
-    """挂在顶栏那一行里、模型药丸紧左（由 `model_switcher.build` 调；面板零增长）。
+    """挂在输入区操作行、模型药丸紧左（由 `model_switcher.build` 调；面板零增长）。
 
     拿不到布局就返回 ``None``（绝不把面板建崩）；已挂过就返回那一枚（幂等）。
     """
@@ -1282,16 +1338,18 @@ def mount(panel, parent):
         existing = getattr(panel, "context_ring", None)
         if isinstance(existing, ContextRingButton):
             return existing
-        row = parent.layout() if parent is not None else None
+        row = getattr(panel, 'composer_actions', None)
+        if row is None and parent is not None:
+            row = parent.layout()
         if row is None or not hasattr(row, "addWidget"):
-            log.info("顶栏没有布局，圆环不挂（面板照常）")
+            log.info("输入区没有布局，圆环不挂（面板照常）")
             return None
         ring = ContextRingButton(parent)
         row.addWidget(ring, 0, Qt.AlignmentFlag.AlignVCenter)
         panel.context_ring = ring
-        # Tab 顺序：工作区 → 环 → 模型药丸。面板建模型药丸**早于**调 build()，所以创建
+        # Tab 顺序：附件 → 环 → 模型药丸。面板建模型药丸**早于**调 build()，所以创建
         # 顺序给不出这条链，这里显式钉一次（规范化 §7 要求的落点）。
-        before = getattr(panel, "workspace_button", None)
+        before = getattr(panel, "attach_button", None)
         after = getattr(panel, "status_label", None)
         if before is not None and after is not None:
             QWidget.setTabOrder(before, ring)
@@ -1299,7 +1357,7 @@ def mount(panel, parent):
         sync(panel, None)
         return ring
     except Exception:  # noqa: BLE001 - 读数与挂载都是旁路，不许把面板带下水
-        log.warning("圆环挂载失败（顶栏照常）", exc_info=True)
+        log.warning("圆环挂载失败（输入区照常）", exc_info=True)
         return None
 
 

@@ -10,8 +10,8 @@
 ## 三条纪律
 
 1. **只收能核到的**：目录里的每一个数都来自 `models.dev/api.json` 那一条记录的
-   `limit.context` / `limit.output` / `tool_call` / `reasoning` / `modalities.input`。
-   源里没有的字段一律**不写**（不是 0、不是猜一个"常见值"）。
+   `limit.context` / `limit.output` / `tool_call` / `reasoning` / `modalities.input` /
+   `reasoning_options`。源里没有的字段一律**不写**（不是 0、不是猜一个"常见值"）。
 2. **不收就不猜**：`CURATED` 是**显式清单**（provider + model id）。运行时与构建时都
    不做"按名字前缀推断"——名字猜窗口正是上游被用户点名批评的那件事。
 3. **可复现**：同一份 `api.json` + 同一份 `CURATED` ⇒ 逐字节相同的目录（时间戳由
@@ -53,6 +53,7 @@ CURATED: dict[str, tuple[str, ...]] = {
         "deepseek-v4-pro",
     ),
     "openai": (
+        "gpt-6.3-astra",
         "gpt-6.2-sol",
         "gpt-6.1-sol",
         "gpt-6-sol",
@@ -60,9 +61,7 @@ CURATED: dict[str, tuple[str, ...]] = {
         "gpt-5.5",
         "gpt-5.4",
         "gpt-5.2",
-        "gpt-5",
         "gpt-5.4-mini",
-        "gpt-5-nano",
         "gpt-4.1",
         "gpt-4.1-mini",
     ),
@@ -86,6 +85,9 @@ CURATED: dict[str, tuple[str, ...]] = {
 }
 
 SCHEMA = 1
+#: 合法的思考档位名（与 `pet/assistant/model_caps.EFFORT_LEVELS`、Rust 侧
+#: `ReasoningEffort::parse` 同一组字）。这里只做过滤：目录里写进去的永远是源声明过的值。
+EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 SOURCE_ID = "models.dev"
 SOURCE_URL = "https://models.dev/api.json"
 #: 源里被丢弃的状态：上游 `modelsDev.ts:80-89` 同一条（deprecated / alpha 不当聊天模型）。
@@ -120,6 +122,35 @@ def _capability(value) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def _reasoning_efforts(entry: dict) -> list[str]:
+    """源里声明的思考档位（`reasoning_options` 的 effort 项），照顺序去重；没有就是空表。
+
+    Source shape (models.dev): ``"reasoning_options": [{"type": "toggle"},
+    {"type": "effort", "values": ["low", "high", "max"]}]``. Only the effort values are
+    kept; a model whose source declares only a toggle has no level list to record.
+    """
+    options = entry.get("reasoning_options")
+    if isinstance(options, list):
+        for item in options:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("type") or "").strip().lower() != "effort":
+                continue
+            values = item.get("values")
+            if not isinstance(values, list):
+                continue
+            levels: list[str] = []
+            for value in values:
+                if not isinstance(value, str):
+                    continue
+                text = value.strip().lower()
+                if text in EFFORT_LEVELS and text not in levels:
+                    levels.append(text)
+            if levels:
+                return levels
+    return []
+
+
 def record_of(provider: str, model_id: str, entry) -> dict:
     """→ 目录里的一条记录。**只写源里真的有的数**。"""
     limit = entry.get("limit") if isinstance(entry.get("limit"), dict) else {}
@@ -147,6 +178,9 @@ def record_of(provider: str, model_id: str, entry) -> dict:
         record["maxOutputTokens"] = output
     if capabilities:
         record["capabilities"] = capabilities
+    efforts = _reasoning_efforts(entry)
+    if efforts:
+        record["reasoningEfforts"] = efforts
     return record
 
 

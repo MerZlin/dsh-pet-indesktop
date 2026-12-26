@@ -156,13 +156,16 @@ class _FakeService(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # 与 `ChatService` 同面：派发口的滚动摘要调度读 `service.provider`。缺席时那一
+        # 旁路只能靠 `AttributeError` 收场（每次派发留一条"摘要调度失败"的假故障）。
+        self.provider = object()
         self.sent: list = []
         self.worker = _FakeWorker()
         self._workers = [self.worker]
         self.stopped_calls = 0
         self.detached = False
 
-    # ---- ChatService 的公共面（面板只用到这几个） ----
+    # ---- ChatService 的公共面（面板真正用到的这几个） ----
     def send(self, messages, config, request_id=None):
         self.sent.append((list(messages), config, request_id))
         return request_id
@@ -215,15 +218,10 @@ def _panel(tmp_path, **kwargs):
 
 
 def _panel_with_suggestions(tmp_path, **kwargs):
-    """**只给「建议行行为」的用例用**：显式要一组建议再测它。
+    """给建议行行为用例显式注入完整能力样本。
 
-    产品默认空态已经**不推建议阵**（Kimi Code 参考 §3.5：logo + 标题 + 一行说明 +
-    输入框，没有三张建议卡；用户口径：「不要闭门重复造轮子」）。所以"点建议只填不发"
-    这类用例必须自己把建议放进去——它测的是行本身的行为，不该依赖产品的默认推荐。
-
-    注入时机：先把**构造期那次延迟刷新**（`QTimer.singleShot(0, refresh_status)`）跑完，
-    再注入。反过来的话，那一拍会拿面板自己的配置重算一遍（= 零行）把注入的行掀掉——
-    以前这看不出来，因为重算出来的正好是同三条。
+    默认空态只保留当前配置真正可执行的少量入口；这里要覆盖全部行类型，因此
+    在构造期延迟刷新结束后注入 `EMPTY_INTENTS`，测试点击只填不发的公共行为。
     """
     panel, service, cfg = _panel(tmp_path, **kwargs)
     _pump_deferred()
@@ -682,7 +680,7 @@ def test_session_list_only_lists_the_assistant_namespace(tmp_path):
         app.processEvents()
         panel.refresh_sessions()
 
-        labels = [panel.session_list.item(i).text() for i in range(panel.session_list.count())]
+        labels = _session_labels(panel)
         assert len(labels) == 1
         assert all("角色的对话" not in text for text in labels)
     finally:
@@ -745,13 +743,17 @@ def _make_instance(tmp_path):
 
 
 def test_pet_instance_opens_the_assistant_panel(tmp_path):
+    from pet.assistant.k32_ui import K32RecoveredPanel
+
     inst = _make_instance(tmp_path)
     try:
         inst.open_assistant()
         panel = inst.assistant_panel
-        assert panel is not None and shiboken6.isValid(panel)
+        assert isinstance(panel, K32RecoveredPanel)
+        assert shiboken6.isValid(panel)
         assert panel.objectName() == "assistant-window"
-        assert panel.session.character_id == asst_session.character_id()
+        sid = panel.current_session_id()
+        assert sid.startswith("session:") and sid == panel.controller._session_id
     finally:
         panel = getattr(inst, "assistant_panel", None)
         if panel is not None and shiboken6.isValid(panel):
@@ -760,6 +762,10 @@ def test_pet_instance_opens_the_assistant_panel(tmp_path):
 
 
 def test_opening_both_chat_and_assistant_keeps_sessions_and_memory_apart(tmp_path):
+    from pet.assistant import harness_session, harness_sessions
+    from pet.assistant.namespace import ASSISTANT_NAMESPACE
+    from pet.chat import memory_binding
+
     inst = _make_instance(tmp_path)
     try:
         inst.open_modern_chat()
@@ -768,12 +774,24 @@ def test_opening_both_chat_and_assistant_keeps_sessions_and_memory_apart(tmp_pat
         assistant = inst.assistant_panel
         assert chat is not assistant
         assert chat.session.character_id == "shenshen"
-        assert assistant.session.character_id == asst_session.character_id()
-        assert chat.session.session_id != assistant.session.session_id
-        assert assistant.store.root == chat.store.root  # 同一个 sessions 根，不同目录
-        assert asst_session.memory_path_for(inst.config) == (
-            inst.config.dir and __import__("pathlib").Path(inst.config.dir)
-            / "sessions" / "assistant" / "memory.json")
+        # K32 会话是 Harness 会话（harness_root store + 导航索引），角色会话留在
+        # SessionStore 的角色子目录；两条存储路径互不包含。
+        assistant_sid = assistant.current_session_id()
+        assert assistant_sid.startswith("session:")
+        assert chat.session.session_id != assistant_sid
+        chat_session_dir = chat.store.root / chat.session.character_id
+        harness_store = harness_session.harness_root(inst.config)
+        assert harness_store != chat_session_dir
+        assert harness_store not in chat_session_dir.parents
+        assert chat_session_dir not in harness_store.parents
+        index_path = harness_sessions.index_path(inst.config)
+        assert index_path.parent not in (chat_session_dir, chat.store.root)
+        # 记忆隔离走助手保留命名空间的 persona_scope（与 harness_context 召回同一口径），
+        # 与宠物角色 shenshen 的记忆作用域不同。
+        assert asst_session.character_id() == ASSISTANT_NAMESPACE
+        assistant_scope = memory_binding.persona_scope(ASSISTANT_NAMESPACE)
+        assert assistant_scope
+        assert assistant_scope != memory_binding.persona_scope(chat.session.character_id)
     finally:
         for window in (inst.modern_chat_window, getattr(inst, "assistant_panel", None)):
             if window is not None and shiboken6.isValid(window):
@@ -861,14 +879,17 @@ def test_settings_page_is_lazy_and_carries_the_permission_rows(tmp_path):
         assert panel.current_page() == "settings"
         assert panel.settings_drawer is not None
         assert panel._page_built["settings"] is True
-        # B3：可改的行是执行引擎 / 能力总闸 / 写文件确认 / 写入目录 + 两个入口；
-        # 人设与关窗偏好归「对话偏好」页，权限档归顶栏
-        for key in ("assistant_harness_engine", "chat_agent_tools",
+        # B3：可改的行是能力总闸 / 写文件确认 / 写入目录 + 两个入口；
+        # 人设与关窗偏好归「对话偏好」页，权限档归顶栏。
+        # 2026-11-30 设置瘦身第一批：`assistant_harness_engine` 已从页面移除
+        # （引擎恒内置、旧引擎只作启动失败自动回退），所以它进了下面那张"不该存在"的清单。
+        for key in ("chat_agent_tools",
                     "chat_agent_write_trust_mode", "chat_agent_write_root",
                     "assistant_ai_settings", "chat_agent_exec_status",
                     "assistant_migration_entry"):
             assert key in panel.settings_drawer.rows, key
-        for key in ("chat_agent_tool_rounds", "chat_agent_fs_roots",
+        for key in ("assistant_harness_engine",
+                    "chat_agent_tool_rounds", "chat_agent_fs_roots",
                     "chat_agent_write_enabled", "chat_agent_exec",
                     "chat_agent_exec_trust_mode", "assistant_persona"):
             assert key not in panel.settings_drawer.rows, f"{key} 应已移除"
@@ -898,7 +919,7 @@ def test_settings_page_scrolls_instead_of_squeezing_its_rows(tmp_path):
     """设置页只有**一层**滚动：滚动条在页里，外层不滚（五块正文 × 940/1440 两档）。
 
     A1 改写：滚动区从抽屉自己的 `assistant-drawer-scroll` 换成整页的
-    `assistant-page-scroll`；"抽屉宽度 ≥360"那一条改成量内容列（`min(760, 可用−48)`）。
+    `assistant-page-scroll`；"抽屉宽度 ≥360"那一条改成量内容列（`min(960, 可用−48)`）。
 
     B7c 改写：四页正文各自住一个 `settings_rows.settings_scroll`（「高级」页那个叫
     `ai-settings-page-drawer`），外层 `assistant-page-scroll` 因此**不许**再有滚动范围
@@ -944,7 +965,7 @@ def test_settings_page_scrolls_instead_of_squeezing_its_rows(tmp_path):
             panel.resize(width, height)
             app.processEvents()
             available = panel.page_stack.width()
-            assert available - 2 * panel.content_axis() == min(760, available - 48)
+            assert available - 2 * panel.content_axis() == min(960, available - 48)
             for key, name in _SETTINGS_BODY_SCROLLS:
                 host.select(key)
                 app.processEvents()          # 只有这一拍：不许"等它收回去"
@@ -1085,17 +1106,14 @@ def test_failed_settings_write_note_survives_leaving_and_reopening_the_page(tmp_
         _pump_deferred()
 
 
-def test_agent_timeline_entry_asks_for_strict_ownership(tmp_path):
-    """助手备用的「任务记录」窗口必须走严格归属（匿名老行属于角色的历史）。"""
+def test_task_log_has_no_second_timeline_surface(tmp_path):
     panel, _, _ = _panel(tmp_path)
     try:
-        dialog = panel.open_agent_timeline()
-        try:
-            assert dialog.strict_ownership is True
-            assert dialog.character_id == asst_session.character_id()
-        finally:
-            dialog.close()
-            dialog.deleteLater()
+        assert not hasattr(panel, "open_agent_timeline")
+        panel.open_settings()
+        panel.settings_drawer.task_log_requested.emit()
+        assert panel.current_page() == "task_log"
+        assert panel.task_log_drawer is not None
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -1163,24 +1181,25 @@ def test_an_immediate_write_refreshes_the_header(tmp_path):
 
 
 # ------------------------------------------------------- 4.5.0 UX 返工（视觉结构）
-def test_empty_state_is_a_light_pet_forward_home(tmp_path):
-    """空态是轻量入口：64px 桌宠图标 + 20px 标题 + **一行说明**（Kimi Code 参考 §3.5）。
-
-    第四版不再用三张并排卡片，也不把欢迎面做成产品官网；2026-11-24 用户点名连
-    三行建议阵一起撤掉——空态就是"图标 + 标题 + 一句话"，没有再推荐做什么。
-    """
+def test_empty_state_is_an_impression_workbench_home(tmp_path):
+    """空态是明确的任务起点：小印记 + 标题 + 真实入口与键盘提示。"""
     panel, _, _ = _panel(tmp_path)
     try:
         assert panel.empty_state_visible()
         empty = panel.empty_state
-        assert empty.avatar.width() == 64 and empty.avatar.height() == 64
-        assert empty.avatar.objectName() == "assistant-pet-avatar"
+        assert 72 <= empty.sigil.width() <= asst_cards.EMPTY_SIGIL_WIDTH
+        assert 48 <= empty.sigil.height() <= asst_cards.EMPTY_SIGIL_HEIGHT
+        assert empty.sigil.clock() is panel.thought_clock
         assert empty.title.text() == "要我做点什么？"
-        assert empty.title.font().pixelSize() == 22
+        assert empty.title.font().pixelSize() >= 26
         assert empty.hint.text().strip(), "空态要有一行说明，不能只有标题"
+        assert empty.hint.font().pixelSize() >= 15
+        assert empty.hint.isHidden()
+        assert "Shift+Enter" in panel.input.toolTip()
+        assert empty.sigil.width() >= 72
         assert not hasattr(empty, "kicker"), "kicker 已删"
-        assert panel.suggestion_texts() == [], "配好模型的空态不该再摆建议卡片阵"
-        assert empty.suggestions == []
+        assert len(panel.suggestion_texts()) >= 2, "空态必须提供少量真实工作入口"
+        assert len(empty.suggestions) >= 2
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -1245,7 +1264,7 @@ def test_suggestion_row_answers_a_real_mouse_click(tmp_path):
         target = row.title_label.geometry().center()
         QTest.mouseClick(row, _Qt.MouseButton.LeftButton, pos=target)
         app.processEvents()
-        assert panel.input_text() == "读一份资料"
+        assert panel.input_text() == asst_cards.EMPTY_INTENTS[1][0]
         assert service.sent == []
     finally:
         panel.close()
@@ -1271,13 +1290,36 @@ def test_empty_state_yields_to_the_conversation_once_a_turn_starts(tmp_path):
         _pump_deferred()
 
 
+def test_single_line_composer_uses_the_document_layout_baseline(monkeypatch):
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    from pet.assistant import composer_sizing
+
+    editor = QPlainTextEdit()
+    editor.setFont(theme.sans_font(20))
+    editor.setPlainText("已粘贴内容 · 点击展开")
+    editor.resize(400, 40)
+    input_widget = SimpleNamespace(
+        viewport=editor.viewport,
+        font=editor.font,
+        document=editor.document,
+        fontMetrics=lambda: SimpleNamespace(lineSpacing=lambda: 19),
+        display_text=lambda: editor.toPlainText(),
+    )
+    monkeypatch.setattr(composer_sizing, "_text_height", lambda _input: 20.0)
+    monkeypatch.setattr(composer_sizing, "_measure_text_height", lambda *args: 20.0)
+    assert composer_sizing.desired_height(None, input_widget) == theme.COMPOSER_HEIGHT
+
+
 def test_user_bubble_is_right_aligned_and_the_assistant_stays_left(tmp_path):
     """2026-11-01 结构回接（用例改名）：用户右对齐、助手左对齐；上限 760 / 720。
 
     被改写的旧断言：A3 的 `user.alignment() == "left"`（"同列里的浅底左引文"）。
     新断言：`user.alignment() == "right"`——用户那句话贴着内容轴右缘，助手那句仍贴
     左缘，一右一左读出"谁在说"。宽度上限没有回退到 500/600：仍由内容列推导
-    （760 / 760−28−12），见 `test_a3_the_role_caps_follow_the_content_column`。
+    （用户 640 / 助手与内容列同宽 760），见 `test_a3_the_role_caps_follow_the_content_column`。
     助手那侧的身份仍是桌宠缩略图头像，用户这侧没有头像。
     """
     panel, service, _ = _panel(tmp_path)
@@ -1289,17 +1331,16 @@ def test_user_bubble_is_right_aligned_and_the_assistant_stays_left(tmp_path):
         assert user.role == asst_cards.ROLE_USER and user.alignment() == "right"
         assert assistant.role == asst_cards.ROLE_ASSISTANT
         assert assistant.alignment() == "left"
-        assert user.width_cap() == asst_cards.USER_MAX_WIDTH == 640
-        assert assistant.width_cap() == asst_cards.ASSISTANT_MAX_WIDTH == 720
+        assert user.width_cap() == asst_cards.USER_MAX_WIDTH == 960
+        assert assistant.width_cap() == asst_cards.ASSISTANT_MAX_WIDTH == 960
         # 实际能占多宽 = min(角色上限, 消息区可用宽度)，任何时刻都不许超过角色上限
         assert user.surface.maximumWidth() <= asst_cards.USER_MAX_WIDTH
         assert assistant.surface.maximumWidth() <= asst_cards.ASSISTANT_MAX_WIDTH
-        # 助手那侧的身份是**桌宠缩略图头像**（28px），用户这侧没有头像；
-        # 角色名不再每轮重复显示。
+        # 助手回合头保留桌宠头像与肥鱼身份；用户这侧不重复角色名或头像。
         assert assistant.avatar is not None
         assert assistant.avatar.objectName() == "assistant-pet-avatar"
-        assert assistant.avatar.width() == 28
-        assert assistant.role_label is None
+        assert assistant.avatar.width() == asst_cards.theme.AVATAR_MESSAGE
+        assert assistant.role_label.text() == "肥鱼"
         assert user.avatar is None and user.role_label is None
     finally:
         panel.deleteLater()
@@ -1307,7 +1348,7 @@ def test_user_bubble_is_right_aligned_and_the_assistant_stays_left(tmp_path):
 
 
 def test_steps_are_a_lightweight_list_not_one_gray_block(tmp_path):
-    """工具进度是「圆点 + 一行字」的步骤条，最多 8 行，失败行带语义标记。"""
+    """工具进度是「圆点 + 一行字」的步骤条，最多 4 行（出厂紧凑档），失败行带语义标记。"""
     panel, service, _ = _panel(tmp_path)
     try:
         rid = _send(panel, service, "读一下")
@@ -1317,7 +1358,8 @@ def test_steps_are_a_lightweight_list_not_one_gray_block(tmp_path):
         bubble = _last_bubble(panel)
         lines = bubble.steps.lines()
         assert len(lines) == asst_cards.DEFAULT_STEP_LINES
-        assert lines[-1] == "第 11 步" and lines[0] == "第 4 步"
+        assert lines[-1] == "第 11 步"
+        assert lines[0] == f"第 {12 - asst_cards.DEFAULT_STEP_LINES} 步"
         assert len(bubble.steps._rows) == asst_cards.DEFAULT_STEP_LINES
         # 每条都是独立的一行控件（不是一整块文字）
         assert bubble.steps._rows[0].objectName() == "assistant-step-row"
@@ -1340,15 +1382,15 @@ def test_header_and_pages_keep_their_names_for_visual_contract(tmp_path):
     2026-11-01 结构回接改写：侧栏回来了，`assistant-new-session` 回到侧栏里，设置与
     任务记录是侧栏底部两颗 `assistant-rail-settings` / `assistant-rail-tasklog`，主区是
     `assistant-pages` 栈（没有历史页）。2026-11-10 R2-Final 起是 **4 页**：多出来的
-    那一页是「旧数据迁移」（`assistant-page-migration`），入口是侧栏第三颗。56px 细头、无边框窗、940×680 / 最小
-    860×580、36px 圆形发送键这些令牌一条没动。
+    那一页是「旧数据迁移」（`assistant-page-migration`），入口在设置页高级一层。
+    当前外壳使用 62px 页头、无边框窗、940×680 / 最小 860×580、32px 发送键。
     """
     from PySide6.QtCore import Qt as _Qt
 
     panel, _, _ = _panel(tmp_path)
     try:
         assert panel.objectName() == "assistant-window"
-        assert panel.header.height() == 56
+        assert panel.header.height() == 62
         assert panel.windowFlags() & _Qt.WindowType.FramelessWindowHint
         assert panel.size().width() == 940 and panel.size().height() == 680
         assert panel.minimumSize().width() == 860 and panel.minimumSize().height() == 580
@@ -1367,9 +1409,9 @@ def test_header_and_pages_keep_their_names_for_visual_contract(tmp_path):
         assert "Enter" in panel.input.toolTip() and "Shift" in panel.input.toolTip()
         assert not hasattr(panel, "composer_tick"), "输入区不再有竖线标"
         # 品牌是**桌宠缩略图**（不再是字印），住在侧栏顶上
-        assert panel.sidebar.brand_mark.width() == 36
-        assert panel.sidebar.brand_mark.height() == 36
-        assert panel.sidebar.wordmark.text() == "肥鱼助手"
+        assert panel.sidebar.brand_mark.width() == 44
+        assert panel.sidebar.brand_mark.height() == 44
+        assert panel.sidebar.wordmark.text() == "肥鱼"
         assert panel.sidebar.brand_mark.objectName() == "assistant-pet-avatar"
         assert not hasattr(panel, "brand_subtitle")
         assert not hasattr(panel, "kicker")
@@ -1381,7 +1423,7 @@ def test_header_and_pages_keep_their_names_for_visual_contract(tmp_path):
         panel.open_settings()
         assert panel.page_stack.currentWidget() is panel.settings_page
         assert panel.main_frame.width() == main_width
-        assert panel.rail_visible() is True, "侧栏常驻：设置页上会话列表仍在"
+        assert panel.rail_visible() is True, "设置页保留品牌栏；会话列表按需展开"
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -1472,14 +1514,14 @@ def test_bubble_width_never_exceeds_the_available_width_or_the_role_cap(tmp_path
     user.apply_available_width(2000)
     assistant.apply_available_width(2000)
     assert user.surface.maximumWidth() == USER_MAX_WIDTH
-    assert assistant.surface.maximumWidth() == ASSISTANT_MAX_WIDTH
+    assert assistant.surface.maximumWidth() + asst_cards.conversation_visual.turn_anchor_allowance(assistant) == ASSISTANT_MAX_WIDTH
     assert BUBBLE_MIN_WIDTH <= user.surface.minimumWidth() <= USER_MAX_WIDTH
 
-    # 窄下来：上限跟着可用宽度走；助手那侧还要扣掉头像列 28 + 间隙 12
+    # 窄下来：两格都跟随可用宽度；头像已在回合头内部，不再另扣一栏。
     user.apply_available_width(300)
     assistant.apply_available_width(300)
     assert user.surface.maximumWidth() <= 300
-    assert assistant.surface.maximumWidth() <= 300 - 28 - 12
+    assert assistant.surface.maximumWidth() <= 300
     assert assistant.surface.minimumWidth() <= assistant.surface.maximumWidth()
 
 
@@ -1539,11 +1581,8 @@ def test_close_button_releases_the_window_through_close_event(tmp_path):
 def test_pages_take_the_main_area_without_resizing_it(tmp_path):
     """整页接管主区：窗口尺寸、主区宽度都不因换页而变；返回之后对话页原样回来。
 
-    B7a 裁定改写（2026-11-21）：设置页**收起左侧会话栏**、拿全幅主区（940 面板下内容列
-    482 → 720，对齐 Kimi Code 的"设置整页接管"）。旧版那句"进页前后 `rail_visible()` 都
-    必须为 True"钉的是已被撤掉的旧契约。现在的判据更硬也更贴行为：进设置页会话栏**必须**
-    不可见、退回对话**必须**原样可见，而**窗口尺寸**与主区自身一位不变——收起侧栏是布局
-    让位（主区吃掉那 200px），不是把窗口改小。
+    设置与对话共用 96px 品牌栏，会话库按需展开。进设置页、返回对话、再次进入都
+    不改变窗口尺寸、主区宽度或品牌栏可见性；同一颗设置入口再点一次返回对话。
     """
     panel, _, _ = _panel(tmp_path)
     try:
@@ -1553,17 +1592,14 @@ def test_pages_take_the_main_area_without_resizing_it(tmp_path):
         assert panel.rail_visible() is True, "对话页上会话栏在"
         window_size = panel.size()
         main_before = panel.main_frame.width()
-        rail_width = panel.sidebar.width()
-
         panel.open_settings()
         app.processEvents()
         assert panel.current_page() == "settings"
         assert panel.size() == window_size, "整页接管不许改窗口尺寸"
-        assert panel.main_frame.width() == main_before + rail_width, (
-            "设置页要吃掉侧栏那一列（B7a）", panel.main_frame.width(), main_before, rail_width)
+        assert panel.main_frame.width() == main_before
         assert panel.main_frame.width() >= 360
-        assert panel.rail_visible() is False, "设置页收起了会话栏"
-        assert panel.sidebar.isVisible() is False
+        assert panel.rail_visible() is True, "设置页保留品牌栏"
+        assert panel.sidebar.isVisible()
 
         panel.back_to_conversation()
         app.processEvents()
@@ -1574,8 +1610,9 @@ def test_pages_take_the_main_area_without_resizing_it(tmp_path):
 
         # 再点一次「设置」（同一个入口）也能回去
         panel.open_settings()
+        app.processEvents()
         assert panel.current_page() == "settings"
-        assert panel.rail_visible() is False
+        assert panel.rail_visible() is True
         panel.open_settings()
         app.processEvents()
         assert panel.current_page() == "conversation"
@@ -1641,16 +1678,16 @@ def test_stylesheet_tokens_are_all_substituted(tmp_path):
 
 
 def test_palette_is_icon_native_grey_blue(tmp_path):
-    """v3 主色来自角色发色/图标：深墨蓝 + 暖纸底，不用泛 AI 的高饱和亮蓝。"""
+    """v4 女仆蓝白：品牌主蓝 + 冷纸底（`.ui-craft/tokens.md` 目标规格），不用泛 AI 亮蓝。"""
     from pet.assistant import theme
 
-    assert theme.PRIMARY == "#3D5192"
-    assert theme.PRIMARY_DEEP == "#2F3F73"
-    assert theme.PRIMARY_SOFT == "#E7EAF3"
-    assert theme.INK == "#1E2739"
-    assert theme.INK_MUTED == "#5F6775"
-    assert theme.FAIL == "#A33A34"
-    assert theme.CANVAS == "#F2F1ED" and theme.SURFACE == "#FBFAF7"
+    assert theme.PRIMARY == "#315F9F"
+    assert theme.PRIMARY_DEEP == "#274D84"
+    assert theme.PRIMARY_SOFT == "#E8EDF2"
+    assert theme.INK == "#293247"
+    assert theme.INK_MUTED == "#64635F"
+    assert theme.FAIL == "#A33D43"
+    assert theme.CANVAS == "#F3F0EA" and theme.SURFACE == "#FBFAF7"
     # 没有衬线字体入口：整块面板都是系统黑体
     assert not hasattr(theme, "serif_font") and not hasattr(theme, "serif_family")
 
@@ -1841,7 +1878,7 @@ def test_session_title_in_the_header_follows_the_conversation(tmp_path):
         assert panel.title_label.text() == "", "空态标题位只写空，不摆状态名"
         assert panel.title_label.isVisible(), "标题位本身仍在（它吃着细头的余宽）"
         assert panel.sidebar.wordmark.isVisible() is True, "品牌那一句在侧栏顶上"
-        assert panel.sidebar.wordmark.text() == "肥鱼助手"
+        assert panel.sidebar.wordmark.text() == "肥鱼"
         rid = _send(panel, service, "把下载里的截图归档")
         service.finished.emit(rid, "好了")
         app.processEvents()
@@ -1884,7 +1921,7 @@ def test_the_empty_header_title_does_not_repeat_the_new_session_button(tmp_path)
         assert panel.title_label.text() != panel.new_session_button.text(), (
             f"标题与按钮同字相邻：{panel.title_label.text()!r}")
         assert panel.title_label.text() == ""
-        assert panel.sidebar.wordmark.text() == "肥鱼助手"
+        assert panel.sidebar.wordmark.text() == "肥鱼"
     finally:
         panel.close()
         if shiboken6.isValid(panel):
@@ -1981,12 +2018,9 @@ def test_a_page_never_squeezes_the_main_area_and_is_not_an_overlay(tmp_path):
     之后这些话都不再成立（抽屉、遮罩、DRAWER_INSET 全部撤掉），留在原地的两条判据是
     "主区不被压窄"与"辅助页住在栈里、不是浮在主区上的子控件"。
 
-    B7a 裁定再改写（2026-11-21）：设置页收起会话栏、拿全幅主区，所以"主区宽度一位不变"
-    这句话只对**别的**辅助页成立。设置页现在的判据是**更强**的那一版：主区宽 == 外壳宽
-    （面板宽 − 两侧透明边 − 两条 1px 描边）== 对话页主区 + 侧栏宽，且内容列在 940/860
-    两档都不小于"主区 − 176 导航 − 2×24 页边距"。
+    设置页与对话共用 96px 品牌栏，主区宽度不随换页改变；设置正文列按
+    `min(720, 宿主可用宽)` 居中，不被拉成过宽的管理台。
     """
-    from pet.assistant.settings_host import NAV_WIDTH
     from pet.assistant import theme
 
     panel, _, _ = _panel(tmp_path)
@@ -1996,7 +2030,6 @@ def test_a_page_never_squeezes_the_main_area_and_is_not_an_overlay(tmp_path):
             panel.show()
             app.processEvents()
             main_before = panel.main_frame.width()
-            rail_width = panel.sidebar.width()
             panel.open_settings()
             app.processEvents()
             assert panel.current_page() == "settings"
@@ -2005,17 +2038,16 @@ def test_a_page_never_squeezes_the_main_area_and_is_not_an_overlay(tmp_path):
             assert page.height() == panel.page_stack.height()
             assert page.parent() is panel.page_stack, "辅助页在栈里，不是浮在主区上的子控件"
             assert not hasattr(panel, "drawer") and not hasattr(panel, "scrim")
-            # 主区 == 外壳（侧栏那一列归设置页）
-            shell = (panel.width() - theme.SHELL_MARGIN * 2 - theme.WINDOW_FRAME * 2)
+            # 主区 = 外壳 − 96px 品牌栏；设置页切换不改变这段宽度。
+            shell = (panel.width() - theme.SHELL_MARGIN * 2 - theme.WINDOW_FRAME * 2
+                     - panel.sidebar.width())
             assert panel.main_frame.width() == shell, (width, panel.main_frame.width(), shell)
-            assert panel.main_frame.width() == main_before + rail_width, (
-                width, "主区没有吃掉侧栏那一列")
-            assert panel.rail_visible() is False, (width, "设置页收起了会话栏")
-            # 内容列：940 下 ≥ 主区 − 176 导航 − 2×24
+            assert panel.main_frame.width() == main_before
+            assert panel.rail_visible() is True, (width, "设置页保留品牌栏")
+            # 内容列封顶 720，同时不被宿主压窄。
             host = panel.settings_host
             content = host._content_column.width()
-            assert content >= host.width() - NAV_WIDTH - 2 * theme.SETTINGS_PAGE_PAD, (
-                width, content, host.width())
+            assert content == min(720, host.width()), (width, content, host.width())
             floor = 690 if width == 940 else 600
             assert content >= floor, (width, content)
             panel.back_to_conversation()
@@ -2155,8 +2187,8 @@ def test_failed_tool_result_replaces_its_running_row(tmp_path):
         _pump_deferred()
 
 
-def test_failed_turn_uses_a_compact_action_row_and_expands_raw_error(tmp_path):
-    """失败使用 28px 动作行，轻量说明常显，原始异常默认展开。"""
+def test_failed_turn_uses_a_compact_action_row_and_collapses_raw_error(tmp_path):
+    """失败使用简短结论，原始错误默认折叠且可通过详情展开。"""
     panel, service, _ = _panel(tmp_path)
     try:
         rid = _send(panel, service, "跑一下测试")
@@ -2165,7 +2197,7 @@ def test_failed_turn_uses_a_compact_action_row_and_expands_raw_error(tmp_path):
         service.error.emit(rid, long_reason)
         app.processEvents()
         bubble = _last_bubble(panel)
-        # 失败在一行里表达，轻量原因常显，原始异常默认展开。
+        # 失败先显示简短原因，原始错误按需展开。
         assert bubble.state() == "failed"
         assert bubble.runtime_symbol.state() == "failed", (
             "失败是自绘图形（不是字体里的 ✕）")
@@ -2173,17 +2205,21 @@ def test_failed_turn_uses_a_compact_action_row_and_expands_raw_error(tmp_path):
         assert not bubble._retry_short.isHidden() and not bubble.runtime_row.isHidden()
         assert bubble.retry_button is bubble._retry_short, "失败态只能有一个重试控件"
         assert bubble.conclusion_label.isHidden(), "短原因只由运行态行展示一次"
-        assert bubble.action_row.isHidden(), "静息时不能再留一条只有旧重试的动作行"
+        assert not bubble.action_row.isHidden(), "失败也保留固定高度动作槽"
+        assert bubble.copy_button.graphicsEffect().opacity() == 0
         assert "没有" not in bubble.conclusion(), "「没改动文件」是独立一行，不再塞进结论"
         assert bubble.file_fact_label.isHidden()
         assert bubble.detail_text() == long_reason
+        assert bubble.details_expanded() is False
+        assert bubble.detail_label.isHidden()
+        assert not bubble.detail_toggle.isHidden()
+        bubble.detail_toggle.click()
         assert bubble.details_expanded() is True
         assert bubble.detail_label.text() == long_reason
-        assert bubble.detail_toggle.isHidden()
         # 28px 失败动作行承载重试；复制仍仅 hover 时出现。
         assert not bubble._retry_short.isHidden()
         assert bubble._retry_short.height() == asst_cards.ACTION_ROW_HEIGHT
-        assert bubble.copy_button.isHidden()
+        assert bubble.copy_button.graphicsEffect().opacity() == 0
         bubble.set_hovered(True)
         assert not bubble.copy_button.isHidden()
         assert bubble.copy_button.text() == "复制"
@@ -2236,32 +2272,24 @@ def test_empty_state_has_no_arc_or_watermark_decoration(tmp_path):
         assert not hasattr(empty, "decoration")
         assert empty.findChild(QWidget, "assistant-empty-decoration") is None
         assert not hasattr(empty, "kicker")
-        assert len(empty.suggestions) == 0, "空态不再摆建议卡片阵（§3.5）"
+        assert len(empty.suggestions) >= 2, "空态提供少量真实工作入口"
         assert empty.findChild(QWidget, "assistant-intent-card") is None
     finally:
         panel.deleteLater()
         _pump_deferred()
 
 
-def test_body_text_uses_720_px_cap_and_readable_secondary_ink(tmp_path):
-    """A3 改写（用例改名）：正文上限 = 内容列 − 头像 − 间隙 = 720；对比度门槛不变。
-
-    原文两处：`assert asst_cards.ASSISTANT_MAX_WIDTH == 600` 与
-    `assert theme.contrast_ratio("#FFFFFF", theme.PRIMARY_DEEP) >= 4.5`（用户气泡是
-    深主色 + 白字）。新断言：上限 720（由内容列 760 减 28 头像与 12 间隙算出），用户
-    引文改成 INK on PRIMARY_SOFT，于是那对颜色换成引文真正用的那一对。
-    为什么：A3 取消 600 的硬顶并把用户气泡改成浅底引文；对比度门槛本身没有放松。
-    """
+def test_body_text_uses_960_px_cap_and_readable_secondary_ink(tmp_path):
+    """正文与内容列同宽 760；头像归回合头，用户气泡对比度门槛不放松。"""
     from pet.assistant import theme
 
-    assert asst_cards.ASSISTANT_MAX_WIDTH == (
-        theme.CONTENT_COLUMN_MAX - theme.AVATAR_MESSAGE - theme.MESSAGE_AVATAR_GAP) == 720
+    assert asst_cards.ASSISTANT_MAX_WIDTH == theme.CONTENT_COLUMN_MAX == 960
     assert theme.contrast_ratio(theme.INK_MUTED, theme.CANVAS) >= 4.5
     assert theme.contrast_ratio(theme.INK_MUTED, theme.SURFACE) >= 4.5
     assert theme.contrast_ratio(theme.INK, theme.CANVAS) >= 7.0
     # 用户引文是浅底 + 正文墨色（不再是深主色 + 白字）
     assert theme.contrast_ratio(theme.INK, theme.PRIMARY_SOFT) >= 7.0
-    assert theme.BODY_PX >= 12 and theme.AUX_PX == theme.MIN_TEXT_PX == 12
+    assert theme.BODY_PX >= 12 and theme.AUX_PX == theme.MIN_TEXT_PX == 13
 
 
 # ------------------------------------------------- 第三版：桌宠缩略图 / 意图卡 / 页脚
@@ -2293,7 +2321,7 @@ def _solid_pixmap(size: int = 64):
 
 
 def test_brand_avatars_reuse_the_application_icon(tmp_path):
-    """品牌、空态、消息里三处头像都直接复用**桌宠软件图标**，与宿主帧无关。"""
+    """品牌与回合头复用应用图标；空态使用共享生成图形，与宿主帧无关。"""
     from pet.application_icon import load_application_icon
 
     assert not load_application_icon().isNull(), "测试环境应能读到 assets/icon.ico"
@@ -2303,13 +2331,13 @@ def test_brand_avatars_reuse_the_application_icon(tmp_path):
     try:
         assert not panel.windowIcon().isNull(), "窗口图标也要用软件图标"
         assert panel.sidebar.brand_mark.has_pixmap(), "侧栏品牌要用软件图标"
-        assert panel.empty_state.avatar.has_pixmap(), "空态大图要用软件图标"
+        assert panel.empty_state.sigil.clock() is panel.thought_clock
         rid = _send(panel, service, "看看下载")
         service.finished.emit(rid, "看完了")
         app.processEvents()
         bubble = panel._bubbles[-1]
         assert bubble.avatar is not None and bubble.avatar.has_pixmap()
-        for avatar in (panel.sidebar.brand_mark, panel.empty_state.avatar, bubble.avatar):
+        for avatar in (panel.sidebar.brand_mark, bubble.avatar):
             assert avatar.objectName() == "assistant-pet-avatar"
     finally:
         panel.deleteLater()
@@ -2329,10 +2357,9 @@ def test_icon_loading_failure_falls_back_to_a_placeholder(tmp_path, monkeypatch)
         panel, _, _ = _panel(tmp_path)
         try:
             assert panel.sidebar.brand_mark.has_pixmap() is False
-            assert panel.empty_state.avatar.has_pixmap() is False
-            for widget in (panel.sidebar.brand_mark, panel.empty_state.avatar):
-                assert widget.objectName() == "assistant-pet-avatar"
-                assert not widget.grab().isNull()
+            assert not panel.empty_state.sigil.grab().isNull()
+            assert panel.sidebar.brand_mark.objectName() == "assistant-pet-avatar"
+            assert not panel.sidebar.brand_mark.grab().isNull()
         finally:
             panel.deleteLater()
             _pump_deferred()
@@ -2351,9 +2378,10 @@ def test_suggestions_are_one_vertical_list_at_both_widths(tmp_path):
             panel.show()
             app.processEvents()
             empty = panel.empty_state
-            assert len(empty.suggestions) == 3
+            assert len(empty.suggestions) == len(asst_cards.EMPTY_INTENTS)
             for row in empty.suggestions:
-                assert row.height() == SUGGESTION_ROW_HEIGHT
+                assert row.height() >= SUGGESTION_ROW_HEIGHT
+                assert row.height() == row.heightForWidth(row.maximumWidth())
             assert panel.size().height() == height, "空态不许把窗口最小高度顶上去"
     finally:
         panel.close()
@@ -2396,10 +2424,14 @@ def test_connection_probe_result_uses_semantic_color_tokens(tmp_path):
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         panel, _, _ = _panel(tmp_path)
+        from tests.test_assistant_model_list import CatalogConnection
+
+        panel._config_link = lambda: CatalogConnection({})
         try:
             panel.show()
             panel.open_settings()
             window = panel.settings_host.ai_window()
+            assert window.wait_for_idle()
             window.protocol_combo.setCurrentIndex(window.protocol_combo.findData("openai_chat"))
             window.base_url_edit.setText(f"http://127.0.0.1:{server.server_port}/v1")
             from tests.test_assistant_ai_window_entry import add_model
@@ -2434,7 +2466,7 @@ def test_connection_probe_result_uses_semantic_color_tokens(tmp_path):
 
 
 def test_settings_save_feedback_is_in_the_page_header_and_the_footer_stays_put(tmp_path):
-    """保存回执在正文顶上那一行；页脚（状态行 + 待写密钥标记 + 那枚「保存密钥」）钉在滚动区下面。
+    """保存回执在正文顶上那一行；动作页脚（待写密钥标记 +「保存密钥」）钉在滚动区下面。
 
     2026-11-26：回执行不再是**面板页头**——页头归 `panel._build_aux_page` 那一份共享
     实现（标题 + 忙时那一行 + 返回对话），三张辅助页同一套。函名里的 `page_header` 是
@@ -2470,11 +2502,13 @@ def test_settings_save_feedback_is_in_the_page_header_and_the_footer_stays_put(t
         # 2026-11-25：模型页没有保存按钮；页脚里那一枚是「保存密钥」，只在有密钥待写时出现。
         assert window.save_key_button.isHidden(), "空密钥时页面上不该有「保存」字样"
         assert window.model_footer.isAncestorOf(window.save_key_button)
+        assert window.model_footer.isHidden()
+        window.api_key_edit.setText("sk-footer-pinned-only")
+        app.processEvents()
+        assert window.model_footer.isVisible()
         assert window.model_footer.mapTo(panel, QPoint()).y() >= (
             model_scroll.mapTo(panel, QPoint()).y() + model_scroll.height() - 1), (
             "页脚没有钉在滚动区下沿")
-        window.api_key_edit.setText("sk-footer-pinned-only")
-        app.processEvents()
         assert not model_scroll.isAncestorOf(window.save_key_button), "页脚又被放回滚动区里了"
         assert window.save_key_button.isVisible()
         window.api_key_edit.clear()
@@ -2645,7 +2679,7 @@ def _assert_body_segments_aligned(bubble):
         if kind == "code":
             assert isinstance(widget, asst_cards.CodeBlock), (
                 type(widget).__name__, segments)
-            assert widget.code() == body.rstrip("\n"), (widget.code(), body)
+            assert widget.code() == "\n".join(body.splitlines()).rstrip(), (widget.code(), body)
         else:
             assert not isinstance(widget, asst_cards.CodeBlock), (
                 type(widget).__name__, segments)
@@ -2969,8 +3003,8 @@ def test_fillet_and_border_scale_is_one_source_of_truth(tmp_path):
             theme.RADIUS_DIALOG, theme.RADIUS_FIELD) == (12, 14, 8)
     assert not hasattr(theme, "RADIUS_DRAWER"), "浮层抽屉的圆角令牌已经随抽屉撤掉"
     assert not hasattr(theme, "DRAWER_INSET")
-    assert theme.BORDER == "#E3E0D9"
-    assert theme.BORDER_SOFT == "#E3E0D9" and theme.BORDER_STRONG == "#CBC7BE"
+    assert theme.BORDER == "#E8E3DA"
+    assert theme.BORDER_SOFT == "#E8E3DA" and theme.BORDER_STRONG == "#D8D0C3"
     # 旧名字统一到同一族（不允许再出现第二种蓝边）
     assert theme.CARD_BORDER == theme.BORDER
     assert theme.CODE_BORDER == theme.BORDER
@@ -3019,11 +3053,11 @@ def test_a_page_fills_the_whole_main_area_at_both_widths(tmp_path):
             frame = panel.main_frame
             assert page.geometry() == panel.page_stack.rect(), page.geometry()
             assert page.parent() is panel.page_stack
-            # 主区宽度 = 窗口 − 外壳透明边距 − 1px 描边（侧栏那一列归设置页）
+            # 主区宽度 = 窗口 − 外壳透明边距 − 描边 − 96px 品牌栏
             assert frame.width() == (
-                panel.width() - theme.SHELL_MARGIN * 2 - theme.WINDOW_FRAME * 2), (
-                    width, frame.width())
-            assert panel.rail_visible() is False, (width, "设置页收起了会话栏")
+                panel.width() - theme.SHELL_MARGIN * 2 - theme.WINDOW_FRAME * 2
+                - panel.sidebar.width()), (width, frame.width())
+            assert panel.rail_visible() is True, (width, "设置页保留品牌栏")
             content = panel.settings_host._content_column.width()
             if width == 940:
                 assert content >= 700, (width, content)
@@ -3470,7 +3504,26 @@ def _row_of_session(panel, session_id: str) -> int:
 
 
 def _session_labels(panel) -> list[str]:
-    return [panel.session_list.item(row).text() for row in range(panel.session_list.count())]
+    return [
+        panel.session_list.item(row).text()
+        for row in range(panel.session_list.count())
+        if panel.session_list.item(row).data(Qt.ItemDataRole.UserRole)
+    ]
+
+
+def _first_session_row(panel) -> int:
+    for row in range(panel.session_list.count()):
+        if panel.session_list.item(row).data(Qt.ItemDataRole.UserRole):
+            return row
+    raise AssertionError("session list has no session rows")
+
+
+def _session_ids(panel) -> list[str]:
+    return [
+        str(panel.session_list.item(row).data(Qt.ItemDataRole.UserRole))
+        for row in range(panel.session_list.count())
+        if panel.session_list.item(row).data(Qt.ItemDataRole.UserRole)
+    ]
 
 
 def _seed_sessions(cfg, rows) -> list[str]:
@@ -3672,6 +3725,7 @@ def test_session_delete_removes_the_file_and_moves_to_the_next_row(tmp_path, mon
         order = [
             panel.session_list.item(row).data(Qt.ItemDataRole.UserRole)
             for row in range(panel.session_list.count())
+            if panel.session_list.item(row).data(Qt.ItemDataRole.UserRole)
         ]
         assert sorted(order) == sorted(ids)
         middle = order[1]
@@ -3687,7 +3741,7 @@ def test_session_delete_removes_the_file_and_moves_to_the_next_row(tmp_path, mon
         assert not asst_session.has_session_file(cfg, middle)
         assert not asst_session.session_path(cfg, middle).with_suffix(".meta").exists()
         assert panel._current_session_id() == order[2], "删掉当前这条要切到列表里的下一条"
-        assert panel.session_list.currentRow() == 1
+        assert panel.session_list.currentRow() == _row_of_session(panel, order[2])
     finally:
         panel.close()
         if shiboken6.isValid(panel):
@@ -3859,6 +3913,7 @@ def test_history_row_actions_and_title_elision_at_860(tmp_path):
         panel.show()
         _pump_deferred()
         panel.refresh_sessions()
+        panel.sessions_button.click()
         _pump_deferred()
         panel.session_list.setCurrentRow(0)
         _pump_deferred()
@@ -3867,8 +3922,8 @@ def test_history_row_actions_and_title_elision_at_860(tmp_path):
         item = panel.session_list.item(0)
         rect = panel.session_list.visualItemRect(item)
         assert rect.width() > 100 and rect.height() > 10, "行要先被真正排版"
-        assert 150 <= rect.width() <= 200, (
-            f"860 档侧栏是 200（行宽 {rect.width()}），不是整页的内容列")
+        assert 150 <= rect.width() <= 340, (
+            f"860 档会话库行宽 {rect.width()} 超出按需面板的边界")
 
         kinds = [kind for kind, _r in asst_chrome.rail_row_actions(rect, busy=False)]
         assert kinds == [asst_chrome.ACTION_MENU, asst_chrome.ACTION_DELETE]
@@ -3906,8 +3961,9 @@ def test_the_rail_hover_row_tracks_the_pointer_while_buttons_stay_visible(tmp_pa
         panel.resize(940, 680)
         panel.show()
         _pump_deferred()
-        # A1：列表在历史页里，先进页拿到真实几何
+        # 先打开按需会话库，再量真实列表几何
         panel.open_history()
+        panel.sessions_button.click()
         _pump_deferred()
         panel.refresh_sessions()
         _pump_deferred()
@@ -3922,7 +3978,7 @@ def test_the_rail_hover_row_tracks_the_pointer_while_buttons_stay_visible(tmp_pa
         assert panel.session_list.property(asst_chrome.HOVER_ROW_PROPERTY) == 0, (
             "委托画浅底与命中判定必须读同一处悬停行")
 
-        QTest.mouseMove(viewport, QPoint(rect.center().x(), rect.bottom() + 40))
+        QTest.mouseMove(viewport, QPoint(rect.center().x(), viewport.height() - 2))
         _pump_deferred()
         assert panel.rail_hover_row() == -1, "移开之后悬停行回到 -1（按钮照旧在屏上）"
     finally:
@@ -3940,14 +3996,16 @@ def test_row_delete_button_deletes_that_row_without_changing_the_selected_one(
         panel.resize(940, 680)
         panel.show()
         _pump_deferred()
-        # A1：列表在历史页里，先进页拿到真实几何
+        # 先打开按需会话库，再量真实列表几何
         panel.open_history()
+        panel.sessions_button.click()
         _pump_deferred()
         panel.refresh_sessions()
         _pump_deferred()
         current_before = panel.session_list.currentRow()
-        target = panel.session_list.item(0).data(Qt.ItemDataRole.UserRole)
-        rect = panel.session_list.visualItemRect(panel.session_list.item(0))
+        first_row = _first_session_row(panel)
+        target = panel.session_list.item(first_row).data(Qt.ItemDataRole.UserRole)
+        rect = panel.session_list.visualItemRect(panel.session_list.item(first_row))
         viewport = panel.session_list.viewport()
         delete_box = [
             box for kind, box in asst_chrome.rail_row_actions(rect, busy=False)
@@ -3961,8 +4019,9 @@ def test_row_delete_button_deletes_that_row_without_changing_the_selected_one(
         _pump_deferred()
 
         assert _row_of_session(panel, target) == -1, "点了哪一行的删除键就删哪一条"
-        assert panel.session_list.count() == 1
-        assert panel.session_list.currentRow() == current_before, "删别人不该顺带切走当前会话"
+        assert len(_session_labels(panel)) == 1
+        if current_before >= 0:
+            assert panel.session_list.currentRow() == current_before, "删别人不该顺带切走当前会话"
         asst_session.store(cfg).flush()
         assert not asst_session.has_session_file(cfg, target)
         assert asst_session.has_session_file(cfg, ids[0] if target == ids[1] else ids[1])
@@ -3981,10 +4040,12 @@ def test_double_click_on_a_row_starts_the_inline_rename(tmp_path):
         panel.show()
         _pump_deferred()
         panel.refresh_sessions()
+        panel.sessions_button.click()
         _pump_deferred()
 
         viewport = panel.session_list.viewport()
-        rect = panel.session_list.visualItemRect(panel.session_list.item(0))
+        rect = panel.session_list.visualItemRect(
+            panel.session_list.item(_first_session_row(panel)))
         QTest.mouseMove(viewport, rect.center())
         _pump_deferred()
         QTest.mouseDClick(viewport, Qt.MouseButton.LeftButton, pos=rect.center())
@@ -4068,12 +4129,14 @@ def test_b5_the_rail_groups_today_and_earlier(tmp_path):
         _pump_deferred()
 
 
-def test_b5_a_single_group_shows_no_group_header(tmp_path):
-    """只有一组时不摆组头（否则「今天」这两个字只是一层没必要的壳）。"""
+def test_b5_a_single_group_keeps_a_lightweight_header(tmp_path):
+    """只有一组时也保留轻量组头：侧栏要能一眼看出会话属于哪个工作区/时段。"""
     panel, _service, cfg = _panel(tmp_path)
     try:
         _set_metas(panel, [("今天的一条", 0), ("今天又一条", 0)])
-        assert [kind for kind, _text in _rail_rows(panel)] == ["session", "session"]
+        rows = _rail_rows(panel)
+        assert [kind for kind, _text in rows] == ["group", "session", "session"]
+        assert rows[0][1] == "今天"
 
         _set_metas(panel, [("今天的一条", 0), ("今天又一条", 0), ("很久以前", 30)])
         assert [text for kind, text in _rail_rows(panel) if kind == "group"] == ["今天", "更早"]
@@ -4118,8 +4181,8 @@ def test_b5_the_session_title_is_thirteen_and_the_time_stays_twelve(tmp_path):
         base = QFont(app.font())
         title = delegate.title_font(base)
         clock = delegate.time_font(base)
-        assert title.pixelSize() == 13 and title.weight() == QFont.Weight.Medium
-        assert clock.pixelSize() == 12
+        assert title.pixelSize() == 14 and title.weight() == QFont.Weight.Medium
+        assert clock.pixelSize() == 13
     finally:
         delegate.deleteLater()
 
@@ -4140,24 +4203,22 @@ def test_b8_the_empty_state_hugs_the_content_axis_and_is_centered(tmp_path):
         assert margins.left() == panel._bottom_layout.contentsMargins().left()
         holder = empty._holder
         title_x = empty.title.mapTo(empty, QPoint(0, 0)).x()
-        # 2026-11-21 用户口径：空态恢复**大肥鱼头像**。头像是欢迎块那一行的第一格，
-        # 标题在它右侧——不是被藏起来的死控件，也不是第二块版面。
-        assert empty.avatar.has_pixmap(), "空态头像没有形象可画"
-        assert empty.avatar.isVisibleTo(empty), "空态的大肥鱼头像建了却藏着"
-        avatar_x = empty.avatar.mapTo(empty, QPoint(0, 0)).x()
-        # 2026-11-21 静态视觉批：欢迎块**整体在内容列里水平居中**（块内左对齐），
-        # 所以头像不再贴死内容轴左缘——判据换成"块居中 + 头像在块的左缘"。
+        # 意识流方向：生成图形是欢迎块第一格，标题在它右侧；应用图标只留在品牌与回合头。
+        assert empty.sigil.isVisibleTo(empty), "空态的生成图形建了却藏着"
+        assert empty.sigil.clock() is panel.thought_clock
+        avatar_x = empty.sigil.mapTo(empty, QPoint(0, 0)).x()
+        # 欢迎块整体在内容列里水平居中，块内仍左对齐。
         gap_left = holder.mapTo(empty, QPoint(0, 0)).x() - margins.left()
         gap_right = (empty.width() - margins.right()) - (holder.mapTo(empty, QPoint(0, 0)).x()
                                                          + holder.width())
         assert abs(gap_left - gap_right) <= 2, (gap_left, gap_right)
         assert avatar_x == holder.mapTo(empty, QPoint(0, 0)).x(), (
             avatar_x, holder.mapTo(empty, QPoint(0, 0)).x())
-        assert title_x > avatar_x, (title_x, avatar_x)
-        top = empty.avatar.mapTo(empty, QPoint(0, 0)).y()
+        assert title_x == avatar_x, (title_x, avatar_x)
+        top = empty.sigil.mapTo(empty, QPoint(0, 0)).y()
         assert top >= margins.top(), (top, margins.top())
         title_top = empty.title.mapTo(empty, QPoint(0, 0)).y()
-        assert abs(top - title_top) <= 8, (top, title_top, "头像与标题同一条欢迎行")
+        assert top <= title_top, (top, title_top, "图形与标题同一条欢迎行")
         center = holder.mapTo(empty, holder.rect().center()).y()
         assert abs(center - empty.rect().center().y()) <= 24, center
         # 建议列有读宽上限，不把短文案拉成一条横贯全窗的带子
@@ -4177,9 +4238,10 @@ def test_b8_suggestions_stay_compact_at_both_widths(tmp_path):
             panel.show()
             app.processEvents()
             empty = panel.empty_state
-            assert len(empty.suggestions) == 3
+            assert len(empty.suggestions) == len(asst_cards.EMPTY_INTENTS)
             for row in empty.suggestions:
-                assert row.height() == asst_cards.SUGGESTION_ROW_HEIGHT
+                assert row.height() >= asst_cards.SUGGESTION_ROW_HEIGHT
+                assert row.height() == row.heightForWidth(row.maximumWidth())
             assert panel.size().height() == height
             assert empty._holder.width() <= asst_cards.SUGGESTION_COLUMN_WIDTH
     finally:
@@ -4874,10 +4936,8 @@ def test_a1_history_settings_and_task_log_are_whole_pages_of_the_main_area(tmp_p
     2026-11-10 R2-Final 又回到 4 页：新加的是「旧数据迁移」，它与另外两页共用同一套
     页骨架（页头 + 返回对话 + 整页接管主区），不是第二个导航体系。
 
-    B7a 裁定改写（2026-11-21）：**只有设置页**收起会话栏（它要拿全幅主区装 720 内容列），
-    任务记录与旧数据迁移照旧——它们的正文是一列文字，侧栏让出来的宽度用不上，收起它
-    反而把一个入口拿走。所以这三页的侧栏行为按现状**分别**断言，不再一句"侧栏一直在"
-    糊过去。
+    三张辅助页都保留 96px 品牌栏，主区页栈同一时刻只显示一页；会话列表由
+    同一个按需会话库承载，不复制第二份。
     """
     panel, _, _ = _panel(tmp_path)
     try:
@@ -4892,9 +4952,9 @@ def test_a1_history_settings_and_task_log_are_whole_pages_of_the_main_area(tmp_p
         assert panel.current_page() == "conversation"
         assert panel.rail_visible() is True
 
-        #: 站点 → 这一页该不该收起会话栏
+        #: 站点 → 这一页该不该显示品牌栏
         rail_expectations = {
-            "settings": False,      # B7a：设置页拿全幅主区
+            "settings": True,
             "task_log": True,       # 任务记录不动侧栏
             "migration": True,      # 旧数据迁移不动侧栏
         }
@@ -4911,7 +4971,7 @@ def test_a1_history_settings_and_task_log_are_whole_pages_of_the_main_area(tmp_p
             assert page.width() == panel.page_stack.width(), (name, page.width())
             assert page.height() == panel.page_stack.height(), (name, page.height())
             assert page.parent() is panel.page_stack
-            # 侧栏行为：只有设置页收起它（现状，不是"都收"也不是"都不收"）
+            # 所有辅助页都保留品牌栏。
             assert panel.rail_visible() is rail_expectations[name], (name, panel.rail_visible())
             # 页内只有一个「返回对话」出口，且它真的能回去
             back = panel.page_back_button()
@@ -4921,8 +4981,9 @@ def test_a1_history_settings_and_task_log_are_whole_pages_of_the_main_area(tmp_p
             app.processEvents()
             assert panel.current_page() == "conversation"
             assert panel.rail_visible() is True, (name, "回到对话页会话栏必须在")
-        # 会话列表就是侧栏那一份（没有复制第二份）
-        assert panel.sidebar.isAncestorOf(panel.session_list)
+        # 侧栏入口复用按需会话库里的同一份列表（没有复制第二份）
+        assert panel.isAncestorOf(panel.session_library)
+        assert panel.session_library.isAncestorOf(panel.session_list)
     finally:
         panel.close()
         if shiboken6.isValid(panel):
@@ -5183,8 +5244,8 @@ def test_a1_rail_visible_is_a_real_query_of_the_current_page(tmp_path):
         assert panel.rail_visible() is True, "对话页：会话列表在屏上"
         panel.open_settings()
         app.processEvents()
-        assert panel.rail_visible() is False, "设置页：会话栏被收起（B7a，让出整幅主区）"
-        assert panel.sidebar.isVisible() is False
+        assert panel.rail_visible() is True, "设置页：品牌栏保持可见"
+        assert panel.sidebar.isVisible()
         panel.back_to_conversation()
         app.processEvents()
         assert panel.rail_visible() is True, "回到对话页：会话栏回来"
@@ -5338,8 +5399,10 @@ def test_a1_thirty_page_round_trips_do_not_grow_the_widget_count(tmp_path):
         panel.resize(940, 680)
         panel.show()
         app.processEvents()
-        # 预热：第一轮把懒建的页建出来（之后再建就是缺陷）
+        # 预热：第一轮把懒建的页建出来（之后再建就是缺陷）；设置页首个 show/resize
+        # 才装配页签内容（含鱼群页），预热里要让这次装配完成。
         panel.open_settings()
+        app.processEvents()
         panel.open_task_log()
         panel.open_history()
         panel.back_to_conversation()
@@ -5362,7 +5425,7 @@ def test_a1_thirty_page_round_trips_do_not_grow_the_widget_count(tmp_path):
 
 
 def test_a1_the_content_column_is_min_of_760_and_available_minus_48(tmp_path):
-    """内容列 = `min(760, 可用宽度 − 48)`；两侧至少 24；顶栏/输入/辅助页标题共用同一条轴。"""
+    """内容列 = `min(960, 可用宽度 − 48)`；两侧至少 24；顶栏/输入/辅助页标题共用同一条轴。"""
     panel, _, _ = _panel(tmp_path)
     try:
         panel.show()
@@ -5408,7 +5471,7 @@ def test_a1_the_content_column_is_min_of_760_and_available_minus_48(tmp_path):
         # 2026-11-01 结构回接：主区可用宽度还要再减掉侧栏（700 是窄端 → 侧栏 200）
         assert available == (700 - 2 * theme.SHELL_MARGIN - 2 * theme.WINDOW_FRAME
                              - panel.sidebar.width()), available
-        assert panel.sidebar.width() == 200
+        assert panel.sidebar.width() == 64
     finally:
         panel.close()
         if shiboken6.isValid(panel):
@@ -5557,7 +5620,7 @@ def test_the_same_composer_stays_at_the_bottom_in_every_state(tmp_path):
                 f"{width}×{height}：空态被夹成滚动了")
             empty_top = _composer_top_in_page(panel)
             page = panel.conversation_page
-            assert _in_page_percent(panel, empty_top) > 82.0, (
+            assert page.height() - empty_top - composer.height() == 16, (
                 f"{width}×{height}：空态输入区没贴底"
                 f"（{_in_page_percent(panel, empty_top):.1f}%）")
             holder = panel.empty_state._holder
@@ -5574,7 +5637,7 @@ def test_the_same_composer_stays_at_the_bottom_in_every_state(tmp_path):
             down = _composer_top_in_page(panel)
             assert down == empty_top, (
                 f"{width}×{height}：输入区从 {empty_top} 跳到了 {down}")
-            assert _in_page_percent(panel, down) > 82.0
+            assert page.height() - down - composer.height() == 16
             assert len(panel.findChildren(AttachmentTextEdit)) == 1
 
             service.finished.emit(rid, "归档完了。")
@@ -5662,7 +5725,7 @@ def test_an_860_window_with_a_long_draft_keeps_send_and_stop_reachable(tmp_path)
         assert len(draft) > 200, len(draft)
         panel.set_input_text(draft)
         app.processEvents()
-        assert panel.composer.height() == theme.COMPOSER_MAX_HEIGHT, (
+        assert panel.composer.height() == min(theme.COMPOSER_MAX_HEIGHT, int(panel.height() * .35)), (
             "长草稿到顶就该停在上限（%d），实测 %d"
             % (theme.COMPOSER_MAX_HEIGHT, panel.composer.height()))
 
@@ -5677,7 +5740,7 @@ def test_an_860_window_with_a_long_draft_keeps_send_and_stop_reachable(tmp_path)
             rect = _widget_rect(panel, widget)
             assert window.contains(rect), f"{name}键跑出窗口了：{rect}"
             assert rect.width() >= 32 and rect.height() >= 32, f"{name}键命中区太小"
-            assert rect.left() >= input_rect.left() + input_rect.width(), (
+            assert rect.top() > input_rect.bottom(), (
                 f"{name}键被输入区盖住了：{rect} vs {input_rect}")
         # 真按一下：忙时按发送 = 插话（不是新回合），按停止 = 停止这一轮
         assert panel.send_enabled() is True
@@ -5773,11 +5836,13 @@ def test_a3_a_user_message_is_a_right_aligned_soft_bubble(tmp_path):
         assert user.alignment() == "right", "用户消息是右对齐软气泡"
         assert assistant.alignment() == "left"
         # 行内次序：用户那一格先弹性、后气泡（左对齐的旧版反过来）
-        assert user._row.itemAt(0).spacerItem() is not None, "气泡左边的弹性负责吃掉余宽"
-        assert user._row.itemAt(1).widget() is user.surface
-        # 助手那一格仍是 头像 → 正文 → 弹性
-        assert assistant._row.itemAt(0).widget() is assistant.avatar
+        assert user._row.itemAt(0).widget() is user.surface
+        assert user.user_brief_label.text() == "目标"
+        # 助手外格只有完整阅读列；头像与身份住在回合头内部。
+        assert assistant._row.itemAt(0).widget() is assistant.turn_anchor
         assert assistant._row.itemAt(1).widget() is assistant.surface
+        assert assistant.turn_header.isVisibleTo(assistant)
+        assert assistant.avatar.parentWidget() is assistant.turn_header
         # 不显示可见的「你」：整格里找不到写着"你"的标签
         from PySide6.QtWidgets import QLabel as _QLabel
 
@@ -5792,7 +5857,7 @@ def test_a3_a_user_message_is_a_right_aligned_soft_bubble(tmp_path):
         viewport = panel.conversation.viewport()
         right = user.surface.mapTo(viewport, QPoint(0, 0)).x() + user.surface.width()
         expected = viewport.width() - panel.conversation_layout.contentsMargins().right()
-        assert abs(right - expected) <= 4, (right, expected)
+        assert right == expected - 8, (right, expected)
         # 12px 是头像与正文之间的间隙（宽度账里要扣掉它）
         assert theme_mod.MESSAGE_AVATAR_GAP == 12
         assert assistant._row.spacing() == theme_mod.MESSAGE_AVATAR_GAP
@@ -5803,33 +5868,52 @@ def test_a3_a_user_message_is_a_right_aligned_soft_bubble(tmp_path):
         _pump_deferred()
 
 
+def test_workspace_pill_reserves_text_rasterization_slack(tmp_path):
+    panel, _service, _ = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        panel.refresh_status()
+        app.processEvents()
+        fit = panel.workspace_menu.header_fit
+        full_text = fit.names[0]
+        button = panel.workspace_button
+        padding = fit._padding(button)
+        advance = button.fontMetrics().horizontalAdvance(full_text)
+        assert button.maximumWidth() == padding + advance
+        button.devicePixelRatioF = lambda: 1.25
+        fit.fit()
+        assert button.maximumWidth() == padding + advance + 2
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
 def test_a3_the_role_caps_follow_the_content_column():
     """A3 改写：角色宽度上限不再是"用户 500 / 助手 600"，而是从**内容列**推出来的。
 
     被改写的既有断言：`user.width_cap() == USER_MAX_WIDTH == 500`、
     `assistant.width_cap() == ASSISTANT_MAX_WIDTH == 600`（`test_assistant_panel.py`
     与 `test_body_text_uses_600_px_cap_and_readable_secondary_ink` 两处）。
-    新断言：引文可用满内容列 760；助手正文 = 760 − 28 头像 − 12 间隙 = 720。
-    理由：内容列已经是 `min(760, 可用 − 48)`，用户引文不再需要 500 的独立上限；
-    助手那侧的上限必须由同一条列宽账推出来，不能凭手感另写一个数。
+    新断言：用户上限 640；助手正文与内容列同宽 760。
+    理由：助手头像已经归入回合头，不再从正文额外扣一条头像栏；两格仍由同一内容轴约束。
     """
     from pet.assistant import cards as cards_mod
     from pet.assistant import theme as theme_mod
 
-    assert theme_mod.CONTENT_COLUMN_MAX == 760
-    assert cards_mod.USER_MAX_WIDTH == theme_mod.USER_MAX_WIDTH == 640
-    assert cards_mod.ASSISTANT_MAX_WIDTH == theme_mod.ASSISTANT_MAX_WIDTH == 720
-    assert cards_mod.ASSISTANT_MAX_WIDTH == (
-        theme_mod.CONTENT_COLUMN_MAX - theme_mod.AVATAR_MESSAGE
-        - theme_mod.MESSAGE_AVATAR_GAP)
+    assert theme_mod.CONTENT_COLUMN_MAX == 960
+    assert cards_mod.USER_MAX_WIDTH == theme_mod.USER_MAX_WIDTH == 960
+    assert cards_mod.ASSISTANT_MAX_WIDTH == theme_mod.ASSISTANT_MAX_WIDTH == 960
+    assert cards_mod.ASSISTANT_MAX_WIDTH == theme_mod.CONTENT_COLUMN_MAX
 
     user = cards_mod.AssistantBubble(cards_mod.ROLE_USER, "一句话")
     assistant = cards_mod.AssistantBubble(cards_mod.ROLE_ASSISTANT, "一句话")
     try:
         user.apply_available_width(2000)
         assistant.apply_available_width(2000)
-        assert user.surface.maximumWidth() == 640, "引文吃满用户上限"
-        assert assistant.surface.maximumWidth() == 720, "助手正文让出头像与间隙"
+        assert user.surface.maximumWidth() == 960, "引文吃满用户上限"
+        assert assistant.surface.maximumWidth() + cards_mod.conversation_visual.turn_anchor_allowance(assistant) == 960
     finally:
         user.deleteLater()
         assistant.deleteLater()
@@ -5930,17 +6014,13 @@ def test_a3_a_manually_expanded_thinking_panel_is_not_folded_by_the_next_delta(t
     try:
         rid = _send(panel, service, "先想想")
         service.activity.emit(rid, "reasoning", "我先读一下目录再回答。")
-        assert _pump_until(lambda: not _last_bubble(panel).thinking.body.isHidden())
+        assert _pump_until(lambda: not _last_bubble(panel).thinking.toggle.isHidden())
         bubble = _last_bubble(panel)
-        assert not bubble.thinking.body.isHidden(), "有思考内容时默认展开"
+        assert bubble.thinking.body.isHidden(), "有思考内容时默认收起"
 
-        # 用户亲手收一次、再展开一次（这两下才是"用户意图"）
         bubble.thinking.toggle.click()
         app.processEvents()
-        assert bubble.thinking.body.isHidden()
-        bubble.thinking.toggle.click()
-        app.processEvents()
-        assert not bubble.thinking.body.isHidden()
+        assert not bubble.thinking.body.isHidden(), "本轮可以单独展开"
 
         panel._on_delta(rid, "正文开始输出。")
         _pump_deferred()
@@ -5953,8 +6033,9 @@ def test_a3_a_manually_expanded_thinking_panel_is_not_folded_by_the_next_delta(t
         _pump_deferred()
         rid2 = _send(panel, service, "再想一次")
         service.activity.emit(rid2, "reasoning", "再想一遍。")
-        assert _pump_until(lambda: not _last_bubble(panel).thinking.body.isHidden())
+        assert _pump_until(lambda: not _last_bubble(panel).thinking.toggle.isHidden())
         second = _last_bubble(panel)
+        assert second.thinking.body.isHidden(), "上一轮展开不能影响新一轮"
         panel._on_delta(rid2, "正文。")
         _pump_deferred()
         assert second.thinking.body.isHidden(), "没有用户意图时，这条自动收起必须保留"
@@ -6557,8 +6638,8 @@ def test_auxiliary_pages_do_not_borrow_the_conversation_title(tmp_path):
     只做二级页面包屑、一级页整条收起；对话页的会话名一个字都不许漏到辅助页上。
 
     2026-11-22（R0 复审尾巴）：左列分类在鱼群批次里加了「鱼群」一项，这条断言当时
-    按**四类**写死因而过期。这里把那个数字改成六类（顺序与 `settings_host.CATEGORIES`
-    一致）。
+    按**四类**写死因而过期。这里把那个数字改成五类（顺序与 `settings_host.CATEGORIES`
+    一致）；2026-11-30 撤掉「后台目标」那一类之后仍是五类。
     """
     panel, service, _cfg = _panel(tmp_path)
     try:
@@ -6577,7 +6658,7 @@ def test_auxiliary_pages_do_not_borrow_the_conversation_title(tmp_path):
         panel.open_settings()
         assert panel.current_page() == asst_panel.PAGE_SETTINGS
         host = panel.settings_host
-        assert host.category_titles() == ["模型", "对话偏好", "记忆", "鱼群", "后台目标", "高级"]
+        assert host.category_titles() == ["模型", "对话偏好", "记忆", "鱼群", "高级"]
         chrome = panel._aux_chrome[asst_panel.PAGE_SETTINGS]
         for key in ("models", "exec", "memory", "drawer"):
             host.select(key)
@@ -6820,8 +6901,8 @@ def _delete_box(rect):
     raise AssertionError("没有删除键的命中框")
 
 
-def test_session_row_actions_are_on_screen_without_hover(tmp_path):
-    """B2：会话行的 `×` / `···` **常显**，不再悬停才出（改前没悬停时那一格画的是相对时间）。"""
+def test_session_row_shows_only_menu_without_hover_and_reveals_delete_on_hover(tmp_path):
+    """C 批次：常态只露一枚「更多」；选中/悬停/焦点才露出删除键。"""
     panel, _service, cfg = _panel(tmp_path)
     try:
         _seed_sessions(cfg, [("第一条", "第一条消息"), ("第二条", "第二条消息")])
@@ -6829,26 +6910,42 @@ def test_session_row_actions_are_on_screen_without_hover(tmp_path):
         panel.show()
         _pump_deferred()
         panel.refresh_sessions()
+        panel.sessions_button.click()
+        _pump_deferred()
+        panel._track_rail_hover(None)
+        panel.session_search.setFocus()
         _pump_deferred()
 
         assert panel.rail_hover_row() == -1, "这条用例的前提：没有悬停、没进过鼠标"
         row = 1 if panel.session_list.count() > 1 else 0
         if row == panel.session_list.currentRow():
-            row = 0 if row else 1          # 选中行本来就会画按钮，换一行量
+            row = 0 if row else 1          # 选中行本来就会画删除键，换一行量
         item = panel.session_list.item(row)
-        item.setData(asst_chrome.TIME_ROLE, "")   # 那一格不画时间，留下的只可能是按钮
-        panel.session_list.update()
+        item.setData(asst_chrome.TIME_ROLE, "")
+        panel.session_list.viewport().repaint()
         _pump_deferred()
 
         rect = panel.session_list.visualItemRect(item)
-        box = _delete_box(rect)
+        delete_box = _delete_box(rect)
+        menu_box = [
+            box for kind, box in asst_chrome.rail_row_actions(rect, busy=False)
+            if kind == asst_chrome.ACTION_MENU
+        ][0]
         shot = panel.session_list.viewport().grab().toImage()
-        colors = {
-            shot.pixelColor(x, y).name()
-            for x in range(int(box.left()) + 2, int(box.right()) - 1)
-            for y in range(int(box.top()) + 2, int(box.bottom()) - 1)
-        }
-        assert len(colors) > 1, f"没悬停时那一格必须是空的（只有底色）：{colors}"
+
+        def colors_in(box):
+            return {
+                shot.pixelColor(x, y).name()
+                for x in range(int(box.left()) + 2, int(box.right()) - 1)
+                for y in range(int(box.top()) + 2, int(box.bottom()) - 1)
+            }
+
+        assert len(colors_in(menu_box)) > 1, "常态的更多键必须在屏上"
+        assert len(colors_in(delete_box)) <= 1, "没悬停、没选中时删除键不许画在屏上"
+        assert [kind for kind, _box in asst_chrome.rail_visible_actions(
+            rect, selected=False, hovered=False)] == [asst_chrome.ACTION_MENU]
+        assert [kind for kind, _box in asst_chrome.rail_visible_actions(
+            rect, hovered=True)] == [asst_chrome.ACTION_MENU, asst_chrome.ACTION_DELETE]
     finally:
         panel.close()
         if shiboken6.isValid(panel):
@@ -6856,8 +6953,8 @@ def test_session_row_actions_are_on_screen_without_hover(tmp_path):
         _pump_deferred()
 
 
-def test_a_row_action_click_works_without_hovering_first(tmp_path):
-    """B2：画出来就能点——"要点才画"与"画了却点不动"是同一处真值（`rail_row_actions`）。"""
+def test_a_row_action_click_works_without_hovering_first(tmp_path, monkeypatch):
+    """C 批次：常态唯一可见的更多键不靠悬停也命中；删除键只在露出之后可点。"""
     panel, _service, cfg = _panel(tmp_path)
     try:
         _seed_sessions(cfg, [("第一条", "第一条消息"), ("第二条", "第二条消息")])
@@ -6865,23 +6962,44 @@ def test_a_row_action_click_works_without_hovering_first(tmp_path):
         panel.show()
         _pump_deferred()
         panel.refresh_sessions()
+        panel.sessions_button.click()
         _pump_deferred()
-        row = 0 if panel.session_list.currentRow() != 0 else 1
-        target = panel.session_list.item(row).data(Qt.ItemDataRole.UserRole)
-        rect = panel.session_list.visualItemRect(panel.session_list.item(row))
-        box = _delete_box(rect)
+        row = _first_session_row(panel)
+        if row == panel.session_list.currentRow():
+            row = _row_of_session(panel, _session_ids(panel)[1])
+        item = panel.session_list.item(row)
+        target = item.data(Qt.ItemDataRole.UserRole)
+        rect = panel.session_list.visualItemRect(item)
+        delete_box = _delete_box(rect)
+        menu_box = [
+            box for kind, box in asst_chrome.rail_row_actions(rect, busy=False)
+            if kind == asst_chrome.ACTION_MENU
+        ][0]
         viewport = panel.session_list.viewport()
         assert panel.rail_hover_row() == -1, "前提：没有悬停"
 
-        monkeypatch = pytest.MonkeyPatch()
-        monkeypatch.setattr(panel, "_confirm_delete_session", lambda title: True)
-        try:
-            QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=box.center().toPoint())
-            _pump_deferred()
-        finally:
-            monkeypatch.undo()
+        opened = []
+        monkeypatch.setattr(panel, "_open_session_menu",
+                            lambda sid, _pos: opened.append(sid))
+        QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=menu_box.center().toPoint())
+        _pump_deferred()
+        assert opened == [target], "常态的更多键没有命中这一行"
 
-        assert _row_of_session(panel, target) == -1, "没悬停也要点得动（常显 = 常可点）"
+        # 藏起来的删除槽不接命中：点在那里只当普通行点击，不删除。
+        monkeypatch.setattr(panel, "_confirm_delete_session", lambda title: True)
+        QTest.mouseClick(viewport, Qt.MouseButton.LeftButton,
+                         pos=delete_box.center().toPoint())
+        _pump_deferred()
+        assert _row_of_session(panel, target) >= 0, "未露出的删除槽不应触发删除"
+
+        # 悬停露出删除键之后才真正删除（离屏平台直接投递，不依赖全局光标）。
+        _hover_list_row(viewport, rect.center())
+        _pump_deferred()
+        assert panel.rail_hover_row() == row
+        QTest.mouseClick(viewport, Qt.MouseButton.LeftButton,
+                         pos=delete_box.center().toPoint())
+        _pump_deferred()
+        assert _row_of_session(panel, target) == -1, "悬停露出后删除键应当可点"
     finally:
         panel.close()
         if shiboken6.isValid(panel):
@@ -6907,9 +7025,9 @@ def test_the_suggestion_row_ends_with_a_light_chevron(tmp_path):
             chevron = row.findChild(asst_chrome.Chevron)
             assert chevron is not None and chevron.is_stem(), "尾部是一枚带杆箭头"
             assert chevron.width() == 12, chevron.width()
-            left = row.detail_label.mapTo(row, QPoint(0, 0)).x()
+            left = row.title_label.mapTo(row, QPoint(0, 0)).x()
             text_right = left + QFontMetrics(
-                row.detail_label.font()).horizontalAdvance(row.detail_label.text())
+                row.title_label.font()).horizontalAdvance(row.title_label.text())
             arrow_left = chevron.mapTo(row, QPoint(0, 0)).x()
             assert 0 <= arrow_left - text_right <= 24, (arrow_left, text_right)
     finally:

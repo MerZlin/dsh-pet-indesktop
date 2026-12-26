@@ -751,7 +751,7 @@ class JobRegistry:
 
     def deliver_unverified(self, session_id, job_id, *, owner=None,
                            summary: str = "") -> bool:
-        """结算成**中性终止**「已答复，未独立核验」→ 是否真的结算了。
+        """结算成**中性终止** `delivered_unverified` → 是否真的结算了。
 
         为什么不是复用 `finish(ok=...)`：那两个值是"做成"与"没做成"，而第五态两样都
         不是——答复真的交付了（正文来自 durable 交付），只是这一轮没有任何判据判定过。

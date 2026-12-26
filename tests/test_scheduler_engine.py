@@ -245,6 +245,50 @@ def test_s5_l1_tool_needs_presence():
     assert present.dispatches[0].dispatch == engine.DECISION_DISPATCH_TOOL
 
 
+def test_one_shot_memory_waits_then_dispatches_once_on_return():
+    task = _at_task(BASE + timedelta(seconds=30),
+                    action={"class": model.ACTION_HARNESS_MEMORY, "scope": "workspace",
+                            "kind": "fact", "text": "项目用橄榄色"})
+    due = _run([task], model.empty_state(), BASE + timedelta(seconds=40),
+               engine.presence_snapshot(quiet=True), catchup_slack_s=60)
+    assert due.dispatches == []
+    assert [item.code for item in due.decisions] == ["waiting_return"]
+    assert task["task_id"] not in due.finished
+
+    waiting = model.task_runtime(due.state, task["task_id"])
+    assert waiting["waiting_return"] == timeline.format_iso_utc(BASE + timedelta(seconds=30))
+    round_trip = model.clean_state(due.state)
+    assert model.task_runtime(round_trip, task["task_id"])["waiting_return"] == waiting["waiting_return"]
+
+    returned = _run([task], round_trip, BASE + timedelta(seconds=50),
+                    engine.presence_snapshot(), catchup_slack_s=60)
+    assert len(returned.dispatches) == 1
+    assert returned.dispatches[0].dispatch == engine.DECISION_DISPATCH_TOOL
+    assert returned.state["tasks"][task["task_id"]]["waiting_return"] == ""
+
+    replay = _run([task], returned.state, BASE + timedelta(seconds=50),
+                  engine.presence_snapshot(), catchup_slack_s=60)
+    assert replay.dispatches == []
+
+
+def test_disabling_scheduler_does_not_replay_a_waiting_memory_after_reenable():
+    task = _at_task(BASE + timedelta(seconds=30),
+                    action={"class": model.ACTION_HARNESS_MEMORY, "scope": "workspace",
+                            "kind": "fact", "text": "项目用橄榄色"})
+    due = _run([task], model.empty_state(), BASE + timedelta(seconds=40),
+               engine.presence_snapshot(quiet=True), catchup_slack_s=60)
+    stopped = _run([task], due.state, BASE + timedelta(seconds=50),
+                   engine.presence_snapshot(), enabled=False, catchup_slack_s=60)
+    assert stopped.dispatches == []
+    assert stopped.state["tasks"][task["task_id"]]["waiting_return"] == ""
+    assert timeline.occurrence_key(task["task_id"], task["schedule"]["at_utc"]) in (
+        stopped.state["tasks"][task["task_id"]]["fired"]
+    )
+    resumed = _run([task], stopped.state, BASE + timedelta(seconds=60),
+                   engine.presence_snapshot(), enabled=True, catchup_slack_s=60)
+    assert resumed.dispatches == []
+
+
 def test_s5_exec_needs_presence_and_never_submits_when_absent():
     """S5 的证伪条件：把"无人不提交"写成"提交后靠 denied_no_surface 拒"会在这里红。"""
     task = _at_task(BASE + timedelta(seconds=30),
@@ -392,8 +436,29 @@ def test_condition_evaluation_is_deterministic():
 def test_terminal_codes_are_a_closed_set():
     assert engine.is_valid_terminal("delivered", "ok")
     assert engine.is_valid_terminal("outcome_unknown", "crash_after_dispatch")
+    assert engine.is_valid_terminal("outcome_unknown", "goal_outcome_unknown")
+    assert not engine.is_valid_terminal("failed", "goal_outcome_unknown")
+    assert not engine.is_valid_terminal("outcome_unknown", "goal_submit_error")
     assert not engine.is_valid_terminal("delivered", "failed")
     assert not engine.is_valid_terminal("denied", "no_surface")
+
+
+def test_outcome_unknown_does_not_accumulate_fail_streak():
+    task = _period_task()
+    state = model.empty_state()
+    state, paused = engine.apply_end(
+        state, task_id=task["task_id"], key="k0",
+        status=engine.END_FAILED, code="goal_submit_failed", now=BASE,
+    )
+    assert paused == ""
+    assert state["tasks"][task["task_id"]]["fail_streak"] == 1
+    for index in range(5):
+        state, paused = engine.apply_end(
+            state, task_id=task["task_id"], key=f"u{index}",
+            status=engine.END_UNKNOWN, code="goal_outcome_unknown", now=BASE,
+        )
+        assert paused == ""
+        assert state["tasks"][task["task_id"]]["fail_streak"] == 1
 
 
 def test_disabled_scheduler_marks_occurrence_skipped():

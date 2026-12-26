@@ -10,9 +10,10 @@
   `agent_tools.fs_roots_from_config` 的分隔规则同一份），写盘走 `settings_sections.
   save_local_values`（与设置页其它行同一个 writer，失败按原值回滚）；
 * 权限语义不变：这里加的是**只读**根（`fs_roots_from_config` 那一侧就是只读白名单），
-  写入范围与工作区围栏一行都没动；
+  写入范围与工作区围栏一行都没动；`engine_applies` 标明它只对旧引擎（及沿用它工具面的
+  定时任务）适用，设置页只在旧引擎下展示它；
 * 界面只有一个目录选择器 + 每条一枚移除：选目录本来就是系统的活（`QFileDialog`），
-  我们不再教用户"去配置文件里用分号分隔"。
+  我们不再教用户"去配置文件里用分号分隔"；长路径折行可选中、悬停看全，不撑出横向滚动条。
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -35,6 +37,20 @@ from . import theme
 ROOTS_KEY = "chat_agent_fs_roots"
 #: 分隔符：分号或换行（与 `agent_tools.fs_roots_from_config` / `settings_diagnostics` 同源）。
 SPLIT = re.compile(r"[;\n]")
+
+
+def engine_applies(config) -> bool:
+    """额外可读目录只对旧引擎（以及沿用它工具面的定时任务）生效。
+
+    内置引擎的工作区与可读范围由顶栏权限档与工作区决定，不由这份白名单决定；设置页因此
+    只在旧引擎下展示这个编辑器。
+    """
+    try:
+        from .settings_diagnostics import uses_legacy_engine
+
+        return bool(uses_legacy_engine(config))
+    except Exception:  # noqa: BLE001 - 读不出引擎时按旧引擎的可用性处理
+        return True
 
 
 def read_roots(config) -> list[str]:
@@ -133,10 +149,13 @@ class ExtraReadDirsEditor(QWidget):
         self.note.setVisible(bool(text))
 
     def _sync(self) -> None:
+        from .settings_rows import sync_height
+
         while self._rows_layout.count():
             item = self._rows_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.setParent(None)
                 widget.deleteLater()
         roots = self.roots()
         if not roots:
@@ -145,6 +164,8 @@ class ExtraReadDirsEditor(QWidget):
             empty.setFont(theme.sans_font(theme.AUX_PX))
             empty.setWordWrap(True)
             self._rows_layout.addWidget(empty)
+            if self.parentWidget() is not None:
+                sync_height(self)
             return
         for root in roots:
             row = QWidget(self._rows)
@@ -154,6 +175,14 @@ class ExtraReadDirsEditor(QWidget):
             label = QLabel(root, row)
             label.setObjectName("assistantExtraReadDirsPath")
             label.setWordWrap(True)
+            # 路径没有空格可断行：横向策略设为 Ignored 并保留 wordWrap 自带的
+            # heightForWidth，长目录才会在窄窗里折行，而不是把整页顶出横向滚动条。
+            policy = label.sizePolicy()
+            policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+            label.setSizePolicy(policy)
+            label.setMinimumWidth(0)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            label.setToolTip(root)
             line.addWidget(label, 1)
             remove = QPushButton("移除", row)
             remove.setObjectName("assistantExtraReadDirsRemove")
@@ -163,6 +192,14 @@ class ExtraReadDirsEditor(QWidget):
             remove.clicked.connect(lambda _checked=False, path=root: self.remove_root(path))
             line.addWidget(remove, 0)
             self._rows_layout.addWidget(row)
+        if self.parentWidget() is not None:
+            sync_height(self)
 
 
-__all__ = ["ExtraReadDirsEditor", "ROOTS_KEY", "read_roots", "write_roots"]
+__all__ = [
+    "ExtraReadDirsEditor",
+    "ROOTS_KEY",
+    "engine_applies",
+    "read_roots",
+    "write_roots",
+]

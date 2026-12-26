@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -537,16 +538,28 @@ def test_recalling_while_the_dispatch_is_still_reading_attachments_cancels_it(tm
 
     三条判据都必须是事实：① 零模型请求（取材没读完就停）；② 原文与附件回到输入区且
     附件文件没被删；③ 队列里不再有这一条（不会在读完之后又发出去）。
+
+    "取材还在读"由 **worker 自己立的事件**证明，不由秒数猜：替身（与生产
+    `prepare_send_payload` 同一个签名，含 `on_progress`）一进到取材里就停在
+    `release` 上；撤回只在面板的真状态满足"这一条挂在派发账上 + 取材线程已进入"时
+    发出，撤回之后才放行 worker。窗口因此是构造出来的事实，与机器快慢无关。
     """
     from pet.chat.attachment_tray import AttachmentSendPayload
 
-    def slow_prepare(snapshot):
-        time.sleep(0.6)  # 取材线程被挡在这里 = 还在读
+    reading = threading.Event()
+    release = threading.Event()
+
+    def slow_prepare(snapshot, *, on_progress=None):
+        if on_progress is not None:
+            on_progress()      # 与生产同一条"还在动"记号
+        reading.set()
+        release.wait(10.0)     # 取材被挡在这里 = 还在读；10 秒只是死锁兜底
         return AttachmentSendPayload(paths=tuple(snapshot))
 
     monkeypatch.setattr(panel_mod, "prepare_send_payload", slow_prepare)
 
     panel, service = _busy_panel(tmp_path)
+    poll = None
     try:
         doc = _doc(tmp_path, "会议记录.txt")
         assert panel.add_attachments([str(doc)])
@@ -554,14 +567,28 @@ def test_recalling_while_the_dispatch_is_still_reading_attachments_cancels_it(tm
         sent_before = len(service.sent)
         recalls = {}
 
-        QTimer.singleShot(150, panel,
-                          lambda: recalls.setdefault("result", panel.recall_queued(key)))
+        def recall_once_reading():
+            """判据是面板此刻的真状态，不是"过了多少毫秒"。"""
+            if not reading.is_set() or key not in panel._queue_dispatching:
+                return
+            poll.stop()
+            recalls["result"] = panel.recall_queued(key)
+            # "当场有答复"是屏上的事实：这一下立刻有一句"正在取消"，
+            # 而不是等取材收口之后才出声。
+            recalls["notice"] = panel.attachment_notice_text()
+            release.set()      # 撤回之后才放行取材线程
+
+        poll = QTimer(panel)
+        poll.setInterval(10)
+        poll.timeout.connect(recall_once_reading)
+        poll.start()
         # 本轮收口 → 队列自动派发 → 进嵌套事件循环等取材；撤回就在那个窗口里发生
         service.finished.emit(service.sent[-1][2], "答")
         app.processEvents()
 
         assert "result" in recalls, "取材期间点撤回必须当场有答复（不许静默吞掉）"
         assert recalls["result"].status == "cancelling", recalls["result"]
+        assert recalls["notice"].startswith("正在取消"), recalls["notice"]
         assert len(service.sent) == sent_before, "取材被取消 = 这一轮零模型请求"
         assert panel.preparing_attachments() is False, "所有权收口之后才归还"
         assert panel.input_text() == "发出去之前再想想", "原文要还回来"
@@ -571,7 +598,10 @@ def test_recalling_while_the_dispatch_is_still_reading_attachments_cancels_it(tm
         assert panel._turn_queue.get(key) is None
         assert panel._queue_paths == {}, "撤回之后队列的附件账不许留残留（只摘账，不回收文件）"
     finally:
-        _drain(0.8)  # 让那条慢取材线程自己收尾（不猜时序，也不留跨用例的线程）
+        release.set()          # 失败路径也不把取材线程留到下一个用例
+        if poll is not None:
+            poll.stop()
+        _drain(0.8)            # 让那条取材线程自己收尾（不猜时序）
         panel.deleteLater()
         _pump_deferred()
 

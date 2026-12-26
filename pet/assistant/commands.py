@@ -33,13 +33,20 @@
 `eventFilter`）与 `pet/assistant/slash_palette.py`（候选面板本身）。本模块仍然是**零 Qt、
 零面板**的：面板只调 :meth:`CommandRegistry.parse` / :meth:`CommandRegistry.suggest` /
 :meth:`CommandRegistry.invoke`，再用 :func:`render_help` 取帮助正文——它不认识任何控件。
+
+**必填参数与面板分工**：`ARG_REQUIRED` 命令缺参时 `invoke` 返回
+:data:`STATUS_NEEDS_ARGUMENT`（未执行，:attr:`CommandOutcome.text` 保留原文）；声明
+``usage_on_missing=True`` 的命令（`/btw`、`/remember`）仍由 handler 给出本地用法提示。
+候选面板 Enter 对必填参数的候选应只补全（:attr:`CommandSpec.completion_text`）不发送、
+以及收到 `STATUS_NEEDS_ARGUMENT` 时保留输入区原文，这两处接线在 `panel.py`；本内核只
+提供结局与接口。
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Callable
 
 log = logging.getLogger(__name__)
@@ -66,13 +73,15 @@ STATUS_INCOMPLETE = "incomplete"        #: 只打了斜杠：弹候选
 STATUS_UNKNOWN = "unknown"              #: 没有这条命令
 STATUS_UNBOUND = "unbound"              #: 有这条命令，但还没接上执行入口
 STATUS_UNAVAILABLE = "unavailable"      #: 接上了，但**现在**用不了（`available(state)` 说的）
+STATUS_NEEDS_ARGUMENT = "needs_argument"  #: 必填参数没给：未执行，原文保留
 STATUS_NEEDS_CONFIRM = "needs_confirm"  #: 危险动作，等用户确认
 STATUS_EXECUTED = "executed"            #: 真的执行了
 STATUS_FAILED = "failed"                #: 回调抛异常（已收成一句话）
 
 STATUSES = (
     STATUS_SKIPPED, STATUS_INCOMPLETE, STATUS_UNKNOWN,
-    STATUS_UNBOUND, STATUS_UNAVAILABLE, STATUS_NEEDS_CONFIRM, STATUS_EXECUTED, STATUS_FAILED,
+    STATUS_UNBOUND, STATUS_UNAVAILABLE, STATUS_NEEDS_ARGUMENT,
+    STATUS_NEEDS_CONFIRM, STATUS_EXECUTED, STATUS_FAILED,
 )
 
 #: 危险级别。三档都要有中文标签（界面直接显示，不许是死字段）。
@@ -119,6 +128,13 @@ ARG_OPTIONAL = "optional"
 ARG_REQUIRED = "required"
 ARG_MODES = (ARG_NONE, ARG_OPTIONAL, ARG_REQUIRED)
 
+#: 命令分组：**稳定值**，候选与 `/help` 共用这一份来源（K3.1 后续只消费，不另造分组）。
+GROUP_LOCAL_CONTROL = "本地控制"
+GROUP_CONVERSATION = "会话"
+GROUP_TASK = "任务"
+GROUP_AUXILIARY = "辅助"
+GROUPS = (GROUP_LOCAL_CONTROL, GROUP_CONVERSATION, GROUP_TASK, GROUP_AUXILIARY)
+
 #: 命令名字形：ASCII 小写词（大小写折叠在解析层做，声明里只留一种写法）。
 _NAME_RE = re.compile(r"[a-z][a-z0-9_-]*")
 
@@ -147,6 +163,13 @@ _SCORE_SUBSEQ_WORD = 20
 #: （`Candidate.disabled`）。两处各写一句的后果是漂移——同一件事两个说法。
 #: 所以 `panel.BUSY_NEW_SESSION_REASON` **指向这一个**（不是反过来：内核不许认识面板）。
 BUSY_NEW_SESSION_REASON_COPY = "这一轮还在运行：先按「停止」或等它结束，才能新建对话"
+
+#: 其余「忙时不能做」的声明式理由（候选灰显与回调拒绝共用这一句）。
+BUSY_RESUME_REASON_COPY = "这一轮还在运行：先按「停止」或等它结束，才能恢复会话"
+BUSY_COMPACT_REASON_COPY = "这一轮还在运行：先按「停止」或等它结束，才能压缩会话"
+
+#: 没有对应运行时的命令统一用这一句（候选/帮助灰显与回调回执同源）。
+RUNTIME_DISABLED_REASON = "运行时未启用"
 
 
 @dataclass(frozen=True)
@@ -180,7 +203,7 @@ def _available_always(_state: CommandState) -> str:
     return ""
 
 
-#: 默认可用性钩子（十四条声明里**十三条**指向这**同一个**函数 ⇒ `frozen` 的
+#: 默认可用性钩子（除 `/new` 外全部声明都指向这**同一个**函数 ⇒ `frozen` 的
 #: `__eq__`/`__hash__` 按同一性比较，既有取值不受影响）。
 _AVAILABLE_ALWAYS = _available_always
 
@@ -188,6 +211,19 @@ _AVAILABLE_ALWAYS = _available_always
 def _available_when_idle(state: CommandState) -> str:
     """`/new` 的钩子：这一轮还在跑就不能开新对话（与细头按钮同一句话）。"""
     return BUSY_NEW_SESSION_REASON_COPY if state.busy else ""
+
+
+def _available_resume_when_idle(state: CommandState) -> str:
+    return BUSY_RESUME_REASON_COPY if state.busy else ""
+
+
+def _available_compact_when_idle(state: CommandState) -> str:
+    return BUSY_COMPACT_REASON_COPY if state.busy else ""
+
+
+def _available_runtime_disabled(_state: CommandState) -> str:
+    """仓库没有对应运行时：始终按统一原因禁用，不伪造执行。"""
+    return RUNTIME_DISABLED_REASON
 
 
 @dataclass(frozen=True)
@@ -202,6 +238,11 @@ class CommandSpec:
     :class:`CommandState`，返回空串表示"现在能用"，非空表示"现在用不了，这是原因"。
     它判的是"灰不灰"，不取代 `confirm` 与面板的 `_confirm_prechecks`（"办不办得成"）。
     钩子必须纯：不读盘、不发网络、无副作用——它会在每个字符的候选过滤里被调用。
+
+    ``group`` 是稳定分组（:data:`GROUPS` 之一），候选与 `/help` 同源消费。
+    ``usage_on_missing`` 仅对 `ARG_REQUIRED` 有意义：为 True 时缺参仍调用 handler 取
+    本地用法提示（`/btw`、`/remember`），结局仍是 `STATUS_NEEDS_ARGUMENT`；默认 False
+    时内核直接拒绝，不调用回调。
     """
 
     name: str
@@ -213,11 +254,18 @@ class CommandSpec:
     danger: str = DANGER_SAFE
     confirm: str = ""
     available: Callable[[CommandState], str] = _AVAILABLE_ALWAYS
+    group: str = GROUP_AUXILIARY
+    usage_on_missing: bool = False
 
     @property
     def label(self) -> str:
         """界面上显示的写法（带斜杠）。"""
         return SLASH + self.name
+
+    @property
+    def completion_text(self) -> str:
+        """补全到输入框的写法（吃参数的命令留一个空格等用户填）。"""
+        return self.label + (" " if self.takes_argument else "")
 
     @property
     def takes_argument(self) -> bool:
@@ -250,6 +298,7 @@ BUILTIN_SPECS: tuple[CommandSpec, ...] = (
         aliases=("新会话", "新"),
         danger=DANGER_WRITE,
         available=_available_when_idle,
+        group=GROUP_CONVERSATION,
     ),
     CommandSpec(
         name="clear",
@@ -258,24 +307,28 @@ BUILTIN_SPECS: tuple[CommandSpec, ...] = (
         aliases=("清空",),
         danger=DANGER_DESTRUCTIVE,
         confirm="清空之后这段对话就找不回来了。确定清空吗",
+        group=GROUP_CONVERSATION,
     ),
     CommandSpec(
         name="history",
         title="历史对话",
         summary="翻以前的对话，接着聊",
         aliases=("历史",),
+        group=GROUP_CONVERSATION,
     ),
     CommandSpec(
         name="settings",
         title="助手设置",
         summary="改人设、权限和工具设置",
         aliases=("设置",),
+        group=GROUP_LOCAL_CONTROL,
     ),
     CommandSpec(
         name="task",
         title="任务记录",
         summary="看这一轮做了哪些动作",
         aliases=("任务", "记录"),
+        group=GROUP_TASK,
     ),
     CommandSpec(
         name="attach",
@@ -284,6 +337,7 @@ BUILTIN_SPECS: tuple[CommandSpec, ...] = (
         aliases=("附件", "文件"),
         argument_mode=ARG_OPTIONAL,
         argument_hint="文件路径（可以多个）",
+        group=GROUP_LOCAL_CONTROL,
     ),
     CommandSpec(
         name="stop",
@@ -291,6 +345,7 @@ BUILTIN_SPECS: tuple[CommandSpec, ...] = (
         summary="停掉这一轮，已经写下的留着",
         aliases=("停下",),
         danger=DANGER_WRITE,
+        group=GROUP_TASK,
     ),
     CommandSpec(
         name="retry",
@@ -298,6 +353,7 @@ BUILTIN_SPECS: tuple[CommandSpec, ...] = (
         summary="把上一条再发一次",
         aliases=("再试",),
         danger=DANGER_WRITE,
+        group=GROUP_TASK,
     ),
     CommandSpec(
         name="model",
@@ -307,6 +363,7 @@ BUILTIN_SPECS: tuple[CommandSpec, ...] = (
         argument_mode=ARG_OPTIONAL,
         argument_hint="模型名",
         danger=DANGER_WRITE,
+        group=GROUP_LOCAL_CONTROL,
     ),
     CommandSpec(
         name="undo",
@@ -315,6 +372,7 @@ BUILTIN_SPECS: tuple[CommandSpec, ...] = (
         aliases=("撤回", "回退", "撤销"),
         danger=DANGER_DESTRUCTIVE,
         confirm="把这一轮改过的文件恢复成改之前的样子。确定撤回吗",
+        group=GROUP_TASK,
     ),
     CommandSpec(
         name="plan",
@@ -322,6 +380,7 @@ BUILTIN_SPECS: tuple[CommandSpec, ...] = (
         summary="先交方案，你点头了再动手",
         aliases=("计划", "规划"),
         danger=DANGER_WRITE,
+        group=GROUP_TASK,
     ),
     # 2026-10-31（SLASH-3）：两条新命令。位置在 `plan` 之后、`help` 之前——`/help` 是
     # 所有清单的最后一行，新命令不许把它挤到中间（既有的那条规矩）。
@@ -337,12 +396,121 @@ BUILTIN_SPECS: tuple[CommandSpec, ...] = (
         argument_mode=ARG_REQUIRED,
         argument_hint="要记住的内容",
         danger=DANGER_WRITE,
+        group=GROUP_AUXILIARY,
+        usage_on_missing=True,
     ),
     CommandSpec(
         name="workspace",
         title="工作目录",
         summary="看看这一轮的文件会写到哪、能读哪些目录",
         aliases=("工作区", "目录"),
+        group=GROUP_LOCAL_CONTROL,
+    ),
+    CommandSpec(
+        name="effort",
+        title="思考深度",
+        summary="查看或切换当前模型的思考档位",
+        aliases=("variant", "思考档位"),
+        argument_mode=ARG_OPTIONAL,
+        argument_hint="list 或档位名",
+        danger=DANGER_WRITE,
+        group=GROUP_LOCAL_CONTROL,
+    ),
+    CommandSpec(
+        name="mode",
+        title="运行模式",
+        summary="查看或切换当前权限模式",
+        aliases=("权限模式",),
+        argument_mode=ARG_OPTIONAL,
+        argument_hint="plan、build、edit 或 yolo",
+        danger=DANGER_WRITE,
+        group=GROUP_LOCAL_CONTROL,
+    ),
+    CommandSpec(
+        name="resume",
+        title="恢复会话",
+        summary="回到当前工作区最近或指定的会话",
+        aliases=("continue", "继续对话"),
+        argument_mode=ARG_OPTIONAL,
+        argument_hint="会话编号（省略为当前工作区最近一条）",
+        available=_available_resume_when_idle,
+        group=GROUP_CONVERSATION,
+    ),
+    CommandSpec(
+        name="fork",
+        title="分叉会话",
+        summary="按分支召回最近一条用户消息（无检查点）",
+        aliases=("分叉",),
+        argument_mode=ARG_OPTIONAL,
+        argument_hint="latest 或 checkpoint id",
+        danger=DANGER_WRITE,
+        group=GROUP_CONVERSATION,
+    ),
+    CommandSpec(
+        name="rewind",
+        title="回滚检查点",
+        summary="查看最近一轮文件撤回记录（无检查点）",
+        aliases=("回滚",),
+        argument_mode=ARG_OPTIONAL,
+        argument_hint="latest 或 checkpoint id",
+        group=GROUP_TASK,
+    ),
+    CommandSpec(
+        name="compact",
+        title="压缩上下文",
+        summary="手动压缩当前会话（只在执行引擎下）",
+        aliases=("压缩",),
+        available=_available_compact_when_idle,
+        danger=DANGER_WRITE,
+        group=GROUP_TASK,
+    ),
+    CommandSpec(
+        name="goal",
+        title="后台目标",
+        summary="查看或管理当前工作区的后台目标",
+        aliases=("目标", "target"),
+        argument_mode=ARG_OPTIONAL,
+        argument_hint="pause、resume、clear、replace 或目标内容",
+        danger=DANGER_WRITE,
+        group=GROUP_TASK,
+    ),
+    CommandSpec(
+        name="locale",
+        title="界面语言",
+        summary="查看当前界面语言（仅支持中文）",
+        aliases=("language", "语言"),
+        argument_mode=ARG_OPTIONAL,
+        argument_hint="zh-cn、en-us 或 auto",
+        group=GROUP_LOCAL_CONTROL,
+    ),
+    CommandSpec(
+        name="expert",
+        title="专家工作流",
+        summary="专家工作流（运行时未启用）",
+        aliases=("专家",),
+        argument_mode=ARG_OPTIONAL,
+        argument_hint="任务或子命令",
+        available=_available_runtime_disabled,
+        group=GROUP_AUXILIARY,
+    ),
+    CommandSpec(
+        name="workflow",
+        title="动态工作流",
+        summary="动态工作流（运行时未启用）",
+        aliases=("工作流",),
+        argument_mode=ARG_OPTIONAL,
+        argument_hint="工作流要完成的事",
+        available=_available_runtime_disabled,
+        group=GROUP_AUXILIARY,
+    ),
+    CommandSpec(
+        name="btw",
+        title="旁路问答",
+        summary="顺手问一句，不动主任务",
+        argument_mode=ARG_REQUIRED,
+        argument_hint="问题",
+        group=GROUP_AUXILIARY,
+        usage_on_missing=True,
     ),
     CommandSpec(
         name="help",
@@ -351,6 +519,7 @@ BUILTIN_SPECS: tuple[CommandSpec, ...] = (
         aliases=("命令", "怎么用"),
         argument_mode=ARG_OPTIONAL,
         argument_hint="命令名",
+        group=GROUP_AUXILIARY,
     ),
 )
 
@@ -363,6 +532,10 @@ def _validate_spec(spec: CommandSpec) -> None:
         raise ValueError(f"/{spec.name} 缺中文标题或一句话说明")
     if spec.argument_mode not in ARG_MODES:
         raise ValueError(f"/{spec.name} 的参数档 {spec.argument_mode!r} 未登记")
+    if spec.group not in GROUPS:
+        raise ValueError(f"/{spec.name} 的分组 {spec.group!r} 未登记")
+    if spec.usage_on_missing and spec.argument_mode != ARG_REQUIRED:
+        raise ValueError(f"/{spec.name} 不是必填参数命令，却声明了 usage_on_missing")
     if spec.danger not in DANGERS:
         raise ValueError(f"/{spec.name} 的危险级别 {spec.danger!r} 未登记")
     if spec.argument_mode == ARG_NONE and spec.argument_hint:
@@ -520,6 +693,14 @@ class Candidate:
     def danger(self) -> str:
         return self.spec.danger
 
+    @property
+    def group(self) -> str:
+        return self.spec.group
+
+    @property
+    def argument_required(self) -> bool:
+        return self.spec.argument_required
+
 
 @dataclass(frozen=True)
 class CommandCall:
@@ -533,13 +714,18 @@ class CommandCall:
 
 @dataclass(frozen=True)
 class CommandOutcome:
-    """一次 `invoke` 的结局：状态码 + 一句给用户看的话 + 回调返回值。"""
+    """一次 `invoke` 的结局：状态码 + 一句给用户看的话 + 回调返回值。
+
+    ``text`` 是这次调用的逐字原文（与 :attr:`ParsedInput.text` 同源）：未执行的结局
+    （未知 / 缺必填参数 / 用不了）靠它把用户原文留住，面板勿丢。
+    """
 
     status: str
     name: str = ""
     argument: str = ""
     message: str = ""
     value: object = None
+    text: str = ""
 
 
 # --------------------------------------------------------------------------- 过滤
@@ -643,6 +829,17 @@ def _availability(spec: CommandSpec, state: CommandState | None) -> str:
         return ""
 
 
+def _default_btw_handler(call):
+    """`/btw` 的内置 Qt-free 入口：委托给 `pet.assistant.command_center`。
+
+    惰性导入，命令内核因此不拉进任何连接或界面模块；服务未接上执行引擎时返回结构化
+    失败结果（不伪造回答），空参数由服务返回本地用法提示且零模型调用。
+    """
+    from .command_center import default_handler
+
+    return default_handler(call)
+
+
 class CommandRegistry:
     """命令集 + 回调接线（一个实例就是一个可用的命令面）。
 
@@ -654,6 +851,7 @@ class CommandRegistry:
         self._specs: tuple[CommandSpec, ...] = tuple(BUILTIN_SPECS if specs is None else specs)
         self._index: dict[str, CommandSpec] = {}
         self._handlers: dict[str, Callable[[CommandCall], object]] = {}
+        self._builtin_defaults_installed = False
         for spec in self._specs:
             _validate_spec(spec)
             for word in spec.words:
@@ -698,7 +896,22 @@ class CommandRegistry:
         if not callable(callback):
             raise TypeError(f"/{spec.name} 的回调必须可调用")
         self._handlers[spec.name] = callback
+        self._install_builtin_defaults()
         return self
+
+    def _install_builtin_defaults(self) -> None:
+        """第一次接线时补上 Qt-free 的内置默认回调（目前只有 `/btw`）。
+
+        从未接过线的注册表仍把每条命令都如实报成 unbound（既有语义不变）；宿主开始接线
+        后，`/btw` 由 `pet.assistant.command_center` 提供的默认入口接上，宿主仍可用
+        ``bind("btw", ...)`` 覆盖。
+        """
+        if self._builtin_defaults_installed:
+            return
+        self._builtin_defaults_installed = True
+        for spec in self._specs:
+            if spec.name == "btw" and spec.name not in self._handlers:
+                self._handlers[spec.name] = _default_btw_handler
 
     # -- 解析 / 过滤 -------------------------------------------------------
 
@@ -717,36 +930,59 @@ class CommandRegistry:
                state: CommandState | None = None) -> CommandOutcome:
         """执行一条已解析的输入；一切"不执行"的情形都如实返回状态码。
 
-        **先查接线、再判可用、再问确认**：一条还没接上的破坏性命令不该先弹一句
-        "确定要清空吗"再告诉用户"其实还不能用"；而"现在用不了"又必须排在确认之前
-        ——先问再拒是把确认框当装饰（同 `panel._confirm_prechecks` 的既有裁决）。
+        **先查接线、再判可用、再判必填参数、再问确认**：一条还没接上的破坏性命令不该先
+        弹一句"确定要清空吗"再告诉用户"其实还不能用"；而"现在用不了"又必须排在确认之前
+        ——先问再拒是把确认框当装饰（同 `panel._confirm_prechecks` 的既有裁决）。缺必填
+        参数是"未执行"结局（:data:`STATUS_NEEDS_ARGUMENT`），它排在确认之前、也不调用
+        执行回调；声明 ``usage_on_missing`` 的命令例外，由 handler 给出本地用法提示。
         `state` 缺省时空闲态，既有调用方（含全部内核用例）行为一个字节不变。
         回调抛异常收成 :data:`STATUS_FAILED`（带一句可见的话），绝不让异常穿过界面
         代码把输入打断。
         """
         if parsed.kind == KIND_PLAIN:
-            return CommandOutcome(status=STATUS_SKIPPED)
+            return CommandOutcome(status=STATUS_SKIPPED, text=parsed.text)
         if parsed.kind == KIND_BARE:
-            return CommandOutcome(status=STATUS_INCOMPLETE)
+            return CommandOutcome(status=STATUS_INCOMPLETE, text=parsed.text)
         if parsed.spec is None or parsed.kind == KIND_UNKNOWN:
             return CommandOutcome(
-                status=STATUS_UNKNOWN, name=parsed.typed, message=self._unknown_message(parsed))
+                status=STATUS_UNKNOWN, name=parsed.typed, message=self._unknown_message(parsed),
+                text=parsed.text)
 
         spec = parsed.spec
         handler = self._handlers.get(spec.name)
         if handler is None:
             return CommandOutcome(
                 status=STATUS_UNBOUND, name=spec.name, argument=parsed.argument,
-                message=f"{spec.label} 还不能用（还没接上执行入口）")
+                message=f"{spec.label} 还不能用（还没接上执行入口）", text=parsed.text)
         reason = _availability(spec, state)
         if reason:
             return CommandOutcome(
                 status=STATUS_UNAVAILABLE, name=spec.name, argument=parsed.argument,
-                message=reason)
+                message=reason, text=parsed.text)
+        if spec.argument_required and not parsed.arguments:
+            if not spec.usage_on_missing:
+                return CommandOutcome(
+                    status=STATUS_NEEDS_ARGUMENT, name=spec.name, argument=parsed.argument,
+                    message=f"{spec.label} 需要参数：{spec.argument_hint}", text=parsed.text)
+            call = CommandCall(spec=spec, text=parsed.text,
+                               argument=parsed.argument, arguments=parsed.arguments)
+            try:
+                value = handler(call)
+            except Exception as exc:  # noqa: BLE001 - 用法提示失败同样不许甩进界面
+                log.exception("斜杠命令用法提示失败：%s", spec.name)
+                return CommandOutcome(
+                    status=STATUS_FAILED, name=spec.name, argument=parsed.argument,
+                    message=f"{spec.label} 没做成：{exc}", text=parsed.text)
+            message = (value.strip() if isinstance(value, str) and value.strip()
+                       else f"{spec.label} 需要参数：{spec.argument_hint}")
+            return CommandOutcome(
+                status=STATUS_NEEDS_ARGUMENT, name=spec.name, argument=parsed.argument,
+                message=message, value=value, text=parsed.text)
         if spec.dangerous and not confirm_destructive:
             return CommandOutcome(
                 status=STATUS_NEEDS_CONFIRM, name=spec.name, argument=parsed.argument,
-                message=spec.confirm or f"{spec.label} 会丢掉现有内容，确定要执行吗")
+                message=spec.confirm or f"{spec.label} 会丢掉现有内容，确定要执行吗",
+                text=parsed.text)
 
         call = CommandCall(spec=spec, text=parsed.text,
                            argument=parsed.argument, arguments=parsed.arguments)
@@ -756,9 +992,10 @@ class CommandRegistry:
             log.exception("斜杠命令执行失败：%s", spec.name)
             return CommandOutcome(
                 status=STATUS_FAILED, name=spec.name, argument=parsed.argument,
-                message=f"{spec.label} 没做成：{exc}")
+                message=f"{spec.label} 没做成：{exc}", text=parsed.text)
         return CommandOutcome(
-            status=STATUS_EXECUTED, name=spec.name, argument=parsed.argument, value=value)
+            status=STATUS_EXECUTED, name=spec.name, argument=parsed.argument,
+            value=value, text=parsed.text)
 
     def _unknown_message(self, parsed: ParsedInput) -> str:
         """未知命令的那句话：回显用户打的词 + 最像的一条（有就点名，没有就不硬推）。"""
@@ -772,7 +1009,10 @@ class CommandRegistry:
 DEFAULT_REGISTRY = CommandRegistry()
 
 
-def render_help(registry: CommandRegistry | None = None, *, name: str = "") -> str:
+def render_help(
+    registry: CommandRegistry | None = None, *, name: str = "",
+    state: CommandState | None = None,
+) -> str:
     """命令表 → 一段**纯文本**帮助正文（界面直接上屏，不再自己拼一遍文案）。
 
     ``name`` 给定时只讲那一条（`/help clear`，中文别名也认）；认不出就返回一句
@@ -780,16 +1020,28 @@ def render_help(registry: CommandRegistry | None = None, *, name: str = "") -> s
     同一口径（不猜一条相近的去讲，那会让用户以为它存在）。
 
     文案全部由声明表算出来：加一条命令，帮助自动多一行，界面一个字都不用改。
+    给了 ``state``（或默认空闲态）时，声明式不可用的命令在同一行写明原因，与候选
+    面板的灰显理由同源。
     """
     target = DEFAULT_REGISTRY if registry is None else registry
     specs = target.commands()
+    current_state = CommandState() if state is None else state
 
     word = str(name or "").strip().lstrip("".join(SLASHES)).strip()
     if not word:
-        lines = ["这些命令都在输入框里用（打 / 就会出候选）：", ""]
-        for spec in specs:
-            suffix = f"（{DANGER_LABELS[spec.danger]}）" if spec.dangerous else ""
-            lines.append(f"{spec.label} {spec.title} — {spec.summary}{suffix}")
+        lines = ["这些命令都在输入框里用（打 / 就会出候选）："]
+        for group in GROUPS:
+            members = [spec for spec in specs if spec.group == group]
+            if not members:
+                continue
+            lines.append("")
+            lines.append(f"【{group}】")
+            for spec in members:
+                suffix = f"（{DANGER_LABELS[spec.danger]}）" if spec.dangerous else ""
+                reason = _availability(spec, current_state)
+                unavailable = f"（当前不可用：{reason}）" if reason else ""
+                lines.append(
+                    f"{spec.label} {spec.title} — {spec.summary}{suffix}{unavailable}")
         lines.append("")
         lines.append("想看某一条的细节：/help 命令名")
         return "\n".join(lines)
@@ -801,7 +1053,7 @@ def render_help(registry: CommandRegistry | None = None, *, name: str = "") -> s
         if closest:
             message += f"；是想问 {closest[0].label} 吗"
         return message
-    lines = [f"{spec.label} {spec.title} — {spec.summary}"]
+    lines = [f"{spec.label} {spec.title} — {spec.summary}", f"分组：{spec.group}"]
     aliases = tuple(word_ for word_ in spec.words[1:] if word_ != spec.title)
     if aliases:
         lines.append("也能这么打：" + "、".join(SLASH + item for item in aliases))
@@ -811,6 +1063,9 @@ def render_help(registry: CommandRegistry | None = None, *, name: str = "") -> s
         lines.append(f"危险级别：{DANGER_LABELS[spec.danger]}")
     lines.append(
         f"参数：{spec.argument_hint}" if spec.takes_argument else "参数：不吃参数")
+    reason = _availability(spec, current_state)
+    if reason:
+        lines.append(f"当前不可用：{reason}")
     return "\n".join(lines)
 
 
@@ -854,6 +1109,14 @@ def parse_input(text, registry: CommandRegistry | None = None) -> ParsedInput:
     )
 
 
+def _disabled_copy(candidate: Candidate, reason: str) -> Candidate:
+    """给候选造一份 ``disabled`` 副本；逐字符热路径上避免 ``replace`` 的构造开销。"""
+    clone = object.__new__(Candidate)
+    clone.__dict__.update(candidate.__dict__)
+    object.__setattr__(clone, "disabled", reason)
+    return clone
+
+
 def suggest(
     query,
     registry: CommandRegistry | None = None,
@@ -882,13 +1145,17 @@ def suggest(
     if limit is not None:
         picks = picks[: max(0, int(limit))]
     if state is not None:
-        # **只给真的用不了的那几条造新对象**：空闲时 14 条里通常一条都不灰，那就是
-        # 14 次纯函数调用、零次分配。反过来（对每条都 `dataclasses.replace`）在本机
-        # 实测 +9.5 µs（4 条候选）/ +34 µs（14 条候选，单次 replace 2.4 µs）——一个与
-        # 结果无关的分配就把整条预算吃光了（见报告 §四）。
+        # **只给真的用不了的那几条造新对象**：默认钩子恒为空串，跳过零分配；只有带
+        # 真判据的声明才调用钩子并复制候选。反过来（对每条都 `dataclasses.replace`）
+        # 在本机实测 +9.5 µs（4 条候选）/ +34 µs（14 条候选，单次 replace 2.4 µs）——
+        # 一个与结果无关的分配就把整条预算吃光了（见报告 §四）。这里用浅拷贝副本。
         marked: list[Candidate] = []
         for candidate in picks:
+            if candidate.spec.available is _AVAILABLE_ALWAYS:
+                # 默认钩子恒为空串：不调用、不构造副本（热路径上这是绝大多数候选）。
+                marked.append(candidate)
+                continue
             reason = _availability(candidate.spec, state)
-            marked.append(replace(candidate, disabled=reason) if reason else candidate)
+            marked.append(_disabled_copy(candidate, reason) if reason else candidate)
         picks = marked
     return tuple(picks)

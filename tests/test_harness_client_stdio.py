@@ -458,12 +458,12 @@ def test_a_bounded_queue_overflows_visibly_but_the_projection_keeps_up(tmp_path)
                     },
                 )
             )
-            with pytest.raises(HarnessBackpressure):
-                for _ in range(50):
-                    client.next_event(timeout=5.0)
-            # 队列满了不代表投影瞎了：读线程仍然按顺序应用，终态照样到。
             projection = client.projection(identity)
             wait_until(lambda: projection.terminal, timeout=45)
+            with pytest.raises(HarnessBackpressure):
+                client.next_event(timeout=5.0)
+            with pytest.raises(HarnessBackpressure):
+                client.call('ping', {})
             assert projection.terminal_state == "completed"
             assert client.dropped_events >= 0
         finally:

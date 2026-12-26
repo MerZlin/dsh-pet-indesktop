@@ -20,6 +20,9 @@
 4. **无结果也说话**：空查询不起查询（清空即取消并收起整块）；纯标点照常发（内核会
    退化成字面量子串）；超长查询截到内核上限并在下面如实说一句；撞条数/扫描上限同样
    如实说——不静默截断。
+5. **结果多时能继续**：内核在报告里给出**同一查询**的续读游标，结果区摆一枚
+   「继续显示」；下一页追加在已有行后面，不是把上一页换掉。续读失败不动上一页，
+   只在脚下说这一页没读到。
 
 **没有**：新偏好键、新设置项、常驻轮询、第二条结果总线。去抖是一枚**一次性**
 `QTimer`（`DEBOUNCE_MS`），查询线程用完即弃（`shutdown()` 之后一条都不剩）。
@@ -57,7 +60,8 @@ DEBOUNCE_MS = 180
 #: 一次显示多少条命中（内核自己还有 `MAX_RESULTS=50` 的硬上限；界面层更小一档：
 #: 20 条已经比一屏多，再多用户也不会往下读）。
 RESULT_LIMIT = 20
-#: 结果区一次最多画几行（与 `RESULT_LIMIT` 同值；多出来的在脚下如实说一句）。
+#: 结果区一页最多画几行（= 内核一页的条数）；超出由内核的续读游标接着给，
+#: 不是"画完这 20 条就没了"。
 MAX_ROWS = RESULT_LIMIT
 
 #: 结果区顶部那一行（三种状态各一句）。
@@ -66,6 +70,9 @@ NO_HIT_TEXT = "正文里没有命中"
 #: 标题也一条都没命中时的同一句（说的是"这次查找整体没有结果"，不是"只搜了正文"）：
 #: 只写「正文里没有命中」会让用户以为标题被搜过、只是正文没中——两句话是两件事。
 NO_HIT_AT_ALL_TEXT = "标题和正文里都没有命中"
+#: 续读的一页**空**了（库在翻页之间变了 / 排序键被删）：说这一页没有更多，
+#: 而不是把上一页已经贴出来的行清成空表。
+NO_MORE_PAGE_TEXT = "这一页没有更多匹配"
 HIT_HEAD = "正文命中"
 #: 失败那一行。**带上异常类型名**：只说"出错了"等于什么也没说。
 ERROR_PREFIX = "正文搜索失败："
@@ -73,6 +80,20 @@ ERROR_PREFIX = "正文搜索失败："
 TRUNCATED_QUERY_TEXT = "查询太长，只搜了前面一段"
 MORE_TAIL = "还有 {count} 条未列出"
 SCAN_TAIL = "只搜了最近 {count} 个会话"
+
+#: 失效命中的两个**真动作**（2026-12-05，审计榜第 8 条）。改前只有一句
+#: 「这条消息已不在当前会话历史中」，同一条命中还能再点一次——知道去不了，却没有下一步。
+RECOVERY_RESEARCH = "重新搜索当前关键词"
+RECOVERY_OPEN_ONLY = "只打开该会话"
+RECOVERY_NAME = "assistant-search-recovery"
+
+#: 「继续显示」：结果多时的**唯一出路**（游标续读，不是再搜一遍，也不是无路可走）。
+#: 空游标时按钮不出现——没有下一页就不摆一枚按了没反应的按钮。
+MORE_BUTTON_TEXT = "继续显示"
+MORE_PENDING_TEXT = "正在读取下一页…"
+#: 续读失败那一句（上一页留在屏上；这一句只解释"这一页没读到"）。
+MORE_ERROR_PREFIX = "读取下一页失败："
+MORE_NAME = "assistant-search-more"
 
 #: 角色 → 界面上的两个字（`cards.py` 的那两个常量是唯一来源，不在这里写字符串）。
 ROLE_LABELS = {ROLE_USER: "你", ROLE_ASSISTANT: "助手"}
@@ -88,6 +109,8 @@ QSS_OBJECTS = (
     "assistant-search-meta",
     "assistant-search-snippet",
     "assistant-search-note",
+    RECOVERY_NAME,
+    MORE_NAME,
 )
 
 #: 结果行的行内间距（4 栅格）与片段行与标题行的间距。
@@ -124,15 +147,59 @@ def hit_title(hit) -> str:
 
 
 def hit_meta(hit) -> str:
-    """「角色 · 时间」那一行（时间走侧轨同一个相对时间函数）。"""
+    """「回合 · 角色 · 时间」那一行（时间走侧轨同一个相对时间函数）。
+
+    回合定位只在来源真有回合时出现（`hit.turn > 0`，Harness 转录才有）；旧引擎会话
+    没有这个概念，仍显示原来的「角色 · 时间」——不拿消息序号冒充"第几轮"。
+    """
     when = format_relative_time(getattr(hit, "message_at", ""))
     role = role_label(getattr(hit, "role", ""))
-    return f"{role} · {when}" if when else role
+    try:
+        turn = int(getattr(hit, "turn", 0) or 0)
+    except (TypeError, ValueError):
+        turn = 0
+    parts = ([f"第 {turn} 轮"] if turn > 0 else []) + [role] + ([when] if when else [])
+    return " · ".join(parts)
 
 
 def hit_snippet(hit) -> str:
     """片段：内核已经裁好并打码（凭据不进索引），这里只做空白折叠。"""
     return " ".join(str(getattr(hit, "snippet", "") or "").split())
+
+
+def open_hit(panel, session_id: str, message_index: int, message_id: str, *,
+             only_session: bool = False) -> bool | str:
+    """打开一条命中所在的会话；`only_session=True` 时**只开会话、不定位**那条消息。
+
+    `only_session` 是失效命中的第二个出口（审计榜第 8 条）：那条消息已经不在历史里
+    （或不在这条会话里），再拿它当锚点必然再失败一次；会话本身还在，就先把人送到会话。
+    """
+    target = str(session_id or "")
+    if not target:
+        return "搜索结果缺少会话标识。"
+    if target.startswith("session:"):
+        lane = getattr(panel, "_harness_lane", None)
+        if lane is None:
+            return "执行引擎无法连接。"
+        if panel._busy or lane.turn is not None:
+            if lane.fault is not None:
+                return "执行引擎连接中断，请重新连接后再试。"
+            return "当前回合仍在执行，结束后再试。"
+        reasons: list[str] = []
+        anchor = "" if only_session else message_id
+        if lane.open_if_owned(target, message_id=anchor, on_failure=reasons.append) is not True:
+            return reasons[0] if reasons else False
+        if anchor:
+            panel._reveal_message(anchor)
+    else:
+        if target != panel._current_session_id():
+            if panel._busy:
+                return "当前回合仍在执行，结束后再试。"
+            if not panel.select_session(target) or panel._current_session_id() != target:
+                return "会话可能已删除，或无法读取。"
+        if not only_session:
+            panel._reveal_message(int(message_index or 0))
+    return True
 
 
 # ---------------------------------------------------------------- 结果行
@@ -152,6 +219,7 @@ class _HitRow(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._session_id = ""
         self._message_index = 0
+        self._message_id = ""
         self._activated = None   # type: ignore[assignment]
 
         layout = QVBoxLayout(self)
@@ -160,9 +228,11 @@ class _HitRow(QFrame):
         self.title_label = QLabel("", self)
         self.title_label.setObjectName("assistant-search-title")
         self.title_label.setWordWrap(True)
+        self.title_label.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.title_label)
         self.meta_label = QLabel("", self)
         self.meta_label.setObjectName("assistant-search-meta")
+        self.meta_label.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.meta_label)
         self.snippet_label = QLabel("", self)
         self.snippet_label.setObjectName("assistant-search-snippet")
@@ -177,11 +247,18 @@ class _HitRow(QFrame):
             self._message_index = int(getattr(hit, "message_index", 0) or 0)
         except (TypeError, ValueError):
             self._message_index = 0
+        self._message_id = str(getattr(hit, "message_id", "") or "")
         self._activated = on_activate
-        self.title_label.setText(hit_title(hit))
-        self.meta_label.setText(hit_meta(hit))
-        self.snippet_label.setText(hit_snippet(hit))
-        self.setAccessibleName(f"{hit_title(hit)}：打开这条会话")
+        title = hit_title(hit)
+        meta = hit_meta(hit)
+        snippet = hit_snippet(hit)
+        self.title_label.setText(title)
+        self.meta_label.setText(meta)
+        self.snippet_label.setText(snippet)
+        self.setAccessibleName(f"{title}：打开这条会话")
+        self.setAccessibleDescription(
+            "；".join(part for part in (title, meta, snippet) if part))
+        self.setToolTip(f"{title}\n{meta}\n{snippet}" if snippet else f"{title}\n{meta}")
 
     def session_id(self) -> str:
         return self._session_id
@@ -196,7 +273,7 @@ class _HitRow(QFrame):
     def activate(self) -> bool:
         if not self._session_id or not callable(self._activated):
             return False
-        return bool(self._activated(self._session_id, self._message_index))
+        return bool(self._activated(self._session_id, self._message_index, self._message_id))
 
     # ---- 鼠标 / 键盘 -----------------------------------------------------
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -218,17 +295,33 @@ class SessionSearchResults(QFrame):
     三态：**搜索中**（一行「正在搜正文…」）、**有结果**（N 行）、**没有结果**
     （一行「正文里没有命中」）。失败也是同一行位置的一句，带异常类型名。
     空查询时整块 `hide()`——不占位、不写"这里会显示结果"这种占位文案。
+
+    **点不开的命中要给出下一步**（2026-12-05，审计榜第 8 条）：`_on_row_activated` 失败时，
+    除了那句原因，还摆出两个**真动作**——「重新搜索当前关键词」（按现在输入框里的字立刻
+    重搜一遍）与「只打开该会话」（不带上那条已经失效的锚点）。动作**没有实现就不出现**：
+    没有查询、没有会话标识、或调用方没接这一路时，那一枚按钮根本不会被摆出来——不是灰着，
+    也不是点了没反应。
     """
 
-    activated = Signal(str, int)
-
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, open_hit=None, research=None, open_session=None,
+                 load_more=None) -> None:
         super().__init__(parent)
+        self._open_hit = open_hit
+        self._research = research
+        self._open_session = open_session
+        self._load_more = load_more
         self.setObjectName("assistant-search-results")
         self._rows: list[_HitRow] = []
         self._pool: list[_HitRow] = []
         self._head = ""
         self._note = ""
+        #: 最近一次**完整**报告的关键词（「重新搜索当前关键词」按它重来）。
+        self._query = ""
+        self._failed_session = ""
+        #: 已经贴在屏上的命中条数（跨续读页累计；标题与"还有 N 条"按它算）。
+        self._shown = 0
+        #: 最近一页的续读事实（下一页的游标；空 = 没有下一页）。
+        self._cursor = ""
         self.hide()
         self._build()
 
@@ -260,42 +353,119 @@ class SessionSearchResults(QFrame):
         self.note_label = QLabel("", self)
         self.note_label.setObjectName("assistant-search-note")
         self.note_label.setWordWrap(True)
+        self.note_label.setTextFormat(Qt.TextFormat.PlainText)
         self.note_label.hide()
         layout.addWidget(self.note_label)
 
+        # 「继续显示」：续读下一页（游标由内核的完整报告给出）。没有下一页就不摆出来。
+        self.more_button = self._action_button(MORE_BUTTON_TEXT, MORE_NAME)
+        self.more_button.clicked.connect(lambda _checked=False: self._on_more())
+        self.more_button.hide()
+        layout.addWidget(self.more_button, 0, Qt.AlignmentFlag.AlignLeft)
+
+        # 两个出口：按需建、按需显（见类文档最后一段）。默认整行收着，不占位。
+        # 竖排（不是并列）：侧栏窄到 200px 时并排放不下两枚完整中文按钮，宁可上下
+        # 各占一行，也不裁字。
+        self._recovery = QWidget(self)
+        self._recovery.setObjectName("assistant-search-recovery-row")
+        recovery_row = QVBoxLayout(self._recovery)
+        recovery_row.setContentsMargins(0, 0, 0, 0)
+        recovery_row.setSpacing(4)
+        self.research_button = self._action_button(RECOVERY_RESEARCH)
+        self.open_session_button = self._action_button(RECOVERY_OPEN_ONLY)
+        self.research_button.setAccessibleDescription("按当前输入框里的关键词重新搜索正文")
+        self.open_session_button.setAccessibleDescription("只打开这条会话，不定位已失效的消息")
+        self.research_button.clicked.connect(lambda _checked=False: self._on_research())
+        self.open_session_button.clicked.connect(lambda _checked=False: self._on_open_session())
+        recovery_row.addWidget(self.research_button, 0, Qt.AlignmentFlag.AlignLeft)
+        recovery_row.addWidget(self.open_session_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self._recovery.hide()
+        layout.addWidget(self._recovery)
+
+    @staticmethod
+    def _action_button(text: str, name: str = RECOVERY_NAME):
+        from PySide6.QtWidgets import QPushButton
+
+        button = QPushButton(text)
+        button.setObjectName(name)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setAutoDefault(False)
+        button.setDefault(False)
+        return button
+
     # ---- 状态 ------------------------------------------------------------
+    def _reset_more(self) -> None:
+        self.more_button.setText(MORE_BUTTON_TEXT)
+        self.more_button.setEnabled(True)
+        self.more_button.hide()
+
     def show_searching(self) -> None:
         """查询已经派出去了（结果还没回来）：一行状态，旧行立刻清掉。"""
         self._clear_rows()
+        self._hide_recovery()
+        self._shown = 0
+        self._cursor = ""
+        self._reset_more()
         self.head_label.setText(SEARCHING_TEXT)
         self.head_label.show()
         self._note = ""
         self._sync_note()
         self.setVisible(True)
 
-    def apply_report(self, report, *, titles_matched: bool = True) -> None:
+    def apply_report(self, report, *, titles_matched: bool = True, append: bool = False) -> None:
         """把一份**完整**报告贴上屏（内核保证：取消时不会有报告）。
 
         ``titles_matched`` 是**列表那一半**的事实（标题/首条消息有没有命中）：没有时
         这句结论要说"标题和正文都没有"，否则用户会以为标题被搜过了。
+
+        ``append=True`` 是**续读下一页**：已有的行不清、不重复；标题按累计条数说，
+        游标换成这一页报告带的那个。空的一页（库在翻页之间变了）如实说"这一页没有
+        更多匹配"，不把上一页的行清掉。
         """
         hits = tuple(getattr(report, "hits", ()) or ())
-        self._clear_rows()
-        for hit in hits[:MAX_ROWS]:
+        if not append:
+            self._clear_rows()
+            self._hide_recovery()
+            self._shown = 0
+        self._query = str(getattr(report, "query", "") or "")
+        painted = hits[:MAX_ROWS]
+        for hit in painted:
             self._append(hit)
-        if hits:
-            self.head_label.setText(f"{HIT_HEAD} · {len(hits)} 条")
-            self.head_label.show()
+        self._shown += len(painted)
+        self._cursor = str(getattr(report, "cursor", "") or "")
+        if self._shown:
+            head = f"{HIT_HEAD} · {self._shown} 条" if append else f"{HIT_HEAD} · {len(painted)} 条"
+            self.head_label.setText(head)
+        elif append:
+            self.head_label.setText(NO_MORE_PAGE_TEXT)
         else:
             self.head_label.setText(NO_HIT_TEXT if titles_matched else NO_HIT_AT_ALL_TEXT)
-            self.head_label.show()
-        self._note = "\n".join(self._notes_for(report, len(hits)))
+        self.head_label.show()
+        self._note = "\n".join(self._notes_for(report, self._shown))
         self._sync_note()
+        self._sync_more(report)
         self.setVisible(True)
+
+    def show_more_pending(self) -> None:
+        """续读已经派出去了：按钮不许再按第二下（第二页回来时重新求值）。"""
+        if self.more_button.isHidden():
+            return
+        self.more_button.setEnabled(False)
+        self.more_button.setText(MORE_PENDING_TEXT)
+
+    def show_more_error(self, text: str) -> None:
+        """续读失败：**不动上一页**，只在脚下说这一页没读到（按钮恢复可再试）。"""
+        self.more_button.setText(MORE_BUTTON_TEXT)
+        self.more_button.setEnabled(True)
+        self._sync_note(f"{MORE_ERROR_PREFIX}{str(text or '').strip()}")
 
     def show_error(self, text: str) -> None:
         """失败：一句人话（带异常类型名），不摆空表。"""
         self._clear_rows()
+        self._hide_recovery()
+        self._shown = 0
+        self._cursor = ""
+        self._reset_more()
         self.head_label.setText(f"{ERROR_PREFIX}{str(text or '').strip()}")
         self.head_label.show()
         self._note = ""
@@ -305,10 +475,38 @@ class SessionSearchResults(QFrame):
     def clear_results(self) -> None:
         """清空并收起（空查询 / 面板释放）。不发布任何半张结果表。"""
         self._clear_rows()
+        self._hide_recovery()
+        self._query = ""
+        self._shown = 0
+        self._cursor = ""
+        self._reset_more()
         self.head_label.setText("")
         self._note = ""
         self._sync_note()
         self.hide()
+
+    # ---- 续读 ------------------------------------------------------------
+    def _sync_more(self, report) -> None:
+        """有下一页游标才摆「继续显示」；按钮上的字与可用性回到默认档。"""
+        self.more_button.setText(MORE_BUTTON_TEXT)
+        self.more_button.setEnabled(True)
+        self.more_button.setVisible(bool(getattr(report, "has_more", False)) and bool(self._cursor))
+
+    def has_more(self) -> bool:
+        """现在**真的**能续读（测试与探针读它；按钮可见性由同一份事实推出来）。
+
+        判据用 `isHidden()` 而不是 `isVisible()`：面板/侧栏没显示时子控件的 `isVisible()`
+        一律是 False，那会把"有下一页"读成"没有"。
+        """
+        return bool(self._cursor) and not self.more_button.isHidden()
+
+    def more_cursor(self) -> str:
+        return self._cursor
+
+    def _on_more(self) -> None:
+        if not callable(self._load_more) or not self._cursor:
+            return
+        self._load_more(self._query, self._cursor)
 
     # ---- 上限自述 --------------------------------------------------------
     @staticmethod
@@ -327,9 +525,50 @@ class SessionSearchResults(QFrame):
             notes.append(TRUNCATED_QUERY_TEXT)
         return notes
 
-    def _sync_note(self) -> None:
-        self.note_label.setText(self._note)
-        self.note_label.setVisible(bool(self._note))
+    def _sync_note(self, activation_error: str = "") -> None:
+        text = "\n".join(filter(None, (activation_error, self._note)))
+        self.note_label.setText(text)
+        self.note_label.setVisible(bool(text))
+
+    # ---- 失效命中的下一步 -------------------------------------------------
+    def _hide_recovery(self) -> None:
+        self._failed_session = ""
+        self._recovery.hide()
+
+    def _show_recovery(self, session_id: str) -> None:
+        """摆出**真能点**的出口；哪一种没有实现，就一枚都不摆（不是灰着）。"""
+        self._failed_session = str(session_id or "")
+        research = callable(self._research) and bool(self._query.strip())
+        open_only = callable(self._open_session) and bool(self._failed_session)
+        self.research_button.setVisible(research)
+        self.open_session_button.setVisible(open_only)
+        self._recovery.setVisible(research or open_only)
+
+    def recovery_actions(self) -> dict:
+        """现在**真的摆出来**的两个出口（读屏/测试用；没摆出来的不在这里）。"""
+        actions = {}
+        if self._recovery.isVisible():
+            if self.research_button.isVisible():
+                actions["research"] = self.research_button
+            if self.open_session_button.isVisible():
+                actions["open_session"] = self.open_session_button
+        return actions
+
+    def _on_research(self) -> None:
+        if callable(self._research):
+            self._hide_recovery()
+            self._research()
+
+    def _on_open_session(self) -> None:
+        if not callable(self._open_session) or not self._failed_session:
+            return
+        session_id, self._failed_session = self._failed_session, ""
+        if self._open_session(session_id) is True:
+            self._sync_note()
+            self._recovery.hide()
+            return
+        self._failed_session = session_id
+        self._sync_note("这条会话也没打开：它可能已经不在了。")
 
     # ---- 行 --------------------------------------------------------------
     def _append(self, hit) -> None:
@@ -349,9 +588,18 @@ class SessionSearchResults(QFrame):
             row.hide()
         self._rows = []
 
-    def _on_row_activated(self, session_id: str, message_index: int) -> bool:
-        self.activated.emit(session_id, message_index)
-        return True
+    def _on_row_activated(self, session_id: str, message_index: int, message_id: str) -> bool:
+        """单一同步接收方：只有明确的 True 才表示打开成功，失败理由就地显示。"""
+        result = self._open_hit(session_id, message_index, message_id) if self._open_hit else None
+        if result is True:
+            self._hide_recovery()
+            self._sync_note()
+            return True
+        reason = result if isinstance(result, str) and result else "会话未能打开，请再试一次。"
+        self._sync_note(f"打不开这条会话：{reason}")
+        # 知道去不了，就得给下一步：重搜当前关键词 / 只打开这条会话。
+        self._show_recovery(session_id)
+        return False
 
     # ---- 查询（测试 / 探针 / 面板）--------------------------------------
     def row_count(self) -> int:
@@ -396,8 +644,9 @@ class SessionSearchController(QObject):
     """把「用户敲了什么」变成「一次可取消的后台查询」的唯一入口。
 
     `searcher_provider` 是一个**无参可调用**：返回内核的 `SessionSearcher`（面板持
-    一个实例，别每次新建——那等于每次付一遍冷态）。它是懒的：真正要查之前不会
-    import 内核、也不会碰会话目录。
+    一个实例，别每次新建——那等于每次付一遍冷态）。它是懒的：`warm()` 之前不会
+    import 内核、也不会碰会话目录；`warm()` 自己在**调用线程（GUI）**上调用它一次
+    （import 只许发生在这里，理由见 `warm()` 的 docstring）。
 
     三个信号：`started(query)`（查询真的进了 worker）、`ready(report)`（完整报告）、
     `failed(text)`（一句人话）。`settled()` 在一次查询**以任何方式**结束后发一次，
@@ -437,17 +686,24 @@ class SessionSearchController(QObject):
             return
         if self._closed:
             return
+        # 新输入立刻作废在途查询的令牌（不等去抖到点）：否则旧查询若在去抖窗口
+        # 内回来，会带着仍有效的令牌贴到新关键词的结果区上。
+        self.cancel()
         self._pending = value
         self._debounce.start()
 
-    def run_now(self, text, *, limit=None) -> bool:
-        """立刻查（跳过去抖；测试与"用户按了回车"这类显式动作）。返回是否真的起了查询。"""
+    def run_now(self, text, *, limit=None, cursor=None) -> bool:
+        """立刻查（跳过去抖；测试与"用户按了回车"这类显式动作）。返回是否真的起了查询。
+
+        `cursor` 只给**同一查询的下一页**（结果区的「继续显示」传上一页报告的那个）；
+        不给就是第一页。游标与查询对不上时内核会抛，这里照常走 failed 那一句。
+        """
         value = str(text or "")
         if not value.strip() or self._closed:
             return False
         self._debounce.stop()
         self._pending = value
-        return self._launch(value, limit=limit)
+        return self._launch(value, limit=limit, cursor=cursor)
 
     def cancel(self) -> None:
         """取消在途查询（含还没到点的去抖）——**不发布任何结果**。"""
@@ -462,18 +718,33 @@ class SessionSearchController(QObject):
     def warm(self) -> bool:
         """把内核的冷态成本（解析会话正文）先付掉，返回是否真的起了一条预热线程。
 
-        只做一次（`_warmed` 钉住）；失败只记日志——预热是旁路，第一次查询自己会付。
+        只做一次（`_warmed` 钉住）；失败只当没预热（不抛、也不记）——预热是旁路，
+        坏了第一次查询自己会付、也会自己把错报给用户。
+
+        **检索器在调用线程（= GUI 线程）上建，worker 只拿建好的对象**：`searcher_provider()`
+        第一次调用会 import 内核与 harness 检索源（`session_search` / `harness_search` /
+        `session`），那是这条路径上唯一的 import。把它留在 worker 里就是「后台线程 import」
+        那族 `0xC0000005`（机理见 `heavy_imports` 的模块 docstring：后台线程 `marshal` 一个
+        `.pyc` 与另一根线程的 GC 撞车，import 锁修不了）。所以 provider 在 `warm()` 里同步
+        调用一次，线程体里只剩 `searcher.warm()`（解析会话文件，零 import）。
+
+        顺带把第一次**查询**也变干净：provider 是同一个实例（面板缓存它），查询 worker 拿到
+        的也是这个建好的 searcher。
         """
         if self._warmed or self._closed:
             return False
         self._warmed = True
+        try:
+            searcher = self._provider()
+        except Exception:  # noqa: BLE001 - 预热是旁路，坏了不许影响第一次查询
+            return False
+        warm = getattr(searcher, "warm", None)
+        if not callable(warm):
+            return False
 
         def _work() -> None:
             try:
-                searcher = self._provider()
-                warm = getattr(searcher, "warm", None)
-                if callable(warm):
-                    warm()
+                warm()
             except Exception:  # noqa: BLE001 - 预热是旁路，坏了不许影响第一次查询
                 pass
 
@@ -500,7 +771,7 @@ class SessionSearchController(QObject):
         if text.strip():
             self._launch(text)
 
-    def _launch(self, text: str, *, limit=None) -> bool:
+    def _launch(self, text: str, *, limit=None, cursor=None) -> bool:
         self.cancel()
         token = self._token
         event = threading.Event()
@@ -508,17 +779,19 @@ class SessionSearchController(QObject):
         self.started.emit(text)
         top = self._limit if limit is None else max(0, int(limit))
         thread = threading.Thread(
-            target=self._work, args=(text, token, event, top),
+            target=self._work, args=(text, token, event, top, str(cursor or "")),
             name="assistant-search", daemon=True)
         self._thread = thread
         thread.start()
         return True
 
-    def _work(self, text: str, token: int, event: threading.Event, limit: int) -> None:
+    def _work(self, text: str, token: int, event: threading.Event, limit: int,
+              cursor: str = "") -> None:
         """worker：只调内核，不碰任何 Qt 对象（结果经队列信号回 GUI）。"""
         try:
             searcher = self._provider()
-            report = searcher.search(text, limit=limit, cancel=event)
+            extra = {"cursor": cursor} if cursor else {}
+            report = searcher.search(text, limit=limit, cancel=event, **extra)
         except Exception as exc:  # noqa: BLE001 - 取消走内核自己的类型判定
             if type(exc).__name__ == "SearchCancelled":
                 return                       # 取消不发布任何结果（内核的承诺）
@@ -545,9 +818,40 @@ class SessionSearchController(QObject):
             pass
 
 
+# ---------------------------------------------------------------- 用户操作留痕
+RECEIPT_TIP = "这次检索只读，不改任何会话内容。"
+
+
+def record_search_receipt(panel, report):
+    """把一次**显式**检索手势记进对话流（`StepBar(action_receipt=True)`）。
+
+    为什么走 StepBar：留痕是"用户做了什么"，不是消息、更不是工具调用。那套组件的
+    `tool_call_count()` 恒为 0，撤回/计数都不认它——与目标条的「你的操作」同一份实现。
+    查不动/没有面板/没有查询词时**什么都不放**（不摆一条空回执）。
+    """
+    if panel is None or report is None:
+        return None
+    query = str(getattr(report, "query", "") or "").strip()
+    layout = getattr(panel, "conversation_layout", None)
+    body = getattr(panel, "conversation_body", None)
+    if not query or layout is None or body is None:
+        return None
+    hits = len(tuple(getattr(report, "hits", ()) or ()))
+    tail = f"这一页 {hits} 条命中" if hits else "没有匹配"
+    from .cards import StepBar
+
+    row = StepBar(body, step_lines=1, action_receipt=True)
+    row.add_line(f"你的操作 · 你检索了「{query}」：{tail}")
+    row.setToolTip(RECEIPT_TIP)
+    layout.insertWidget(max(0, layout.count() - 1), row)
+    return row
+
+
 __all__ = [
-    "DEBOUNCE_MS", "HIT_HEAD", "MAX_ROWS", "NO_HIT_TEXT", "QSS_OBJECTS",
-    "RESULT_LIMIT", "SEARCHING_TEXT", "ERROR_PREFIX", "SessionSearchController",
+    "DEBOUNCE_MS", "HIT_HEAD", "MAX_ROWS", "MORE_BUTTON_TEXT", "MORE_ERROR_PREFIX",
+    "MORE_NAME", "MORE_PENDING_TEXT", "NO_HIT_TEXT", "NO_MORE_PAGE_TEXT", "QSS_OBJECTS",
+    "RECEIPT_TIP", "RECOVERY_OPEN_ONLY", "RECOVERY_RESEARCH", "RESULT_LIMIT",
+    "SEARCHING_TEXT", "ERROR_PREFIX", "SessionSearchController",
     "SessionSearchResults", "TRUNCATED_QUERY_TEXT", "hit_meta", "hit_snippet",
-    "hit_title", "more_text", "role_label", "scan_text",
+    "hit_title", "more_text", "record_search_receipt", "role_label", "scan_text",
 ]

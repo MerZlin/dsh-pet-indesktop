@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -484,6 +485,20 @@ def test_no_product_cleanup_path_deletes_by_pattern():
     assert not offenders, f"产品代码里出现了按通配/整根删除的清理路径：{offenders}"
 
 
+def _shell_cleanup_offenders(source: str) -> list[int]:
+    hits = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+        text = ast.dump(node)
+        if name in {"run", "Popen", "call", "check_call", "check_output"} and "rm -rf" in text:
+            hits.append(node.lineno)
+        elif name in {"rmtree", "rmdir"} and "gettempdir" in text:
+            hits.append(node.lineno)
+    return hits
+
+
 def test_no_shell_level_recursive_delete_in_product_code():
     """⑤ 产品代码里没有 `rm -rf` 这类不限前缀的 shell 清理（脚本里的 mktemp 除外）。"""
     root = Path(__file__).resolve().parents[1] / "pet"
@@ -493,11 +508,14 @@ def test_no_shell_level_recursive_delete_in_product_code():
             source = path.read_text(encoding="utf-8")
         except OSError:  # pragma: no cover
             continue
-        for number, line in enumerate(source.splitlines(), start=1):
-            code = line.split("#", 1)[0]
-            if "rm -rf" in code or "rmtree(" in code and "gettempdir()" in code:
-                offenders.append(f"{path.relative_to(root.parent)}:{number}")
+        for number in _shell_cleanup_offenders(source):
+            offenders.append(f"{path.relative_to(root.parent)}:{number}")
     assert not offenders, offenders
+
+
+def test_shell_cleanup_guard_distinguishes_commands_from_warning_text():
+    assert _shell_cleanup_offenders("subprocess.run('rm -rf /tmp/example', shell=True)") == [1]
+    assert _shell_cleanup_offenders("risky_words = ('rm -rf', 'git reset --hard')") == []
 
 
 # ================================================================== ① OCR 降级可见
@@ -553,6 +571,30 @@ def test_the_image_notice_carries_the_degradation_and_keeps_the_plain_wording():
     assert "本机没有 OCR 模型" in degraded
     assert degraded != context_mod.image_transport_notice(2, False), (
         "降级那句话没有真的接进通知里")
+
+    # planned 还没提交，降级结论未定：不许提前追加"没有作为图片送出"。
+    planned = context_mod.image_transport_notice(2, True)
+    planned_degraded = context_mod.image_transport_notice(
+        2, True, degraded=module.DEGRADE_UNAVAILABLE, engine_note="本机没有 OCR 模型")
+    assert planned_degraded == planned, planned_degraded
+    assert "没有作为图片送出" not in planned_degraded
+    sent = context_mod.image_transport_notice(2, True, submitted=True)
+    sent_degraded = context_mod.image_transport_notice(
+        2, True, submitted=True, degraded=module.DEGRADE_UNAVAILABLE,
+        engine_note="本机没有 OCR 模型")
+    assert sent_degraded == sent, sent_degraded
+    # 其他失败/未送出状态仍带降级事实。
+    for kwargs in (
+        {"declared": False},
+        {"declared": None},
+        {"declared": True, "refused": 1},
+        {"declared": True, "over_budget": True},
+        {"declared": True, "submitted": False},
+    ):
+        text = context_mod.image_transport_notice(
+            2, degraded=module.DEGRADE_UNAVAILABLE,
+            engine_note="本机没有 OCR 模型", **kwargs)
+        assert "没有作为图片送出" in text and "OCR" in text, (kwargs, text)
 
 
 def test_the_lane_reports_the_degradation_it_can_actually_prove(monkeypatch):

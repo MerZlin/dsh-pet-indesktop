@@ -20,6 +20,7 @@ from collections.abc import Iterable
 
 from PySide6.QtCore import QPointF, QRect, QRectF
 
+from . import floor_line
 from . import physics as physics_mod
 from .pet_sprite import INTERACTION_NORMAL, INTERACTION_THROWN
 from .window_placement import corridor_bounds
@@ -84,6 +85,10 @@ class ThrowPhysicsController:
         （2026-10-23 收口：拖拽路径当时仍用纯并集外接，副屏上拖拽照样沉底）。
         单矩形域恒等，行为逐位不变。
         """
+        if getattr(sprite, "floor_returning", False):
+            standing = sprite.standing_rect()
+            if standing is not None:
+                return standing
         clamp_rects = getattr(sprite, "_clamp_rects", None)
         if clamp_rects:
             body_local = sprite._body_local_rect()
@@ -130,6 +135,8 @@ class ThrowPhysicsController:
         remaining = dt
         bounced_any = False
         speed = math.hypot(vx, vy)
+        bounce_stop_vy = floor_line.bounce_stop_vy(
+            getattr(sprite, "floor_returning", False), self._bounce_stop_vy)
 
         # 子步积分（≤8ms/步，对齐 ``window.py::PetWindow._tick_throw_physics``）：单步积分整个
         # dt 会把反弹延迟到 tick 末尾才结算（穿透后的位置被钳回、剩余
@@ -139,7 +146,7 @@ class ThrowPhysicsController:
             step_dt = min(self._max_sub_dt, remaining)
             px, py, vx, vy, bounced = physics_mod.throw_step(
                 px, py, vx, vy, step_dt, left, top, right, bottom,
-                gravity=self._gravity, bounce_stop_vy=self._bounce_stop_vy)
+                gravity=self._gravity, bounce_stop_vy=bounce_stop_vy)
             bounced_any = bounced_any or bounced
             remaining -= step_dt
             speed = math.hypot(vx, vy)
@@ -159,6 +166,8 @@ class ThrowPhysicsController:
             # _plan_move 按加速后的时长量化位移（步态与墙钟失配）
             self._reset_flight_speed(sprite)
             sprite.user_throw = False
+            if getattr(sprite, "floor_returning", False):
+                sprite.floor_returning = False
             sprite.interaction_state = INTERACTION_NORMAL
         else:
             sprite.set_velocity(QPointF(vx, vy))

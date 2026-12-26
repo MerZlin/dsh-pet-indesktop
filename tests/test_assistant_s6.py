@@ -320,9 +320,28 @@ def test_pin_writes_the_reply_text_into_the_assistant_memory(tmp_path):
 
 def test_remember_rejects_credentials_without_writing(tmp_path):
     memory = asst_session.memory(_cfg(tmp_path))
-    reply = asst_notes.remember(memory, "我的 key 是 sk-abcdefghijklmnopqrstuvwxyz012345")
+    result = asst_notes.remember(memory, "我的 key 是 sk-abcdefghijklmnopqrstuvwxyz012345")
+    assert result.kind == asst_notes.REMEMBER_REJECTED
     assert memory.load() == []
-    assert "凭据" in reply or "没存" in reply
+    assert "凭据" in result.reply or "没存" in result.reply
+
+
+def test_remember_returns_structured_created_existing_and_rejected_results(tmp_path):
+    memory = asst_session.memory(_cfg(tmp_path))
+    created = asst_notes.remember(memory, "我的报告都放桌面/周报")
+    assert created.kind == asst_notes.REMEMBER_CREATED
+    assert created.created and not created.existing
+    assert created.state_text == "已记下"
+
+    existing = asst_notes.remember(memory, "我的报告都放桌面/周报")
+    assert existing.kind == asst_notes.REMEMBER_EXISTING
+    assert existing.existing and not existing.created
+    assert existing.state_text == "本来就记得"
+
+    rejected = asst_notes.remember(memory, "我的 key 是 sk-abcdefghijklmnopqrstuvwxyz012345")
+    assert rejected.kind == asst_notes.REMEMBER_REJECTED
+    assert rejected.state_text == "没记下"
+    assert len(memory.load()) == 1
 
 
 # ------------------------------------------------------------------ 关闭收口
@@ -553,10 +572,9 @@ def _drawer_with(tmp_path, tasks, now):
 
 
 def test_b6_rows_are_forty_eight_tall_with_a_mono_time_on_the_right(tmp_path):
-    """§3 任务记录：行高 **48**（设置行同一档）、时间 12 等宽**右对齐**、标题 13/600。
+    """§3 任务记录：行高跟设置行同一档（`theme.SETTINGS_ROW_MIN_H`）、时间 12 等宽**右对齐**、标题 13/600。
 
-    2026-11-21 设置批把行高从 44 提到 48（`theme.SETTINGS_ROW_MIN_H`，与 QSS 的
-    `min-height` 同值）：四格（状态图形/时间/标题/细节）在 48 里居中，不裁字。
+    行高不写死数字：设置行 token 调整（44→48→56）时这一档一起走，不出现两处口径。
     """
     from datetime import datetime
 
@@ -580,18 +598,18 @@ def test_b6_rows_are_forty_eight_tall_with_a_mono_time_on_the_right(tmp_path):
         app.processEvents()
         from pet.assistant import task_log as task_log_mod
 
-        assert row.minimumHeight() == task_log_mod.TASK_ROW_HEIGHT == 48, row.minimumHeight()
-        assert 48 <= row.height() <= 60, row.height()
+        assert row.minimumHeight() == task_log_mod.TASK_ROW_HEIGHT == theme.SETTINGS_ROW_MIN_H, row.minimumHeight()
+        assert theme.SETTINGS_ROW_MIN_H <= row.height() <= 70, row.height()
 
         clock = row.findChild(QLabel, "assistantTaskLogTime")
         assert clock is not None and clock.text() == "09:12"
         assert clock.font().family() == theme.mono_family(), clock.font().family()
         assert clock.alignment() & Qt.AlignmentFlag.AlignRight, "时间列右对齐"
-        assert clock.font().pixelSize() == 12
+        assert clock.font().pixelSize() == theme.AUX_PX
 
         title = row.findChild(QLabel, "assistantTaskLogTitle")
         title.ensurePolished()
-        assert title.font().pixelSize() == 13, title.font().pixelSize()
+        assert title.font().pixelSize() == theme.LIST_TITLE_PX, title.font().pixelSize()
         # 2026-11-21 设置批：标题字重从 600 收到 500（与设置行同一档）
         assert title.font().weight() == title.font().Weight.Medium, (
             title.font().weight())
@@ -903,7 +921,8 @@ def test_a5_a_read_failure_is_never_dressed_up_as_an_empty_state(tmp_path):
     drawer = _a5_drawer(tmp_path, (), load_error=OSError("审计文件读不了"))
     try:
         assert not drawer.error_label.isHidden()
-        assert "读取失败" in drawer.error_label.text()
+        assert "没能读取任务记录" in drawer.error_label.text()
+        assert "重新读取任务记录" in drawer.error_label.text()
         assert "OSError" in drawer.error_label.toolTip(), drawer.error_label.toolTip()
         assert "OSError" not in drawer.error_label.text(), (
             f"技术原文不许端上屏：{drawer.error_label.text()!r}")

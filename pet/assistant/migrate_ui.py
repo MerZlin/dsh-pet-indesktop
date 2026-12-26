@@ -1,6 +1,12 @@
 # -*- coding: utf-8 -*-
 """面板里的**旧数据迁移入口**（R2-Final 任务 A）：预览 → 明确两步 → 导入，进度/结果/拒绝项都在页内。
 
+L2 阅读顺序：先说来源、只读预览与动作，再给结果/拒绝项；三条完整目录（旧数据目录、导入束目录、
+执行引擎数据库）默认收在可展开的「路径明细」里，展开后逐条可选中、可复制完整路径。
+
+S 批次返回：从「设置 · 高级」进入时页首有「返回高级」（Esc 亦可），回到高级页后诊断组保持
+展开、焦点落回迁移入口；键盘 Tab 只在迁移页可见控件与页头返回按钮间循环，Enter/Space 可激活。
+
 为什么是独立模块：`panel.py` 的骨架预算（`test_architecture.ASSISTANT_PANEL_PY_LINE_BUDGET`）
 只允许面板留几行钩子；"迁移这一页长什么样、按钮什么时候能点、结果怎么排"是**新职责**。
 
@@ -16,6 +22,8 @@
 
 线程模型：迁移是阻塞 IO（读旧树 + 建束 + 起 `pet-harness import` 子进程），一律放到工作线程，
 结果经 Qt 信号排队回 GUI 线程；页面被关掉/重建后**迟到结果不落地**（`_token` 自增）。
+worker 侧只有 `qt_delivery.live_signal` 造的两个投递口（weakref，**不持有**本页）：
+页面先被销毁时那一次结局记一句丢弃，线程里不会出现 `RuntimeError`。
 """
 from __future__ import annotations
 
@@ -24,7 +32,8 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -32,12 +41,20 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from .. import qt_delivery
 from . import harness_import
 from . import theme
+from .settings_host import (
+    KeyboardScope,
+    _collect_focusables,
+    _is_tab_target,
+    _scroll_into_view,
+)
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +82,40 @@ APPLY_LABEL = "开始导入"
 APPLY_ARMED_LABEL = "确认导入（会写入执行引擎 数据）"
 PREVIEW_LABEL = "预览（dry-run）"
 CANCEL_LABEL = "取消"
+BACK_LABEL = "返回高级"
+BACK_ACCESSIBLE = "返回高级设置"
+BACK_HINT = "回到设置 · 高级（Esc 也可以；迁移结果与拒绝项会保留）"
+
+#: 来源摘要与路径明细的措辞：读取顺序先说来源/只读/下一步，三条完整目录收在明细里。
+INTRO_TEXT = (
+    "把旧版助手留下的会话、回合账本与任务记录，一次性导入 会话库。"
+    "旧数据只读：导入读的是副本，原文件一个字节都不动。"
+    "先预览看清清单，再明确点击导入。")
+SOURCE_SUMMARY_TEXT = (
+    "旧版助手数据（只读）：会话、回合账本与任务记录；预览不写任何东西。")
+PATHS_TOGGLE_CLOSED = "展开路径明细"
+PATHS_TOGGLE_OPEN = "收起路径明细"
+PATHS_TOGGLE_HINT = (
+    "展开查看旧数据目录、导入束目录与执行引擎数据库的完整路径，可逐条复制")
+COPY_LABEL = "复制"
+COPY_NOTE_TEMPLATE = "已复制完整路径（{}）"
+FACT_TITLES = (
+    ("source", "旧数据目录"),
+    ("bundle", "导入束目录"),
+    ("store", "执行引擎数据库"),
+)
+_SOURCE_CARD_STYLE = (
+    f"QFrame#assistant-migrate-source {{ background: {theme.SIDEBAR_SOFT}; "
+    f"border: 1px solid {theme.BORDER}; "
+    f"border-radius: {theme.RADIUS_FIELD}px; }}")
+
+
+def _allow_wrap(label: QLabel) -> QLabel:
+    """长路径/长结果要按可用宽折行，不许把页面撑出横向滚动条。"""
+    label.setWordWrap(True)
+    label.setMinimumWidth(0)
+    label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    return label
 
 
 def _owns_service_process(assistant) -> bool:
@@ -79,21 +130,46 @@ def _owns_service_process(assistant) -> bool:
     owned = getattr(supervisor, "_owned", None)
     if not profile or not isinstance(owned, dict):
         return False
-    process = owned.get(profile)
-    if process is None:
+    root = getattr(assistant, "root", None)
+    wanted_root = None
+    if root is not None:
+        try:
+            from ..harness_client.transport import canonical_store_root
+
+            wanted_root = canonical_store_root(root)
+        except Exception:  # noqa: BLE001 - 比不出根时只按 profile 找
+            wanted_root = None
+    candidates = []
+    for key, value in owned.items():
+        if isinstance(key, tuple):
+            if key[0] != profile:
+                continue
+            if wanted_root is not None and key[1] and key[1] != wanted_root:
+                continue
+            candidates.append(value)
+        elif key == profile:
+            candidates.append(value)
+    if not candidates:
         return False
-    alive = getattr(process, "alive", None)
-    try:
-        return bool(alive()) if callable(alive) else True
-    except Exception:  # noqa: BLE001 - 问不出来就当不归我
-        return False
+    for process in candidates:
+        alive = getattr(process, "alive", None)
+        try:
+            if (bool(alive()) if callable(alive) else True):
+                return True
+        except Exception:  # noqa: BLE001 - 问不出来就当不归我
+            return True
+    return False
 
 
 class _Signals(QObject):
-    """工作线程 → GUI 线程的两条通道（只投递，不判断）。"""
+    """工作线程 → GUI 线程的两条通道（只投递，不判断）。
+
+    `finished` 带上本次运行的令牌：令牌的比较放到 GUI 线程做（`_on_finished`），
+    worker 帧里因此连 `self._token` 都不用读——页面先死时它只记一句丢弃。
+    """
 
     progressed = Signal(str)
-    finished = Signal(object)
+    finished = Signal(object, int)
 
 
 class MigrationSurface(QWidget):
@@ -127,33 +203,49 @@ class MigrationSurface(QWidget):
         self._apply_assistant = None
         self._status = STATUS_IDLE
         self._started_at = 0.0
+        self._started_apply = False
         self._errors: list[str] = []
         self._rejects: list[dict] = []
+        self._paths_open = False
+        self.copy_buttons: dict[str, QPushButton] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
-        intro = QLabel(
-            "把旧版助手留下的会话、回合账本与任务记录，一次性导入 会话库。"
-            "旧数据只读：导入读的是副本，原文件一个字节都不动。", self)
+        self.back_button = self._button(BACK_LABEL, "assistant-migrate-back")
+        self.back_button.setProperty("variant", "small")
+        self.back_button.setAccessibleName(BACK_ACCESSIBLE)
+        self.back_button.setToolTip(BACK_HINT)
+        self.back_button.setAccessibleDescription(BACK_HINT)
+        self.back_button.clicked.connect(self._on_back_clicked)
+        layout.addWidget(self.back_button, 0, Qt.AlignmentFlag.AlignLeft)
+
+        intro = QLabel(INTRO_TEXT, self)
         intro.setObjectName("assistant-migrate-intro")
-        intro.setWordWrap(True)
         intro.setFont(theme.sans_font(theme.BODY_PX))
+        _allow_wrap(intro)
         layout.addWidget(intro)
 
-        self.facts = QFrame(self)
-        self.facts.setObjectName("assistant-migrate-facts")
-        facts_layout = QGridLayout(self.facts)
-        facts_layout.setContentsMargins(12, 10, 12, 10)
-        facts_layout.setHorizontalSpacing(10)
-        facts_layout.setVerticalSpacing(6)
-        self.source_value = self._fact_row(facts_layout, 0, "旧数据目录")
-        self.bundle_value = self._fact_row(facts_layout, 1, "导入束目录")
-        self.store_value = self._fact_row(facts_layout, 2, "执行引擎数据库")
-        layout.addWidget(self.facts)
+        self.source_card = QFrame(self)
+        self.source_card.setObjectName("assistant-migrate-source")
+        self.source_card.setStyleSheet(_SOURCE_CARD_STYLE)
+        source_layout = QVBoxLayout(self.source_card)
+        source_layout.setContentsMargins(12, 10, 12, 10)
+        source_layout.setSpacing(4)
+        source_caption = QLabel("来源", self.source_card)
+        source_caption.setObjectName("assistant-migrate-fact-caption")
+        source_caption.setFont(theme.sans_font(theme.AUX_PX))
+        source_layout.addWidget(source_caption)
+        self.source_summary = QLabel(SOURCE_SUMMARY_TEXT, self.source_card)
+        self.source_summary.setObjectName("assistant-migrate-source-summary")
+        self.source_summary.setFont(theme.sans_font(theme.AUX_PX))
+        _allow_wrap(self.source_summary)
+        source_layout.addWidget(self.source_summary)
+        layout.addWidget(self.source_card)
 
-        row = QHBoxLayout()
+        self.actions_row = QWidget(self)
+        row = QHBoxLayout(self.actions_row)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
         self.preview_button = self._button(PREVIEW_LABEL, "assistant-migrate-preview")
@@ -169,12 +261,12 @@ class MigrationSurface(QWidget):
         row.addWidget(self.cancel_button)
         row.addWidget(self.refresh_button)
         row.addStretch(1)
-        layout.addLayout(row)
+        layout.addWidget(self.actions_row)
 
         self.status_label = QLabel(STATUS_IDLE, self)
         self.status_label.setObjectName("assistant-migrate-status")
-        self.status_label.setWordWrap(True)
         self.status_label.setFont(theme.sans_font(theme.AUX_PX))
+        _allow_wrap(self.status_label)
         layout.addWidget(self.status_label)
 
         self.steps_row = QWidget(self)
@@ -193,16 +285,16 @@ class MigrationSurface(QWidget):
 
         self.result_label = QLabel("", self)
         self.result_label.setObjectName("assistant-migrate-result")
-        self.result_label.setWordWrap(True)
         self.result_label.setTextFormat(Qt.TextFormat.PlainText)
         self.result_label.setFont(theme.sans_font(theme.BODY_PX))
+        _allow_wrap(self.result_label)
         self.result_label.hide()
         layout.addWidget(self.result_label)
 
         self.rejects_caption = QLabel("", self)
         self.rejects_caption.setObjectName("assistant-migrate-rejects-caption")
-        self.rejects_caption.setWordWrap(True)
         self.rejects_caption.setFont(theme.sans_font(theme.AUX_PX))
+        _allow_wrap(self.rejects_caption)
         self.rejects_caption.hide()
         layout.addWidget(self.rejects_caption)
 
@@ -216,17 +308,153 @@ class MigrationSurface(QWidget):
         self.rejects_layout = QVBoxLayout(self.rejects_body)
         self.rejects_layout.setContentsMargins(0, 0, 0, 0)
         self.rejects_layout.setSpacing(4)
+        self.rejects_layout.addStretch(1)
         self.rejects_scroll.setWidget(self.rejects_body)
         self.rejects_scroll.setMaximumHeight(190)
         self.rejects_scroll.hide()
         layout.addWidget(self.rejects_scroll)
         self._reject_labels: list[QLabel] = []
 
+        self.paths_toggle = QPushButton(PATHS_TOGGLE_CLOSED, self)
+        self.paths_toggle.setObjectName("assistant-migrate-paths-toggle")
+        self.paths_toggle.setProperty("variant", "small")
+        self.paths_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.paths_toggle.setAutoDefault(False)
+        self.paths_toggle.setDefault(False)
+        self.paths_toggle.setCheckable(True)
+        self.paths_toggle.setAccessibleName(PATHS_TOGGLE_CLOSED)
+        self.paths_toggle.setAccessibleDescription(PATHS_TOGGLE_HINT)
+        self.paths_toggle.setToolTip(PATHS_TOGGLE_HINT)
+        self.paths_toggle.toggled.connect(self.set_paths_open)
+        layout.addWidget(self.paths_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+
+        self.facts = QFrame(self)
+        self.facts.setObjectName("assistant-migrate-facts")
+        facts_layout = QGridLayout(self.facts)
+        facts_layout.setContentsMargins(12, 10, 12, 10)
+        facts_layout.setHorizontalSpacing(10)
+        facts_layout.setVerticalSpacing(6)
+        facts_layout.setColumnStretch(1, 1)
+        self.source_value = self._fact_row(facts_layout, 0, "source", "旧数据目录")
+        self.bundle_value = self._fact_row(facts_layout, 1, "bundle", "导入束目录")
+        self.store_value = self._fact_row(facts_layout, 2, "store", "执行引擎数据库")
+        self.facts.hide()
+        layout.addWidget(self.facts)
+
+        self.copy_note = QLabel("", self)
+        self.copy_note.setObjectName("assistant-migrate-copy-note")
+        self.copy_note.setFont(theme.sans_font(theme.AUX_PX))
+        _allow_wrap(self.copy_note)
+        self.copy_note.hide()
+        layout.addWidget(self.copy_note)
+
         layout.addStretch(1)
+        self._keyboard_scope = KeyboardScope(
+            self, contains=self._key_contains, order=self._key_order,
+            escape=self._key_escape)
         self.activate()
 
+    # ------------------------------------------------------------ 键盘范围与返回
+    def _settings_home(self):
+        """从面板页栈找到设置宿主（迁移入口开在设置·高级里时才有）。"""
+        node = self.parentWidget()
+        while node is not None:
+            if callable(getattr(node, "open_settings", None)):
+                host = getattr(node, "settings_host", None)
+                if host is not None:
+                    return node, host
+                return None
+            node = node.parentWidget()
+        return None
+
+    def _panel_back_button(self):
+        node = self.parentWidget()
+        while node is not None:
+            getter = getattr(node, "page_back_button", None)
+            if callable(getter):
+                try:
+                    return getter()
+                except Exception:  # noqa: BLE001
+                    return None
+            node = node.parentWidget()
+        return None
+
+    def _refresh_back_button(self) -> None:
+        self.back_button.setVisible(self._settings_home() is not None)
+
+    def _bind_page_scroll(self) -> None:
+        node = self.parentWidget()
+        while node is not None:
+            if isinstance(node, QScrollArea) and node.objectName() == "assistant-page-scroll":
+                node.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                node.viewport().setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                break
+            node = node.parentWidget()
+
+    def _key_contains(self, watched: QWidget) -> bool:
+        if watched is self or self.isAncestorOf(watched):
+            return True
+        back = self._panel_back_button()
+        return bool(back is not None and watched is back and back.isVisible())
+
+    def _key_order(self) -> list[QWidget]:
+        targets: list[QWidget] = []
+        seen: set[int] = set()
+
+        def add(widget, *, scope):
+            if widget is None or id(widget) in seen:
+                return
+            if not _is_tab_target(widget, scope=scope):
+                return
+            seen.add(id(widget))
+            targets.append(widget)
+
+        add(self._panel_back_button(), scope=None)
+        for widget in _collect_focusables(self, scope=self):
+            add(widget, scope=self)
+        return targets
+
+    def _key_escape(self, watched: QWidget) -> bool:
+        if self._settings_home() is not None:
+            return self.return_to_settings()
+        return False
+
+    def _on_back_clicked(self, _checked: bool = False) -> None:
+        self.return_to_settings()
+
+    def return_to_settings(self) -> bool:
+        """回到「设置 · 高级」并把焦点放回迁移入口；迁移结果与拒绝项不动。"""
+        home = self._settings_home()
+        if home is None:
+            return False
+        panel, host = home
+        try:
+            if panel.current_page() != "settings":
+                panel.open_settings()
+            host.select("drawer")
+            drawer = getattr(panel, "settings_drawer", None)
+            if drawer is not None:
+                groups = getattr(drawer, "groups", ())
+                if len(groups) > 2 and not groups[2].detail_open():
+                    groups[2].set_detail_open(True)
+                button = drawer.findChild(QPushButton, "assistantMigrationBtn")
+                if button is not None:
+                    button.setFocus(Qt.FocusReason.OtherFocusReason)
+                    _scroll_into_view(button)
+                    QTimer.singleShot(
+                        0, button, lambda widget=button: _scroll_into_view(widget))
+            return True
+        except Exception:  # noqa: BLE001 - 返回失败按未处理，交给面板默认出口
+            log.info("迁移页返回高级失败（忽略）", exc_info=True)
+            return False
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        self._refresh_back_button()
+        self._bind_page_scroll()
+
     # ------------------------------------------------------------ 版面小件
-    def _fact_row(self, grid: QGridLayout, row: int, title: str) -> QLabel:
+    def _fact_row(self, grid: QGridLayout, row: int, key: str, title: str) -> QLabel:
         caption = QLabel(title, self.facts)
         caption.setObjectName("assistant-migrate-fact-caption")
         caption.setFont(theme.sans_font(theme.AUX_PX))
@@ -236,8 +464,21 @@ class MigrationSurface(QWidget):
         value.setTextFormat(Qt.TextFormat.PlainText)
         value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         value.setWordWrap(True)
+        value.setMinimumWidth(0)
+        value.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        copy = QPushButton(COPY_LABEL, self.facts)
+        copy.setObjectName(f"assistant-migrate-copy-{key}")
+        copy.setProperty("variant", "small")
+        copy.setCursor(Qt.CursorShape.PointingHandCursor)
+        copy.setAutoDefault(False)
+        copy.setDefault(False)
+        copy.setAccessibleName(f"复制{title}完整路径")
+        copy.setAccessibleDescription(f"把{title}的完整路径复制到剪贴板")
+        copy.clicked.connect(lambda _checked=False, k=key: self.copy_path(k))
+        self.copy_buttons[key] = copy
         grid.addWidget(caption, row, 0, Qt.AlignmentFlag.AlignTop)
         grid.addWidget(value, row, 1)
+        grid.addWidget(copy, row, 2, Qt.AlignmentFlag.AlignTop)
         return value
 
     def _button(self, text: str, name: str) -> QPushButton:
@@ -249,12 +490,61 @@ class MigrationSurface(QWidget):
         button.setAccessibleName(text)
         return button
 
+    def _path_label(self, key: str) -> QLabel:
+        if key == "source":
+            return self.source_value
+        if key == "bundle":
+            return self.bundle_value
+        if key == "store":
+            return self.store_value
+        raise KeyError(key)
+
+    def _path_title(self, key: str) -> str:
+        for candidate, title in FACT_TITLES:
+            if candidate == key:
+                return title
+        raise KeyError(key)
+
+    def paths_open(self) -> bool:
+        return bool(self._paths_open)
+
+    def set_paths_open(self, open: bool) -> None:
+        open = bool(open)
+        self._paths_open = open
+        if self.paths_toggle.isChecked() != open:
+            self.paths_toggle.blockSignals(True)
+            self.paths_toggle.setChecked(open)
+            self.paths_toggle.blockSignals(False)
+        text = PATHS_TOGGLE_OPEN if open else PATHS_TOGGLE_CLOSED
+        self.paths_toggle.setText(text)
+        self.paths_toggle.setAccessibleName(text)
+        self.facts.setVisible(open)
+        if not open:
+            self.copy_note.hide()
+
+    def copy_path(self, key: str) -> bool:
+        label = self._path_label(key)
+        text = label.text()
+        if not text:
+            return False
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is None:
+            return False
+        clipboard.setText(text)
+        self.copy_note.setText(COPY_NOTE_TEMPLATE.format(self._path_title(key)))
+        self.copy_note.show()
+        return True
+
     # ------------------------------------------------------------ 事实与门禁
     def activate(self) -> None:
         """刷新三处路径与"服务在跑"这条门禁（幂等；进页面/点「重新检查」都走这里）。"""
         self.source_value.setText(str(harness_import.default_source(self.config)))
         self.bundle_value.setText(str(harness_import.default_bundle(self.config)))
         self.store_value.setText(str(harness_import.harness_store(self.config)))
+        for label in (self.source_value, self.bundle_value, self.store_value):
+            label.setToolTip(label.text())
+        if self.copy_note.isVisible():
+            self.copy_note.hide()
         self._refresh_gate()
         if self._refusal:
             self.status_label.setText(self._refusal)
@@ -263,6 +553,7 @@ class MigrationSurface(QWidget):
         elif self._status in ("", STATUS_IDLE):
             self.status_label.setText(STATUS_IDLE)
         self._sync_buttons()
+        self._refresh_back_button()
 
     def _refresh_gate(self) -> None:
         """算这一次能不能导入：自己的服务（空闲时）可以先停，别人的服务一律拒绝。"""
@@ -395,6 +686,7 @@ class MigrationSurface(QWidget):
 
     def _start(self, *, apply: bool) -> bool:
         self._busy = True
+        self._started_apply = bool(apply)
         self._apply_assistant = self._own_assistant() if apply else None
         self._token += 1
         token = self._token
@@ -416,13 +708,18 @@ class MigrationSurface(QWidget):
         return True
 
     def _spawn(self, *, apply: bool, token: int) -> None:
-        surface_signals = self._signals
+        # worker 帧里只有投递口与纯数据：投递口是 weakref 句柄（不持有 `_Signals`，
+        # 更不持有本页），`_Signals` 随页面销毁时这一次结局由投递口记一句丢弃。
+        post_progress = qt_delivery.live_signal(
+            self._signals, "progressed", what="旧数据迁移·进度")
+        post_finished = qt_delivery.live_signal(
+            self._signals, "finished", what="旧数据迁移·结局")
         runner = self._runner
         config = self.config
         assistant = self._apply_assistant
 
         def progress(step: str) -> None:
-            surface_signals.progressed.emit(str(step))
+            post_progress(str(step))
 
         def work() -> None:
             try:
@@ -432,8 +729,7 @@ class MigrationSurface(QWidget):
                 report = harness_import.MigrationReport(
                     ok=False, applied=False,
                     errors=(f"{type(exc).__name__}: {exc}",))
-            if token == self._token:
-                surface_signals.finished.emit(report)
+            post_finished(report, token)
 
         thread = threading.Thread(target=work, name="assistant-migrate", daemon=True)
         thread.start()
@@ -446,7 +742,11 @@ class MigrationSurface(QWidget):
         self.status_label.setText(
             f"{self._status}（已用时 {time.monotonic() - self._started_at:.1f}s）")
 
-    def _on_finished(self, report) -> None:
+    def _on_finished(self, report, token: int) -> None:
+        if token != self._token:
+            # 上一次运行的迟到结局（页面没重建、但已经又点了一次）：丢掉并留一句。
+            log.info("旧数据迁移：第 %s 次运行的结果已不是当前这一次，结果丢弃", token)
+            return
         if report is None:
             return
         self._busy = False
@@ -455,8 +755,11 @@ class MigrationSurface(QWidget):
         self._rejects = [dict(item) for item in (getattr(report, "rejects", ()) or ())]
         self._errors = [str(item) for item in (getattr(report, "errors", ()) or ())]
         elapsed = float(getattr(report, "elapsed_ms", 0) or 0) / 1000.0
-        self._status = (f"{'导入完成' if getattr(report, 'applied', False) else '预览完成'}"
-                        f"（{elapsed:.1f}s）")
+        if getattr(report, "ok", False):
+            verb = ("导入完成" if getattr(report, "applied", False) else "预览完成")
+        else:
+            verb = "导入失败" if self._started_apply else "预览失败"
+        self._status = f"{verb}（{elapsed:.1f}s）"
         self.status_label.setText(self._status)
         self._render_steps()
         self._render_result(report)
@@ -541,11 +844,11 @@ class MigrationSurface(QWidget):
                 f"{item.get('reason', '')} · {item.get('file', '')}"
                 f" — {item.get('detail', '')}", self.rejects_body)
             row.setObjectName("assistant-migrate-reject")
-            row.setWordWrap(True)
             row.setTextFormat(Qt.TextFormat.PlainText)
             row.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             row.setFont(theme.sans_font(theme.AUX_PX))
-            self.rejects_layout.addWidget(row)
+            _allow_wrap(row)
+            self.rejects_layout.insertWidget(self.rejects_layout.count() - 1, row)
             self._reject_labels.append(row)
         self.rejects_scroll.show()
 

@@ -18,9 +18,10 @@
 └──────────────────────────────────────────────┘
 ```
 
-四条纪律：**标题在上、列表在下**；计数是**真实完成数/总数**；进行中的那一项与全部计数
-细节挂在 tooltip / 可访问描述里（标题行不再堆一长串计数）；**行内不写状态文字**——状态
-由自绘图形表达（`activity_dock.StatusGlyph`），屏上不再出现 `✓ 完成 ·` 这种调试句式。
+四条纪律：**标题在上、列表在下**；计数是**真实完成数/总数**（含超出行数的条目）；
+折叠时标题行中间保留当前项 / 当前动作，完整说明仍在 tooltip / 可访问描述里；
+**行内不写状态文字**——状态由自绘图形表达（`activity_dock.StatusGlyph`），屏上不再出现
+`✓ 完成 ·` 这种调试句式。
 
 **为什么单独一个模块**：`pet/assistant/panel.py` 已经 8100+ 行且带着行预算。清单的排版、
 逐行图形、标题行的计数、"还有 N 项"的门槛、三态（空/正常/超多）的判断全部落在这里；
@@ -149,30 +150,40 @@ def _row_of(item) -> tuple[str, str] | None:
     return status, text
 
 
+def _valid_rows(items) -> list[tuple[str, str]]:
+    """账本里所有能画的 ``(状态, 正文)`` 行（不截断：计数必须数全，不数看得见的）。"""
+    rows: list[tuple[str, str]] = []
+    for item in items or ():
+        row = _row_of(item)
+        if row is not None:
+            rows.append(row)
+    return rows
+
+
 def visible_rows(items) -> tuple[list[tuple[str, str]], int]:
     """``(要画的 (状态, 正文) 行, 没画出来的条数)``。
 
     顺序就是账本顺序（模型写的顺序 = 执行顺序）：不按状态重排——重排会让做完的往下沉，
     用户每次刷新都要重新找自己刚看的那一项。
     """
-    rows: list[tuple[str, str]] = []
-    total = 0
-    for item in items or ():
-        row = _row_of(item)
-        if row is None:
-            continue
-        total += 1
-        if len(rows) < MAX_VIEW_ROWS:
-            rows.append(row)
-    return rows, max(0, total - len(rows))
+    rows = _valid_rows(items)
+    return rows[:MAX_VIEW_ROWS], max(0, len(rows) - MAX_VIEW_ROWS)
+
+
+def status_counts(items) -> dict[str, int]:
+    """按状态数**全部合法条目**（不是只数屏幕上画出来的那几行）。"""
+    rows = _valid_rows(items)
+    result = {"total": len(rows), plan.STATUS_PENDING: 0,
+              plan.STATUS_IN_PROGRESS: 0, plan.STATUS_DONE: 0}
+    for status, _text in rows:
+        result[status] = result.get(status, 0) + 1
+    return result
 
 
 def progress_counts(items) -> tuple[int, int]:
     """``(完成数, 总数)``——标题行右侧那个计数的**唯一来源**（读的是同一份账本）。"""
-    rows, hidden = visible_rows(items)
-    total = len(rows) + int(hidden or 0)
-    done = sum(1 for status, _text in rows if status == plan.STATUS_DONE)
-    return done, total
+    counts = status_counts(items)
+    return counts[plan.STATUS_DONE], counts["total"]
 
 
 def progress_text(items) -> str:
@@ -183,7 +194,7 @@ def progress_text(items) -> str:
 
 def header_state(items) -> str:
     """标题行左边那颗图形：进行中 → 待办 → 完成的优先级（一眼看出这一份清单在动）。"""
-    rows, _hidden = visible_rows(items)
+    rows = _valid_rows(items)
     states = [status for status, _text in rows]
     if plan.STATUS_IN_PROGRESS in states:
         return STATE_RUNNING
@@ -194,16 +205,31 @@ def header_state(items) -> str:
     return STATE_PENDING
 
 
+def current_text(items) -> str:
+    """折叠时留在标题行中间的**当前项 / 当前动作**（完整清单里优先进行中项）。"""
+    rows = _valid_rows(items)
+    if not rows:
+        return ""
+    for status, text in rows:
+        if status == plan.STATUS_IN_PROGRESS:
+            return f"进行中「{text}」"
+    for status, text in rows:
+        if status == plan.STATUS_PENDING:
+            return f"待办「{text}」"
+    return "全部完成"
+
+
 def summary_text(items) -> str:
     """tooltip / 可访问描述那一整句（**不上屏**：标题行只放标题 + 计数）。
 
     计数与"进行中「…」"的措辞直接取 :func:`plan.detail_line`——活动播报行用的是同一份
     口径，两处不同就是"同一件事在屏上被说成两句不同的话"。
     """
-    rows, _hidden = visible_rows(items)
+    rows = _valid_rows(items)
     if not rows:
         return ""
-    return f"{HEADER_TITLE} · {plan.detail_line(items)}"
+    normalized = [{"text": text, "status": status} for status, text in rows]
+    return f"{HEADER_TITLE} · {plan.detail_line(normalized)}"
 
 
 def hidden_line(hidden) -> str:
@@ -276,12 +302,22 @@ class PlanTodoView(QFrame):
         # 均匀撑开，看起来像一堆空行）。
         self._body_layout.addStretch(1)
 
-        #: 逐行控件池 `(图形, 正文列)`；重建时逐条回收，池子长度 = 上一次要画的行数
-        self._rows: list[tuple[StatusGlyph, QLabel]] = []
-        #: 上一次画上去的签名 `(行, 隐藏数)`；没变就一次控件操作都不做。
+        #: 逐行控件池 `(行容器, 图形, 正文列)`；重建时逐条回收，池子长度 = 上一次要画的行数
+        self._rows: list[tuple[QWidget, StatusGlyph, QLabel]] = []
+        #: 上一次画上去的签名 `(行, 隐藏数, 版本)`；没变就一次控件操作都不做。
         self._signature: tuple | None = ()
         #: tooltip / 可访问描述那一段字（`apply()` 算一次，展开/收起时不再重算账本）
         self._summary = ""
+        #: 全部合法条目的真实计数（含超出 `MAX_VIEW_ROWS` 没画出来的行）。
+        self._counts: tuple[int, int] = (0, 0)
+        self._status_counts: dict[str, int] = {
+            "total": 0, plan.STATUS_PENDING: 0,
+            plan.STATUS_IN_PROGRESS: 0, plan.STATUS_DONE: 0}
+        #: 折叠时留在标题行里的当前项 / 当前动作。
+        self._current = ""
+        #: 清单对应的**计划版本**（`planRevision.revision`；0 = 引擎没报过，老会话就是这样）。
+        #: 它不是说"完成到第几项"，只是"这一份清单是哪一版"——版本与进度各说各的。
+        self._revision = 0
         self._expanded = False
 
         self.setVisible(False)
@@ -311,10 +347,16 @@ class PlanTodoView(QFrame):
         return self.header.meta_text()
 
     def counts(self) -> tuple[int, int]:
-        """屏上这份清单的 ``(完成数, 总数)``。"""
-        rows = self._signature[0] if self._signature else ()
-        done = sum(1 for status, _text in rows if status == plan.STATUS_DONE)
-        return done, len(rows)
+        """这份清单的 ``(完成数, 总数)``：数全部合法条目，不是只数画出来的行。"""
+        return self._counts
+
+    def status_counts(self) -> dict[str, int]:
+        """按状态的计数（``total`` / 待办 / 进行中 / 完成），全部合法条目都算。"""
+        return dict(self._status_counts)
+
+    def current_text(self) -> str:
+        """折叠时标题行中间保留的当前项 / 当前动作。"""
+        return self._current
 
     def summary(self) -> str:
         """tooltip / 可访问描述那一句（含进行中项与全部计数；**不上屏**）。"""
@@ -349,18 +391,33 @@ class PlanTodoView(QFrame):
         """超出门槛时的补充说明；没有就是空串。"""
         return self._more.text()
 
+    def revision(self) -> int:
+        """这一份清单对应的计划版本（`planRevision.revision`；0 = 引擎没报过）。"""
+        return int(self._revision)
+
     # ---- 画 -------------------------------------------------------------
-    def apply(self, items) -> bool:
+    def apply(self, items, revision=0) -> bool:
         """按账本重画；签名没变就返回 ``False``（一次控件操作都不做）。
 
         空清单 = 安静收起（没有占位文案）；条目变多/变少/换状态都只重画变化的那些行。
+
+        ``revision`` 是**引擎报的计划版本**（`receipt.planRevision.revision`，Astra §4）：
+        只进悬停/无障碍描述，不改「完成 N/M」——那份计数只能来自计划条目本身。
+        0 = 老引擎没报过（旧行为逐字不变）。
         """
         rows, hidden = visible_rows(items)
-        signature = (tuple(rows), int(hidden))
+        version = max(0, int(revision or 0))
+        signature = (tuple(rows), int(hidden), version)
         if signature == self._signature:
             return False
         self._signature = signature
+        self._revision = version
         self._summary = summary_text(items) if rows else ""
+        self._counts = progress_counts(items) if rows else (0, 0)
+        self._status_counts = status_counts(items) if rows else {
+            "total": 0, plan.STATUS_PENDING: 0,
+            plan.STATUS_IN_PROGRESS: 0, plan.STATUS_DONE: 0}
+        self._current = current_text(items) if rows else ""
 
         empty = not rows
         if empty:
@@ -390,19 +447,27 @@ class PlanTodoView(QFrame):
         """标题行：图形 + `当前进度` + 真实计数；长描述只进 tooltip / 可访问描述。"""
         state = header_state(items)
         self.header.set_glyph(state)
-        done, total = progress_counts(items)
+        done, total = self._counts
         self.header.set_meta(f"完成 {done}/{total}" if total else "")
+        # 计划版本进 tooltip：它是引擎报的（`planRevision`），不是从正文里数的；
+        # 没报过（0 = 老引擎/老会话）就一个字都不加，旧文案逐字不变。
+        version = f"计划 rev {self._revision}" if self._revision else ""
+        # 当前项在折叠标题行里会按宽度省略；完整原文也留在 tooltip / 可访问描述里。
+        current = "" if self._expanded else self._current
+        head = "\n".join(filter(None, (self._summary, current, version)))
         self.header.setToolTip(
-            (self._summary + ("\n\n" if self._summary else ""))
+            (head + ("\n\n" if head else ""))
             + ("收起清单" if self._expanded else "展开清单"))
         self.header.setAccessibleName(
             " ".join(filter(None, (HEADER_TITLE, f"完成 {done}/{total}" if total else ""))))
-        self.header.setAccessibleDescription(self._summary)
+        self.header.setAccessibleDescription(head)
 
     def _sync_body(self) -> None:
-        """正文显隐 + 展开标记（标题行的三角由 `ActivityHeader` 自绘）。"""
+        """正文显隐 + 展开标记 + 折叠时的当前项（标题行的三角由 `ActivityHeader` 自绘）。"""
         visible = bool(self._summary) and self._expanded
         self.header.set_expanded(visible)
+        # 展开时逐行清单已经摆出当前项；折叠时才把当前项 / 当前动作留在标题行中间。
+        self.header.set_current("" if visible else self._current)
         self.body.setVisible(visible)
         if visible:
             self._refit_scroll()
@@ -520,11 +585,13 @@ __all__ = [
     "SCROLL_OBJECT",
     "STATUS_GLYPHS",
     "TEXT_OBJECT",
+    "current_text",
     "glyph_state",
     "header_state",
     "hidden_line",
     "progress_counts",
     "progress_text",
+    "status_counts",
     "status_label",
     "summary_text",
     "visible_rows",

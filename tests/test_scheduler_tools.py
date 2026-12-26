@@ -249,7 +249,7 @@ def test_no_surface_and_store_blocked_are_audited(qt_app, tmp_path, monkeypatch)
     ]
 
     blocked = Harness(tmp_path / "blocked")
-    monkeypatch.setattr(blocked.service._store, "save_tasks", lambda tasks: False)  # noqa: SLF001
+    monkeypatch.setattr(blocked.service._store, "save_tasks", lambda tasks, **kwargs: False)  # noqa: SLF001
     assert _handler(blocked, "schedule_create")(_draft()).code == model.REJECT_STORE_BLOCKED
     rows = _anomalies(blocked)
     assert [(row["code"], row["detail"]) for row in rows] == [
@@ -418,7 +418,7 @@ def test_s11_no_surface_means_no_card(qt_app, tmp_path):
 
 def test_s11_store_blocked_keeps_tasks_unchanged(qt_app, tmp_path, monkeypatch):
     harness = Harness(tmp_path)
-    monkeypatch.setattr(harness.service._store, "save_tasks", lambda tasks: False)  # noqa: SLF001
+    monkeypatch.setattr(harness.service._store, "save_tasks", lambda tasks, **kwargs: False)  # noqa: SLF001
     handler = _handler(harness, "schedule_create")
     outcome = handler(_draft())
     assert outcome.code == model.REJECT_STORE_BLOCKED

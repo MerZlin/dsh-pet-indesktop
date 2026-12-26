@@ -908,16 +908,22 @@ def validation_problems_for(paths) -> list[str]:
     return problems
 
 
-def attachment_prompt_for(paths, *, strict: bool = False) -> str:
+def attachment_prompt_for(paths, *, strict: bool = False, on_progress=None) -> str:
     """文本/Word/表格/幻灯片/PDF 附件读进上下文（超预算截断并说明），图片只报一行表头。
 
     `strict=True` 时读取失败直接抛 `AttachmentContentError`，宿主必须终止发送并保留
     输入；默认仍是"把失败写进正文"，供既有聊天窗沿用。
     **截断不等于失败**：撞上字数/页数上界时照常带上已取到的部分，并把原因写进正文。
+
+    `on_progress` 每**开始读一份**附件调用一次（可选，纯通知，不许在里面做判断）：宿主用
+    它把"还在动"告诉那条等待的空闲阈值，免得读完了 9 份、正在读第 10 份时被当成卡死。
     """
     blocks = []
     text_budget = MAX_TEXT_TOTAL_CHARS
     for path in send_snapshot(paths):
+        if on_progress is not None:
+            # 一份一份地报"还在动"：读第 k 份的这段时间就是这个空闲阈值要覆盖的那一步。
+            on_progress()
         header = f"附件：{path.name}（{mimetypes.guess_type(path.name)[0] or 'application/octet-stream'}）"
         if attachment_is_text(path):
             truncated = False
@@ -1010,16 +1016,20 @@ def attachment_prompt_for(paths, *, strict: bool = False) -> str:
     return "\n\n".join(blocks)
 
 
-def image_payloads_for(paths, *, strict: bool = False) -> tuple[list[dict], list[str]]:
+def image_payloads_for(paths, *, strict: bool = False, on_progress=None) -> tuple[list[dict], list[str]]:
     """图片附件 → 既有的 `image_url` 段（vision 通道）。
 
     返回 `(payloads, notices)`：`notices` 是**非严格**模式下"该图超限，未包含在消息中"
     这类要给用户看的原因（纯函数不发信号，宿主自己决定怎么显示）。`strict=True` 时
     "图片被删/超限/读不出来"直接抛 `AttachmentContentError`，`notices` 恒为空。
+
+    `on_progress` 与 `attachment_prompt_for` 同一条口径：每开始读一份就报一次"还在动"。
     """
     payloads = []
     notices = []
     for path in send_snapshot(paths):
+        if on_progress is not None:
+            on_progress()
         mime = mimetypes.guess_type(path.name)[0] or ""
         if not mime.startswith("image/"):
             continue
@@ -1045,7 +1055,7 @@ def image_payloads_for(paths, *, strict: bool = False) -> tuple[list[dict], list
     return payloads, notices
 
 
-def prepare_send_payload(paths) -> AttachmentSendPayload:
+def prepare_send_payload(paths, *, on_progress=None) -> AttachmentSendPayload:
     """发送侧取材**一次做完**（校验 + 文本/文档正文 + 图片 base64），返回纯数据。
 
     这是助手面板交给 worker 线程的唯一入口：GUI 线程拿一份 `send_snapshot` 进来，
@@ -1053,17 +1063,22 @@ def prepare_send_payload(paths) -> AttachmentSendPayload:
 
     失败分两类、**都留在返回值里**（不抛）：`problems`（校验被拒）与 `error`（取材
     失败的一句话）。宿主按旧文案分别上屏，输入与附件不许因此丢掉。
+
+    `on_progress` 是给等待方的"还在动"（见 `pet/prepare_wait.Progress`）：校验一次、
+    正文每份一次、图片每份一次，都报。它不做判断，也不许抛。
     """
     started = time.perf_counter()
     snapshot = send_snapshot(paths)
+    if on_progress is not None:
+        on_progress()
     problems = validation_problems_for(snapshot)
     if problems:
         return AttachmentSendPayload(
             problems=tuple(problems), paths=snapshot,
             elapsed=time.perf_counter() - started)
     try:
-        prompt = attachment_prompt_for(snapshot, strict=True)
-        images, _notices = image_payloads_for(snapshot, strict=True)
+        prompt = attachment_prompt_for(snapshot, strict=True, on_progress=on_progress)
+        images, _notices = image_payloads_for(snapshot, strict=True, on_progress=on_progress)
     except AttachmentContentError as exc:
         return AttachmentSendPayload(
             error=str(exc), paths=snapshot, elapsed=time.perf_counter() - started)

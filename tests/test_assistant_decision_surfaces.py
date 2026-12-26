@@ -6,9 +6,9 @@
 
 ```
 ┌──────────────────────────────────────────────┐
-│ 需要授权 / 需要回答 / 需要确认                 │ ← 小类目 12/500
+│ 需要授权 / 需要回答 / 需要确认                 │ ← 小类目 13/500
 │ 允许肥鱼写入「项目笔记.md」吗？                 │ ← 问句 16/500，可折行
-│ 预览 / 一句提示                                │ ← 12 / 13
+│ 预览 / 一句提示                                │ ← 提示 13
 │                        [次动作] [主动作]       │ ← 右端，安全侧在左
 └──────────────────────────────────────────────┘
 ```
@@ -268,7 +268,7 @@ def _decision_cards(panel) -> list[QWidget]:
 
 
 def test_the_decision_cards_share_one_skeleton(tmp_path):
-    """小类目 12/500 → 问句 16/500 → 提示 12；卡是 FIELD + LINE + 20px + 16px 内距。"""
+    """小类目 13/500 → 问句 16/500 → 提示 13；卡是 FIELD + LINE + 20px + 16px 内距。"""
     panel, _service, _config = _shell(tmp_path)
     try:
         _lane_obj, question = _show_question(panel)
@@ -280,7 +280,7 @@ def test_the_decision_cards_share_one_skeleton(tmp_path):
         assert kicker.text() == "需要回答", kicker.text()
         assert ask.text() == "你希望按优先级还是按截止时间排列？", ask.text()
         assert ask.font().pixelSize() == 16, ask.font().pixelSize()
-        assert kicker.font().pixelSize() == 12, kicker.font().pixelSize()
+        assert kicker.font().pixelSize() == theme.AUX_PX, kicker.font().pixelSize()
         margins = card.layout().contentsMargins()
         assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (
             theme.ACTIVITY_PAD_X, theme.ACTIVITY_PAD_Y,
@@ -335,7 +335,7 @@ def test_the_decision_buttons_have_visible_focus_and_disabled_states():
     assert disabled["color"].upper() == theme.INK_MUTED.upper(), disabled
     assert disabled["background"].upper() == theme.FIELD.upper(), disabled
     hover = table['QPushButton[decisionAction="true"]:hover']
-    assert hover.get("background", "").upper() == "RGBA(61, 81, 146, 0.08)", hover
+    assert hover.get("background", "").upper() == theme.TOKENS["HOVER"].upper(), hover
     primary = table['QPushButton[decisionAction="true"][primary="true"]']
     assert primary["background"].upper() == theme.PRIMARY.upper(), primary
     card = table[f"QFrame#{CARD_OBJECT}"]
@@ -429,11 +429,14 @@ def test_three_decisions_fit_the_narrow_window(tmp_path):
             holder = dock.holder(key)
             assert holder.height() >= holder.layout().itemAt(0).widget().minimumSizeHint().height(), (
                 key, holder.height())
-            scroll.ensureWidgetVisible(holder)
-            app.processEvents()
-            top = holder.mapTo(viewport, QPoint()).y()
-            assert 0 <= top and top + holder.height() <= viewport.height() + 1, (
-                key, top, holder.height(), viewport.height())
+            for button in holder.findChildren(QPushButton):
+                if not button.isVisibleTo(holder):
+                    continue
+                dock._reveal_widget(button)
+                app.processEvents()
+                top = button.mapTo(viewport, QPoint()).y()
+                assert 0 <= top and top + button.height() <= viewport.height() + 1, (
+                    key, button.text(), top, button.height(), viewport.height())
             dock._on_switcher_clicked()
             app.processEvents()
     finally:
@@ -727,8 +730,6 @@ def test_the_dock_scrolls_instead_of_squeezing_the_cards(tmp_path):
     """
     from PySide6.QtCore import QPoint as _QPoint
 
-    from pet.assistant.decision_dock import decision_budget
-
     for width, height in ((860, 580), (940, 680), (1440, 900)):
         panel, _service, _config = _shell(tmp_path, width, height)
         try:
@@ -755,7 +756,7 @@ def test_the_dock_scrolls_instead_of_squeezing_the_cards(tmp_path):
                 approval.allow_button.mapTo(approval, _QPoint()))
             assert not diff.intersects(buttons), (width, height, diff.getRect(), buttons.getRect())
             # 折叠之后"内容高度"= 展开的那一张（+ 切换行）：放得下就没有滚动条。
-            budget = decision_budget(panel.conversation_page.height(), composer.height())
+            budget = dock.height()
             expanded_card = dock.holder(dock.expanded_key()).layout().itemAt(0).widget()
             needed = expanded_card.sizeHint().height()
             maximum = scroll.verticalScrollBar().maximum()
@@ -768,14 +769,16 @@ def test_the_dock_scrolls_instead_of_squeezing_the_cards(tmp_path):
             for key in dock.keys_with_content():
                 card = dock.holder(key).layout().itemAt(0).widget()
                 dock._expanded = key
+                dock._selected = None
                 dock._apply_fold()
-                scroll.ensureWidgetVisible(card)
                 app.processEvents()
                 assert not card.parentWidget().isHidden(), (
                     width, height, card.objectName(), "切过去之后仍然藏着")
                 for button in card.findChildren(QPushButton):
                     if not button.isVisibleTo(card):
                         continue
+                    dock._reveal_widget(button)
+                    app.processEvents()
                     top = button.mapTo(scroll.viewport(), _QPoint()).y()
                     rect = button.rect()
                     assert 0 <= top and top + rect.height() <= viewport_h, (
@@ -835,8 +838,8 @@ def test_the_approval_labels_take_their_type_from_the_sheet_only(tmp_path):
         assert card.question_label.font().pixelSize() == 16, card.question_label.font().pixelSize()
         assert card.question_label.font().weight() == theme.sans_font(16).weight() or (
             card.question_label.font().weight() >= 500)
-        assert card.info_label.font().pixelSize() == 12, card.info_label.font().pixelSize()
-        assert card.shield_label.font().pixelSize() == 12, card.shield_label.font().pixelSize()
+        assert card.info_label.font().pixelSize() == theme.AUX_PX, card.info_label.font().pixelSize()
+        assert card.shield_label.font().pixelSize() == theme.AUX_PX, card.shield_label.font().pixelSize()
         # 说明与问句同一条左缘（内距仍在，且值与改前一致）
         assert _content_left(card.info_label, panel) == _content_left(card.question_label, panel)
 
@@ -855,7 +858,7 @@ def test_the_approval_labels_take_their_type_from_the_sheet_only(tmp_path):
         assert info["color"].upper() == theme.INK_MUTED.upper(), info
         shield = table["QLabel#assistant-approval-shield-label"]
         assert shield["color"].upper() == theme.WARN_TEXT.upper(), shield
-        assert shield["font-size"] == "12px" and shield["font-weight"] == "500", shield
+        assert shield["font-size"] == f"{theme.AUX_PX}px" and shield["font-weight"] == "500", shield
     finally:
         panel.close()
         panel.deleteLater()
@@ -971,7 +974,7 @@ def test_the_switcher_is_one_light_text_line_not_another_card(tmp_path):
         rule = table["QPushButton#assistant-decision-dock-switcher"]
         assert rule["background"] == "transparent", rule
         assert rule["border"] == "1px solid transparent", rule  # 常态没有框，只有焦点那圈
-        assert rule["font-size"] == "12px", rule
+        assert rule["font-size"] == f"{theme.AUX_PX}px", rule
         assert rule["color"].upper() == theme.INK_3.upper(), rule
         focus = table["QPushButton#assistant-decision-dock-switcher:focus"]
         assert theme.PRIMARY.upper() in focus["border"].upper(), focus

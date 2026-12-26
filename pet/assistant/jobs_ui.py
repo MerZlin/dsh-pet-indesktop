@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 from . import jobs as jobs_mod
 from . import terminal_report
 from . import theme
+from .status_words import status_word
 
 #: QSS 里认的 objectName（`assistant_styles.qss` 的「任务中心」段按它们取样式）。
 QSS_OBJECTS = (
@@ -64,14 +65,14 @@ QSS_OBJECTS = (
 #: 句话只有一个出处（`terminal_report`）。这里从那个常量派生，免得卡片与状态行
 #: 各写一遍、改一处漏一处。
 STATUS_LABELS = {
-    jobs_mod.STATUS_QUEUED: "排队中",
-    jobs_mod.STATUS_RUNNING: "运行中",
+    jobs_mod.STATUS_QUEUED: status_word(jobs_mod.STATUS_QUEUED),
+    jobs_mod.STATUS_RUNNING: status_word(jobs_mod.STATUS_RUNNING),
     # H0-F06 的下游：断链之后结果未知。既不是「运行中」（假忙），也不是「失败」
     # （替未知下结论）——用户在任务记录里看到的就是这三个字。
-    jobs_mod.STATUS_UNCONFIRMED: "未确认",
-    jobs_mod.STATUS_DONE: "已完成",
-    jobs_mod.STATUS_FAILED: "失败",
-    jobs_mod.STATUS_CANCELLED: "已取消",
+    jobs_mod.STATUS_UNCONFIRMED: status_word(jobs_mod.STATUS_UNCONFIRMED),
+    jobs_mod.STATUS_DONE: status_word(jobs_mod.STATUS_DONE),
+    jobs_mod.STATUS_FAILED: status_word(jobs_mod.STATUS_FAILED),
+    jobs_mod.STATUS_CANCELLED: status_word(jobs_mod.STATUS_CANCELLED),
     # W30-N07：中性终止。既不是「已完成」（没有验证过），也不是「失败」（答复交付了）。
     jobs_mod.STATUS_DELIVERED_UNVERIFIED:
         terminal_report.DELIVERED_UNVERIFIED_STATE.rstrip("。"),
@@ -84,8 +85,8 @@ OWNER_CLOSED_TEXT = "已取消"
 
 #: 区块标题的前四个字 + 任务条数。
 HEAD_PREFIX = "正在跑"
-#: 停止按钮的文案（动作动词，不是"叉"）。
-STOP_TEXT = "停止"
+#: 停止按钮的文案：页头那颗是「停止这一轮」，行内这颗点明停的是这一项任务。
+STOP_TEXT = "停止任务"
 
 #: 行内间距（4 栅格）与行内边距。
 ROW_PAD_X = 12
@@ -230,11 +231,15 @@ class _JobRow(QFrame):
         self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_button.setAutoDefault(False)
         self.stop_button.setDefault(False)
-        self.stop_button.setAccessibleName("停止这个任务")
-        self.stop_button.clicked.connect(self._request_stop)
+        self.stop_button.setAccessibleName(STOP_TEXT)
+        # 与后台服务/子任务同一份确认节奏（`InlineConfirm`：3 秒内再点一次才停）。
+        from .background_view import InlineConfirm
+
+        self._stop_confirm = InlineConfirm(self.stop_button, self._request_stop)
         layout.addWidget(self.stop_button, 0, Qt.AlignmentFlag.AlignTop)
 
     def bind(self, job, on_stop) -> None:
+        previous = self._job_id
         self._job_id = str(getattr(job, "job_id", "") or "")
         self._on_stop = on_stop
         title = str(getattr(job, "title", "") or "").strip() or "一个任务"
@@ -245,13 +250,19 @@ class _JobRow(QFrame):
         style = self.state_label.style()
         style.unpolish(self.state_label)
         style.polish(self.state_label)
-        self.stop_button.setAccessibleName(f"停止「{title}」")
+        self.stop_button.setAccessibleName(f"{STOP_TEXT}「{title}」")
+        self.stop_button.setToolTip(f"只停止这一项任务：{title}。请在 3 秒内再次点击确认")
+        if self._job_id != previous:
+            self._stop_confirm.reset()
 
     def job_id(self) -> str:
         return self._job_id
 
     def row_text(self) -> str:
-        return f"{self.title_label.text()}\n{self.meta_label.text()}"
+        meta = self.meta_label.text()
+        state = self.state_label.text()
+        return f"{self.title_label.text()}\n{state} · {meta}" if meta else (
+            f"{self.title_label.text()}\n{state}")
 
     def _request_stop(self) -> None:
         if callable(self._on_stop):
@@ -291,29 +302,44 @@ class JobsStrip(QWidget):
 
     # ---- 数据 ------------------------------------------------------------
     def apply(self, jobs) -> None:
-        """按一份快照重画（**只认活动任务**；空 → 收起整块）。"""
+        """按一份快照重画（**只认活动任务**；空 → 收起整块）。
+
+        同一个 ``job_id`` 的行**原地续用**、不藏不重挂：进度说明每次变化都会重新推一份快照，
+        若把行藏掉再挂回，停止按钮的 3 秒确认态会被这次刷新清回原样，第二下永远点不出来。
+        只有换了任务（行被另一条复用）或该任务离开活动列表时才重置确认态。
+        """
         active = tuple(job for job in (jobs or ()) if is_active(job))
         self._jobs = active
-        self._clear_rows()
         if not active:
             self.head_label.setText("")
+            self._clear_rows()
             self.hide()
             return
         self.head_label.setText(f"{HEAD_PREFIX} · {len(active)} 个任务")
+        spare = list(self._rows)
+        ordered: list[_JobRow] = []
         for job in active:
-            self._append(job)
+            key = str(getattr(job, "job_id", "") or "")
+            row = next((candidate for candidate in spare if candidate.job_id() == key), None)
+            if row is not None:
+                spare.remove(row)
+            elif spare:
+                row = spare.pop(0)
+            else:
+                row = _JobRow()
+                self._pool.append(row)
+            row.bind(job, self._on_row_stop)
+            ordered.append(row)
+        for row in spare:
+            self._rows_layout.removeWidget(row)
+            row.hide()
+        while self._rows_layout.count():
+            self._rows_layout.takeAt(0)
+        for row in ordered:
+            self._rows_layout.addWidget(row)
+            row.show()
+        self._rows = ordered
         self.show()
-
-    def _append(self, job) -> None:
-        if len(self._pool) > len(self._rows):
-            row = self._pool[len(self._rows)]
-        else:
-            row = _JobRow()
-            self._pool.append(row)
-        row.bind(job, self._on_row_stop)
-        self._rows.append(row)
-        self._rows_layout.addWidget(row)
-        row.show()
 
     def _clear_rows(self) -> None:
         for row in self._rows:
@@ -396,6 +422,7 @@ class _UnconfirmedRow(QFrame):
         self._job_id = ""
         self._on_action = None     # type: ignore[assignment]
         self._buttons: dict = {}
+        self._status = ""
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(ROW_PAD_X, ROW_PAD_Y, ROW_PAD_X, ROW_PAD_Y)
@@ -435,6 +462,7 @@ class _UnconfirmedRow(QFrame):
     def bind(self, job, on_action=None) -> None:
         self._job_id = str(getattr(job, "job_id", "") or "")
         self._on_action = on_action if callable(on_action) else None
+        self._status = status_text(job)
         title = str(getattr(job, "title", "") or "").strip() or "一个任务"
         self.title_label.setText(title)
         self.meta_label.setText(meta_text(job))
@@ -449,7 +477,10 @@ class _UnconfirmedRow(QFrame):
         return self._job_id
 
     def row_text(self) -> str:
-        return f"{self.title_label.text()}\n{self.meta_label.text()}"
+        meta = self.meta_label.text()
+        state = self._status
+        return f"{self.title_label.text()}\n{state} · {meta}" if meta else (
+            f"{self.title_label.text()}\n{state}")
 
     def actions(self) -> tuple:
         return tuple(self._buttons)

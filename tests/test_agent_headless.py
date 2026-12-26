@@ -24,6 +24,7 @@ from pet.chat.agent_tools import build_agent_runtime, build_registry
 from pet.chat.models import ProviderConfig
 from pet.chat.providers import OpenAICompatibleProvider
 from pet.config import APP_DIR_NAME, Config
+from pet.harness_client.errors import HarnessTimeout, HarnessTransportClosed
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -209,7 +210,12 @@ def test_three_exit_codes_are_available_from_main(tmp_path):
 
 # --------------------------------------------------------------------- 子进程 / 无 Qt
 class _FakeEndpoint:
-    """按顺序回放 OpenAI 兼容响应；记录请求体。"""
+    """按顺序回放 OpenAI 兼容响应；记录请求体。
+
+    **两种线格式都答**：请求体 `stream` 为真时回 SSE（默认引擎 Harness 走这条），否则回
+    一份 JSON 消息（进程内引擎那条路）。脚本的语义（第几个请求给哪个 tool_call / 哪句话）
+    只有一份，区别只在打包方式——同一个假端点要能同时当两种客户端的端点。
+    """
 
     def __init__(self, responses):
         self.responses = list(responses)
@@ -230,13 +236,16 @@ class _FakeEndpoint:
                     self.end_headers()
                     self.wfile.write(out)
                     return
-                if kind == "json":
-                    out = json.dumps({"choices": [{"message": rest[0]}]}, ensure_ascii=False).encode("utf-8")
-                else:
+                chunks = rest[0] if kind == "sse" else _message_chunks(rest[0])
+                if body.get("stream"):
                     out = b"".join(
                         b"data: " + json.dumps({"choices": [chunk]}, ensure_ascii=False).encode("utf-8") + b"\n\n"
-                        for chunk in rest[0]
+                        for chunk in chunks
                     ) + b"data: [DONE]\n\n"
+                else:
+                    message = _chunks_message(chunks)
+                    out = json.dumps({"choices": [{"message": message}]},
+                                     ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(out)))
                 self.end_headers()
@@ -265,6 +274,45 @@ def _answer(text="finished"):
     return ("sse", [{"delta": {"content": text}, "finish_reason": "stop"}])
 
 
+def _message_chunks(message: dict) -> list[dict]:
+    """一条完整消息 → OpenAI 流的若干 chunk（语义不变，只是换个打包）。"""
+    calls = message.get("tool_calls") or []
+    head: dict = {"role": message.get("role") or "assistant"}
+    if calls:
+        head["tool_calls"] = [{"index": index, **dict(call)} for index, call in enumerate(calls)]
+    elif message.get("content") is not None:
+        head["content"] = message["content"]
+    finish = message.get("finish_reason") or ("tool_calls" if calls else "stop")
+    return [{"delta": head, "finish_reason": None}, {"delta": {}, "finish_reason": finish}]
+
+
+def _chunks_message(chunks) -> dict:
+    """那份 chunk 序列 → 一条完整消息（非流式客户端看到的还是原来那条）。"""
+    message: dict = {"role": "assistant", "content": ""}
+    calls: list[dict] = []
+    for chunk in chunks:
+        delta = chunk.get("delta") or {}
+        if "content" in delta:
+            message["content"] += delta["content"] or ""
+        for call in delta.get("tool_calls") or []:
+            position = int(call.get("index") or 0)
+            while len(calls) <= position:
+                calls.append({"id": "", "type": "function",
+                              "function": {"name": "", "arguments": ""}})
+            entry = calls[position]
+            entry["id"] = entry["id"] or str(call.get("id") or "")
+            call_function = call.get("function") or {}
+            entry["function"]["name"] += call_function.get("name") or ""
+            entry["function"]["arguments"] += call_function.get("arguments") or ""
+        if chunk.get("finish_reason"):
+            message["finish_reason"] = chunk["finish_reason"]
+    if calls:
+        message["tool_calls"] = calls
+    if not calls and not message["content"]:
+        message.pop("content")
+    return message
+
+
 def _no_tools():
     return ("json", {"role": "assistant", "content": "no more tools"})
 
@@ -277,7 +325,7 @@ def _tool_call(call_id, name, arguments):
     }
 
 
-def _subprocess_environment(tmp_path, endpoint_url: str, workspace: Path):
+def _subprocess_environment(tmp_path, endpoint_url: str, workspace: Path, *, harness=False):
     home = tmp_path / "home"
     home.mkdir()
     config_root = home
@@ -289,7 +337,7 @@ def _subprocess_environment(tmp_path, endpoint_url: str, workspace: Path):
         config_root = home / ".config"
     config_dir = config_root / APP_DIR_NAME
     config_dir.mkdir(parents=True)
-    (config_dir / "config.json").write_text(json.dumps({
+    document = {
         "version": 4,
         "feature_activation": {"version": 2, "enabled": ["chat", "assistant"]},
         "assistant_persona": "",
@@ -316,7 +364,18 @@ def _subprocess_environment(tmp_path, endpoint_url: str, workspace: Path):
         "chat_agent_exec": False,
         "chat_agent_exec_trust_mode": "confirm",
         "chat_agent_write_trust_mode": "always",
-    }, ensure_ascii=False), encoding="utf-8")
+    }
+    if harness:
+        # **默认引擎（Harness）那一档**才需要的东西：它的启动契约是"带 --provider 就必须
+        # 有凭据、模型必须有窗口"（`pet-harness serve`：窗口是模型事实，不是默认值）。
+        # 这条用例问的是"headless 有没有碰 Qt"，所以夹具按一份**合法**部署写：假 key 只
+        # 发给本地回环端点，窗口是这里声明的模型事实。旧引擎那档一个字节都不加。
+        document["assistant_harness_approval"] = "allow"
+        provider = document["chat"]["providers"]["fake"]
+        provider["api_key"] = "sk-headless-qt-free"
+        provider["context_window"] = 32768
+    (config_dir / "config.json").write_text(
+        json.dumps(document, ensure_ascii=False), encoding="utf-8")
 
     block_dir = tmp_path / "qt-block"
     block_dir.mkdir()
@@ -410,6 +469,218 @@ def test_cli_returns_two_for_an_invalid_workspace(tmp_path):
     assert proc.returncode == 2, (proc.stdout, proc.stderr)
     events = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
     assert any(event["type"] == "error" for event in events)
+
+
+def test_headless_jsonl_tool_call_carries_tool_result_identity(tmp_path, monkeypatch):
+    """投影从 tool_result 载荷补出的工具身份要原样进 headless 的 JSONL tool_call 行。"""
+    from types import SimpleNamespace
+
+    from pet.assistant import harness_projection as view_proj
+    from pet.assistant import harness_session
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    config = _make_config(tmp_path, workspace)
+    config.set("assistant_harness_engine", "stdio")
+
+    identity = {
+        "profileId": "profile:p1", "instanceId": "instance:i1", "instanceEpoch": 7,
+        "backendId": "backend:local-harness", "sessionId": "session:s1",
+        "branchId": "branch:b1", "turnId": "turn:t1",
+    }
+
+    def envelope(category, payload, sequence):
+        return {
+            "eventId": f"event:e{sequence}-{category}", "schemaVersion": "g1-events-v1",
+            "category": category, "identity": dict(identity), "sequence": sequence,
+            "watermark": {"stage": "published"}, "recordedAt": "2026-12-17T00:00:00Z",
+            "payload": payload,
+        }
+
+    harness = view_proj.HarnessProjection()
+    harness.apply(envelope("tool_result", {
+        "operationId": "operation:o1", "outcome": "not_started", "pairState": "paired",
+        "errorClass": "invalid_input", "toolName": "exec.run",
+        "target": {"targetKind": "command", "normalizedTarget": "C:/outside/file"},
+    }, 1))
+    harness.apply(envelope("turn_terminal", {
+        "turnId": "turn:t1", "terminalState": "delivered_unverified",
+        "reasonCodes": [{"code": "delivered_without_criteria"}],
+        "quiescence": {"cancelRequested": False, "logicalResultSettled": True,
+                       "executionQuiescent": True, "sideEffectUnknown": False},
+        "finalizationAttempts": 0,
+    }, 2))
+    view = harness.snapshot()
+
+    class _Turn:
+        def __init__(self, on_view):
+            self.on_view = on_view
+
+        def submit(self):
+            return SimpleNamespace(receipt={"receiptId": "receipt:fake"})
+
+        def wait(self, timeout):
+            self.on_view(view)
+            return view
+
+        def cancel(self, reason=""):
+            return None
+
+        def cancel_resolution(self):
+            return None
+
+    class _Assistant:
+        def __init__(self, *args, **kwargs):
+            self._turn = None
+
+        def available(self):
+            return True
+
+        def submit_turn(self, *args, on_view=None, **kwargs):
+            self._turn = _Turn(on_view)
+            return self._turn
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(harness_session, "HarnessAssistant", _Assistant)
+    events = []
+    agent_headless._run_agent_harness(
+        "任务", workspace=workspace, config=config, turn_id="t1", session_id="s1",
+        emit=events.append, approval="allow")
+    calls = [event for event in events if event["type"] == "tool_call"]
+    assert calls, events
+    assert all(event["tool"] == "exec.run" for event in calls), calls
+    assert all(event["target"] == "C:/outside/file" for event in calls), calls
+
+
+# ----------------------------------------- 默认引擎（Harness）下的同一条无 Qt 契约
+def _harness_run(tmp_path, monkeypatch, *extra):
+    """默认引擎下真起一次 CLI（conftest 的 `DSH_PET_ASSISTANT_ENGINE=off` 先撤掉）。
+
+    「默认」是产品事实（`harness_session.ENGINE_DEFAULT = pipe`），所以这一档必须自己有
+    用例：上面那条（进程内引擎）证明的是"旧路也不碰 Qt"，不是默认引擎的样子。
+    """
+    monkeypatch.delenv("DSH_PET_ASSISTANT_ENGINE", raising=False)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "AGENTS.md").write_text("QT-FREE-WORKSPACE-CONTRACT", encoding="utf-8")
+    target = workspace / "answer.txt"
+    with _FakeEndpoint([
+        ("json", {"role": "assistant", "content": "",
+                  "tool_calls": [_tool_call("c1", "fs_write",
+                                            {"path": str(target), "content": "hello"})]}),
+        _no_tools(),
+        _answer("finished"),
+    ]) as endpoint:
+        env, marker = _subprocess_environment(tmp_path, endpoint.url, workspace, harness=True)
+        proc = _run_cli(env, workspace, *extra)
+    events = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    return proc, events, target, marker
+
+
+def test_the_default_harness_engine_keeps_the_cli_qt_free(tmp_path, monkeypatch):
+    """默认引擎（Harness）+ 真引擎跑一轮：这次也**一次都没有碰 PySide6**。
+
+    退出码按现有产品契约钉住，不为这条用例改成 0：一轮跑完、写成了文件，但**没有独立判据
+    核验过** ⇒ `delivered_unverified` ⇒ `exit 1`。产品从不把"没人核验过"说成成功，所以
+    这里断言的就是 1，同时断言文件真的写成了——"被拒也算跑完"是另一种假绿。
+    """
+    proc, events, target, marker = _harness_run(
+        tmp_path, monkeypatch, "--harness-approval", "allow")
+
+    assert not marker.exists() or marker.read_text(encoding="utf-8") == "", (
+        "默认引擎这条路上有人 import 了 PySide6："
+        f"{marker.read_text(encoding='utf-8') if marker.exists() else ''}")
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    finished = [event for event in events if event["type"] == "turn_finished"]
+    assert finished, events
+    assert finished[-1]["status"] == "delivered_unverified", finished[-1]
+    # 第五终态有**自己**的产品码：与第四态 `failed · verification_inconclusive`
+    # （有判据、判据给不出结论）共用一个码时，脚本只能看到同码两种终态（2026-12-10）。
+    assert finished[-1]["code"] == "turn_delivered_without_criteria", finished[-1]
+    assert finished[-1]["code"] != "turn_verification_inconclusive", finished[-1]
+    assert target.read_text(encoding="utf-8") == "hello", "授权 allow 时写是真的发生了"
+    assert any(event["type"] == "trace" for event in events)
+
+
+@pytest.mark.parametrize(
+    "error, expected_code",
+    [
+        (HarnessTimeout("no terminal state for session:s1"), "harness_timeout"),
+        (HarnessTransportClosed("the harness closed the connection: returncode=37 tail=fatal runtime error"), "harness_transport_closed"),
+        (RuntimeError("projection pump broke"), "harness_error"),
+    ],
+    ids=["timeout", "transport-closed", "other-error"],
+)
+def test_headless_separates_transport_closed_from_timeout(tmp_path, monkeypatch, error, expected_code):
+    from types import SimpleNamespace
+
+    from pet.assistant import harness_session
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    config = _make_config(tmp_path, workspace)
+    config.set("assistant_harness_engine", "stdio")
+
+    class _Turn:
+        def __init__(self, error):
+            self.error = error
+
+        def submit(self):
+            return SimpleNamespace(receipt={"receiptId": "receipt:fake"})
+
+        def wait(self, timeout):
+            raise self.error
+
+        def cancel(self, reason=""):
+            return None
+
+    class _Assistant:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def available(self):
+            return True
+
+        def submit_turn(self, *args, **kwargs):
+            return _Turn(error)
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(harness_session, "HarnessAssistant", _Assistant)
+    events = []
+    result = agent_headless._run_agent_harness(
+        "任务", workspace=workspace, config=config, turn_id="t1", session_id="s1",
+        emit=events.append, approval="allow")
+
+    assert result.exit_code == agent_headless.EXIT_FAILED
+    assert result.code == expected_code
+    finished = [event for event in events if event["type"] == "turn_finished"]
+    assert finished[-1]["code"] == expected_code
+    error_events = [event for event in events if event["type"] == "error"]
+    assert error_events[-1]["code"] == expected_code
+    if expected_code == "harness_transport_closed":
+        assert result.code != "harness_timeout"
+        assert result.trace["error"]
+
+
+def test_the_default_harness_engine_completes_when_the_artifacts_verify(tmp_path, monkeypatch):
+    """同一档再给一条**产物核验**（`--verify artifacts`）：判据齐了 ⇒ `completed` ⇒ `exit 0`。
+
+    这条与上一条是一对：退出码跟着**判据有没有**走，不是跟着"引擎是哪个"走。
+    """
+    proc, events, target, marker = _harness_run(
+        tmp_path, monkeypatch, "--harness-approval", "allow", "--verify", "artifacts")
+
+    assert not marker.exists() or marker.read_text(encoding="utf-8") == "", (
+        f"默认引擎这条路上有人 import 了 PySide6：{marker.read_text(encoding='utf-8')}")
+    finished = [event for event in events if event["type"] == "turn_finished"]
+    assert finished, events
+    assert finished[-1]["status"] == "completed", (finished[-1], proc.stderr[-2000:])
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert target.read_text(encoding="utf-8") == "hello"
 
 
 # --------------------------------------- 冻结入口的早分流（真跑入口文件，不是查字符串）

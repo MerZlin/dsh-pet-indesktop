@@ -100,6 +100,9 @@ class DeferredRelease:
         if not panel._deferred_release or panel.isVisible():
             return
         if self._busy_or_blocking():
+            # 宽限期内又来了新工作：恢复"隐藏后待释放"意图，等下次空闲再由
+            # `_set_busy(False)` / `_settle_prepare_release` / 屏障结算重排宽限期。
+            panel._hidden_while_busy = True
             return
         if self._session_writes_pending():
             self._schedule_retry()
@@ -110,9 +113,63 @@ class DeferredRelease:
     def _wanted(self) -> bool:
         """真正删除前复核：重开、新回合或写盘失败都必须取消。"""
         panel = self._panel
+        if not panel._deferred_release or getattr(panel, '_queue_flush_blocked', False):
+            self.cancel()
+            return False
         try:
             if panel.isVisible():
                 return False
         except RuntimeError:
             return True
         return not self._busy_or_blocking() and not self._session_writes_pending()
+
+
+def finish_closed_dispatch(panel, turn_id: str) -> bool:
+    """确认关闭且原票据仍拥有准备占用时的专用收尾。
+
+    清掉该票据在面板上的请求/busy/busy owner 与 UI 占用，并标记此面板为已摘链的
+    关闭实例（入口不得再复用）；不调用普通 `_set_busy(False)` 的终态路径，因此不会
+    触发队列续发、恢复扫描、计划重启或重建连接。后续释放由 `_settle_prepare_release`
+    交给既有的隐藏延迟释放完成。
+    """
+    key = str(turn_id or "")
+    if not key:
+        return False
+    try:
+        from shiboken6 import isValid
+        if not isValid(panel):
+            return False
+    except Exception:  # noqa: BLE001 - 没有绑定对象按不可用处理
+        return False
+    active = getattr(panel, "_active_request_id", None)
+    if active not in (None, key):
+        return False
+    if active == key:
+        panel._active_request_id = None
+    panel._busy = False
+    panel._busy_owner = None
+    panel._closed_unsubmitted = True
+    stop = getattr(panel, "stop_button", None)
+    if stop is not None:
+        try:
+            stop.setVisible(False)
+        except RuntimeError:
+            pass
+    for name in ("_sync_send_enabled", "_sync_header_actions", "_sync_aux_busy"):
+        sync = getattr(panel, name, None)
+        if not callable(sync):
+            continue
+        try:
+            sync()
+        except Exception:  # noqa: BLE001 - 关闭收尾不许被 UI 同步打断
+            log.warning("关闭派发收尾同步 UI 失败（已忽略）：%s", name, exc_info=True)
+    try:
+        from .close_confirm import sync_close_tooltip
+        sync_close_tooltip(panel)
+    except Exception:  # noqa: BLE001
+        log.debug("关闭派发收尾刷新关闭提示失败（已忽略）", exc_info=True)
+    try:
+        panel._set_state("", kind="")
+    except Exception:  # noqa: BLE001
+        log.warning("关闭派发收尾清状态行失败（已忽略）", exc_info=True)
+    return True

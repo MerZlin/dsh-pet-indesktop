@@ -169,3 +169,78 @@ def test_scratch_backlog_stays_a_pointer():
         ".scratch/BACKLOG.md 必须写明权威表在哪：正文里找不到 `docs/BACKLOG.md`，"
         "下一个人会把它当成台账继续往里写。"
     )
+
+#: 45 完整性审计 R2 的两颗符号：目标卡上那颗定时开关（已撤销）与它挂的行。
+#:
+#: 判据刻意写成「文档说撤销 + 代码里真的没有」两半：只查文档等于让文档给自己作证，
+#: 只查代码则看不见台账里那句"已落地"还在骗下一个人。
+_WITHDRAWN_GOAL_SCHEDULE_SYMBOLS = ("_schedule_row", "assistantGoalScheduleToggle")
+
+
+def test_the_withdrawn_goal_schedule_toggle_is_recorded_as_withdrawn():
+    """`docs/BACKLOG.md` 不许再把已撤掉的入口写成"已落地"（2026-12-05 审计 R2）。
+
+    现场：归档区那条把 `goal_page._schedule_row` / `assistantGoalScheduleToggle` 写成
+    W32 批已落地，而现行树里没有这颗控件——`AGENTS.md` 与 `pet/assistant/goal_page.py`
+    都写着「4.5 不提供定时目标创建入口」。台账在那条上停在了旧结论。
+    """
+    text = _text()
+    rows = [
+        line
+        for line in text.splitlines()
+        if any(symbol in line for symbol in _WITHDRAWN_GOAL_SCHEDULE_SYMBOLS)
+        and line.startswith("|")
+    ]
+    assert rows, "归档区那条记录被整行删掉了：撤销这件事必须有出处"
+    assert len(rows) == 1, f"同一个入口在台账里被写成多行结论：{[r[:60] for r in rows]}"
+    row = rows[0]
+    # 判据只认**结论列**（归档表是 `| 日期 | 标识 | 落地提交 / 测试 | 备注 |`）：备注列里
+    # 那句勘误说明不能替它作证——把结论列改回"已落地"而备注照旧留着，是最像修好的那种回归。
+    cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
+    assert len(cells) == 4, f"归档表的列变了（{len(cells)} 格），这条判据要跟着改：{row[:80]}"
+    claim = cells[2]
+    assert any(s in claim for s in _WITHDRAWN_GOAL_SCHEDULE_SYMBOLS), (
+        f"结论列里没有那颗开关，判据落空了：{claim[:120]}"
+    )
+    assert "已撤销" in claim, f"归档那条又把已撤掉的开关写成现行能力：{claim[:120]}"
+    assert "已落地" not in claim, f"那颗开关又被写成「已落地」：{claim[:120]}"
+    assert "不重新引入" in row, "撤销必须写明「不重新引入入口」，否则下一个人会顺手加回来"
+
+
+def test_the_builtin_engine_schedule_gap_stays_registered():
+    """缺口 3 的登记不许悄悄消失：默认内置引擎**没有**创建定时任务的模型工具。
+
+    45 审计缺口 3：旧助手/普通聊天的工具链有 `schedule_create`（`pet/chat/agent_tools.py`
+    挂 `scheduler_tools`），默认内置引擎（Rust harness 那套工具面）没有等价工具，也不能从
+    定时任务面板之外新增。台账那条已撤销记录里必须留一句"卡在哪一层"，否则下一次盘点会把
+    "面板能新建"读成"助手也能建"。
+    """
+    text = _text()
+    row = next(
+        (
+            line
+            for line in text.splitlines()
+            if line.startswith("|") and "assistantGoalScheduleToggle" in line
+        ),
+        "",
+    )
+    assert row, "登记缺口的那一行被删掉了"
+    assert "schedule_create" in row, "缺口 3 点名的是 `schedule_create` 的等价工具，要写清楚"
+    assert "Rust" in row, "必须写明卡在哪一层（Rust 工具面 / 引擎→宿主通道），否则没法排期"
+
+
+def test_the_withdrawn_goal_schedule_toggle_is_really_gone_from_the_code():
+    """同一颗符号在 `pet/` 里必须找不到：台账说撤销，代码就得真的没有。"""
+    package = ROOT / "pet"
+    hits: list[str] = []
+    for path in sorted(package.rglob("*.py")):
+        try:
+            body = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):  # pragma: no cover - 读不了的文件不算命中
+            continue
+        for symbol in _WITHDRAWN_GOAL_SCHEDULE_SYMBOLS:
+            if symbol in body:
+                hits.append(f"{path.relative_to(ROOT).as_posix()}: {symbol}")
+    assert not hits, (
+        "代码里又长回了已撤销的目标定时开关（或它挂的行）：" + "；".join(hits)
+    )

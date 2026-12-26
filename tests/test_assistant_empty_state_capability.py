@@ -1,22 +1,10 @@
 # -*- coding: utf-8 -*-
-"""空态：**不摆建议卡片阵**，只有"先连上一个模型"这一行（Kimi Code 参考 §3.5）。
+"""印象空态：少量真实工作入口，按能力过滤，模型未就绪时接入设置。
 
-2026-11-24 用户点名：空态就是 logo + 标题 + 一行说明 + 输入框，没有三张建议卡
-（`docs/KIMICODE-UI-REFERENCE-2026-11-21.md` §3.5）。所以本文件从"三条建议跟着
-能力开关消失"改钉新设计的三件事：
-
-1. **默认一条建议都没有**：模型连上了，空态只剩标题与那一行说明——推荐做什么
-   是用户自己的事，不由界面替他决定；
-2. **唯一保留的那一行是「先连上一个模型」**：模型没连上时它是此刻唯一能做的事，
-   点它去设置页（不是填输入框）；这条不许被"撤建议阵"顺手删掉；
-3. **说明行仍按真实能力裁剪**：关掉的开关不许出现在"说一句就好"的承诺里——
-   建议阵撤了，但这半句承诺的纪律没撤。
-
-旧的"三条建议按开关收敛 / 兜底一条 / 三条永远在"那几条断言守的是**被用户否决的
-设计**（建议卡片阵），随它一起下线；它们原本防的"画做不到的饼"并没有消失，而是
-上面第 3 条（说明行）继续守着。
-
-另外两条硬边界照旧：开窗零请求、不读凭据。
+1. 纯文字与代码入口不需要工具；文件、资料与提醒只在对应能力存在时出现。
+2. 模型未就绪时保留「先连上一个模型」，点击打开模型设置而非自动发送。
+3. 说明行按同一能力事实裁剪；入口只填输入框，不替用户发送。
+4. 开窗零网络请求、零凭据读取。
 """
 
 from __future__ import annotations
@@ -58,10 +46,10 @@ _DEV_WORDS = ("跑命令", "命令", "代码", "脚本", "终端", "python", "py
 
 
 # ---------------------------------------------------------------- 1. 默认空态
-def test_a_configured_model_leaves_no_suggestion_array(tmp_path):
-    """模型连上了：空态**一条建议都不摆**（说的那半句由 `empty_hint` 负责）。"""
+def test_a_configured_model_offers_a_small_real_work_set(tmp_path):
+    """模型连上了：保留少量不需要额外能力就能做的真实工作入口。"""
     config = _config(tmp_path)
-    assert _titles(config) == []
+    assert _titles(config) == [row[0] for row in asst_cards.EMPTY_INTENTS[:2]]
     assert asst_cards.empty_hint(config) == asst_cards.EMPTY_HINT
 
 
@@ -113,33 +101,46 @@ def test_tools_off_removes_every_tool_promise_from_the_hint(tmp_path):
         assert promise not in hint, f"工具关掉了还在承诺「{promise}」：{hint}"
 
 
-def test_tools_off_never_brings_a_suggestion_back(tmp_path):
-    """反方向：拨开关**不会**把撤掉的建议阵拨回来（空态只有那一条「先连上模型」）。"""
-    for flags in ({}, {"chat_agent_tools": False}, {"chat_agent_write_enabled": False},
-                  {"chat_agent_exec": False}):
-        config = _config(tmp_path, **flags)
-        assert _titles(config) == [], flags
+def test_tool_switches_keep_only_the_entries_that_remain_executable(tmp_path):
+    """能力开关只移除对应工作：Agent 入口按真实能力出现，不足时用纯内容入口补位。"""
+    agent_titles = {row[0] for row in asst_cards.EMPTY_AGENT_INTENTS}
+    config = _config(tmp_path)
+    assert set(_titles(config)) == agent_titles, "默认能力下先摆两条真实 Agent 工作"
+
+    write_off = _config(tmp_path, chat_agent_write_enabled=False)
+    assert "检查项目并修复失败测试" not in _titles(write_off)
+    assert "让几个子任务并行评审" in _titles(write_off)
+    assert len(_titles(write_off)) == asst_cards.EMPTY_INTENT_LIMIT
+
+    exec_off = _config(tmp_path, chat_agent_exec=False)
+    assert "检查项目并修复失败测试" not in _titles(exec_off)
+    assert "让几个子任务并行评审" in _titles(exec_off)
+
+    tools_off = _config(tmp_path, chat_agent_tools=False)
+    assert not set(_titles(tools_off)) & agent_titles
+    assert set(_titles(tools_off)) == {
+        row[0] for row in asst_cards.EMPTY_FALLBACK_INTENTS}
 
 
 # ---------------------------------------------------------------- 3. 唯一保留的那一行
 def test_no_capability_still_says_how_to_get_started(tmp_path):
-    """能力全关时不摆任何建议，但也不会冒出"聊两句"这类废行。"""
+    """能力全关时仍保留纯内容工作，但不承诺工具、文件或提醒。"""
     config = _config(tmp_path, chat_agent_tools=False, chat_agent_write_enabled=False,
                      chat_agent_exec=False)
-    assert asst_cards.empty_intents(config) == ()
+    assert asst_cards.empty_intents(config) == asst_cards.EMPTY_FALLBACK_INTENTS
     assert asst_cards.empty_hint(config).strip(), "全关时那句说明要指出开关在设置里"
 
 
 # ---------------------------------------------------------------- 4. 面板行为
 def test_panel_suggestions_follow_the_model_not_the_switches(tmp_path):
-    """面板：换开关不改变空态（一条都没有）；模型掉线才长出那一行。"""
+    """面板：能力开关只过滤对应工作；模型掉线时切换到模型设置入口。"""
     panel, _service, config = _panel(tmp_path)
     try:
-        assert panel.suggestion_texts() == []
+        assert len(panel.suggestion_texts()) >= 2
         config.set("chat_agent_write_enabled", False)
         panel.refresh_status()
         _pump_deferred()
-        assert panel.suggestion_texts() == []
+        assert len(panel.suggestion_texts()) >= 2
         settings = config.chat_settings()
         provider = settings.active_config
         provider.model = ""
@@ -153,11 +154,11 @@ def test_panel_suggestions_follow_the_model_not_the_switches(tmp_path):
         _pump_deferred()
 
 
-def test_panel_shows_no_suggestion_rows_with_capabilities_on(tmp_path):
+def test_panel_shows_real_work_suggestions_with_capabilities_on(tmp_path):
     panel, _service, _config_ = _panel(tmp_path)
     try:
-        assert panel.empty_state.suggestions == []
-        assert panel.suggestion_texts() == []
+        assert len(panel.empty_state.suggestions) >= 2
+        assert len(panel.suggestion_texts()) >= 2
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -175,7 +176,7 @@ def test_a_suggestion_click_only_fills_the_input_and_never_sends(tmp_path):
         panel.empty_state.apply_capabilities(intents=asst_cards.EMPTY_INTENTS)
         _pump_deferred()
         visible = [row for row in panel.empty_state.suggestions if not row.isHidden()]
-        assert len(visible) == 3
+        assert len(visible) == len(asst_cards.EMPTY_INTENTS)
         visible[0].click()
         _pump_deferred()
         assert panel.input_text() == asst_cards.EMPTY_INTENTS[0][0]
@@ -200,14 +201,36 @@ def test_building_the_empty_state_makes_no_network_request(tmp_path, monkeypatch
     for flags in ({}, {"chat_agent_tools": False}, {"chat_agent_exec": False}):
         for key, value in flags.items():
             config.set(key, value)
-        assert asst_cards.empty_intents(config) == ()
+        assert len(asst_cards.empty_intents(config)) >= 2
         assert asst_cards.empty_hint(config)
         state = asst_cards.AssistantEmptyState(config=config)
         try:
-            assert state.suggestion_texts() == []
+            assert len(state.suggestion_texts()) >= 2
         finally:
             state.deleteLater()
             _pump_deferred()
+
+
+def test_agent_entries_are_first_and_only_fill_the_composer(tmp_path):
+    """默认空态先给真实 Agent 工作入口；点击只填输入框，绝不自动发送。"""
+    panel, service, _cfg = _panel(tmp_path)
+    try:
+        panel.show()
+        _pump_deferred()
+        titles = panel.suggestion_texts()
+        assert titles == [row[0] for row in asst_cards.EMPTY_AGENT_INTENTS]
+        assert titles == ["检查项目并修复失败测试", "让几个子任务并行评审"]
+        for row in panel.empty_state.suggestions:
+            assert row.isVisibleTo(panel.empty_state)
+        panel.empty_state.suggestions[0].click()
+        _pump_deferred()
+        assert panel.input_text() == "检查项目并修复失败测试"
+        assert service.sent == [], "点空态入口只填输入，不自动发送"
+        assert panel._bubbles == []
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
 
 
 def test_the_empty_state_does_not_touch_the_provider_list(tmp_path, monkeypatch):

@@ -178,13 +178,14 @@ def test_two_role_connections_export_two_distinct_env_names(tmp_path, secrets):
     assert env[session_mod.connection_credential_env_name("conn:main")] == MAIN_KEY
     # 连接没有 key 时**不给变量**：Rust 工厂据此拒绝那个角色（不回退父 key）。
     assert session_mod.connection_credential_env_name("conn:nokey") not in env, env
-    # 有 key、但没有角色引用它：用不到的东西一个字节都不多给
-    assert session_mod.connection_credential_env_name("conn:spare") not in env, env
+    # 自动模式不知道 Harness 会自动选中哪一条连接：每一条带模型的候选连接都要注入
+    # （`conn:spare` 虽没有旧角色引用它，仍是自动可选的候选）
+    assert session_mod.connection_credential_env_name("conn:spare") in env, env
     # 主模型那条通道是另一件事，不能被写进这份环境
     assert session_mod.PROVIDER_KEY_ENV not in env, env
-    # 只注入"已配置角色用到的连接"
     assert set(env) == {session_mod.connection_credential_env_name(connection_id)
-                        for connection_id in ("conn:main", "conn:work", "conn:review")}
+                        for connection_id in ("conn:main", "conn:work", "conn:review",
+                                              "conn:spare")}
 
 
 def test_the_env_name_is_the_harness_factory_algorithm():
@@ -218,6 +219,21 @@ def test_a_role_without_a_key_is_named_and_never_borrows_the_parent_key(tmp_path
     assert MAIN_KEY != WORK_KEY != REVIEW_KEY
     assert [value for value in env.values()].count(MAIN_KEY) == 1, (
         "主连接的 key 只该出现在主连接那一个变量里")
+
+
+def test_auto_config_without_roles_injects_every_candidate_connection_key(secrets):
+    """新契约只有开关：没有 roles[] 也必须给候选连接注入 key（自动调度不读旧角色目录）。"""
+    document = _document()
+    document["fishSchool"] = {"enabled": True}
+    env = session_mod.role_credential_env(document)
+    assert env == {
+        session_mod.connection_credential_env_name("conn:main"): MAIN_KEY,
+        session_mod.connection_credential_env_name("conn:work"): WORK_KEY,
+        session_mod.connection_credential_env_name("conn:review"): REVIEW_KEY,
+        session_mod.connection_credential_env_name("conn:spare"): WORK_KEY,
+    }, env
+    assert session_mod.connection_credential_env_name("conn:nokey") not in env
+    assert session_mod.PROVIDER_KEY_ENV not in env
 
 
 def test_a_closed_school_injects_no_role_keys(secrets):

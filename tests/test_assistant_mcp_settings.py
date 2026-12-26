@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -207,16 +206,124 @@ def test_a_broken_probe_is_reported_per_row_and_does_not_lie(tmp_path):
 
 
 # --------------------------------------------------------------- 真连接
+def _built_engine_or_skip(monkeypatch) -> Path:
+    """走产品那一条解析（`locate_pet_harness()`）；这台机器没构建过就跳过。
+
+    **不在用例里 export `PET_HARNESS_BIN`**：`locate.dev_candidates_ranked` 把它当隔离
+    边界（设了就不再扫祖先工作树），那样正好绕开要验的那条路径。要设要清都用
+    `monkeypatch`，出了用例即还原。
+    """
+    from pet.harness_client import locate
+
+    monkeypatch.delenv(locate.ENV_BIN, raising=False)
+    try:
+        return locate.locate_pet_harness()
+    except locate.HarnessBinaryMissing:
+        pytest.skip("这台机器上没有 pet-harness 构建产物")
+
+
+def test_the_probe_resolves_the_same_binary_as_the_locator(monkeypatch):
+    """无 `PET_HARNESS_BIN`、PATH 里也没有 `pet-harness` 时，「测试连接」仍要找到引擎。
+
+    现场是真实缺陷：定位器能拿到开发树/release 那一份，而探针自己那两句
+    （环境变量 or PATH）判不出来，于是在握手之前就报「找不到执行引擎」。判据是**路径相等**，
+    不是"没抛错"。
+    """
+    from pet.harness_client import locate
+
+    monkeypatch.delenv(locate.ENV_BIN, raising=False)
+    monkeypatch.setenv("PATH", "")
+    expected = _built_engine_or_skip(monkeypatch)
+    report = mcp_settings.default_probe({"servers": []})
+    assert isinstance(report, dict), report
+    assert mcp_settings.engine_binary() == expected, "探针必须用定位器选中的那一份"
+
+
+def test_the_probe_names_what_it_searched_when_nothing_resolves(monkeypatch, tmp_path):
+    """候选全打空：明确失败，并把**真的**找过哪儿说出来，不把原因赖给环境变量。"""
+    from pet.harness_client import locate
+
+    monkeypatch.delenv(locate.ENV_BIN, raising=False)
+    monkeypatch.setenv("PATH", "")
+    missing = tmp_path / "nowhere" / locate.binary_name()
+    monkeypatch.setattr(locate, "packaged_candidates", lambda: [missing])
+    monkeypatch.setattr(
+        locate, "dev_candidates_ranked", lambda: [(missing, locate.SLOT_PRIORITY_DEV)]
+    )
+    monkeypatch.setattr(locate.shutil, "which", lambda _name: None)
+    with pytest.raises(locate.HarnessBinaryMissing):
+        locate.locate_pet_harness()
+
+    with pytest.raises(RuntimeError) as caught:
+        mcp_settings.default_probe({"servers": []})
+    said = str(caught.value)
+    assert "找不到执行引擎" in said, said
+    assert "已尝试" in said, said
+    for surface in ("包内", "开发位", "PATH"):
+        assert surface in said, (surface, said)
+    # 「环境变量没设」是一个不存在的判据（这里清空过它，但用户机器上根本不需要它）
+    for fake_reason in ("没设", "未设置", "没有设置"):
+        assert fake_reason not in said, (fake_reason, said)
+
+
+def test_the_probe_follows_the_locator_into_the_frozen_layout(monkeypatch, tmp_path):
+    """冻结包分支：判据就是 `locate.py` 那一条（`sys.frozen` + `_MEIPASS`），不另写一套。"""
+    from pet.harness_client import locate
+
+    binary = tmp_path / "bin" / locate.binary_name()
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"")
+    binary.chmod(0o755)
+    monkeypatch.delenv(locate.ENV_BIN, raising=False)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(locate.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(locate.sys, "_MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.setattr(locate.sys, "executable", str(tmp_path / "dsh-pet.exe"))
+    # 冻结形态由定位器自己认（`description()["frozen"]` 读的就是它那个判据）
+    assert locate.description()["frozen"] is True
+    assert mcp_settings.engine_binary() == locate.locate_pet_harness() == binary
+
+
+def test_the_probe_takes_an_empty_or_malformed_declaration_without_crashing(monkeypatch, tmp_path):
+    """错输入各有确定行为：零台 server 也要递出 `mcp` 那一层；畸形项原样交出去，不崩。"""
+    from pet.harness_client import locate
+
+    binary = tmp_path / "bin" / locate.binary_name()
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"")
+    binary.chmod(0o755)
+    monkeypatch.delenv(locate.ENV_BIN, raising=False)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(locate, "packaged_candidates", lambda: [binary])
+    seen: list[tuple[list, dict]] = []
+
+    class _Done:
+        returncode = 0
+        stdout = b'{"servers": []}'
+        stderr = b""
+
+    def fake_run(argv, **kwargs):
+        seen.append((argv, kwargs["env"]))
+        return _Done()
+
+    monkeypatch.setattr(mcp_settings.subprocess, "run", fake_run)
+    assert mcp_settings.default_probe({"servers": []}) == {"servers": []}
+    assert Path(seen[0][0][0]) == binary, "用的是刚被解析出来的那一份"
+    assert json.loads(seen[0][1]["PET_HARNESS_HOST_TOOLS"]) == {"mcp": {"servers": []}}
+
+    odd = {"servers": [{"serverId": "x", "transport": {"kind": "nonsense"}}, "not-a-record"]}
+    assert mcp_settings.default_probe(odd) == {"servers": []}
+    assert json.loads(seen[1][1]["PET_HARNESS_HOST_TOOLS"]) == {"mcp": odd}
+
+
 def test_the_default_probe_really_runs_the_binary(tmp_path, monkeypatch):
     """一次**真**连接：跑 `pet-harness mcp status --json`，不是注入的探针。
 
     找不到二进制就跳过（开发机上可能没有构建产物），但一旦有二进制，这条就是
     "页面上的「测试连接」真的连了一次"的机器判据——注入的探针只能证明页面搬字段搬对了。
+    找法就用产品那一条（`locate_pet_harness()`）：探针自己再判一遍，正是这条用例要防的病。
     """
-    binary = os.environ.get("PET_HARNESS_BIN")
-    if not binary or not Path(binary).is_file():
-        pytest.skip("PET_HARNESS_BIN 没有指向一个构建产物")
-    monkeypatch.setenv("PET_HARNESS_BIN", binary)
+    _built_engine_or_skip(monkeypatch)
     state = tmp_path / "state"
     state.mkdir()
     fixture = (

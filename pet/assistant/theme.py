@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""助手面板的视觉令牌（图标原生灰蓝 / 桌宠工作台，第四版）。
+"""助手面板的视觉令牌（印象工作台，2026-12）。
 
-方向：**图标原生灰蓝**。色值从 `assets/icon-preview.png` 实际提取后收敛成一套
-中性灰蓝：深墨蓝标题、灰蓝主操作、浅灰侧栏、白主区。不再用高饱和亮蓝，也不再把
-每一轮回复包成工作单白卡。失败的淡红与警告的琥珀只承担语义，不做大面积装饰。
+方向：暖白纸面、低对比叠色与深墨正文承担信息层级；`impression` 只在一次
+状态变化时给局部光影，随后静止。助手回答、工具证据与交付结果各有自己的排版，
+不把每一轮回复包成工作单白卡。失败的淡红与警告的琥珀只承担语义。
 
 **图形色与文字色分家**：`FAIL` / `WARN` 只画图形，压在白/淡底上的文字一律用
 `FAIL_TEXT` / `WARN_TEXT`。
@@ -12,12 +12,13 @@
 占位符里，由 :func:`stylesheet` 在打开面板时用本模块的 ``TOKENS`` 替换；自绘零件
 （桌宠缩略图、建议行图标、步骤时间线、状态点）直接读本模块常量。
 
-字体：**全部系统黑体**，禁止中文衬线。字号下限 12px（正文 14、辅助 12、标题 15、
-空态标题 20）。数字列用等宽数字。
+字体：**全部系统黑体**，禁止中文衬线（Windows 为 Microsoft YaHei UI，数字代码用
+Consolas）。统一字阶：页标题 18/500、正文 16/400、组标题 16/500、列表 14/500、
+辅助 13/400。间距 4/8/12/16/24；圆角字段 8、详情 12、决策 20、输入 24；
+动作 28、字段 32、会话 38、设置与记录行最小 56。
 
-对比度：白字 / `PRIMARY` 6.21:1，白字 / `PRIMARY_DEEP` 8.26:1，`INK` / 白 12.01:1，
-`INK_MUTED` / 白 4.97:1，`SUCCESS` / 白 5.20:1（这支绿与主色**不是同一个色相**，见
-下面「用色规矩」）。
+必要说明与计数至少用 `INK_3`，`INK_4` 只用于弱装饰。文字对比度下限 4.5，
+正文目标 7，焦点与必要图形下限 3。
 """
 
 from __future__ import annotations
@@ -33,47 +34,46 @@ from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
 
 log = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------- 色板（v3 · 深海纸页）
-#: v3 的 14 个语义令牌（亮色列）。旧名字保留为**兼容别名**，先映射到新值，
-#: 让 QSS 与自绘零件立刻统一；调用点迁完后再删别名（见 P0 分两步）。
+# ---------------------------------------------------------------- 色板（印象工作台）
+#: v4 的语义令牌（亮色列），值对齐 `.ui-craft/tokens.md` 的目标规格（2026-12-20）。
+#: 旧名字保留为**兼容别名**，先映射到新值，让 QSS 与自绘零件立刻统一。
 PAPER = "#FBFAF7"
-SINK = "#F2F1ED"
-FIELD = "#FFFFFF"
-LINE = "#E3E0D9"
-LINE_STRONG = "#CBC7BE"
-INK = "#1E2739"
-INK_2 = "#4A5568"
-INK_3 = "#5F6775"
-#: 第三档灰（元信息：记忆行的次行、只读事实行）。设置页重构前它是
-#: `settings_visual.qss:69-72` 里的字面色，2026-11-21 收进令牌。
-INK_4 = "#8A9099"
+SINK = "#F3F0EA"
+FIELD = "#FFFEFB"
+LINE = "#E8E3DA"
+LINE_STRONG = "#D8D0C3"
+INK = "#293247"
+INK_2 = "#3B4354"
+INK_3 = "#64635F"
+#: 第三档灰（元信息：记忆行的次行、只读事实行）。
+INK_4 = "#6B7280"
 
 # ---------------------------------------------------------------- 设置页表面阶梯
-#: 设置页那一族**近白**表面。2026-11-25 用户裁定：**全产品一套暖白**——设置页不再用
-#: 另一套冷白（原 `#F7F8FA`），页面底就是对话页的 `PAPER`。裁定之前的样子是「换页就换
-#: 白」：对话页 `#FBFAF7`（暖）、设置页 viewport `#F7F8FA`（冷），接缝是一条无描边的
-#: 直角线，左侧导航留在暖的一侧、右侧内容在冷的一侧（第二轮 UI 评审 P0-1）。
-#:
-#: 四个令牌保留各自的名字（QSS 里按语义引用），值全部落在暖阶上、互相只差一两档，
-#: 这样"页面底 / 悬停 / 选中 / 分隔"在同一块暖纸上仍然分层，但不再有两种白：
+#: 设置页那一族**近白**表面。页面底就是对话页的
+#: `PAPER`，悬停 / 选中 / 分隔落在同一支暖色阶上，换页不再换白：
 #:
 #: * `SURFACE_PAGE`    —— 设置页的页面底（页内宿主、滚动槽位都跟着它），等于 `PAPER`；
 #: * `SURFACE_HOVER`   —— 悬停洗色（导航项、折叠披露），**不是**选中；
 #: * `SURFACE_SELECTED`—— 选中洗色（导航当前项、下拉选中行）；
 #: * `SURFACE_RULE`    —— 组内那条淡分隔（危险区分隔带）。
 SURFACE_PAGE = PAPER
-SURFACE_HOVER = "#F5F4F0"
-SURFACE_SELECTED = "#EDEBE4"
-SURFACE_RULE = "#F0EEE8"
-WATER = "#3D5192"
-WATER_SOFT = "#E7EAF3"
-DANGER = "#A33A34"
-DANGER_SOFT = "#FBEDEA"
-WARN = "#8A5D1E"
+SURFACE_HOVER = "#F5F1EA"
+SURFACE_SELECTED = "#E8EDF2"
+SURFACE_RULE = "#ECE6DC"
+WATER = "#315F9F"
+WATER_SOFT = "#E8EDF2"
+NAVY = "#203A64"
+NAVY_TEXT = "#FFFFFF"
+NAVY_MUTED = "#DCE7F8"
+NAVY_HOVER = "#2B4C7D"
+NAVY_ACTIVE = "#EAF0F9"
+DANGER = "#A33D43"
+DANGER_SOFT = "#FBECEF"
+WARN = "#7A5B22"
 GILT = "#B08A46"
 
 # ---------------------------------------------------------------- 旧名兼容别名
-#: 画布（侧栏底色）→ v3 的 SINK；主区是 PAPER。
+#: 画布（侧栏底色）→ v4 的 SINK；主区是 PAPER。
 CANVAS = SINK
 #: 侧栏 / 表面
 SIDEBAR = SINK
@@ -81,7 +81,7 @@ SIDEBAR_SOFT = PAPER
 SURFACE = PAPER
 #: 主色（发送键、焦点环、用户气泡）与深一档（按下、可点文字）
 PRIMARY = WATER
-PRIMARY_DEEP = "#2F3F73"
+PRIMARY_DEEP = "#274D84"
 #: 浅灰蓝（选中底、图标色块、光环）
 PRIMARY_SOFT = WATER_SOFT
 #: 正文 / 次级
@@ -98,7 +98,7 @@ FAIL_BG = DANGER_SOFT
 #: 失败**文字**（原因行）：白底/淡红底上都 ≥5.25:1。
 FAIL_TEXT = DANGER
 #: 失败描边（只用于签，不参与卡片外轮廓）
-FAIL_EDGE = "#E7C8C3"
+FAIL_EDGE = "#E9C9CD"
 #: 成功是**自己的一支绿**，不是主色（2026-11-25 状态色批）。
 #:
 #: 这里以前写的是 `SUCCESS = WATER`，还配了一句"完成：v3 用灰/水色，不再引入一支独立的
@@ -107,19 +107,16 @@ FAIL_EDGE = "#E7C8C3"
 #: 同一团蓝。现在换成一支低饱和的绿，并补齐淡底与淡边框，与危险红、警告赭**三族同构**
 #: （图形/文字色 + 淡底 + 淡边框，三族的角色一一对应）：
 #:
-#: * `SUCCESS      #2F7A55` —— 图形色 / 文字色。对比度（本文件 `contrast_ratio` 实算）：
-#:   对纯白 `#FFFFFF` **5.20:1**、对对话页纸面 `SURFACE #FBFAF7` **4.99:1**、对侧栏
-#:   `SINK #F2F1ED` **4.60:1**、对它自己的淡底 `SUCCESS_SOFT #EAF4EE` **4.63:1**
-#:   ——一律 ≥4.5（文字准入线）。设置页页面底自 2026-11-25 起就是 `SURFACE`，不再单列一档。
-#:   白字反过来压在这支绿上同样是 **5.20:1**（`StatusGlyph` 那个对勾就是白笔画）。
-#: * `SUCCESS_SOFT #EAF4EE` —— 淡底（浓度与 `DANGER_SOFT` / `WARN_BG` 同一档）。
-#: * `SUCCESS_EDGE #C3DECB` —— 淡边框（与 `FAIL_EDGE` / `WARN_EDGE` 同一角色：只描签与
+#: * `SUCCESS      #28634F` —— 图形色 / 文字色（`.ui-craft/tokens.md` 目标值）。
+#:   白字反过来压在这支绿上对比度过文字准入线（`StatusGlyph` 那个对勾就是白笔画）。
+#: * `SUCCESS_SOFT #E8F3EC` —— 淡底（浓度与 `DANGER_SOFT` / `WARN_BG` 同一档）。
+#: * `SUCCESS_EDGE #BFDCC9` —— 淡边框（与 `FAIL_EDGE` / `WARN_EDGE` 同一角色：只描签与
 #:   块边，不参与卡片外轮廓）。
 #:
 #: **为什么只在状态事实与小面积图形上用、不做大面积填充**：见下面「用色规矩」第 1 条。
-SUCCESS = "#2F7A55"
-SUCCESS_SOFT = "#EAF4EE"
-SUCCESS_EDGE = "#C3DECB"
+SUCCESS = "#28634F"
+SUCCESS_SOFT = "#E8F3EC"
+SUCCESS_EDGE = "#BFDCC9"
 #: 旧名（`FAIL_BG` 那一族的命名法）：完成块的淡底，值就是 `SUCCESS_SOFT`。
 SUCCESS_BG = SUCCESS_SOFT
 
@@ -143,15 +140,13 @@ SUCCESS_BG = SUCCESS_SOFT
 # 这四支**只管颜色**，不参与字号与字重层级：层级仍然只由 12/13/14/15 四档字号与
 # 400/600 两档字重表达（`AGENTS.md` 那两条纪律——「hover 是表面洗色，不是选中洗色」与
 # 「600/700 不承担层级」——在本批里逐字未动，新色一律不碰这两处）。
-#: 时间线竖线与圆点
-TIMELINE = LINE_STRONG
 #: 代码块（整块底色 + 1px 边）
 CODE_BG = SINK
 CODE_BORDER = LINE
 #: 琥珀（"中风险"标签；用户主动拒绝的执行也用它，不当故障色）。
-WARN_BG = "#F7EFE0"
+WARN_BG = "#F6F0E0"
 WARN_TEXT = WARN
-WARN_EDGE = "#E9D7B7"
+WARN_EDGE = "#E4D6B4"
 
 INLINE_ACTIVE = WATER
 #: 行内状态文字里的"好"那一档 = 成功那支绿（**不是**主色；主色只管可交互/进行中）。
@@ -165,36 +160,54 @@ INLINE_RULE = LINE
 INLINE_HOVER = WATER_SOFT
 INLINE_RADIUS = 4
 
-# ---------------------------------------------------------------- 字号（px）
-H1_PX = 22
-PAGE_TITLE_PX = 16
-HEADER_TITLE_PX = 15
-BRAND_PX = 14
-BODY_PX = 14
-AUX_PX = 12
+# ---------------------------------------------------------------- 间距（4/8/12/16/24）
+#: 统一节奏：页面、设置行、表单与内联面都从这里取，不在各处另写散值。
+SPACE_4 = 4
+SPACE_8 = 8
+SPACE_12 = 12
+SPACE_16 = 16
+SPACE_24 = 24
+
+# ---------------------------------------------------------------- 字号（px）与字重
+#: 统一字阶（2026-12-20 K3.1 Pro 可读性与层级复核）：
+#: 页标题 18/500、正文 16/400、组标题 16/500、列表 14/500、辅助 13/400。
+#: 层级靠字号与排印，不靠 600/700 撑。`HEADER_TITLE_PX`/`ASK_PX` 保留给
+#: 既有细头与提问标题（被现存回归钉住），新表面一律用下面的语义档位。
+H1_PX = 28
+PAGE_TITLE_PX = 18
+HEADER_TITLE_PX = 18
+BODY_PX = 16
+GROUP_TITLE_PX = 16
+LIST_TITLE_PX = 14
+AUX_PX = 13
+DIAGNOSTIC_PX = 12
 #: 审批问句 / 模型提问（T-ASK）
-ASK_PX = 15
-#: 侧栏会话标题（比正文小一档，与 12px 相对时间分成两级）
-RAIL_TITLE_PX = 13
+ASK_PX = 16
+#: 旧名兼容别名：组标题与侧栏列表标题的既有调用点仍可读。
+BRAND_PX = GROUP_TITLE_PX
+RAIL_TITLE_PX = LIST_TITLE_PX
+#: 两挡字重：标题/列表 500，正文/辅助 400。
+TITLE_WEIGHT = QFont.Weight.Medium
+BODY_WEIGHT = QFont.Weight.Normal
 #: 下限：任何中文正文不得小于这个值
-MIN_TEXT_PX = 12
+MIN_TEXT_PX = 13
 
 # ---------------------------------------------------------------- 圆角规范
-#: 统一的圆角刻度：
-#: - 卡片 / 输入区 / 失败块 / 消息气泡：12
-#: - 对话框 / 窗口外框：14
-#: - 输入框 / 代码块这类"字段级"表面：8
-#: 任何新表面先归到这三个刻度之一，不要再出现 14/16/18 混用的散值。
-#: （16 = 旧抽屉浮层的圆角；A1 换成整页接管之后没有任何表面再用它，令牌随之删除。）
+#: 统一的圆角刻度：字段 8、详情/卡片 12、决策/活动 20、输入 24。
+#: - 字段（输入框、按钮、行内表面、导航与代码块）：8 = `RADIUS_FIELD`
+#: - 详情 / 卡片 / 内层展开面：12 = `RADIUS_CARD`
+#: - 决策卡 / 活动卡：20 = `RADIUS_ACTIVITY`
+#: - 输入区（composer）：24 = `RADIUS_COMPOSER`
+#: 任何新表面先归到这四个刻度之一，不要再出现 6/10/14/16/18 混用的散值。
+#: （14 仅窗口外框 / 对话框；16 仅 32px 圆键半高。）
 RADIUS_CARD = 12
 RADIUS_DIALOG = 14
 RADIUS_FIELD = 8
-#: 活动卡与输入卡（2026-11-21 视觉重做，用户口径 + Kimi Code 实截图）：运行事实卡
-#: （待办 / 子任务 / 后台服务）与审批卡是一张**明确的大圆角表面**，composer 更圆润一档。
-#: 卡内展开的次级软底表面 = 卡圆角 − 8，保证内外同心（落到已钉的 12 档上）。
-RADIUS_ACTIVITY = 20
-RADIUS_COMPOSER = 24
-RADIUS_SECTION = RADIUS_ACTIVITY - 8
+#: 活动卡 / 决策卡（2026-11-21 视觉重做）：一张**明确的 20px 表面**，
+#: 卡内展开的次级软底表面 = 卡圆角 − 8，保证内外同心（落到 12 档上）。
+RADIUS_ACTIVITY = 14
+RADIUS_COMPOSER = 18
+RADIUS_SECTION = 8
 #: 活动卡的卡内距与槽间距（4px 栅格）。16/12 是"卡片大而舒服"的那一档：
 #: 横向 16 让标题与正文都离边远一点，纵向 12 让三块挤在一起时仍有呼吸。
 ACTIVITY_PAD_X = 16
@@ -231,18 +244,19 @@ SHELL_SHADOW_RGBA = (20, 40, 90, 70)
 
 # ---------------------------------------------------------------- 几何
 WINDOW_SIZE = (940, 680)
-#: 窗口的**设计下限**：宽 860 保内容列（760 列 + 两侧 24px 轴 + 24px 外壳），
-#: 高 580 保"细头 + 两轮消息 + 输入区"的 100% 档观感。
+#: 窗口的**设计下限**：宽 860 保窄窗单列正文与两侧呼吸，高 580 保"细头 + 两轮消息
+#: + 输入区"的 100% 档观感。960px 工作轴只在更宽的窗口里完整展开。
 #: 它**不是**在每块屏上都成立：逻辑工作区 = 物理分辨率 ÷ 缩放 − 任务栏，
 #: 1366×768 屏 @125% 只剩 582 高、@150% 只剩 512 高（比 580 差 68px，窗口比屏幕还高，
 #: 输入区被推出屏幕下沿）。所以真正落到窗口上的最小尺寸由
 #: :func:`fit_window_to_workspace` 按当前屏幕的可用逻辑尺寸夹一次，
 #: 这块常量是"屏幕够大时的设计下限"（见 docs/PR-REPORT-HIDPI-SMALL-SCREEN-2026-10-31.md）。
 WINDOW_MINIMUM = (860, 580)
-HEADER_HEIGHT = 56
+HEADER_HEIGHT = 62
 #: 辅助页（历史 / 设置 / 任务记录）自己的页头：标题 + 「返回对话」（+ 忙时那一行）。
-#: 它排在细头下面，所以整页 = 细头 56 + 页头 56 + 正文。
-PAGE_HEAD_HEIGHT = 56
+#: 它排在细头下面，所以整页 = 细头 56 + 页头 48 + 正文。48 而不是 56：标题 18/500
+#: 行高约 24，上下各留 12 已够呼吸，同时把 940×680 的首屏多让出 8px 给正文。
+PAGE_HEAD_HEIGHT = 48
 #: 一轮消息顶部的**轻量操作行**（步骤摘要 + ⋯）；不是旧版 44px 工作单卡头。
 CARD_HEAD_HEIGHT = 24
 #: 签的高度与药丸半径 = 半高（Qt 不把 999 裁剪成圆）
@@ -250,10 +264,13 @@ TAG_HEIGHT = 22
 TAG_RADIUS = TAG_HEIGHT // 2
 #: 顶栏状态徽标专用（工作区 / 状态 / 免确认执行）：28px 药丸，半径 = 半高。
 #: `TAG_*` 仍给其余 22px 表面（模式 chip、计划卡、任务记录菜单、卡菜单、harness 盾标）。
-BADGE_HEIGHT = 28
+BADGE_HEIGHT = 32
 BADGE_RADIUS = BADGE_HEIGHT // 2
-#: 对话与设置共用同一档动作/字段行高；24 是 CHAT-PAGE-FORM 的定稿。
-ACTION_ROW_HEIGHT = 24
+#: 行高阶梯：动作行 24、字段/决策键 28、会话行 34（`chrome.RailItemDelegate` 同一值）、
+#: 设置与任务记录行最小 48（`SETTINGS_ROW_MIN_H`）。
+ACTION_ROW_HEIGHT = 28
+CONTROL_HEIGHT = 32
+SESSION_ROW_HEIGHT = 38
 
 # ---------------------------------------------------------------- 设置页几何（B1）
 #: 设置页重构（2026-11-21）新增的五个几何令牌，四页共用（规格 §6.1）。数字全部落在
@@ -263,43 +280,51 @@ ACTION_ROW_HEIGHT = 24
 #: （`HEADER_HEIGHT` / `PAGE_HEAD_HEIGHT` / `ACTION_ROW_HEIGHT` …）一直是由 Python
 #: 侧直接读的，这一组照既有先例办，不新开第二条真值。
 #:
-#: 页边距（上下左右各 24）
-SETTINGS_PAGE_PAD = 24
+#: 页边距（左右各 24；首屏珍贵，上下用下面那档 16）
+SETTINGS_PAGE_PAD = SPACE_24
+#: 设置正文顶部/底部留白：24 → 16，让 940×680 首屏多容下一组（`SETTINGS_PAGE_PAD`
+#: 仍是左右留白与内容轴算术的唯一输入，这里只收竖向）。
+SETTINGS_PAGE_TOP_PAD = SPACE_16
 #: 左列导航宽（现在是 220，B6 换成这个值后 940 窗口的内容列才真的拿到 720）
-SETTINGS_NAV_WIDTH = 176
 #: 组与组之间的空白（组间**不画线**，只靠这一段留白分组）
-SETTINGS_GROUP_GAP = 24
+SETTINGS_GROUP_GAP = SPACE_16
 #: 一行（标题 + 一句说明 + 右侧控件）的最小高。**不是从 Kimi 的 52 抄错的数**：
 #: 本窗 940×680 比它小，13px 行高 18 + 4 + 12px 行高 17 ≈ 39，再加上下各 8 的内距
 #: 就是 48 —— 这是"说明只占一行"时的实际最小可行值；说明换行时行自己长高，不裁字。
-SETTINGS_ROW_MIN_H = 48
+SETTINGS_ROW_MIN_H = 56
 #: 行自身的上下内距
-SETTINGS_ROW_PAD_Y = 8
+SETTINGS_ROW_PAD_Y = SPACE_8
 
 #: 免确认徽标里的盾形图标边长
 BADGE_ICON = 16
 #: 输入区最低高度与多行自然增高上限
-COMPOSER_HEIGHT = 56
-COMPOSER_MAX_HEIGHT = 160
+COMPOSER_HEIGHT = 96
+COMPOSER_MAX_HEIGHT = 208
 MAIN_MIN_WIDTH = 360
-#: **内容列**（A1 单列外壳）：列宽 = ``min(CONTENT_COLUMN_MAX, 可用宽度 − 2 * CONTENT_AXIS_MIN)``。
-#: 剩下的左右留白就是**内容轴**——细头标题、正文、输入区、辅助页标题共用同一条边缘，
-#: 宽窗时列居中在轴里（不是整窗推公式）。窄端两侧仍有 CONTENT_AXIS_MIN 的呼吸。
-CONTENT_COLUMN_MAX = 760
+#: **工作轴**：列宽 = ``min(CONTENT_COLUMN_MAX, 可用宽度 − 2 * CONTENT_AXIS_MIN)``。
+#: 宽窗给用户目标、正文、证据、交付和输入区一条 960px 工作轴；助手正文在轴内再让出
+#: 回合锚点栏，窄窗自动折回单列。两侧留白至少为 CONTENT_AXIS_MIN。
+CONTENT_COLUMN_MAX = 960
 CONTENT_AXIS_MIN = 24
+#: Wide conversations put identity in a real gutter; narrower windows keep one column.
+TURN_ANCHOR_WIDTH = 112
+TURN_ANCHOR_GAP = 24
+TURN_ANCHOR_MIN_WIDTH = 880
+#: Expanded tool rows share one continuous hairline rail at this inset.
+EVIDENCE_RAIL_INSET = 16
 #: 消息格的角色宽度上限（A3 由**内容列**推导，不再是两个凭手感定的数）：
-#: 用户引文可以吃满整列；助手正文右侧留着 28px 头像与 12px 间隙，所以少 40。
+#: 用户引文使用自己的紧凑上限；助手头像住在回合头，正文与内容列同宽。
 #: 具体上限还要再被"消息区可用宽度"夹一次（见 `cards.AssistantBubble.apply_available_width`）。
-USER_MAX_WIDTH = 640
-ASSISTANT_MAX_WIDTH = CONTENT_COLUMN_MAX - 28 - 12
+USER_MAX_WIDTH = CONTENT_COLUMN_MAX
+ASSISTANT_MAX_WIDTH = CONTENT_COLUMN_MAX
 #: 消息格里头像与正文之间的间隙（宽度账与布局间距用的是同一个数，不许两处各写一个）
 MESSAGE_AVATAR_GAP = 12
 #: **内容轴**的旧令牌：列还没顶到上限之前它就是两侧留白。保留它是因为它不是"历史遗留
-#: 数字"——`CONTENT_COLUMN_MAX + 2 * CONTENT_AXIS == 824`，从 824 起列才封顶、轴才开始
-#: 变宽。窄端由 `CONTENT_AXIS_MIN` 兜住，公式见 `panel.content_axis()`。
+#: 数字"——`CONTENT_COLUMN_MAX + 2 * CONTENT_AXIS == 1024`，从 1024 起列才封顶、
+#: 轴才开始变宽。窄端由 `CONTENT_AXIS_MIN` 兜住，公式见 `panel.content_axis()`。
 CONTENT_AXIS = 32
 #: 代码块排版：12.5px 等宽、行高 150%、内边距 10/12
-CODE_PX = 12.5
+CODE_PX = 13.5
 #: `QTextBlockFormat.setLineHeight(..., ProportionalHeight)` 的单位是**百分比**，
 #: 不是倍数：150 = 150%，1.5 = 1.5%（A4 实测，见 `.scratch/assistant-45-completion/
 #: a4-codeblock-probe.py` 与同目录报告）。旧值 1.5 因此等于"没有行高"，
@@ -311,18 +336,17 @@ CODE_PAD_Y = 10
 CODE_HEADER_HEIGHT = 20
 CODE_HEADER_PAD_Y = 4
 
-#: 桌宠缩略图尺寸：侧栏品牌 36、消息里 28、空态 64
-AVATAR_BRAND = 36
-AVATAR_MESSAGE = 28
-AVATAR_HERO = 64
+#: 应用图标只保留在 44px 品牌位与 32px 回合头；空态使用小型静态叠色印记。
+AVATAR_BRAND = 44
+AVATAR_MESSAGE = 32
 
 # ---------------------------------------------------------------- 动效
 #: 唯一的动效时长入口（QSS 没有 transition，全部靠 `QPropertyAnimation`）。
 #: 只给表达状态变化的地方用；失败 / 停止 / 侧轨 hover / 抽屉开合一律 0ms。
 MOTION_MS = 220
 
-#: 一次性**入场**时长（2026-11-21 ops5.5 动效规范 P1；当前唯一消费者是用户刚发出的那条
-#: 气泡的淡入）。规则：
+#: 一次性**入场**时长：刚发出的用户气泡、页面、会话库与活动坞复用同一档位。
+#: 事件光影由 `impression.ImpressionClock` 直接绘制，不使用 QGraphicsEffect。规则：
 #:
 #: 1. 任何时长都写成 ``theme.motion_ms(theme.MOTION_ENTER_MS)``——不写字面量、不在别处
 #:    再存一份；`motion_ms()` / `system_animations_enabled()` 是唯一判据入口。
@@ -522,6 +546,11 @@ TOKENS = {
     "SURFACE_RULE": SURFACE_RULE,
     "WATER": WATER,
     "WATER_SOFT": WATER_SOFT,
+    "NAVY": NAVY,
+    "NAVY_TEXT": NAVY_TEXT,
+    "NAVY_MUTED": NAVY_MUTED,
+    "NAVY_HOVER": NAVY_HOVER,
+    "NAVY_ACTIVE": NAVY_ACTIVE,
     "DANGER": DANGER,
     "DANGER_SOFT": DANGER_SOFT,
     "GILT": GILT,
@@ -554,11 +583,12 @@ TOKENS = {
     "INLINE_RULE": INLINE_RULE,
     "INLINE_HOVER": INLINE_HOVER,
     "INLINE_RADIUS": str(INLINE_RADIUS),
-    "TIMELINE": TIMELINE,
     "BORDER": BORDER,
     "BORDER_SOFT": BORDER_SOFT,
     "BORDER_STRONG": BORDER_STRONG,
     "RADIUS_CARD": str(RADIUS_CARD),
+    "AUX_PX": str(AUX_PX),
+    "DIAGNOSTIC_PX": str(DIAGNOSTIC_PX),
     "RADIUS_DIALOG": str(RADIUS_DIALOG),
     "RADIUS_FIELD": str(RADIUS_FIELD),
     #: 2026-11-21 视觉重做：运行事实卡 / 输入卡 / 卡内软底三档（QSS 里带 `px` 用）。
@@ -576,9 +606,10 @@ TOKENS = {
     "WARN_TEXT": WARN_TEXT,
     "WARN_EDGE": WARN_EDGE,
     #: 弱强调从主色派生，避免旧亮蓝通过 alpha 色偷偷回到界面。
-    "HOVER": "rgba(61, 81, 146, 0.08)",
-    "PRESSED": "rgba(61, 81, 146, 0.14)",
-    "HALO": "rgba(61, 81, 146, 0.16)",
+    "DISABLED_FILL": "rgba(36, 48, 74, 0.08)",
+    "HOVER": "rgba(49, 95, 159, 0.08)",
+    "PRESSED": "rgba(49, 95, 159, 0.14)",
+    "HALO": "rgba(49, 95, 159, 0.16)",
 }
 
 QSS_NAME = "assistant_styles.qss"
@@ -605,6 +636,15 @@ _COLOUR_VALUE = re.compile(
     r"|^rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d{1,3})\s*\)$")
 
 
+def _valid_colour(value: str) -> bool:
+    if not value.isascii() or not _COLOUR_VALUE.fullmatch(value):
+        return False
+    if value.startswith("#"):
+        return True
+    channels = value.partition("(")[2].removesuffix(")").split(",")
+    return all(int(channel) <= 255 for channel in channels[:3])
+
+
 @lru_cache(maxsize=1)
 def writable_tokens() -> frozenset:
     """真的能改到东西的那些令牌名：**从两份 QSS 里实际出现的 ``__NAME__`` 反推**。
@@ -624,24 +664,40 @@ def writable_tokens() -> frozenset:
             text = (here / name).read_text(encoding="utf-8")
         except OSError:
             continue
-        seen.update(re.findall(r"__([A-Z][A-Z0-9_]*)__", text))
-    return frozenset(seen & set(TOKENS))
+        body = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        seen.update(re.findall(r"__([A-Z][A-Z0-9_]*)__", body))
+    return frozenset(name for name in seen if _valid_colour(TOKENS.get(name, "")))
 
 
 def reset_cached_stylesheets() -> None:
     """热重载时清掉样式表缓存（缓存键里塞不进"文件改了"）。
 
-    要清的是 `_template`（模板那份），**不是** `stylesheet`——后者自 2026-11-26 起是普通
-    函数（模板才缓存），对它调 `cache_clear` 会抛 AttributeError，而它是被 `attach_hot_reload`
-    的防抖回调调用的：抛出去就等于热重载静默失效。
+    要清的是 `_template`（模板那份）与 `writable_tokens`；令牌每次按当前 config 现算，
+    两份样式表都不按无参结果缓存——否则不同配置根会串色（F5）。
     """
     _template.cache_clear()
-    try:
-        from . import settings_visual
+    writable_tokens.cache_clear()
 
-        settings_visual.stylesheet.cache_clear()
-    except Exception:  # noqa: BLE001 - 设置页模块没装（无头/工具面）就不清，不影响对话页
-        pass
+
+def refresh_theme_widgets(root) -> None:
+    """让已挂载的自定义取色控件按当前生效令牌重套局部样式并重绘。
+
+    子控件只需定义 `refresh_theme()`（无参）；其余控件至少 `update()` 一次，让
+    QPainter 自绘零件在下一次绘制时读到新令牌。
+    """
+    if root is None:
+        return
+
+    from PySide6.QtWidgets import QWidget
+
+    for widget in root.findChildren(QWidget):
+        hook = getattr(widget, "refresh_theme", None)
+        if callable(hook):
+            try:
+                hook()
+            except Exception:  # noqa: BLE001 - 某一格刷新失败不拖垮整页热加载
+                log.warning("主题刷新失败：%s", type(widget).__name__, exc_info=True)
+        widget.update()
 
 
 def user_theme_path(config=None) -> Path:
@@ -676,8 +732,7 @@ def user_theme_path(config=None) -> Path:
 def load_user_theme(config=None) -> dict[str, str]:
     """读覆盖层；读不到/写坏了就返回空表（**不静默**：日志点名哪一条被拒）。
 
-    键必须是 `TOKENS` 里已有的名字（外加 `ACCENT`/`ACCENT_SOFT`/`ACCENT_DEEP`）：写错一个
-    字母就是一条永远不生效的设置，那比报错更难查。值必须是 `_COLOUR_VALUE` 认的写法。
+    仅允许两份 QSS 中实际使用的颜色令牌，拒绝几何、未知名字和超出范围的通道值。
     """
     path = user_theme_path(config)
     try:
@@ -698,7 +753,7 @@ def load_user_theme(config=None) -> dict[str, str]:
             log.warning("用户主题里没有这个令牌，已忽略：%s（%s）", name, path)
             continue
         text = str(value).strip()
-        if not _COLOUR_VALUE.match(text):
+        if not _valid_colour(text):
             log.warning("用户主题的 %s 不是合法色值，已忽略：%r（%s）", name, text, path)
             continue
         accepted[key] = text
@@ -753,6 +808,16 @@ def watch_user_theme(config, apply, *, owner=None) -> object:
     timer.setInterval(150)
     timer.timeout.connect(apply)
 
+    def _theme_signature():
+        try:
+            return path.read_bytes()
+        except OSError:
+            return None
+
+    # 目录里常驻 config.json 等无关文件（每次配置保存都会写）：只有覆盖层本身
+    # 的内容真的变了才重套整页 QSS，否则一次配置保存就会触发整窗重排。
+    last_signature = _theme_signature()
+
     def _changed(_watched: str) -> None:
         # 目录信号说明"这个目录里的东西动过"：把**目录**与**文件**都重新挂一遍。
         # 只补文件是不够的——目录被删（或整个用户目录被清理）时 `directories()` 会变空，
@@ -762,6 +827,11 @@ def watch_user_theme(config, apply, *, owner=None) -> object:
             log.info("用户主题目录重新挂上 watch：%s", path.parent)
         if str(path) not in watcher.files() and path.exists():
             watcher.addPath(str(path))
+        nonlocal last_signature
+        signature = _theme_signature()
+        if signature == last_signature:
+            return
+        last_signature = signature
         timer.start()
 
     watcher.fileChanged.connect(_changed)
@@ -789,6 +859,13 @@ def attach_hot_reload(panel) -> None:
     def apply() -> None:                     # 先清缓存再重套：否则拿回的还是旧令牌
         reset_cached_stylesheets()
         raw()
+        host = getattr(panel, "settings_host", None)
+        refresh = getattr(host, "refresh_theme", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:  # noqa: BLE001 - 设置页刷新失败不拖垮对话页热加载
+                log.warning("设置页主题刷新失败", exc_info=True)
     panel._theme_watcher = watch_user_theme(
         getattr(panel, "config", None), apply, owner=panel)
 

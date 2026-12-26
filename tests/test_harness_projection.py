@@ -22,7 +22,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -351,6 +355,82 @@ def test_replayed_durable_events_are_idempotent():
     assert len(second.tools) == 1
     assert second.tools[0].outcome == "succeeded"
     assert proj.ISSUE_DUPLICATE in second.issues
+
+
+def test_tool_result_without_tool_call_carries_identity_from_its_payload():
+    p = proj.HarnessProjection()
+    feed(p, durable("tool_result", {
+        "operationId": "operation:o1",
+        "outcome": "not_started",
+        "pairState": "paired",
+        "errorClass": "invalid_input",
+        "toolName": "exec.run",
+        "target": {"targetKind": "command", "normalizedTarget": "C:/outside/file"},
+    }, 1))
+    row = p.snapshot().tools[0]
+    assert row.tool_name == "exec.run"
+    assert row.target == "C:/outside/file"
+    assert row.error_class == "invalid_input"
+    assert row.outcome == "not_started"
+
+
+def test_tool_result_without_identity_keeps_empty_fields():
+    p = proj.HarnessProjection()
+    feed(p, tool_result(1, "operation:old", "failed", summary="legacy"))
+    row = p.snapshot().tools[0]
+    assert row.tool_name == ""
+    assert row.target == ""
+    assert row.outcome == "failed"
+
+
+def test_tool_result_with_empty_tool_name_or_none_target_stays_empty():
+    p = proj.HarnessProjection()
+    feed(p, durable("tool_result", {
+        "operationId": "operation:o1",
+        "outcome": "failed",
+        "pairState": "paired",
+        "toolName": "",
+        "target": None,
+    }, 1))
+    row = p.snapshot().tools[0]
+    assert row.tool_name == ""
+    assert row.target == ""
+
+    p2 = proj.HarnessProjection()
+    feed(p2, durable("tool_result", {
+        "operationId": "operation:o2",
+        "outcome": "not_started",
+        "pairState": "paired",
+        "toolName": "exec.run",
+        "target": {"targetKind": "command"},
+    }, 1))
+    row2 = p2.snapshot().tools[0]
+    assert row2.tool_name == "exec.run"
+    assert row2.target == ""
+
+
+def test_tool_result_identity_is_a_fallback_and_stays_bounded():
+    p = proj.HarnessProjection()
+    feed(p,
+         tool_call(1, "operation:o1", name="fs.write", target="/tmp/a.txt"),
+         tool_result(2, "operation:o1", "failed",
+                     toolName="other.tool",
+                     target={"targetKind": "file", "normalizedTarget": "/tmp/b.txt"}))
+    row = p.snapshot().tools[0]
+    assert row.tool_name == "fs.write"
+    assert row.target == "/tmp/a.txt"
+
+    bounded = proj.HarnessProjection()
+    feed(bounded, durable("tool_result", {
+        "operationId": "operation:o2",
+        "outcome": "not_started",
+        "pairState": "paired",
+        "toolName": "t" * 200,
+        "target": {"targetKind": "command", "normalizedTarget": "x" * 600},
+    }, 1))
+    row = bounded.snapshot().tools[0]
+    assert len(row.tool_name) == 128
+    assert len(row.target) == 512
 
 
 def test_late_events_after_terminal_are_audit_only():
@@ -814,6 +894,8 @@ def test_all_views_reproduce_one_digest_and_one_code_order():
     ("side_effect_unknown_unresolved", reason.REASON_PENDING_PLAN),
     # 判据没判过 ≠ 判据判过没通过（D4.5-A8）：前者落"这一轮没做成"就是假失败。
     ("verification_inconclusive", reason.REASON_VERIFICATION_INCONCLUSIVE),
+    # 提交里**没有**判据（第五终态）也不是上面那一格：两档各有自己的码（2026-12-10）。
+    ("delivered_without_criteria", reason.REASON_DELIVERED_WITHOUT_CRITERIA),
     ("tool_policy_denied", reason.REASON_TOOL_DENIED),
     ("budget_wall_clock", reason.REASON_TIME_EXHAUSTED),
     # 流看门狗判停：与"我们自己到点了"和"别的什么原因失败了"都分开（见下一条用例）。
@@ -823,39 +905,277 @@ def test_harness_reason_codes_map_to_the_product_vocabulary(code, expected):
     assert proj.product_reason_codes([{"code": code}]) == (expected,)
 
 
-def _registered_reason_codes():
-    """直接读 Rust 注册表；手抄一份就会再次漏掉 Harness 新增的合法终态码。"""
-    binary = harness_binary()
+# ------------------------------------------------- 两个"没人判过"的码不许压成一个（2026-12-10）
+#
+# 修前 `verification_inconclusive`（`failed`，有判据、判不出来）与
+# `delivered_without_criteria`（`delivered_unverified`，提交里根本没有判据）映射成**同一个**
+# 产品码 `turn_verification_inconclusive`，而终态直接来自 Harness 的 `terminalState`。
+# 于是同一个产品码在同一条臂里既对应 `failed` 又对应 `delivered_unverified`：落盘的
+# `reasonCodes` 解释不了终端为什么两样。下面三条把这件事钉死：码分开、终态由码解释得回来、
+# 原始码不许上用户可见那一行。
+UNJUDGED_TERMINALS = (
+    ("verification_inconclusive", proj.TERMINAL_FAILED),
+    ("delivered_without_criteria", proj.TERMINAL_DELIVERED_UNVERIFIED),
+)
+#: 两个码各带一句 Harness 原话（真实记录里就有 `detail`，摘要要把它一起绑住）。
+UNJUDGED_DETAIL = "no criterion judged this turn"
+
+
+def _unjudged_snapshot(raw: str, state: str, detail: str = UNJUDGED_DETAIL):
+    """一条只带一个原因码的终态事件 → 投影（正文走 durable，不靠 display 草稿）。"""
+    projection = proj.HarnessProjection()
+    feed(projection, text_message(1, "答复正文"),
+         terminal(2, state, [{"code": raw, "detail": detail}]))
+    return projection.snapshot()
+
+
+def _unjudged_digest(raw: str, state: str, detail: str = UNJUDGED_DETAIL) -> str:
+    """手工重算的规范摘要：摘要里必须**原样**带着原始码，终态才解释得回来。"""
+    return proj._cjson_digest({
+        "turnId": "turn:t1",
+        "terminalState": state,
+        "reasonCodes": [{"code": raw, "detail": detail}],
+    })
+
+
+def test_each_unjudged_code_keeps_its_own_terminal_and_its_own_product_code():
+    """① 两个原始码各带各自的终态/产品码/措辞：终态与码一致，且码能反向认出原始码。"""
+    seen = {}
+    for raw, state in UNJUDGED_TERMINALS:
+        snap = _unjudged_snapshot(raw, state)
+        # 终态照抄 Harness，投影一个字都不改写（这也是"码必须解释终态"的前提）。
+        assert snap.terminal_state == state
+        # 原始码 → 产品码走唯一那份映射，产品码不是空、也不是"状态未知"。
+        assert snap.reason_codes == (proj.HARNESS_REASON_MAP[raw],), (raw, snap.reason_codes)
+        code = snap.reason_codes[0]
+        assert code in reason.REASONS, code
+        assert code in reason.TERMINATION_ORDER, code
+        # 码 → 措辞：两个码**各有各的一句**（压成一个码就必然共用一句）。
+        text = terminal_report.state_text_for(code)
+        assert text, code
+        assert text not in seen, f"{code} 与 {seen[text]} 共用同一句「{text}」"
+        seen[text] = code
+        # 原始码仍在记录里（原始数组一字不改）：终态因此解释得回来。
+        assert [dict(entry)["code"] for entry in snap.harness_reason_codes] == [raw]
+        # 落盘的那份规范摘要把原始码一起绑住：换掉原始码就是另一个摘要。
+        assert snap.projection_digest == _unjudged_digest(raw, state), raw
+    # 反向：两个 (终态, 产品码) 组合互不相同——同一份记录里"码 + 终态"就够定位原始码。
+    pairs = {snap.terminal_state: snap.reason_codes[0]
+             for snap in (_unjudged_snapshot(raw, state) for raw, state in UNJUDGED_TERMINALS)}
+    assert pairs == {proj.TERMINAL_FAILED: reason.REASON_VERIFICATION_INCONCLUSIVE,
+                     proj.TERMINAL_DELIVERED_UNVERIFIED: reason.REASON_DELIVERED_WITHOUT_CRITERIA}
+    # 也留在"没人判过"这一族里（中性收口：不许被说成没做成、也不许给「再跑一次」）。
+    for code in pairs.values():
+        assert terminal_report.is_inconclusive(code), code
+        assert terminal_report.is_failure_code(code) is False, code
+
+
+def test_no_product_code_spans_two_terminal_states_without_one_harness_code_behind_it():
+    """② 同一个产品码不许在两个终态之间来回，除非引擎自己就这么说。
+
+    判据由**机器生成的**码表驱动（`pet-harness reason-codes` 的快照；用例里先断言它与实时
+    导出一致，不建在腐烂的表上），不手抄一份：某个产品码横跨两个终态时，必须有一条原始码
+    自己就登记在这两个终态下（`side_effect_unknown_unresolved` 在 cancelled 与 failed 都有，
+    所以 `turn_pending_plan` 跨两个终态是引擎的歧义，不是我们丢的信息）。
+
+    唯一的例外是那个**泛化桶** `turn_failed`：它的措辞不含任何具体断言（「这一轮没做成」），
+    而 `owner_destroyed` / `parent_cancelled` 这些码本来就没有诚实的产品档可落（见
+    `HARNESS_REASON_MAP` 的注释）。例外集合钉成**恰好这一格**，新出现的跨终态码必须
+    自己带一条桥接的原始码，不许蹭这一格。
+    """
+    payload = _snapshot_payload()
+    terminals = payload["terminals"]
+    # 快照的码集必须与实时导出（没有二进制时是快照自己）一致：这份判据不许建在腐烂的表上。
+    assert _codes_in(payload, str(_SNAPSHOT)) == _registered_reason_codes()
+
+    terminals_of_raw: dict[str, set[str]] = {}
+    raws_of_product: dict[str, set[str]] = {}
+    terminals_of_product: dict[str, set[str]] = {}
+    for state, raws in terminals.items():
+        for raw in raws:
+            terminals_of_raw.setdefault(raw, set()).add(state)
+            product = proj.product_reason_codes([{"code": raw}])[0]
+            raws_of_product.setdefault(product, set()).add(raw)
+            terminals_of_product.setdefault(product, set()).add(state)
+
+    generic_bucket = {reason.REASON_FAILED}
+    offenders = []
+    for product, states in sorted(terminals_of_product.items()):
+        if len(states) < 2:
+            continue
+        bridged = any(terminals_of_raw[raw] >= states for raw in raws_of_product[product])
+        if not bridged and product not in generic_bucket:
+            offenders.append((product, sorted(states), sorted(raws_of_product[product])))
+    assert offenders == [], (
+        "这些产品码横跨两个终态，却没有任何一条原始码同时登记在这两个终态下："
+        f"{offenders}；要么把它拆成两个产品码，要么让它落到泛化桶")
+
+
+def test_the_user_visible_unjudged_line_never_leaks_the_raw_code():
+    """③ 原始码只进明细/工具提示：状态行与结论行说的是人话，不是 `verification_inconclusive`。"""
+    for raw, state in UNJUDGED_TERMINALS:
+        snap = _unjudged_snapshot(raw, state)
+        code = snap.reason_codes[0]
+        visible = (snap.summary, terminal_report.state_text_for(code),
+                   terminal_report.conclusion_for(code), terminal_report.headline_for(code))
+        for text in visible:
+            for token in (raw, "delivered_without_criteria", "verification_inconclusive",
+                          "turn_", "inconclusive", "criteria", "spec"):
+                assert token not in text, f"原始码/内部术语漏到了用户可见行：{text!r}（{token}）"
+        # 明细与工具提示**可以**读原话——这一段就是排查入口，只是不许当第一行。
+        assert snap.projection_digest == _unjudged_digest(raw, state), raw
+        joined = " ".join(visible)
+        assert ("已答复" in joined or "结果待确认" in joined), visible
+        assert "核验" not in joined and "判据" not in joined, visible
+
+
+#: 注册表的唯一对外形态：`pet-harness reason-codes` 打出的这个 schema。
+_REASON_REGISTRY_COMMAND = "reason-codes"
+_REASON_REGISTRY_SCHEMA = "pet-harness.reason-codes/1"
+
+
+def _registry_payload(text: str, source: str) -> dict:
+    """一条 `reason-codes` 输出 → 对象；不是 JSON 或 schema 不对就判红，不猜。"""
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise AssertionError(f"{source} 不是 JSON：{error}") from error
+    assert isinstance(payload, dict), f"{source} 应该是 JSON 对象，实际 {type(payload).__name__}"
+    assert payload.get("schema") == _REASON_REGISTRY_SCHEMA, (
+        f"{source} 的 schema 是 {payload.get('schema')!r}，本文件只认 {_REASON_REGISTRY_SCHEMA!r}")
+    return payload
+
+
+def _codes_in(payload: dict, source: str) -> set[str]:
+    """`terminals` 里每个终态一组码 → 码集合；空组、非字符串码都判红。"""
+    terminals = payload.get("terminals")
+    assert isinstance(terminals, dict) and terminals, f"{source} 缺 terminals 对象"
+    codes: set[str] = set()
+    for terminal, listed in terminals.items():
+        assert isinstance(listed, list) and listed, f"{source} 的 {terminal} 不是非空数组"
+        for code in listed:
+            assert isinstance(code, str) and code, f"{source} 的 {terminal} 里有非字符串码"
+            codes.add(code)
+    return codes
+
+
+#: 随仓库提交的机器生成快照：没有二进制时的兜底（`scripts/ci_harness_registry.py --snapshot`）。
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+_SNAPSHOT = PROJECT_ROOT / "tests" / "fixtures" / "harness_reason_codes.json"
+
+
+def _snapshot_payload() -> dict:
+    assert _SNAPSHOT.is_file(), (
+        f"兜底快照 {_SNAPSHOT} 不在：跑 `python scripts/ci_harness_registry.py --snapshot "
+        f"{_SNAPSHOT.relative_to(PROJECT_ROOT).as_posix()}` 生成并提交")
+    payload = _registry_payload(_SNAPSHOT.read_text(encoding="utf-8"), str(_SNAPSHOT))
+    provenance = payload.get("provenance")
+    assert isinstance(provenance, dict) and provenance.get("command"), (
+        f"{_SNAPSHOT} 缺 provenance.command：快照要说得清是哪条命令生成的")
+    return payload
+
+
+def _registered_reason_codes(*, lookup=harness_binary):
+    """问二进制：这个 build 会写哪些终态原因码；没有二进制就读随包的机器生成快照。
+
+    真源是可执行文件本身（`pet-harness reason-codes`）。有二进制时**必须**用实时导出，
+    并与快照逐一比对——不一致就是快照腐烂，判红并提示重新生成；没有二进制时用快照，
+    这样三端（含没有 Harness 的托管 runner）都能核对，而不是跳过。手抄一份映射表仍是
+    禁止的：快照由命令生成、带 provenance，并且只要引擎在就用引擎纠正它。
+
+    `PET_HARNESS_REASON_REGISTRY` 指向同一条命令写出的 JSON 时走文件（CI 供给脚本用它
+    把"本次核对的注册表"作为可复现参数传进来）；指错仍是判红。
+    """
+    explicit = os.environ.get("PET_HARNESS_REASON_REGISTRY")
+    if explicit:
+        source = Path(explicit)
+        assert source.is_absolute() and source.is_file(), f"无效的 reason-code 注册表：{source}"
+        return _codes_in(_registry_payload(source.read_text(encoding="utf-8"), str(source)),
+                         str(source))
+    binary = lookup()
     if binary is None:
-        pytest.skip("没有可定位 Harness 源码树的 pet-harness 二进制")
-    for parent in binary.parents:
-        source = parent / "crates" / "pet-kernel" / "src" / "event.rs"
-        if source.is_file():
-            break
-    else:
-        raise AssertionError(f"找不到 Harness 的 reason-code 注册表：{binary}")
-    text = source.read_text(encoding="utf-8")
-    names = (
-        "REASON_CODES_COMPLETED",
-        "REASON_CODES_DELIVERED_UNVERIFIED",
-        "REASON_CODES_FAILED",
-        "REASON_CODES_CANCELLED",
-        "REASON_CODES_BUDGET",
-    )
-    registered = set()
-    for name in names:
-        match = re.search(rf"pub const {name}: &\[&str\] = &\[(.*?)\];", text, re.S)
-        assert match is not None, f"注册表形状变了：{name}"
-        registered.update(re.findall(r'"([a-z_]+)"', match.group(1)))
-        if name == "REASON_CODES_FAILED":
-            assert "REASON_STREAM_IDLE_TIMEOUT" in match.group(1)
-            registered.add("stream_idle_timeout")
-    return registered
+        return _codes_in(_snapshot_payload(), str(_SNAPSHOT))
+    completed = subprocess.run(
+        [str(binary), _REASON_REGISTRY_COMMAND],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    where = f"{binary} {_REASON_REGISTRY_COMMAND}"
+    assert completed.returncode == 0, (
+        f"{where} 退出码 {completed.returncode}：{completed.stderr.strip()!r}；"
+        "旧构建没有这个导出，重建 pet-harness")
+    live = _codes_in(_registry_payload(completed.stdout, where), where)
+    snapshot = _codes_in(_snapshot_payload(), str(_SNAPSHOT))
+    assert live == snapshot, (
+        f"快照与实时导出不一致：只在快照里 {sorted(snapshot - live)}，"
+        f"只在引擎里 {sorted(live - snapshot)}；"
+        "跑 `python scripts/ci_harness_registry.py --snapshot "
+        "tests/fixtures/harness_reason_codes.json` 刷新并提交")
+    return live
 
 
 def test_every_registered_harness_reason_code_has_a_product_mapping():
-    """Harness 的码表按终态封闭（`pet-kernel::REASON_CODES_*`）：一个都不许漏。"""
-    assert set(proj.HARNESS_REASON_MAP) == _registered_reason_codes()
+    """Harness 的码表按终态封闭（`pet-harness reason-codes`）：一个都不许漏。
+
+    二进制在正文里取一次再传进去：取证清单按调用认证据，写在 `_registered_reason_codes`
+    的默认参数里只是一个绑定，这条用例会从清单里静默掉出去。
+    """
+    binary = harness_binary()
+    assert set(proj.HARNESS_REASON_MAP) == _registered_reason_codes(lookup=lambda: binary)
+
+
+def test_a_missing_binary_falls_back_to_the_committed_snapshot(monkeypatch):
+    """没有二进制时读机器生成快照：守卫跟着仓库走，不随一台机器的缺席消失。"""
+    monkeypatch.delenv("PET_HARNESS_REASON_REGISTRY", raising=False)
+    codes = _registered_reason_codes(lookup=lambda: None)
+    assert codes == _codes_in(_snapshot_payload(), str(_SNAPSHOT))
+    assert "stream_idle_timeout" in codes
+
+
+def test_the_committed_snapshot_carries_provenance_and_no_secrets():
+    """快照要能自证是哪条命令生成的；provenance 里不许有密钥或本机绝对路径。"""
+    payload = _snapshot_payload()
+    provenance = payload["provenance"]
+    assert provenance["command"] == "pet-harness reason-codes"
+    assert provenance.get("generatedAt") or (provenance.get("engine") or {}).get("sha256")
+    text = json.dumps(provenance).lower()
+    for forbidden in ("api_key", "apikey", "secret", "password", "bearer", "authorization"):
+        assert forbidden not in text, f"provenance 里不该出现 {forbidden!r}"
+    assert ":\\" not in json.dumps(provenance), "provenance 不该带本机绝对路径"
+
+
+def test_an_explicit_registry_that_does_not_exist_is_red(tmp_path, monkeypatch):
+    """把真源指错是人的错：不许降级成"这台机器没二进制"的兜底。"""
+    monkeypatch.setenv("PET_HARNESS_REASON_REGISTRY", str(tmp_path / "reason-codes.json"))
+    with pytest.raises(AssertionError, match="无效的 reason-code 注册表"):
+        _registered_reason_codes()
+
+
+def test_the_snapshot_override_reads_the_same_registry_as_the_binary(tmp_path, monkeypatch):
+    """快照是命令的输出，不是第二份码表：两条路径必须读出同一组码。"""
+    binary = harness_binary()
+    assert binary is not None, "这条用例与主守卫一样要求真实二进制"
+    completed = subprocess.run(
+        [str(binary), _REASON_REGISTRY_COMMAND],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert completed.returncode == 0, completed.stderr
+    snapshot = tmp_path / "reason-codes.json"
+    snapshot.write_text(completed.stdout, encoding="utf-8")
+    monkeypatch.setenv("PET_HARNESS_REASON_REGISTRY", str(snapshot))
+    assert _registered_reason_codes() == _registered_reason_codes(lookup=lambda: binary)
+
+
+@pytest.mark.parametrize("text, fragment", [
+    ("not json", "不是 JSON"),
+    ('{"schema": "pet-harness.reason-codes/0", "terminals": {"failed": ["x"]}}', "只认"),
+    (f'{{"schema": "{_REASON_REGISTRY_SCHEMA}", "terminals": {{}}}}', "缺 terminals"),
+    (f'{{"schema": "{_REASON_REGISTRY_SCHEMA}", "terminals": {{"failed": []}}}}',
+     "不是非空数组"),
+    (f'{{"schema": "{_REASON_REGISTRY_SCHEMA}", "terminals": {{"failed": [1]}}}}',
+     "非字符串码"),
+])
+def test_a_malformed_export_is_red(text, fragment):
+    """形状不对的导出不许被当成一份空码表——那会让"一个都不许漏"恒真。"""
+    with pytest.raises(AssertionError, match=fragment):
+        _codes_in(_registry_payload(text, "test"), "test")
 
 
 def test_the_idle_watchdog_code_is_recognised_end_to_end():

@@ -39,6 +39,7 @@ from pet.assistant import turn as turn_mod  # noqa: E402
 from pet.assistant import turn_rewind as rewind_mod  # noqa: E402
 from pet.chat.agent_tools import agent_registry  # noqa: E402
 from pet.chat.models import ChatMessage  # noqa: E402
+from tests.assistant_qt_support import wait_for_command_card, wait_for_command_decision  # noqa: E402
 from tests.test_assistant_panel import _panel, _pump_deferred  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -55,13 +56,6 @@ def _wait_until(predicate, budget: float = 5.0) -> bool:
             return True
         time.sleep(0.005)
     return predicate()
-
-
-def _dialog(panel):
-    assert _wait_until(lambda: panel.pending_confirmation_dialog() is not None), (
-        "等了 5 秒也没弹出确认卡")
-    app.processEvents()
-    return panel.pending_confirmation_dialog()
 
 
 def _workspace(tmp_path: Path) -> Path:
@@ -116,9 +110,10 @@ def _undo(panel):
 
 
 def _allow(panel):
-    dialog = _dialog(panel)
+    dialog = wait_for_command_card(panel)
     QTest.mouseClick(dialog.allow_button, Qt.MouseButton.LeftButton)
-    assert _wait_until(lambda: panel.pending_confirmation_dialog() is None)
+    wait_for_command_decision(panel)
+    assert panel.pending_confirmation_dialog() is None
     _pump_deferred()
 
 
@@ -138,7 +133,7 @@ def test_slash_undo_asks_through_the_exec_confirm_card_and_restores_the_files(tm
         assert count == 4, "源删掉 + 目标新建各算一处，另加新增与覆盖"
 
         _undo(panel)
-        dialog = _dialog(panel)
+        dialog = wait_for_command_card(panel)
         from pet.chat.exec_confirm import ExecConfirmDialog
 
         assert isinstance(dialog, ExecConfirmDialog), "危险动作必须复用那张确认卡"
@@ -180,9 +175,10 @@ def test_slash_undo_cancelled_changes_nothing(tmp_path):
         plan = _turn_with_three_files(cfg, panel, workspace)
         panel._finish_turn_rewind(None, turn_id=str(plan.user_message.message_id))
         _undo(panel)
-        dialog = _dialog(panel)
+        dialog = wait_for_command_card(panel)
         QTest.mouseClick(dialog.deny_button, Qt.MouseButton.LeftButton)
-        assert _wait_until(lambda: panel.pending_confirmation_dialog() is None)
+        wait_for_command_decision(panel)
+        assert panel.pending_confirmation_dialog() is None
         _pump_deferred()
         assert _read(workspace / "配置.txt") == "改后的配置\n", "取消之后文件不变"
         assert (workspace / "报告.md").exists()

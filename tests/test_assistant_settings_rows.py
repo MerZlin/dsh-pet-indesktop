@@ -43,12 +43,11 @@ from pet.assistant.settings_visual import CONTENT_WIDTH  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
-#: 规格 §6.1 点名的五个几何令牌（`INK_4` 是颜色，见下一个用例）
+#: 规格 §6.1 点名的几何令牌（`INK_4` 是颜色，见下一个用例）
 GEOMETRY_TOKENS = {
     "SETTINGS_PAGE_PAD": 24,
-    "SETTINGS_NAV_WIDTH": 176,
-    "SETTINGS_GROUP_GAP": 24,
-    "SETTINGS_ROW_MIN_H": 48,
+    "SETTINGS_GROUP_GAP": 16,
+    "SETTINGS_ROW_MIN_H": 56,
     "SETTINGS_ROW_PAD_Y": 8,
 }
 
@@ -91,7 +90,7 @@ def test_the_six_new_tokens_hold_the_spec_values_and_sit_on_the_four_px_grid():
     assert ROW_SEPARATOR_INSET % 4 == 0
     assert GROUP_PAD_X % 4 == 0 and GROUP_PAD_Y % 4 == 0
     # INK_4 是颜色：既要能在 theme 上按名取到，也要进 QSS 占位符表（QSS 只能通过占位符用它）
-    assert theme.INK_4 == "#8A9099"
+    assert theme.INK_4 == "#6B7280"
     assert theme.TOKENS.get("INK_4") == theme.INK_4
 
 
@@ -144,8 +143,10 @@ def test_row_group_and_page_take_their_geometry_from_theme():
     assert group.column.contentsMargins().top() == GROUP_PAD_Y
 
     page_margins = page.outer.contentsMargins()
-    assert (page_margins.left(), page_margins.top(), page_margins.right(), page_margins.bottom()) == (
-        theme.SETTINGS_PAGE_PAD,) * 4
+    assert (page_margins.left(), page_margins.right()) == (
+        theme.SETTINGS_PAGE_PAD,) * 2
+    assert (page_margins.top(), page_margins.bottom()) == (
+        theme.SETTINGS_PAGE_TOP_PAD,) * 2
     assert page.column.spacing() == theme.SETTINGS_GROUP_GAP
     assert page.column_widget.maximumWidth() == CONTENT_WIDTH == 720
 
@@ -156,7 +157,7 @@ def test_row_group_and_page_take_their_geometry_from_theme():
     assert page.column_widget.width() == CONTENT_WIDTH
     side = theme.SETTINGS_PAGE_PAD + (940 - 2 * theme.SETTINGS_PAGE_PAD - CONTENT_WIDTH) // 2
     assert (page.outer.contentsMargins().left(), page.outer.contentsMargins().right()) == (side, side)
-    assert page.outer.contentsMargins().top() == theme.SETTINGS_PAGE_PAD
+    assert page.outer.contentsMargins().top() == theme.SETTINGS_PAGE_TOP_PAD
     # 整页所有组都在这一列里（不自己定宽）
     assert all(group.width() == CONTENT_WIDTH for group in page.groups)
     page.close()
@@ -226,16 +227,16 @@ def test_group_title_is_the_brand_size_and_the_page_never_shows_a_fifth_size():
     footer = QLabel("已保存 · 已生效")
     page = SettingsPage([group], footer=footer)
 
-    assert group.title_label.font().pixelSize() == theme.BRAND_PX == 14
+    assert group.title_label.font().pixelSize() == theme.BRAND_PX == 16
     assert group.title_label.font().weight() >= 600
 
     sizes = _font_sizes(page)
-    assert sizes <= {20, 14, 13, 12}, f"整页出现了第五种字号：{sorted(sizes)}"
-    assert sizes == {12, 13, 14}
+    assert sizes <= {20, 18, 16, 14, 13}, f"整页出现了第五种字号：{sorted(sizes)}"
+    assert sizes == {13, 14, 16}
 
     row = group.rows[0]
-    assert row.title_label.font().pixelSize() == 13
-    assert row.desc_label.font().pixelSize() == theme.AUX_PX == 12
+    assert row.title_label.font().pixelSize() == 14
+    assert row.desc_label.font().pixelSize() == theme.AUX_PX == 13
 
 
 # ------------------------------------------------------------- 5. 折叠
@@ -291,12 +292,30 @@ def test_copy_never_mentions_engine_internals_or_markdown():
             assert word not in text, f"{word!r} 出现在文案里：{text!r}"
 
 
+def test_model_page_subtitles_are_short_and_billing_notice_stays_explicit():
+    descriptions = (
+        settings_copy.MODEL_CONNECTION_DESC,
+        settings_copy.MODEL_PROVIDER_DESC,
+        settings_copy.MODEL_BASE_URL_DESC,
+        settings_copy.MODEL_PROTOCOL_DESC,
+        settings_copy.MODEL_AUTH_DESC,
+        settings_copy.MODEL_KEY_DESC,
+        settings_copy.MODEL_MODELS_DESC,
+        settings_copy.MODEL_FACTS_DESC,
+        settings_copy.MODEL_VERIFY_DESC,
+        settings_copy.MODEL_TEST_DESC,
+    )
+    assert all(len(text) <= 15 for text in descriptions), descriptions
+    assert "可能计费" in settings_copy.MODEL_VERIFY_DESC
+    for stale in ("一般不用管", "不会显示出来", "很小的请求", "很小的提问"):
+        assert all(stale not in text for text in settings_copy.ALL_COPY), stale
+
+
 def test_copy_has_no_pricing_pitch_outside_the_single_billing_disclosure():
     """「按次 / 计费 / 需 API Key」不许出现在常规页文案里。
 
-    唯一豁免是规格 §1.2 组 3 对收费行为的如实告知（`MODEL_VERIFY_DESC`：「会真的发
-    一次极小请求，可能计费；只影响这一次测试。」）——那是逐字文案，不能为了过 lint
-    改写。豁免表恒等于这一项，不会悄悄变长。
+    唯一豁免是模型页真实请求的收费告知（`MODEL_VERIFY_DESC`，含「可能计费」）。
+    守卫同时断言豁免表恒等于该项。
     """
     assert settings_copy.BILLING_WORD_EXEMPT == (settings_copy.MODEL_VERIFY_DESC,)
     exempt = set(settings_copy.BILLING_WORD_EXEMPT)
@@ -342,9 +361,11 @@ def test_the_spec_sentences_are_reachable_by_name_and_stay_verbatim():
     for word in ("个人（跨项目）", "这个工作区", "这个角色的私事", "这一次会话"):
         assert word in settings_copy.MEMORY_SCOPE_NOTE, word
 
-    # 2026-11-24：说明书只说"换一家会怎样"。原来那句把组名当锚点（"点「服务商」右边的
-    # 箭头"），用户得先认组头才看得懂。
-    assert settings_copy.MODEL_CONNECTION_DESC == "换一家，下面的模型和密钥就跟着换。"
+    assert settings_copy.MODEL_CONNECTION_DESC == ""
+    assert settings_copy.MODEL_MODELS_DESC == ""
+    assert settings_copy.MODEL_TEST_DESC == ""
+    assert settings_copy.MODEL_KEY_DESC == "新密钥会替换旧密钥"
+    assert settings_copy.MODEL_VERIFY_DESC == "可能计费"
     assert settings_copy.EXEC_CLOSE_DESC == (
         "停止当前任务：关窗就停，重新打开要再说一遍。"
         "继续跑完：关窗只收起窗口，这一轮跑完会通知你。"
@@ -378,14 +399,13 @@ def test_the_memory_note_keeps_the_verbatim_keyword_and_never_the_run_together_o
 def test_all_four_pages_have_their_copy():
     """四页都要有文案（本批只收字面量，页面在 B2–B6 接）。"""
     anchors = {
-        "模型": ("MODEL_CONNECTION_DESC", "MODEL_MODELS_DESC", "MODEL_FACTS_DESC",
-                 "MODEL_VERIFY_DESC", "MODEL_TEST_DESC"),
+        "模型": ("MODEL_KEY_DESC", "MODEL_FACTS_DESC", "MODEL_VERIFY_DESC"),
         "对话偏好": ("EXEC_WEB_DESC", "EXEC_SEARCH_SOURCE_DESC", "EXEC_CLOSE_DESC",
                      "EXEC_SCHEDULER_DESC", "EXEC_PERSONA_DESC"),
         "记忆": ("MEMORY_SCOPE_NOTE", "MEMORY_ADD_PLACEHOLDER", "MEMORY_TRASH_STATUS",
                  "MEMORY_PROBLEM", "MEMORY_FALLBACK_NOTE"),
-        "高级": ("ADVANCED_ENGINE_DESC", "ADVANCED_TOOLS_GATE_DESC", "ADVANCED_WRITE_TRUST_DESC",
-                 "ADVANCED_TURN_TIMEOUT_DESC", "ADVANCED_MCP_TIMEOUT_DESC", "ADVANCED_MANAGE_DESC",
+        "高级": ("ADVANCED_TOOLS_GATE_DESC", "ADVANCED_WRITE_TRUST_DESC",
+                 "ADVANCED_MCP_TIMEOUT_DESC", "ADVANCED_MANAGE_DESC",
                  "ADVANCED_RECIPES_DESC", "ADVANCED_DIAG_ROUNDS", "ADVANCED_MIGRATION_DESC"),
     }
     registered = set(settings_copy.ALL_COPY)
@@ -398,11 +418,12 @@ def test_all_four_pages_have_their_copy():
 # =============================================================== 7. 对话偏好页（B2）
 #: 规格 §1.3 的组标题 / 行标题与顺序（逐字）。只读事实那一行**没有行标题**（规格表格里
 #: 那一格写的是「（同组只读事实一行）」），所以它的标题是空串，整句话在说明里。
-#: 2026-11-26：`窗口与任务` 组尾追加两行界面偏好（「工具步骤显示几行」/「这一轮还在跑时
-#: 按回车」）——组数与组内既有行序一个字都没动，只把新增的两行按屏上顺序补在事实行之后。
+#: 2026-11-30（设置瘦身第一批）：「工具步骤显示几行」那一行也删了——折叠行数是产品固定值
+#: （`ui_prefs.STEP_LINES`），卡片不再读配置。同一批 A5 删掉过「这一轮还在跑时按回车」
+#: （Enter 恒排队、`Ctrl+Enter` 恒插话是口径不是选项）。
 EXEC_LAYOUT = (
     ("联网", ("联网搜索", "搜索来源")),
-    ("窗口与任务", ("关闭助手窗口后", "", "工具步骤显示几行", "这一轮还在跑时按回车")),
+    ("窗口与任务", ("关闭助手窗口后", "", "让助手自己把目标做完")),
     ("人设", ("助手人设",)),
 )
 
@@ -660,3 +681,243 @@ def test_collapsing_a_detail_again_gives_the_group_height_back():
         assert group.height() == collapsed, (collapsed, group.height())
     finally:
         page.close()
+
+
+def test_a_group_title_stays_single_line_when_the_group_is_temporarily_too_tall():
+    """标题行不该吃掉父布局多给的高度：标题是单行语义，heightForWidth 只算一行。
+
+    记忆页异步 pending 收起那一轮，组曾短暂拿到比 `sizeHint` 多 26px 的旧高，
+    组内标题 QLabel 被 QBoxLayout 当成可伸展项拉成 40px（约两行），标题基线随之
+    下移 21px。这里直接把组撑高 26px 钉住原语层：标题高度必须仍是它自己的
+    单行 `heightForWidth`，不是被分到剩余空间后的高度。
+    """
+    group = SettingsGroup("已有记忆", [_row()])
+    group.resize(664, group.sizeHint().height() + 26)
+    group.show()
+    app.processEvents()
+    try:
+        title = group.title_label
+        single = title.heightForWidth(title.width())
+        assert title.wordWrap() is False
+        assert single == title.sizeHint().height()
+        assert title.height() == single, (
+            "标题被父布局多给的高度拉成了多行", title.height(), single)
+        assert group.header.height() == single, (
+            group.header.height(), single)
+    finally:
+        group.close()
+
+
+def test_the_autocontinue_switch_is_locked_when_the_engine_cannot_run_it(tmp_path):
+    """审计榜第 7 条：旧执行方式下这枚开关**锁住**，并写明为什么。
+
+    改前它照常可拨：点一下状态行报「已保存」，磁盘上也真的写进去了，而它背后没有自动续作
+    那条执行链——一个存得下、永远不会发生的承诺。判据三条：控件不可用、原因写在那一行上、
+    点了既不写盘也不报"已保存"。
+    """
+    from pet.assistant import settings_copy
+    from pet.assistant.execution_page import ExecutionPage
+    from pet.config import Config
+
+    legacy_root = tmp_path / "legacy"
+    legacy = Config(base=legacy_root)
+    legacy.set("assistant_harness_engine", "off")
+    assert legacy.save() is True
+    page = ExecutionPage(legacy)
+    try:
+        assert page.autocontinue_supported() is False
+        assert page.goal_autocontinue_toggle.isEnabled() is False
+        desc = page.automatic_row.desc_label.text()
+        assert settings_copy.EXEC_AUTO_GOAL_UNSUPPORTED in desc, desc
+        assert "旧执行方式" in desc and "锁住" in desc, desc
+        assert page.goal_autocontinue_toggle.toolTip() == settings_copy.EXEC_AUTO_GOAL_UNSUPPORTED
+
+        saved = []
+        page.saved.connect(lambda: saved.append(1))
+        before = _fresh(legacy_root).get("assistant_goal_autocontinue")
+        page.goal_autocontinue_toggle.click()
+        assert saved == [], "锁住的开关居然报了「已保存」"
+        assert _fresh(legacy_root).get("assistant_goal_autocontinue") == before
+    finally:
+        page.deleteLater()
+
+    fresh = Config(base=tmp_path / "default")
+    # conftest 给每个用例设了 `DSH_PET_ASSISTANT_ENGINE=off`（既有用例按进程内引擎写），
+    # 显式配置优先于那条覆盖：这里要的是"默认内置引擎"这一档。
+    fresh.set("assistant_harness_engine", "pipe")
+    page = ExecutionPage(fresh)
+    try:
+        assert page.autocontinue_supported() is True
+        assert page.goal_autocontinue_toggle.isEnabled() is True
+        desc = page.automatic_row.desc_label.text()
+        assert settings_copy.EXEC_AUTO_GOAL_UNSUPPORTED not in desc, desc
+        assert desc == settings_copy.EXEC_AUTO_GOAL_DESC, desc
+        assert "最多 20 次" not in desc
+    finally:
+        page.deleteLater()
+
+
+# ------------------------------------------------------------------ height_batch 契约
+def _batch_fixture_window():
+    w = QWidget()
+    lay = w.layout() if w.layout() is not None else None
+    if lay is None:
+        from PySide6.QtWidgets import QVBoxLayout
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+    holder = QWidget()
+    hl = QVBoxLayout(holder)
+    hl.setContentsMargins(0, 0, 0, 0)
+    c = QLabel("内容行")
+    c.setFixedHeight(40)
+    hl.addWidget(c)
+    holder.setSizePolicy(holder.sizePolicy().Policy.Preferred, holder.sizePolicy().Policy.Fixed)
+    lay.addWidget(holder)
+    from PySide6.QtWidgets import QVBoxLayout as _VB
+    lay.addStretch(1)
+    w.resize(320, 220)
+    w.show()
+    app.processEvents()
+    return w, holder, c
+
+
+def _spy_sync_height(monkeypatch):
+    import pet.assistant.settings_rows as sr
+    real = sr._sync_height_now
+    calls = []
+    def wrapped(widget):
+        calls.append(widget)
+        return real(widget)
+    monkeypatch.setattr(sr, "_sync_height_now", wrapped)
+    return sr, calls
+
+
+def test_height_batch_settles_each_top_level_window_once(monkeypatch):
+    sr, calls = _spy_sync_height(monkeypatch)
+    w1, h1, c1 = _batch_fixture_window()
+    w2, h2, c2 = _batch_fixture_window()
+    try:
+        before1 = h1.height()
+        with sr.height_batch():
+            c1.setVisible(False)
+            sr.sync_height(c1)
+            c2.setVisible(False)
+            sr.sync_height(c2)
+            assert calls == [], "批内 sync_height 必须推迟到批尾结算"
+        assert len(calls) == 2, f"两顶层窗口应各结算一次，实际 {len(calls)} 次"
+        assert calls[0].window() is w1 or c1.window() is calls[0].window()
+        windows_settled = {c.window() for c in calls}
+        assert w1 in windows_settled and w2 in windows_settled, windows_settled
+        assert all((t is c1 or t.isAncestorOf(c1) or t is c2 or t.isAncestorOf(c2)) for t in calls)
+        assert h1.height() < before1 and h2.height() < before1, "返回即收高契约必须在批尾成立"
+        assert sr._HEIGHT_BATCH_DEPTH == 0 and sr._HEIGHT_BATCH_WIDGETS == []
+    finally:
+        w1.close(); w2.close(); w1.deleteLater(); w2.deleteLater()
+        app.processEvents()
+
+
+def test_height_batch_nested_only_outer_flushes(monkeypatch):
+    sr, calls = _spy_sync_height(monkeypatch)
+    w1, _h1, c1 = _batch_fixture_window()
+    try:
+        with sr.height_batch():
+            sr.sync_height(c1)
+            with sr.height_batch():
+                sr.sync_height(c1)
+            assert len(calls) == 0, "内层批退出不得提前结算"
+        assert len(calls) == 1, "外层批退出结算一次"
+        assert sr._HEIGHT_BATCH_DEPTH == 0 and sr._HEIGHT_BATCH_WIDGETS == []
+    finally:
+        w1.close(); w1.deleteLater()
+        app.processEvents()
+
+
+def test_height_batch_exception_restores_depth_and_next_call_normal(monkeypatch):
+    sr, calls = _spy_sync_height(monkeypatch)
+    w1, _h1, c1 = _batch_fixture_window()
+    try:
+        with pytest.raises(RuntimeError):
+            with sr.height_batch():
+                sr.sync_height(c1)
+                assert sr._HEIGHT_BATCH_DEPTH == 1
+                raise RuntimeError("boom in batch")
+        assert sr._HEIGHT_BATCH_DEPTH == 0 and sr._HEIGHT_BATCH_WIDGETS == []
+        calls.clear()
+        sr.sync_height(c1)  # 直接调用（不在批内）必须立即同步结算
+        assert len(calls) == 1 and (calls[0] is c1 or calls[0].isAncestorOf(c1))
+    finally:
+        w1.close(); w1.deleteLater()
+        app.processEvents()
+
+
+def test_height_batch_detached_first_item_does_not_drop_window_peers(monkeypatch):
+    sr, calls = _spy_sync_height(monkeypatch)
+    w1, _h1, c1 = _batch_fixture_window()
+    w2, _h2, c2 = _batch_fixture_window()
+    try:
+        with sr.height_batch():
+            sr.sync_height(c1)
+            # c1 在批内被拆父：不再是可见窗口树成员，绝不能作为结算根吞掉 w2
+            c1.setParent(None)
+            sr.sync_height(c2)
+        assert any(t.window() is w2 for t in calls), f"w2 链被漏结算：{calls}"
+        assert any(t is c2 or t.isAncestorOf(c2) for t in calls)
+        # 每个顶层窗口组各自只结算一次（不会因拆父的 c1 抢走根或吞掉 w2）
+        assert len({id(t.window()) for t in calls}) == len(calls), calls
+        assert sr._HEIGHT_BATCH_DEPTH == 0 and sr._HEIGHT_BATCH_WIDGETS == []
+    finally:
+        c1.close(); c1.deleteLater()
+        w1.close(); w2.close(); w1.deleteLater(); w2.deleteLater()
+        app.processEvents()
+
+
+def test_height_batch_handles_deleted_widget_and_thread_local_state(monkeypatch):
+    import threading
+    import shiboken6
+    sr, calls = _spy_sync_height(monkeypatch)
+    w1, _h1, c1 = _batch_fixture_window()
+    peer = QLabel("同伴行")
+    w1.layout().addWidget(peer)
+    app.processEvents()
+    try:
+        peer_state = []
+        def worker():
+            # 非 GUI 线程只验证线程局部深度/列表互不污染，不碰任何 Qt 控件
+            with sr.height_batch():
+                peer_state.append(sr._HEIGHT_BATCH_DEPTH)
+            peer_state.append(sr._HEIGHT_BATCH_DEPTH)
+        with sr.height_batch():
+            sr.sync_height(c1)
+            t = threading.Thread(target=worker)
+            t.start()
+            t.join(5)
+            # 主 GUI 线程批仍在进行，未被 worker 线程退出提前结算或清零
+            assert sr._HEIGHT_BATCH_DEPTH == 1
+            calls.clear()
+            shiboken6.delete(peer)  # 立即销毁一个脏控件模拟析构
+            sr.sync_height(c1)
+        assert peer_state == [1, 0], peer_state
+        assert sr._HEIGHT_BATCH_DEPTH == 0 and sr._HEIGHT_BATCH_WIDGETS == []
+        assert any(t is c1 or t.isAncestorOf(c1) for t in calls), "同窗口同伴结算未被已删控件干扰"
+    finally:
+        w1.close(); w1.deleteLater()
+        app.processEvents()
+
+
+def test_axis_pinned_bar_listener_disconnected_on_destroy_no_strong_cycle():
+    import shiboken6
+    from pet.assistant.provider_flow import AxisPinnedBar, ModelFlowPage
+
+    page = ModelFlowPage()
+    page.show()
+    bar = AxisPinnedBar(QWidget(), page, page)
+    bar.show()
+    app.processEvents()
+    assert page._resize_listeners, "监听器已注册"
+    shiboken6.delete(bar)  # 立即析构 C++ 控件，触发 destroyed 断开
+    assert page._resize_listeners == [], f"销毁后监听器未移除：{page._resize_listeners}"
+    page.resize(700, 400)
+    app.processEvents()
+    page.close()
+    page.deleteLater()
+    app.processEvents()

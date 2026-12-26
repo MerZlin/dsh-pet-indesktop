@@ -45,6 +45,7 @@ __all__ = [
     "REJECT_MEMORY_ONESHOT_ONLY",
     "REJECT_SCHEMA_INVALID",
     "SCHEDULE_CONFIRM_TIMEOUT_S",
+    "USER_CONFIRM_TIMEOUT_S",
     "SESSION_ID",
     "STATE_CANCELLED",
     "STATE_ENABLED",
@@ -58,6 +59,7 @@ __all__ = [
     "clean_title",
     "empty_state",
     "new_runtime",
+    "task_capacity_reject_code",
     "task_runtime",
     "valid_character_id",
 ]
@@ -80,11 +82,20 @@ DENY_STREAK_PAUSE = 2
 FAIL_STREAK_PAUSE = 5
 MAX_OCCURRENCE_RECORDS = 50
 MAX_SCHEDULE_CONFIRMS_PER_TURN = 3
-SCHEDULE_CONFIRM_TIMEOUT_S = 40
+#: 用户确认窗口的等待预算（秒）：写确认条（`pet/assistant/write_confirm.py`）与这里的
+#: 定时任务创建/取消卡共用**这一份**，不各写一个字面量。两处都是"等人点一下才允许
+#: 一次写入"，窗口长短不同只会让同一件事在两处难度不同；而任务卡上要读的是标题、
+#: 计划、未来三次、参数正文、条件、分级——40 s 读不完就等于"没建成就超时"。
+#:
+#: 它住在零 Qt 的这里：两个确认面一个在纯数据模型、一个在 Qt 层，后者从这里取，
+#: 反向 import 会把 Qt 拖进判定层（`tests/test_architecture.py` 机器化断言）。
+USER_CONFIRM_TIMEOUT_S = 120
+SCHEDULE_CONFIRM_TIMEOUT_S = USER_CONFIRM_TIMEOUT_S
 MAX_BUBBLES_PER_REPLAN = 1
 
 MAX_TITLE_CHARS = 80
 MAX_NOTIFY_TEXT_CHARS = 200
+ACTION_HARNESS_MEMORY = policy.ACTION_HARNESS_MEMORY
 MAX_CONDITION_TEXT_CHARS = 200
 #: 角色 id 的长度上限（**不是** slot 编号：`character` 是配置里的角色 id 字符串，
 #: 与聊天侧 `character_id` 同一命名空间，默认角色是 `catalog.DEFAULT_CHARACTER`）。
@@ -560,6 +571,19 @@ def _validate_delivery(delivery) -> tuple[dict, str]:
     return {"channel": channel, "coalesce": coalesce}, ""
 
 
+def task_capacity_reject_code(existing, kind: str) -> str:
+    active = [
+        task for task in existing
+        if isinstance(task, dict) and task.get("state") != STATE_CANCELLED
+    ]
+    if len(active) >= MAX_TASKS:
+        return REJECT_LIMIT_EXCEEDED
+    if kind == timeline.KIND_EVERY:
+        if sum(task.get("kind") == timeline.KIND_EVERY for task in active) >= MAX_PERIODIC:
+            return REJECT_LIMIT_EXCEEDED
+    return ""
+
+
 def build_task(
     draft,
     *,
@@ -568,6 +592,7 @@ def build_task(
     task_id: str | None = None,
     created_from_turn: str = "",
     tz=None,
+    harness_memory: bool = False,
 ) -> tuple[dict | None, str]:
     """把模型提交的 draft 变成一条可落盘的 task；返回 `(task, code)`。
 
@@ -590,9 +615,19 @@ def build_task(
     if code:
         return _reject(code)
     action = draft.get("action")
-    code = _validate_action(action)
-    if code:
-        return _reject(code)
+    if harness_memory:
+        if kind == timeline.KIND_EVERY:
+            return _reject(REJECT_MEMORY_ONESHOT_ONLY)
+        text = action.get("text") if isinstance(action, dict) else None
+        if (not isinstance(text, str) or not text
+                or text != clean_text(text, limit=CARD_PARAM_CHARS)
+                or action != {"class": ACTION_HARNESS_MEMORY, "scope": "workspace",
+                              "kind": "fact", "text": text}):
+            return _reject(REJECT_SCHEMA_INVALID)
+    else:
+        code = _validate_action(action)
+        if code:
+            return _reject(code)
     condition = draft.get("condition")
     code = _validate_condition(condition, action)
     if code:
@@ -617,13 +652,8 @@ def build_task(
     # 任务报成功，记忆却落在 `sessions/0/memory.json`，聊天窗口永远看不到。
     if not valid_character_id(character):
         return _reject(REJECT_SCHEMA_INVALID)
-    active = [task for task in existing if isinstance(task, dict)]
-    active = [task for task in active if task.get("state") != STATE_CANCELLED]
-    if len(active) >= MAX_TASKS:
-        return _reject(REJECT_LIMIT_EXCEEDED)
-    periodic = [task for task in active if task.get("kind") == timeline.KIND_EVERY]
-    if kind == timeline.KIND_EVERY and len(periodic) >= MAX_PERIODIC:
-        return _reject(REJECT_LIMIT_EXCEEDED)
+    if code := task_capacity_reject_code(existing, kind):
+        return _reject(code)
     # catchup 由动作类决定（§2.4）：副作用类不接受用户覆盖成 once_within_grace。
     requested = draft.get("catchup")
     default = policy.catchup_default(action)
@@ -663,6 +693,7 @@ def new_runtime() -> dict:
         "paused_reason": "",
         "dispatched": [],
         "last_end": None,
+        "waiting_return": "",
     }
 
 
@@ -674,6 +705,9 @@ def clean_runtime(raw) -> dict:
     runtime = new_runtime()
     if not isinstance(raw, dict):
         return runtime
+    waiting = raw.get("waiting_return")
+    if isinstance(waiting, str) and timeline.parse_iso_utc(waiting) is not None:
+        runtime["waiting_return"] = timeline.format_iso_utc(timeline.parse_iso_utc(waiting))
     last = raw.get("last_planned_utc")
     if isinstance(last, str) and timeline.parse_iso_utc(last) is not None:
         runtime["last_planned_utc"] = timeline.format_iso_utc(timeline.parse_iso_utc(last))
@@ -733,6 +767,19 @@ def clean_state(raw) -> dict | None:
     if not isinstance(tasks, dict):
         return None
     state = empty_state()
+    queued = raw.get("receipt_outbox", {})
+    if (not isinstance(queued, dict) or any(not isinstance(item, dict)
+            or not isinstance(item.get("receipt"), dict)
+            or not isinstance(item["receipt"].get("taskId"), str) for item in queued.values())):
+        return None
+    if queued:
+        state["receipt_outbox"] = queued
+    from .receipt_capacity import FULL, clean_full
+
+    if raw.get("receipt_gap") is True:
+        state["receipt_gap"] = True
+    if full := clean_full(raw.get(FULL)):
+        state[FULL] = full
     seen = raw.get("last_seen_wall")
     if isinstance(seen, str) and timeline.parse_iso_utc(seen) is not None:
         state["last_seen_wall"] = timeline.format_iso_utc(timeline.parse_iso_utc(seen))

@@ -145,6 +145,7 @@ def test_config_load_skips_secret_store_without_plaintext_keys(tmp_path, monkeyp
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(chat_models, "SecretStore", CountingStore)
+    monkeypatch.setattr(CountingStore, "available", True)
     from pet.config import Config
 
     first = Config(tmp_path)

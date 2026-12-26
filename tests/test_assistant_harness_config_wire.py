@@ -269,7 +269,9 @@ def test_the_chip_writes_the_workspace_map_through_the_config_service(tmp_path, 
     from pet.assistant import mode_chip as mode_mod
 
     monkeypatch.setattr(mode_mod, "confirm_mode_change", lambda parent, mode: True)
-    assert host.choose_mode("host-auto") is True
+    host.choose_mode("host-auto")
+    assert host.wait_for_mode(5.0), host.mode_notice()
+    assert host.mode_outcome() is True, host.mode_notice()
 
     assert service.patches == 1, "一次改档 = 一次保存"
     patch = service.document
@@ -301,7 +303,9 @@ def test_a_stale_revision_is_re_read_and_rewritten_instead_of_dropped(tmp_path, 
 
     service.get = get_but_bump_once
     monkeypatch.setattr(mode_mod, "confirm_mode_change", lambda parent, mode: True)
-    assert host.choose_mode("host-auto") is True
+    host.choose_mode("host-auto")
+    assert host.wait_for_mode(5.0), host.mode_notice()
+    assert host.mode_outcome() is True, host.mode_notice()
 
     patches = service.patches
     assert patches == 1, "最终只应该成功写入一次"
@@ -333,6 +337,8 @@ def test_a_committed_false_mode_write_stops_before_mirroring_launch_keys(tmp_pat
     )
 
     assert host.choose_mode("host-auto", confirmed=True) is False
+    assert host.wait_for_mode(5.0), host.mode_notice()
+    assert host.mode_outcome() is False, host.mode_notice()
     assert service.revision == 9 and service.patches == 0
     assert cfg.persisted_get("assistant_harness_exec_tier") == "workspace"
     assert cfg.persisted_get("assistant_harness_approval") == "ask"
@@ -370,7 +376,9 @@ def test_without_commit_receipt_the_mode_can_only_narrow(
         cfg.set("assistant_harness_exec_tier", "host-auto")
         cfg.set("assistant_harness_approval", "allow")
 
-    assert host.choose_mode(target, confirmed=True) is changed
+    host.choose_mode(target, confirmed=True)
+    assert host.wait_for_mode(5.0), host.mode_notice()
+    assert host.mode_outcome() is changed, host.mode_notice()
 
     if has_link:
         assert connection.methods().count("config.patch") == 2
@@ -552,7 +560,7 @@ def test_two_writers_on_one_serve_one_commits_and_the_other_keeps_its_draft(tmp_
 
             first = AiSettingsClient(lease.client)
             second_connection = HarnessClient(
-                NamedPipeTransport("profile:w14-two-writers"),
+                NamedPipeTransport("profile:w14-two-writers", store_root=root),
                 profile_id="profile:w14-two-writers",
             )
             second_connection.start()
@@ -653,7 +661,9 @@ def test_the_chip_reaches_a_real_serve_through_the_panels_existing_lane(tmp_path
             host = Host(cfg, Lane(lease.client))
             with pytest.MonkeyPatch.context() as patch:
                 patch.setattr(mode_mod, "confirm_mode_change", lambda parent, mode: True)
-                assert host.choose_mode("host-auto") is True
+                host.choose_mode("host-auto")
+                assert host.wait_for_mode(10.0), host.mode_notice()
+                assert host.mode_outcome() is True, host.mode_notice()
             # 文档里真的有这一格，键是服务端报的那个根。
             snapshot = lease.client.call("runtime.describe", {})
             assert snapshot["interpreterGrant"] == "host-auto", snapshot
@@ -668,3 +678,166 @@ def test_the_chip_reaches_a_real_serve_through_the_panels_existing_lane(tmp_path
         finally:
             lease.close()
             supervisor.close()
+
+
+# ---------------------------------------------------------------------------
+# 慢 RPC / F5：模式位不挡 GUI，commit 后本机启动档写失败要如实回执并可重试
+# ---------------------------------------------------------------------------
+
+
+def test_choose_mode_is_off_gui_shows_pending_and_applies_after_a_slow_rpc(
+        tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from PySide6.QtCore import QThread
+
+    from pet.assistant import mode_chip as mode_mod
+    from pet.assistant.harness_config import HarnessConfigLink
+
+    service = FakeConfigService()
+    upstream = _connection(service)
+    gui_thread = app.thread()
+    calls: list[tuple[str, bool]] = []
+    release = threading.Event()
+
+    def slow(method, params):
+        calls.append((method, QThread.currentThread() is gui_thread))
+        if method in ("runtime.describe", "config.get", "config.patch"):
+            release.wait(2.0)
+        return upstream.call(method, params)
+
+    connection = FakeConnection(slow)
+    cfg, host = _host(tmp_path, factory=lambda: HarnessConfigLink(lambda: connection))
+    monkeypatch.setattr(mode_mod, "confirm_mode_change", lambda parent, mode: True)
+    try:
+        started = time.perf_counter()
+        result = host.choose_mode("host-auto")
+        elapsed = time.perf_counter() - started
+        assert elapsed < 0.15, f"choose_mode 在 GUI 线程等了慢 RPC：{elapsed:.3f}s"
+        assert result is False, "异步派发阶段不能先报成功"
+        assert host.is_mode_pending(), "慢 RPC 还在飞，却没有 pending 状态"
+        assert "正在" in host.mode_notice(), host.mode_notice()
+        assert host.current_mode() == "workspace", "回执没回来就先把档位算成新的了"
+
+        deadline = time.monotonic() + 1.0
+        while not calls and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.005)
+        assert calls, "后台 worker 没有发出 RPC"
+        assert all(not is_gui for _method, is_gui in calls), calls
+
+        release.set()
+        assert host.wait_for_mode(5.0), host.mode_notice()
+        assert host.mode_outcome() is True, host.mode_notice()
+        assert service.patches == 1
+        assert cfg.get("assistant_harness_exec_tier") == "host-auto"
+        assert cfg.get("assistant_harness_approval") == "allow"
+        assert host.current_mode() == "host-auto"
+        assert not host.is_mode_pending()
+        assert host.mode_notice() == ""
+    finally:
+        release.set()
+        host.deleteLater()
+
+
+def test_committed_mode_with_mirror_failure_is_partial_failure_and_retries(
+        tmp_path, monkeypatch):
+    from pet.assistant import mode_chip as mode_mod
+    from pet.assistant.harness_config import HarnessConfigLink
+    from tests.test_assistant_product_reset import MockConfig
+
+    service = FakeConfigService()
+    connection = _connection(service)
+    cfg = MockConfig(data={
+        "assistant_harness_engine": "pipe",
+        "assistant_harness_exec_tier": "read-only",
+        "assistant_harness_approval": "ask",
+    }, persists=False)
+
+    class Host(mode_mod.ModeChipMixin, QWidget):
+        def __init__(self, config) -> None:
+            super().__init__()
+            self.config = config
+            self.refreshed = 0
+
+        def refresh_status(self) -> None:
+            self.refreshed += 1
+
+        def _config_link(self):
+            return HarnessConfigLink(lambda: connection)
+
+    monkeypatch.setattr(mode_mod, "confirm_mode_change", lambda parent, mode: True)
+    host = Host(cfg)
+    try:
+        assert host.choose_mode("host-auto", confirmed=True) is False
+        assert host.wait_for_mode(5.0), host.mode_notice()
+        assert host.mode_outcome() is False, "文档提交成功但启动档没落盘，不能报成功"
+        assert service.patches == 1
+        assert service.document["execTier"] == "host-auto", "文档那一半已经提交"
+        assert cfg.get("assistant_harness_exec_tier") == "read-only", "启动档保持旧值"
+        assert cfg.get("assistant_harness_approval") == "ask"
+        assert host.current_mode() == "read-only", "current_mode 不能假装新档"
+        note = host.mode_notice()
+        assert "启动档" in note and "重试" in note, note
+        assert "启动档" in host.mode_write_note(), host.mode_write_note()
+
+        cfg.persists = True
+        assert host.choose_mode("host-auto", confirmed=True) is False
+        assert host.wait_for_mode(5.0), host.mode_notice()
+        assert host.mode_outcome() is True, host.mode_notice()
+        assert host.current_mode() == "host-auto"
+        assert cfg.get("assistant_harness_exec_tier") == "host-auto"
+        assert cfg.get("assistant_harness_approval") == "allow"
+        assert service.patches >= 2, "重试应重新提交文档并补存本机启动档"
+    finally:
+        host.deleteLater()
+
+
+def test_a_slow_old_mode_write_cannot_overwrite_a_newer_choice(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from pet.assistant import mode_chip as mode_mod
+    from pet.assistant.harness_config import HarnessConfigLink
+
+    service = FakeConfigService(document=_execution_document("workspace", "ask"), revision=1)
+    upstream = _connection(service)
+    first_patch = threading.Event()
+    release_first = threading.Event()
+    patch_calls = {"count": 0}
+    lock = threading.Lock()
+
+    def gated(method, params):
+        if method == "config.patch":
+            with lock:
+                patch_calls["count"] += 1
+                call = patch_calls["count"]
+            if call == 1:
+                first_patch.set()
+                release_first.wait(3.0)
+        return upstream.call(method, params)
+
+    connection = FakeConnection(gated)
+    cfg, host = _host(tmp_path, factory=lambda: HarnessConfigLink(lambda: connection))
+    monkeypatch.setattr(mode_mod, "confirm_mode_change", lambda parent, mode: True)
+    timer = threading.Timer(1.0, release_first.set)
+    timer.start()
+    try:
+        host.choose_mode("host-auto", confirmed=True)
+        assert first_patch.wait(2.0), "第一次写入没有到达 patch"
+        host.choose_mode("read-only", confirmed=True)
+        release_first.set()
+        assert host.wait_for_mode(5.0), host.mode_notice()
+        deadline = time.monotonic() + 1.0
+        while host.is_mode_pending() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.005)
+        assert host.mode_outcome() is True, host.mode_notice()
+        assert host.current_mode() == "read-only", host.mode_notice()
+        assert cfg.get("assistant_harness_exec_tier") == "read-only"
+        assert service.document["execTier"] == "read-only"
+    finally:
+        timer.cancel()
+        release_first.set()
+        host.deleteLater()

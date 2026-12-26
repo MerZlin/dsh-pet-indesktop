@@ -4,7 +4,7 @@
 三条口径（`evidence/45/H0-A-CONSOLIDATED-REGISTER-2026-11-15.md` 的 F02/F03/F16）：
 
 1. **F02 按实际引擎呈现**：Harness 真正读的是 `assistant_harness_approval` /
-   `assistant_harness_verify` / `assistant_harness_timeout`，而抽屉过去只提供旧引擎的
+   `assistant_harness_verify`，而抽屉过去只提供旧引擎的
    工具轮数与配方入口——用户按界面调不动真正生效的那几项。这里钉住：抽屉有这三行、
    保存后**下一回合真的按它们跑**（判据用的是 `harness_session` 的读数，不是界面自述）、
    验证命令仍是可选项、留空 = **不声明独立判据**（W30-N07 之后不再说"默认产物档"）、
@@ -28,7 +28,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from pet.assistant import settings_copy  # noqa: E402
 from pet.config import Config  # noqa: E402
@@ -57,39 +57,6 @@ def _drawer(tmp_path, **extra):
     return cfg, AssistantSettingsDrawer(cfg)
 
 
-def _timings(cfg):
-    """产品那条路径的读数（`ToolTimingSettings` 只当控件宿主，B7 删掉自带卡片外壳）。"""
-    from pet.assistant.agent_pages import McpWidget, page_for_mcp
-    from pet.assistant.settings_sections import ToolTimingSettings
-
-    return ToolTimingSettings(cfg, McpWidget(page_for_mcp(cfg)))
-
-
-def _save_ten_minute_limit(cfg):
-    from pet.assistant.panel import AssistantPanel
-    from tests.test_assistant_panel import _FakeService, _pump_deferred
-
-    panel = AssistantPanel(cfg, service=_FakeService())
-    try:
-        panel.show()
-        panel.open_settings()
-        host = panel.settings_host
-        # B3：单回合最长搬进「高级 › 执行引擎」，控件仍是同一个 `ToolTimingSettings`
-        host.select("drawer")
-        timing = panel.settings_drawer.timing
-        assert timing.turn.isVisible()
-        index = timing.turn.findData(600)
-        assert index >= 0 and timing.turn.currentData() != 600
-        timing.turn.setCurrentIndex(index)
-        timing.turn.activated.emit(index)
-        assert host.save_notice.isVisible() and host.save_notice.text() == "已保存"
-        assert Config(base=cfg.dir.parent).get("assistant_harness_timeout") == 600
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
-
 def _workspace(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
@@ -102,7 +69,7 @@ def test_diagnostics_owns_switches_but_not_approval_or_timeout(tmp_path):
 
     * 审批档**没有控件**（顶栏那枚权限按钮是唯一写口，诊断组只给一行只读事实）；
     * 验证判据**没有控件**（核验责任不由用户开关）；
-    * 单回合最长**有**控件，并且落在「执行引擎」组里（它是这一轮真会等的那一项）。
+    * 旧回合超时键只为兼容读取，页面上没有控件。
     """
     cfg, drawer = _drawer(tmp_path)
     try:
@@ -110,10 +77,12 @@ def test_diagnostics_owns_switches_but_not_approval_or_timeout(tmp_path):
                 "assistant_harness_timeout"} <= set(cfg.data)
         assert "assistant_harness_approval" not in drawer.rows
         assert "assistant_harness_verify" not in drawer.rows, "核验责任不再由用户开关"
-        # 单回合最长：在同一页的「执行引擎」组里（第 4 行），控件归 `timing`
-        assert drawer.groups[0].rows[3].title_text == "单回合最长"
-        assert drawer.groups[0].rows[3].control is drawer.timing.turn
-        assert drawer.rows["assistant_harness_engine"].isVisibleTo(drawer)
+        assert "assistant_harness_timeout" not in drawer.rows
+        assert drawer.groups[0].rows[2].title_text == "外部工具超时"
+        # 2026-11-30（设置瘦身第一批）：引擎开关那一行也删了（默认内置引擎、读取保留），
+        # 所以它同样"没有控件"。正控制：同一组第一行（工具开关）还在、可见。
+        assert "assistant_harness_engine" not in drawer.rows
+        assert drawer.rows["chat_agent_tools"].isVisibleTo(drawer)
     finally:
         drawer.deleteLater()
 
@@ -126,40 +95,35 @@ def test_what_the_drawer_saves_is_what_the_next_turn_reads(tmp_path):
     workspace = _workspace(tmp_path)
     # 审批档的**唯一**修改入口是输入区那枚模式位（`mode_chip.py`，Alt+M）；抽屉这一行
     # 只显示（2026-11-17 收口：第二处可选控件已撤）。所以这里照产品里真实发生的那一步
-    # 写配置（模式位写的就是这两个键），再验证抽屉保存其余两项时**不会**把它顶回去。
+    # 写配置（模式位写的就是这两个键），再验证重开抽屉时读数一致。
     cfg = _cfg(tmp_path, chat_agent_write_root=str(workspace),
                assistant_harness_approval="deny",
                assistant_harness_verify='["cmd", "/c", "echo", "ok"]')
-    _save_ten_minute_limit(cfg)
+    cfg.save()
 
     reopened_cfg = Config(base=tmp_path / "config-root")
     reopened = AssistantSettingsDrawer(reopened_cfg)
     try:
         assert "assistant_harness_approval" not in reopened.rows
-        timings = _timings(reopened_cfg)
-        assert timings.turn.currentData() == 600
         assert "assistant_harness_verify" not in reopened.rows
         assert reopened_cfg.get("assistant_harness_verify") == '["cmd", "/c", "echo", "ok"]'
-        timings.deleteLater()
     finally:
         reopened.deleteLater()
 
-    # 下一回合真正读到的就是这三个值（同一条键、同一份配置）
+    # 下一回合真正读到的就是这两个值（同一条键、同一份配置）
     assert session_mod.approval_mode(reopened_cfg) == "deny"
     assert session_mod.verification_default(reopened_cfg, workspace) == {
         "command": ["cmd", "/c", "echo", "ok"],
         "cwd": str(workspace),
         "expectExitCode": 0,
     }
-    assert session_mod.terminal_timeout(reopened_cfg) == 600.0
 
 
-def test_an_out_of_range_timeout_is_shown_honestly_and_not_written_back(tmp_path):
-    """存量配置非预设：显示原值；没碰它就不许被别的写入改写（B3：即时写入）。"""
+def test_a_legacy_timeout_is_hidden_and_not_written_back(tmp_path):
+    """旧超时没有控件，其他设置的写盘保留旧值。"""
     cfg, drawer = _drawer(tmp_path, assistant_harness_timeout=999999.0)
     try:
-        assert drawer.timing.turn.currentData() == 999999
-        assert drawer.timing.turn.currentText().startswith("当前：")
+        assert "assistant_harness_timeout" not in drawer.rows
 
         # 只改别的控件：这一项没被用户碰过，磁盘上的 999999 不许被悄悄换成 86400
         drawer.rows["chat_agent_tools"].click()
@@ -500,13 +464,8 @@ def test_the_saved_settings_reach_the_real_harness_process(tmp_path, monkeypatch
             # 审批档由输入区那枚模式位写；抽屉只显示它（2026-11-17 收口）。
             assistant_harness_approval="deny",
         )
-        # Exercise the actual settings surface before launching the child. Use the
-        # local engine in that surface, so opening settings cannot pre-start stdio.
-        with monkeypatch.context() as patch:
-            patch.setenv(session_mod.ENGINE_ENV, session_mod.ENGINE_OFF)
-            _save_ten_minute_limit(cfg)
+        cfg.save()
         cfg = Config(base=tmp_path / "config-root")
-        assert session_mod.terminal_timeout(cfg) == 600.0
         panel = asst_panel.AssistantPanel(cfg, service=_FakeService())
         try:
             panel.set_input_text("说一句就好")
@@ -585,20 +544,63 @@ def test_the_verify_default_comment_matches_verification_default(tmp_path):
 
 
 def test_disabling_the_engine_bypasses_an_existing_lane_for_the_next_send(tmp_path):
+    """`assistant_harness_engine=off` 仍然生效——只是不再有开关可拨。
+
+    2026-11-30（设置瘦身第一批）：那一行删了，键的**读取保留**（显式选过旧引擎的用户继续
+    走旧引擎）。所以判据改成直接写配置：写盘之后下一回合真的不再派给 Harness。
+    """
     from types import SimpleNamespace
 
-    from pet.assistant.harness_lane import dispatch_lane_for, lane_for
+    from pet.assistant.harness_lane import lane_for, send_lane
 
     cfg, drawer = _drawer(tmp_path, assistant_harness_engine="pipe")
     lane = object()
     panel = SimpleNamespace(config=cfg, _harness_lane=lane)
     try:
-        assert dispatch_lane_for(panel) is lane
-        drawer.rows["assistant_harness_engine"].click()
+        assert drawer.findChild(QWidget, "settingRow_assistant_harness_engine") is None
+        # 派发判据只有一个入口：`(lane, "")` = 走 Harness；`(None, "")` = 引擎明确关着。
+        assert send_lane(panel) == (lane, "")
+        cfg.set("assistant_harness_engine", "off")
+        assert cfg.save() is True
         assert Config(base=tmp_path / "config-root").get("assistant_harness_engine") == "off"
-        assert dispatch_lane_for(panel) is None
+        assert send_lane(panel) == (None, "")
         assert lane_for(panel) is lane
-        drawer.rows["assistant_harness_engine"].click()
-        assert dispatch_lane_for(panel) is lane
+        cfg.set("assistant_harness_engine", "pipe")
+        assert cfg.save() is True
+        assert send_lane(panel) == (lane, "")
     finally:
         drawer.deleteLater()
+
+
+# =============================================================== 设置瘦身第一批（2026-11-30）
+def test_the_engine_switch_row_is_gone_but_the_read_is_kept(tmp_path, monkeypatch):
+    """那一行删了，**读取保留**：显式选过旧引擎的用户没被强制切走。
+
+    这是本批唯一一条"删行不删读"的处置。审计点名过的那批用户（盘上写着 `off`）如果被
+    强制切到内置引擎，等于产品替他们改了决定；反过来把开关留着，又是"设置是常态"。
+    所以：不再有开关，新用户默认内置，旧值照旧生效。
+    """
+    from pet.assistant import harness_session as session_mod
+    from pet.assistant import settings_copy
+
+    cfg, drawer = _drawer(tmp_path, assistant_harness_engine="off")
+    try:
+        assert "assistant_harness_engine" not in drawer.rows
+        assert drawer.findChild(QWidget, "assistantHarnessEngine") is None
+        assert not [name for name in dir(settings_copy) if name.startswith("ADVANCED_ENGINE")]
+        # 正控制：同一组的第一行（工具开关）仍在，证明上面两条"找不到"不是查找失效。
+        assert drawer.findChild(QWidget, "assistantChatAgentTools") is not None
+    finally:
+        drawer.deleteLater()
+
+    # 已显式选过旧引擎的用户继续走旧引擎（值仍在盘上，读点也仍在）。
+    assert cfg.get("assistant_harness_engine") == "off"
+    assert session_mod.engine_mode(cfg) == session_mod.ENGINE_OFF
+
+    # 新用户（键为空）默认内置 Harness。测试进程里 conftest 设了 env 覆盖，摘掉才看得到
+    # 产品默认值。
+    monkeypatch.delenv(session_mod.ENGINE_ENV, raising=False)
+    fresh = Config(base=tmp_path / "fresh")
+    assert fresh.get("assistant_harness_engine") == ""
+    assert session_mod.engine_mode(fresh) == session_mod.ENGINE_DEFAULT
+    assert session_mod.ENGINE_DEFAULT == session_mod.ENGINE_PIPE

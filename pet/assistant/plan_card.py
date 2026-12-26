@@ -8,7 +8,7 @@
   切换入口，`off` 时整个控件收起；
 * 计划卡（:class:`PlanCard`）只把 `PlanSnapshot` 的条目/状态/目标画成一张卡，并把三个
   用户动作（开始执行 / 改一改 / 放弃）**用信号交给面板**——真正的状态变更全部落在
-  `plan_mode.approve/revise/void` 那三个函数里，卡片自己一个字段都不记。
+  `plan_mode.approve/revise/void` 那三个函数里；批准信号只携带卡片已渲染的版本。
 
 **为什么单独一个模块**：`pet/assistant/panel.py` 已经 6330 行（且没有行预算守卫），而
 这两个件是自成一体的视觉物（药丸 + 一张卡 + 三个按钮）。放进面板等于让"改一行卡的
@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 
 from . import plan_mode
 from . import theme
+from .readonly_fact import WrappingFact
 
 #: QSS 里认的两个 objectName（`assistant_styles.qss` 的「计划模式」段按它们取样式）。
 BADGE_OBJECT = "assistantPlanBadge"
@@ -65,13 +66,11 @@ _STATE_TIPS = {
 }
 
 #: 每个状态在卡上那一句"接下来会发生什么"（不是劝说，是事实）。
+_READ_ONLY = "当前只读，不能写入或删除文件、执行命令、创建定时任务。"
 _STATE_HINTS = {
-    plan_mode.STATE_PLANNING: (
-        "现在是规划：助手只读不写，写好计划会交上来。批准之前一个字节都不会动。"),
-    plan_mode.STATE_AWAITING_APPROVAL: (
-        "批准之前不会写文件、不会执行命令、不会建定时任务。要改就点「改一改」。"),
-    plan_mode.STATE_EXECUTING: (
-        "已批准：助手照这份计划动手，每完成一步会把真实结果说出来。"),
+    plan_mode.STATE_PLANNING: _READ_ONLY + "提交计划后才能批准。",
+    plan_mode.STATE_AWAITING_APPROVAL: _READ_ONLY + "「开始执行」只批准本版，版本更新后请重新查看。",
+    plan_mode.STATE_EXECUTING: "已批准的版本按原会话执行。「改一改」会收回批准。",
 }
 
 
@@ -160,15 +159,15 @@ class PlanStateBadge(QPushButton):
 class PlanCard(QFrame):
     """等批准 / 执行中的那张计划卡：条目 + 状态 + 目标，三个**真的改状态机**的动作。
 
-    三个动作都是信号，面板接上去调 `plan_mode.approve/revise/void`。卡自己不留状态：
-    `render()` 每次按快照重画，所以"重启之后卡还在"与"状态机说了算"是同一件事。
+    三个动作都是信号，面板接上去调 `plan_mode.approve/revise/void`。批准信号带本卡渲染的
+    版本，不在点击时重读磁盘；真正的状态仍由 `render()` 收到的快照决定。
 
     诚实边界：计划步骤在核心里**没有逐条状态**（执行进度是另一张表——
     `pet/assistant/plan.py` 的任务账本，由 `todo_write` 写）。这里因此不画逐条的
     "已完成/进行中"勾（那会是编的），只画条目本身 + 整份计划的批准结论。
     """
 
-    approve_requested = Signal()
+    approve_requested = Signal(int)
     revise_requested = Signal()
     void_requested = Signal()
 
@@ -180,7 +179,7 @@ class PlanCard(QFrame):
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(8)
 
-        self.title_label = QLabel("计划", self)
+        self.title_label = WrappingFact("计划", self)
         self.title_label.setObjectName("assistant-plan-title")
         self.title_label.setTextFormat(Qt.TextFormat.PlainText)
         self.title_label.setFont(theme.sans_font(theme.BODY_PX, QFont.Weight.DemiBold))
@@ -212,24 +211,26 @@ class PlanCard(QFrame):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
         self.approve_button = self._action(
-            "开始执行", "assistant-plan-approve", self.approve_requested,
+            "开始执行", "assistant-plan-approve", self._request_approval,
             "批准这份计划：批准之后助手才会动手（写文件 / 执行命令 / 建定时任务）")
         self.revise_button = self._action(
-            "改一改", "assistant-plan-revise", self.revise_requested,
+            "改一改", "assistant-plan-revise", self.revise_requested.emit,
             "回到规划态（批准一起收回），计划正文放回输入框，改完发一句即可")
         self.void_button = self._action(
-            "放弃", "assistant-plan-void", self.void_requested,
-            "放弃这份计划：它会留在记录里但**再也不能被执行**；退出计划模式")
-        row.addWidget(self.approve_button)
-        row.addWidget(self.revise_button)
+            "放弃", "assistant-plan-void", self.void_requested.emit,
+            "退出计划模式。这份计划会保留在记录里，不能再执行。")
         row.addWidget(self.void_button)
         row.addStretch(1)
+        row.addWidget(self.revise_button)
+        row.addWidget(self.approve_button)
+        QWidget.setTabOrder(self.void_button, self.revise_button)
+        QWidget.setTabOrder(self.revise_button, self.approve_button)
         layout.addLayout(row)
 
         #: 上一次画上去的签名（没变就一次控件操作都不做）。
         self._signature: tuple | None = None
 
-    def _action(self, text: str, name: str, signal, tip: str) -> QPushButton:
+    def _action(self, text: str, name: str, action, tip: str) -> QPushButton:
         button = QPushButton(text, self)
         button.setObjectName(name)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -239,8 +240,12 @@ class PlanCard(QFrame):
         button.setAccessibleName(text)
         button.setAccessibleDescription(tip)
         button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        button.clicked.connect(lambda _checked=False, emit=signal: emit.emit())
+        button.clicked.connect(action)
         return button
+
+    def _request_approval(self) -> None:
+        if self._signature is not None:
+            self.approve_requested.emit(self._signature[2])
 
     # ---- 读 -------------------------------------------------------------
     def text(self) -> str:
@@ -267,9 +272,10 @@ class PlanCard(QFrame):
         self._signature = signature
 
         self.title_label.setText(f"计划 · {goal}" if goal else "计划")
-        self.meta_label.setText(
-            f"共 {len(steps)} 步 · {plan_mode.STATUS_LABELS.get(status, status)}"
-            f" · 第 {revision} 版 · {plan_mode.STATE_LABELS.get(state, state)}")
+        state_text = (plan_mode.STATE_LABELS[state] if state == plan_mode.STATE_EXECUTING
+                      else plan_mode.STATUS_LABELS.get(status, status))
+        self.meta_label.setText(f"第 {revision} 版 · {state_text} · 共 {len(steps)} 步")
+        self.approve_button.setAccessibleDescription(f"批准第 {revision} 版并开始执行")
         self._render_steps(steps)
         self.hint_label.setText(_STATE_HINTS.get(state, ""))
         self._sync_actions(state, bool(steps))
@@ -278,13 +284,11 @@ class PlanCard(QFrame):
     def _render_steps(self, steps) -> None:
         """步骤行的**池子**：步数没变就只改字，变了才增删控件。"""
         while len(self._step_rows) > len(steps):
-            index_label, text_label = self._step_rows.pop()
-            self.steps_layout.removeWidget(index_label)
-            self.steps_layout.removeWidget(text_label)
-            index_label.setParent(None)
-            text_label.setParent(None)
-            index_label.deleteLater()
-            text_label.deleteLater()
+            index_label, _ = self._step_rows.pop()
+            holder = index_label.parentWidget()
+            self.steps_layout.removeWidget(holder)
+            holder.hide()
+            holder.deleteLater()
         for position, step in enumerate(steps, start=1):
             if position > len(self._step_rows):
                 index_label = QLabel("", self.steps_box)
@@ -294,7 +298,7 @@ class PlanCard(QFrame):
                 index_label.setAlignment(Qt.AlignmentFlag.AlignRight
                                          | Qt.AlignmentFlag.AlignTop)
                 index_label.setFixedWidth(18)
-                text_label = QLabel("", self.steps_box)
+                text_label = WrappingFact("", self.steps_box)
                 text_label.setObjectName("assistant-plan-step")
                 text_label.setFont(theme.sans_font(theme.BODY_PX))
                 text_label.setTextFormat(Qt.TextFormat.PlainText)

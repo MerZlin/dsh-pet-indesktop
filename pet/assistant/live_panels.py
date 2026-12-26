@@ -22,7 +22,10 @@ import weakref
 
 log = logging.getLogger(__name__)
 
-__all__ = ["publish_to_open_panels", "refresh_all", "register", "registered_count", "unregister"]
+__all__ = [
+    "has_panel_for", "publish_to_open_panels", "refresh_all", "register", "registered_count",
+    "unregister",
+]
 
 #: 活着的助手面板（弱集合：不阻止析构，也不改变既有生命周期）。
 _PANELS: "weakref.WeakSet" = weakref.WeakSet()
@@ -41,6 +44,23 @@ def unregister(panel) -> None:
 def registered_count() -> int:
     """当前登记的面板数（测试与自审读）。"""
     return len(_PANELS)
+
+
+def has_panel_for(config) -> bool:
+    """这份配置在这台进程里有没有活着的产品面板。
+
+    "有没有面板"是**按宿主**问的，不是按进程问的：面板归属由它自己的 `config.dir`
+    说明，与 `services.scheduler.assembly_for` 判定"这份配置是不是产品壳的"用同一把
+    尺（同一目录 = 同一宿主）。拿进程级总数当判据会把一个宿主的窗口算到另一个宿主
+    的连接上——能力声明是按连接协商的，声明了却没人能回答 `scheduleHost.request`。
+    """
+    directory = getattr(config, "dir", None)
+    if directory is None:
+        return False
+    for panel in _PANELS:
+        if getattr(getattr(panel, "config", None), "dir", None) == directory:
+            return True
+    return False
 
 
 def refresh_all() -> int:

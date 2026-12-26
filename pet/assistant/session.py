@@ -50,8 +50,6 @@ def memory_path_for(config) -> Path:
 
 def memory(config) -> ChatMemory:
     """助手记忆（四层 + 凭据闸 + 三锁，全部复用 `ChatMemory`）。"""
-    # 记忆服务在场时按新契约走（作用域由服务端绑定、拒绝是一条答复）；不在场时
-    # `service=None` 就是原来的文件模式，与改造前逐位相同。
     return ChatMemory(
         memory_path_for(config),
         service=memory_binding.current(),
@@ -78,6 +76,21 @@ def visible_messages(config, session) -> list:
     if not session_id:
         return messages
     return session_branches.visible_messages(session_path(config, session_id), messages)
+
+
+#: 本地命令消息的统一 origin 值（`/remember`、`/help` 等）；普通会话消息为空串。
+ORIGIN_COMMAND = "command"
+
+
+def is_command_message(message) -> bool:
+    """这条消息是否属于本地命令（只看真实 origin，不按正文猜命令）。"""
+    return str(getattr(message, "origin", "") or "") == ORIGIN_COMMAND
+
+
+def model_history(config, session) -> list:
+    """可进入模型上下文/摘要的活动分支历史：本地命令消息不进模型。"""
+    return [message for message in visible_messages(config, session)
+            if not is_command_message(message)]
 
 
 def open_run(config, session, run_id) -> str:

@@ -53,6 +53,10 @@ class _FakeLane:
     def harness_session_id(self):
         return self.session_id
 
+    def restore_recent_on_startup(self) -> bool:
+        """接管启动恢复（替身不自动导航，与真 lane 的"已接手"返回值同形）。"""
+        return True
+
     # 面板刷新时会读的几个协作面（与撤回无关，给空值即可）
     def plan_items(self):
         return ()
@@ -120,7 +124,10 @@ def _event(turn_id, event_id, preview):
 def _turn(turn_id, user_text, assistant_text="当时这么回"):
     return types.SimpleNamespace(
         turn_id=turn_id, user_text=user_text, assistant_text=assistant_text,
-        reasoning="", tools=(), terminal_state="completed", reason_codes=())
+        reasoning="", tools=(), terminal_state="completed", reason_codes=(),
+        # 与 `harness_sessions.Turn` 同形：历史轮可能没有记下事件（旧记录/只有投影），
+        # 那时这一格不该有可跳转的消息 id，也不该让整页历史画不出来。
+        user_event=None, assistant_event=None, verification_status="")
 
 
 # ================================================================ 1. 三轮可见
@@ -437,7 +444,8 @@ def _set_current_branch(config, session, branch) -> None:
 def _record(lane, bubble, *, session, branch, turn_id):
     lane._remember_turn_bubble(
         bubble, types.SimpleNamespace(
-            turn_id=turn_id,
+            turn_id="4129a7e1c8b34f6d9a0e2c7b8d1f5a63",
+            harness_turn_id=turn_id,
             identity=types.SimpleNamespace(session_id=session, branch_id=branch)))
 
 

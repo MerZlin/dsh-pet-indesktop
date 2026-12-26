@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 
 from ..chat.agent_tools import ToolOutcome, ToolSpec
-from . import model, policy, timeline
+from . import model, timeline
 
 log = logging.getLogger(__name__)
 
@@ -239,7 +239,7 @@ def scheduler_tools(
         service = _service()
         if service is None:
             return _failed(LIST_TOOL, model.REJECT_DENIED_DISABLED)
-        rows = service.snapshot()
+        rows = service.snapshot(include_host=False)
         if not rows:
             return ToolOutcome("当前没有任何定时任务。", True)
         lines = [_format_task_line(row) for row in rows]
@@ -255,7 +255,7 @@ def scheduler_tools(
         if service is None:
             return _failed(CANCEL_TOOL, model.REJECT_DENIED_DISABLED)
         prefix = str((args or {}).get("task_id_prefix") or "")
-        matches, code = service.match_task_prefix(prefix)
+        matches, code = service.match_task_prefix(prefix, include_host=False)
         if code:
             return _failed(CANCEL_TOOL, code)
         task = matches[0]
@@ -264,14 +264,16 @@ def scheduler_tools(
         # 而这条任务不属于这个身份），也不把正文回给模型。
         if _not_mine(task):
             return _failed(CANCEL_TOOL, model.REJECT_CHARACTER_MISMATCH)
-        card = {
-            "kind": "cancel",
-            "title": str(task.get("title") or ""),
-            "human_schedule": timeline.human_schedule(task),
-            "action": policy.human_action(task.get("action")),
-            "timeout_s": model.SCHEDULE_CONFIRM_TIMEOUT_S,
-        }
         confirmer = confirm_provider() if callable(confirm_provider) else confirm_provider
+        # 没有确认面就**不建卡**：卡是 Qt 对象（`create_confirm`），headless 的契约是
+        # 连 PySide6 都不导入，而这里原来在模块顶层就把它拉了进来。判据与 `_ask` 同一个
+        # （`_surfaced`），所以"没有面"仍然只回一句 `no_surface`，不多不少。
+        if _surfaced(confirmer) is None:
+            return _failed(CANCEL_TOOL, model.REJECT_NO_SURFACE,
+                           task_id=task_id, decision="no_surface")
+        from .create_confirm import cancel_card
+
+        card = cancel_card(task)
         decision = _ask(confirmer, card)
         if decision == "no_surface":
             return _failed(CANCEL_TOOL, model.REJECT_NO_SURFACE,
@@ -294,7 +296,7 @@ def scheduler_tools(
         service = _service()
         if service is None:
             return _failed(PAUSE_TOOL, model.REJECT_DENIED_DISABLED)
-        matches, code = service.match_task_prefix(str((args or {}).get("task_id_prefix") or ""))
+        matches, code = service.match_task_prefix(str((args or {}).get("task_id_prefix") or ""), include_host=False)
         if code:
             return _failed(PAUSE_TOOL, code)
         task = matches[0]
@@ -312,7 +314,7 @@ def scheduler_tools(
         service = _service()
         if service is None:
             return _failed(RESUME_TOOL, model.REJECT_DENIED_DISABLED)
-        matches, code = service.match_task_prefix(str((args or {}).get("task_id_prefix") or ""))
+        matches, code = service.match_task_prefix(str((args or {}).get("task_id_prefix") or ""), include_host=False)
         if code:
             return _failed(RESUME_TOOL, code)
         task = matches[0]
@@ -418,11 +420,17 @@ def scheduler_tools(
     ]
 
 
-def _ask(confirmer, card: dict) -> str:
+def _surfaced(confirmer):
+    """这个确认面能不能真问一句；`None` = 没有面（不建卡、不 import Qt）。"""
     if confirmer is None:
-        return "no_surface"
+        return None
     asker = getattr(confirmer, "confirm", confirmer)
-    if not callable(asker):
+    return asker if callable(asker) else None
+
+
+def _ask(confirmer, card: dict) -> str:
+    asker = _surfaced(confirmer)
+    if asker is None:
         return "no_surface"
     try:
         return str(asker(card))

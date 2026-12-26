@@ -1,14 +1,12 @@
 # -*- coding: utf-8 -*-
-"""活动卡（待办 / 子任务 / 后台服务）的**视觉结构**判据（2026-11-21 重做）。
+"""ActivityDock visual structure: flat running ledger, real counts and bounded evidence.
 
-用户口径（Kimi Code 实截图 + 明确审美反馈）：运行活动卡与 composer 是**明确的大圆角
-表面**，卡片大而舒服、层级清楚；标题在上、列表在标题下；每行只有统一状态图形 + 正文；
-卡片顶部写真实数量/运行数，不把长长一串名字塞进标题；命令在屏上只出现一次。正文消息流
-仍然没有卡。
+标题在上、列表在标题下；每行只有统一状态图形 + 正文；真实数量/运行数不写成长句；
+命令在屏上只出现一次。正文消息流与活动账簿都不套企业后台卡片。
 
 这份文件钉的是**能机器判**的那几条，不评价好看不好看：
 
-1. 圆角是令牌（20/24/12），三张表面同一套语言；没有阴影；
+1. 活动账簿用分隔线；composer 与决策面保留各自圆角；展开明细使用次级软底；
 2. 卡与 composer 同轴同宽、卡在输入框上方；
 3. 标题在上、计数真实；行内**没有**文字状态列（`✓ 完成 ·` 那种）；
 4. 子任务标题不枚举名字、行内不重复「子任务(...)」、动作只有一个词「停止」；
@@ -91,17 +89,17 @@ def _lane(panel, client=None):
     return lane
 
 
-def _subtask_rows(lane, panel):
-    """用真实 lane 的 `_sync_task_tree` 把两条 child 挂进坞（与产品同一条路径）。"""
+def _subtask_rows(lane, panel, count=2):
+    """用真实 lane 的 `_sync_task_tree` 把 child 挂进坞（与产品同一条路径）。"""
     turn_id = "turn:visual"
     lane.turn = SimpleNamespace(identity=_identity(), turn_id=turn_id)
     tools = [
         dict(tool_name="task.spawn", outcome="succeeded", turn_id=turn_id,
              operation_id=f"op-spawn-{index}",
-             target=("整理三条待办", "检查待办截止时间")[index - 1],
+             target=("整理三条待办", "检查待办截止时间")[(index - 1) % 2],
              summary=f"child task:7-000{index} is spawned (3 request(s) reserved, "
                      "600000 ms wall clock, 300000 ms tool time)")
-        for index in (1, 2)
+        for index in range(1, count + 1)
     ]
     lane._sync_task_tree(SimpleNamespace(tools=tools, turn_id=turn_id))
     lane.turn = None
@@ -143,23 +141,24 @@ def _sheet_blocks():
 
 
 # ------------------------------------------------------- 1. 表面与圆角令牌
-def test_the_three_surfaces_share_one_round_language():
-    """活动卡 20 / composer 24 / 卡内软底 12 都是令牌，QSS 通过占位符取它们。"""
-    assert theme.RADIUS_ACTIVITY == 20
-    assert theme.RADIUS_COMPOSER == 24
-    assert theme.RADIUS_SECTION == theme.RADIUS_ACTIVITY - 8
+def test_activity_is_a_flat_ledger_while_composer_and_decisions_keep_their_shapes():
+    assert theme.RADIUS_ACTIVITY == 14
+    assert theme.RADIUS_COMPOSER == 18
+    assert theme.RADIUS_SECTION == 8
     for name in ("RADIUS_ACTIVITY", "RADIUS_COMPOSER", "RADIUS_SECTION"):
         assert theme.TOKENS[name] == str(getattr(theme, name)), f"{name} 没进 TOKENS"
     blocks = _sheet_blocks()
     dock = blocks["QFrame#assistant-activity-dock"]
-    assert dock["border-radius"] == "20px", dock
-    assert dock["background"].upper() == theme.FIELD.upper(), dock
+    assert dock["border-radius"] == "0px", dock
+    assert dock["background"] == "transparent", dock
+    assert dock["border-top"] == f"1px solid {theme.LINE_STRONG}", dock
+    assert dock["border-bottom"] == f"1px solid {theme.LINE_STRONG}", dock
     composer = blocks["QFrame#assistant-composer"]
-    assert composer["border-radius"] == "24px", composer
+    assert composer["border-radius"] == "18px", composer
     approval = blocks["QFrame#assistant-approval-card"]
-    assert approval["border-radius"] == "20px", approval
+    assert approval["border-radius"] == "14px", approval
     section = blocks["QFrame#assistant-activity-section"]
-    assert section["border-radius"] == "12px" and section["background"].upper() == theme.SINK.upper()
+    assert section["border-radius"] == "8px" and section["background"].upper() == theme.SINK.upper()
 
 
 def test_the_cards_carry_no_shadow_and_no_effect(tmp_path):
@@ -234,6 +233,32 @@ def test_the_narrow_window_holds_every_card_without_clipping(tmp_path):
         panel.deleteLater()
 
 
+def test_the_expanded_subtask_list_never_covers_its_bulk_action(tmp_path):
+    panel, _service, _config = _shell(tmp_path, 860, 580)
+    try:
+        block = _subtask_rows(_lane(panel), panel, count=4)
+        block._show_child_rows()
+        block.row_widgets()[0].expand_button.click()
+        app.processEvents()
+        block._sync_stop_all()
+        app.processEvents()
+        assert block._bulk.isVisibleTo(panel)
+        list_bottom = block._list_scroll.geometry().bottom()
+        bulk_top = block._bulk.geometry().top()
+        details = (
+            block._list_scroll.geometry(), block._bulk.geometry(),
+            panel.activity_dock.slot_height_budget("subtasks"), panel._activity_dock_budget(),
+            block.header.sizeHint().height(), block.header.geometry(),
+            block.layout().spacing(), block._bulk.sizeHint().height(),
+            block._bulk.layout().minimumSize().height(), block.geometry())
+        assert list_bottom < bulk_top, details
+        assert block._bulk.geometry().bottom() <= block.rect().bottom(), (
+            block._bulk.geometry(), block.rect())
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+
 # ------------------------------------------------------- 3. 待办卡：标题在上、计数真实
 def test_the_todo_card_puts_its_title_on_top_with_the_real_count(tmp_path):
     panel, _service, _config = _shell(tmp_path)
@@ -295,7 +320,7 @@ def test_the_subtask_card_names_itself_once_and_offers_one_stop(tmp_path):
         block = _subtask_rows(_lane(panel), panel)
         app.processEvents()
         assert block.header_title() == "子任务"
-        assert block.header_meta() == "2 个 · 2 个在跑", block.header_meta()
+        assert block.header_meta() == "2 个，2 个在跑", block.header_meta()
         for row in block.row_widgets():
             name = row.display_name()
             assert name not in block.title_text(), "标题不许枚举任务名"
@@ -323,6 +348,9 @@ def test_the_subtask_detail_is_a_second_level_soft_surface(tmp_path):
         assert row._detail.objectName() == "assistant-activity-section"
         assert row._detail.isVisibleTo(row)
         assert row.tool_log.height() <= 200 if row.tool_log.isVisible() else True
+        assert block._list_scroll.verticalScrollBar().maximum() == 0
+        assert block._list_scroll.height() == block._list.sizeHint().height()
+        assert row.height() >= row.minimumSizeHint().height(), "子任务详情不能被压成半行"
         assert block.header.caret_direction() == "down"
         block._toggle_rows()
         assert block.header.caret_direction() == "right"
@@ -346,7 +374,7 @@ def test_the_background_card_shows_the_command_exactly_once(tmp_path):
         visible = [text for _widget, text in _visible_text(card)]
         hits = [text for text in visible if "http.server" in text]
         assert len(hits) == 1, hits
-        assert row.state_text() == "正在运行", row.state_text()
+        assert row.state_text() == "进行中", row.state_text()
         assert row.glyph_state() == "running"
         # 状态与停止靠右：命令左边、状态词与按钮在右半边
         command_right = row.text_label.mapTo(row, QPoint()).x() + row.text_label.width()

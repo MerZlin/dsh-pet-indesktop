@@ -13,8 +13,8 @@
 所以本模块**不自己拼** cancel + 分支切换（拼得出来的客户端就能在一条执行还没死的分支上
 fork），只负责产品这一侧的四件事：
 
-* **正文**：锚点带的 `contentDigest` → `blob.read` 取回**原文**（不是"我以为的正文"）；
-  digest 为空时退回锚点记录自己的 payload；
+* **正文**：按 `userTextRef` 逐字读取原话，附件轮也可按原回合账核对，
+  `contentRef` 可能含请求上下文和文件摘录；
 * **附件**：按**原回合**的附件账（`attachment_store`）逐条核对身份/指纹/所有权，
   核得上的重挂托盘，核不上的**保留文字并逐项说明**；
 * **草稿**：正文交给输入区并落成本会话草稿（R0 那本账），关窗/换会话/重启都还在；
@@ -27,6 +27,8 @@ fork），只负责产品这一侧的四件事：
 成功后新分支成为**当前会话的分支**：写进 `recall-branches.json`（每会话一条，原子替换），
 `harness_session.identity()` 读它，于是"下一轮提问""重新打开这条会话"都在新分支上。
 旧分支一条记录都不删——审计面在 store 里，这里只换"往哪儿接着写"。
+登记表读取区分 missing / ok / corrupt：损坏或形状不对时拒绝写盘（原文件原样保留，不覆盖
+其他会话的条目），内存仍先记住本进程的新分支并如实报告"未保存"。
 
 ## 边界（写明，不假装）
 
@@ -41,13 +43,66 @@ from __future__ import annotations
 import json
 import logging
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
+from ..harness_client.history import user_text_ref_digest
+from ..harness_client.identity import is_namespaced_id
 from . import session_branches as branch_mod
+from .draft_store import READ_CORRUPT, READ_MISSING, READ_OK
 
 log = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------- 线程边界
+def _on_gui_thread() -> bool:
+    """当前线程是不是 Qt GUI 线程（没有 QApplication 就没有 GUI 线程）。"""
+    try:
+        from PySide6.QtCore import QThread
+        from PySide6.QtWidgets import QApplication
+    except Exception:  # noqa: BLE001 - 没有 Qt 就当没有 GUI 线程
+        return False
+    application = QApplication.instance()
+    return application is not None and QThread.currentThread() == application.thread()
+
+
+def _run_off_gui(work):
+    """在 worker 上跑 ``work``（网络/磁盘），GUI 线程用嵌套事件循环等它收口。
+
+    已在非 GUI 线程、或根本没有 QApplication 时**原地执行**——纯逻辑测试因此不受影响。
+    与 ``harness_digest._run_off_gui`` 同一套判据：完成事件是判据，嵌套循环只把控制权交回
+    Qt（重绘/输入照常跑），不设墙钟（撤回是一次调用，不是可取消的取材）。
+    """
+    if not _on_gui_thread():
+        return work()
+    import threading
+
+    from PySide6.QtWidgets import QApplication
+
+    from .. import prepare_wait
+
+    box: dict = {}
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            box['value'] = work()
+        except BaseException as error:  # noqa: BLE001 - 交回 GUI 线程再决定怎么报
+            box['error'] = error
+        finally:
+            done.set()
+
+    threading.Thread(target=run, name='assistant-recall-fetch', daemon=True).start()
+    job = {'done': done, 'progress': None, 'loop': None}
+    prepare_wait.await_completion(job, interrupt=lambda: '', stall=None,
+                                  owner=QApplication.instance(), on_stall=lambda: None)
+    if 'error' in box:
+        raise box['error']
+    return box.get('value')
+
 
 #: 分支登记表（每会话一条"现在往哪儿接着写"）：`<配置目录>/assistant/recall-branches.json`。
 BRANCHES_FILE = "recall-branches.json"
@@ -85,7 +140,7 @@ class RecallOutcome:
     #: 拒答或失败的原因（人话，空串 = 没有）。
     reason: str = ""
     #: 分支登记落在哪里：``saved``（已写盘）/ ``memory_only``（只有本进程知道）/
-    #: ``absent``（没有记录，= 默认分支）。
+    #: ``absent``（没有记录，默认分支）/ ``corrupt``（登记损坏，归属未知）。
     branch_record: str = "absent"
 
     @property
@@ -113,15 +168,45 @@ def _branches_path(config) -> Path | None:
     return Path(root) / BRANCHES_FILE
 
 
-def _read_branches(config) -> dict:
+def _read_branches_state(config) -> tuple[dict, str, str]:
+    """→ (表, 状态, 原因)。缺失与损坏分开：损坏绝不当空表，供写路径 fail-closed。"""
     path = _branches_path(config)
     if path is None:
-        return {}
+        return {}, READ_MISSING, ""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return raw if isinstance(raw, dict) else {}
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, READ_MISSING, ""
+    except (OSError, ValueError, TypeError) as exc:
+        log.warning("撤回分支登记读取失败（保留原文件）：%s (%s)", path, type(exc).__name__)
+        return {}, READ_CORRUPT, "撤回分支登记读不出来，原文件已保留"
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}, READ_CORRUPT, "撤回分支登记损坏（不是一个完整的 JSON），原文件已保留"
+    if not isinstance(data, dict):
+        return {}, READ_CORRUPT, "撤回分支登记损坏（内容不是一个对象），原文件已保留"
+    table = {}
+    for key, entry in data.items():
+        if (not isinstance(key, str) or not key
+                or not isinstance(entry, dict)
+                or not isinstance(entry.get("branchId"), str)
+                or not entry["branchId"].startswith("branch:")
+                or not is_namespaced_id(entry["branchId"])):
+            return {}, READ_CORRUPT, "撤回分支登记损坏（条目形状不对），原文件已保留"
+        table[key] = entry
+    return table, READ_OK, ""
+
+
+class BranchRegistryError(ValueError):
+    """分支未知，不能把损坏的登记表当成默认分支。"""
+
+
+def _read_branches(config) -> dict:
+    table, state, reason = _read_branches_state(config)
+    if state == READ_CORRUPT:
+        raise BranchRegistryError(reason)
+    return table
 
 
 def _branch_key(session_id) -> str:
@@ -149,12 +234,16 @@ def reset_memory() -> None:
 
 
 def branch_record_state(config, session_id) -> str:
-    """这条会话的分支记录在哪：``saved`` / ``memory_only`` / ``absent``。"""
+    """内存可用时优先报告其持久化状态，否则区分缺失与损坏。"""
     key = _branch_key(session_id)
-    entry = _read_branches(config).get(key)
-    if isinstance(entry, Mapping) and str(entry.get("branchId") or ""):
-        return "saved"
-    return "memory_only" if _MEMORY_BRANCHES.get(key) else "absent"
+    table, state, _reason = _read_branches_state(config)
+    saved = table.get(key, {}).get('branchId')
+    remembered = _MEMORY_BRANCHES.get(key)
+    if remembered and remembered != saved:
+        return 'memory_only'
+    if state == READ_CORRUPT:
+        return state
+    return 'saved' if saved else 'absent'
 
 
 def current_branch(config, session_id) -> str:
@@ -170,6 +259,82 @@ def current_branch(config, session_id) -> str:
     if isinstance(entry, Mapping):
         return str(entry.get("branchId") or "")
     return ""
+
+
+def attribution_branch(config, session_id, accepted_branch: str = "") -> str:
+    """此刻**界面归属**的分支：已受理回合的线上分支优先，其次本地登记表。
+
+    登记表只是缓存，可能落后于服务端（例如撤回的分支记录没写进盘后重启）。
+    已受理回合的分支来自服务端当前头（`history.memorySources`），本地提示落后时
+    不许拿它否决引擎已经受理的那条分支。
+    """
+    accepted = str(accepted_branch or "")
+    if is_namespaced_id(accepted):
+        return accepted
+    return current_branch(config, session_id)
+
+
+@dataclass
+class EditorSubmission:
+    panel: object
+    identity: object = None
+    accepted: bool = False
+
+
+_editor_submission = ContextVar('editor_submission', default=None)
+
+
+@contextmanager
+def submitting_editor(panel):
+    """只在这一层发送调用中暂存未能先落盘的编辑交接。"""
+    submission = EditorSubmission(panel)
+    token = _editor_submission.set(submission)
+    try:
+        yield submission
+    finally:
+        _editor_submission.reset(token)
+    identity = submission.identity
+    if submission.accepted and identity is not None:
+        remember_branch(panel.config, identity.session_id, identity.branch_id)
+        panel._restore_draft()
+        panel._sync_queue_strip()
+
+
+def defer_unknown_head(assistant, identity) -> bool:
+    submission = _editor_submission.get()
+    if submission is None:
+        return False
+    panel = submission.panel
+    lane = getattr(panel, '_harness_lane', None)
+    if getattr(lane, '_assistant', None) is not assistant or panel._draft_store_cache is not None:
+        return False
+    if not (panel.input_text() or panel.attachment_paths):
+        return False
+    submission.identity = identity
+    return True
+
+
+def editor_handoff_pending(panel) -> bool:
+    submission = _editor_submission.get()
+    return submission is not None and submission.panel is panel and submission.identity is not None
+
+
+def resolve_harness_branch(client, identity) -> str:
+    wire = identity.to_wire(instance_id=client.instance_id, instance_epoch=client.instance_epoch)
+    answer = client.call('history.memorySources', {'identity': wire, 'maxSources': 1})
+    authority = answer.get('authority')
+    if not isinstance(authority, Mapping) or answer.get('kind') != 'historyMemorySources':
+        raise ValueError('Harness did not return history authority')
+    if authority.get('deleted') is True:
+        raise ValueError('Harness session history has been deleted')
+    branch = authority.get('currentBranchId')
+    if isinstance(branch, str) and branch.startswith('branch:'):
+        return branch
+    if authority.get('superseded') is True:
+        raise ValueError('Harness replacement history head is unknown')
+    if authority.get('available') is not True:
+        raise ValueError('Harness history authority is unavailable')
+    return identity.branch_id
 
 
 def _write_table(path: Path, table: dict) -> bool:
@@ -202,7 +367,17 @@ def remember_branch(config, session_id, branch_id) -> bool:
     if path is None:
         _UNSAVED.add(session)
         return False
-    table = _read_branches(config)
+    table, state, reason = _read_branches_state(config)
+    if state == READ_CORRUPT:
+        log.warning("撤回分支登记不可读，拒绝覆盖（原文件已保留）：%s（%s）", path, reason)
+        _UNSAVED.add(session)
+        return False
+    if state == READ_MISSING:
+        table = {}
+    elif state != READ_OK:
+        log.warning("撤回分支登记状态不可用，拒绝覆盖：%s（%s）", path, state)
+        _UNSAVED.add(session)
+        return False
     table[session] = {"branchId": branch, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                                               time.gmtime())}
     if len(table) > MAX_BRANCH_ENTRIES:
@@ -226,7 +401,15 @@ def flush_pending(config) -> int:
     path = _branches_path(config)
     if path is None:
         return 0
-    table = _read_branches(config)
+    table, state, reason = _read_branches_state(config)
+    if state == READ_CORRUPT:
+        log.warning("撤回分支登记不可读，拒绝覆盖（原文件已保留）：%s（%s）", path, reason)
+        return 0
+    if state == READ_MISSING:
+        table = {}
+    elif state != READ_OK:
+        log.warning("撤回分支登记状态不可用，拒绝覆盖：%s（%s）", path, state)
+        return 0
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     for session in list(_UNSAVED):
         branch = _MEMORY_BRANCHES.get(session)
@@ -263,12 +446,14 @@ class Intent:
     turn_id: str = ""
     event_id: str = ""
     text: str = ""
+    original_digest: str = ""
+    source_anchor: tuple = ()
 
 
 def intent_text(payload) -> str:
     """一条 `user_intent` 能拿到的正文证据（**可能是截断的**，见下）。
 
-    真实载荷的正文在 `contentRef` 里（`pet-store/blob.rs`）：
+    `userTextRef` 提供原话预览，`contentRef` 的请求层预览不参与绑定。预览限制见 `pet-store/blob.rs`。
 
     * 内容 ≤ 512 字节才有 `preview`，而且 `preview` 是 `chars().take(200)`；
     * 更大的消息**没有 preview**，正文只在 blob 里。
@@ -276,13 +461,41 @@ def intent_text(payload) -> str:
     所以这里拿到的可能是：完整正文（≤200 字）、200 字前缀（截断）、或者空串（长消息）。
     撤回入口按这个区别决定"能不能核验"，见 `recall_action`。
     """
-    text = _text_from_payload(payload)
-    if text:
-        return text
-    reference = payload.get("contentRef") if isinstance(payload, Mapping) else None
-    if isinstance(reference, Mapping):
-        return str(reference.get("preview") or "")
-    return ""
+    if user_text_ref_digest(payload):
+        return str(payload['userTextRef'].get('preview') or '')
+    if isinstance(payload, Mapping) and ('contentRef' in payload or 'userTextRef' in payload):
+        return ''
+    return _text_from_payload(payload)
+
+
+def _event_id(event) -> str:
+    """事件的锚点 id：真实 durable 在信封 `eventId`，旧测试替身只有 `event_id` 属性。"""
+    envelope = getattr(event, "envelope", None)
+    if isinstance(envelope, Mapping):
+        value = envelope.get("eventId")
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return str(getattr(event, "event_id", "") or "")
+
+
+def _is_user_message(payload) -> bool:
+    """老载荷没有 `intentKind` 按用户消息处理；其他 kind（如 steering）与机器注记都不是用户消息。
+
+    `write_note` 的机器提示历史上带过 `intentKind=user_message`，来源事实在
+    `applicationSource.machine.subtype`；与 Rust `pet-context` 的 `is_non_user_intent` 同一判据，
+    历史持久载荷与旧写法载荷都不许把机器提醒当真人输入（撤回/锚点同理）。
+    """
+    if not isinstance(payload, Mapping):
+        return True
+    kind = str(payload.get("intentKind") or "")
+    if kind and kind != "user_message":
+        return False
+    application_source = payload.get("applicationSource")
+    if isinstance(application_source, Mapping):
+        machine = application_source.get("machine")
+        if isinstance(machine, Mapping) and machine.get("subtype"):
+            return False
+    return True
 
 
 def intents(events) -> tuple:
@@ -292,6 +505,8 @@ def intents(events) -> tuple:
     pet-context 的既有写法），它既不该有撤回入口，也不许占掉 canonical 顺序里的位置
     （复审 P1-2）。老载荷没有 `intentKind` 时按用户消息处理（零迁移）。
     """
+    from .attachment_store import harness_anchor
+
     out: list[Intent] = []
     seen: set[str] = set()
     for event in events or ():
@@ -299,16 +514,16 @@ def intents(events) -> tuple:
             continue
         identity = getattr(event, "identity", None)
         turn_id = str(getattr(identity, "turn_id", "") or "")
-        event_id = str(getattr(event, "event_id", "") or "")
+        event_id = _event_id(event)
         if not turn_id or not event_id or turn_id in seen:
             continue
         payload = getattr(event, "payload", None)
-        kind = str(payload.get("intentKind") or "") if isinstance(payload, Mapping) else ""
-        if kind and kind != "user_message":
+        if not _is_user_message(payload):
             continue
         seen.add(turn_id)
-        out.append(Intent(turn_id=turn_id, event_id=event_id,
-                          text=intent_text(payload)))
+        out.append(Intent(turn_id=turn_id, event_id=event_id, text=intent_text(payload),
+                          original_digest=user_text_ref_digest(payload),
+                          source_anchor=harness_anchor(identity, turn_id)))
     return tuple(out)
 
 
@@ -325,8 +540,10 @@ def anchor_event(events, turn_id) -> dict | None:
         if str(getattr(identity, "turn_id", "") or "") != str(turn_id or ""):
             continue
         payload = getattr(event, "payload", None)
+        if not _is_user_message(payload):
+            continue
         return {
-            "eventId": str(getattr(event, "event_id", "") or ""),
+            "eventId": _event_id(event),
             "sequence": int(getattr(event, "sequence", 0) or 0),
             "payload": payload if isinstance(payload, Mapping) else {},
         }
@@ -349,20 +566,25 @@ def _text_from_payload(payload) -> str:
 
 # ---------------------------------------------------------------- 撤回
 def recall_message(lane_or_panel, *, turn_id, anchor_event_id: str = "",
-                   session_id: str = "", branch_id: str = "") -> RecallOutcome:
+                   session_id: str = "", branch_id: str = "", bound_intent: Intent | None = None,
+                   expected_branch: str = '') -> RecallOutcome:
     """把一条用户消息撤回成可编辑草稿（Harness 引擎）。
 
     ``lane_or_panel`` 是 `HarnessLane`（或能给出 `panel` / 当前会话的任何东西）。
     ``anchor_event_id`` 空着就自己在这一轮的事件里找那条 `user_intent`；
     ``session_id`` / ``branch_id`` 空着就用面板当前的会话与分支——**历史分页**里读回来的
     那一轮要把**那一页**的身份带进来（可能是更早的分支），不然撤回会作用到别的分支上。
+
+    **线程边界（F-03）**：GUI 线程只解析本地已知事实（面板/会话），不调
+    ``assistant.identity``、不发 ``history.memorySources``，也不发 ``turn.recall``/``read_blob``；
+    这些在线调用统一进 worker（见 :func:`_run_off_gui`），GUI 只把取回的数据落进输入区。
     """
-    wiring = _wiring(lane_or_panel, session_id=session_id, branch_id=branch_id)
+    wiring = _wiring_gui(lane_or_panel, session_id=session_id)
     if wiring is None:
         return RecallOutcome(STATUS_UNSUPPORTED,
                              turn_id=str(turn_id or ""),
                              reason="旧引擎还不支持消息撤回（R2b）；这一版只在执行引擎下可用")
-    panel, assistant, client, identity, session_id = wiring
+    panel, assistant, session_id = wiring
     turn = str(turn_id or "").strip()
     if not turn:
         return RecallOutcome(STATUS_NOT_FOUND, reason="没有指定要撤回哪一条")
@@ -373,8 +595,9 @@ def recall_message(lane_or_panel, *, turn_id, anchor_event_id: str = "",
     _IN_FLIGHT.add(key)
     flush_pending(getattr(panel, "config", None))     # 上一次没写进盘的，趁这次补上
     try:
-        return _recall(panel, assistant, client, identity, session_id, turn,
-                       anchor_event_id=str(anchor_event_id or ""))
+        return _recall(panel, assistant, session_id, turn,
+                       anchor_event_id=str(anchor_event_id or ""), bound_intent=bound_intent,
+                       expected_branch=str(expected_branch or ""), branch_id=str(branch_id or ""))
     except Exception as exc:  # noqa: BLE001 - 撤回失败必须如实说，不许吞
         log.warning("撤回失败（输入区未改动）", exc_info=True)
         return RecallOutcome(STATUS_FAILED, turn_id=turn,
@@ -459,9 +682,33 @@ def _panel_session_id(panel) -> str:
         return ""
 
 
+def _composer_context_of(panel):
+    """点击/回执时读面板的编辑区上下文（线上 owner + epoch）；替身没有就返回 None。"""
+    getter = getattr(panel, "_composer_context", None)
+    if not callable(getter):
+        return None
+    try:
+        return getter()
+    except Exception:  # noqa: BLE001 - 读不到上下文就退回只比本地会话
+        log.info("撤回：读不到编辑区上下文", exc_info=True)
+        return None
+
+
+def _composer_context_changed(panel, clicked) -> bool:
+    """回执时的编辑区上下文是否已不是点击那一份（owner 变了或 epoch 推进）。"""
+    current = _composer_context_of(panel)
+    if clicked is None and current is None:
+        return False
+    return current != clicked
+
+
 def _last_user_message_id(messages) -> str:
+    from . import session as session_view
+
     for message in reversed(list(messages or ())):
         if str(getattr(message, "role", "")) != "user":
+            continue
+        if session_view.is_command_message(message):
             continue
         token = str(getattr(message, "message_id", "") or "")
         if token:
@@ -530,6 +777,9 @@ def recall_old_engine(panel, *, turn_id="", wait=None,
         # 能撤回的只有**用户发出去的那一条**：把模型的话拿回输入框等于替它重说一遍。
         return RecallOutcome(STATUS_FOREIGN, turn_id=turn,
                              reason="只能撤回自己发出去的那一条（助手回答不能被拿回输入框）")
+    if session_view.is_command_message(visible[index]):
+        return RecallOutcome(STATUS_FOREIGN, turn_id=turn,
+                             reason="本地命令消息不是模型回合，不能撤回")
     key = (session_id, turn)
     if key in _IN_FLIGHT:
         return RecallOutcome(STATUS_BUSY, turn_id=turn,
@@ -582,9 +832,11 @@ def _recall_old_engine(panel, config, session, session_id, visible, turn, index,
     text = str(getattr(visible[index], "content", "") or "")
     if not text.strip():
         facts.append("这一条没有正文（只带了附件）：正文位置留空，附件照规则核对")
-    kept, missing = _attachment_plan(panel, None, session_id, turn)
-    cursor = _cursor_for(panel, session_id, text)
-    _fill_composer(panel, text, cursor, kept, missing)
+    kept, missing = _restore_attachments(panel, *_attachment_record(panel.config, None, session_id, turn))
+    from .turn_queue import ComposerOwner
+
+    cursor = _cursor_for(panel, ComposerOwner(session_id), text)
+    _fill_composer(panel, text, cursor, missing)
     facts.extend(_rewind_facts(config, session_id, turn))
     if not record_saved:
         outcome = RecallOutcome(
@@ -608,8 +860,12 @@ def _recall_old_engine(panel, config, session, session_id, visible, turn, index,
     return outcome
 
 
-def _wiring(source, *, session_id: str = "", branch_id: str = ""):
-    """→ ``(panel, assistant, client, identity, session_id)``；不是 Harness 引擎就 ``None``。"""
+def _wiring_gui(source, *, session_id: str = ""):
+    """GUI 线程只解析 ``(panel, assistant, session_id)``；身份/连接一律留给 worker。
+
+    不是 Harness 引擎就 ``None``。这里**不**调 ``assistant.identity`` / ``assistant.client``
+    ——两者都可能同步发 ``history.memorySources``（甚至懒建连接），必须在 worker 上做。
+    """
     panel = getattr(source, "panel", source)
     lane = getattr(panel, "_harness_lane", None) if hasattr(panel, "_harness_lane") else None
     if lane is None and hasattr(source, "panel"):
@@ -619,29 +875,108 @@ def _wiring(source, *, session_id: str = "", branch_id: str = ""):
     assistant = getattr(lane, "_assistant", None)
     if assistant is None:                      # 没接上引擎：不懒建连接
         return None
-    try:
-        # 两个 id 各管各的：**草稿/附件账**按产品会话 id 落盘（文件名里不能有冒号），
-        # **线上身份**由 `identity()` 自己归一（`session_token`）。混用一个就会出现
-        # "撤回成功、草稿却没写下来"这种看不出原因的缺口。
-        product = str(session_id or "")
-        if not product:
-            getter = getattr(panel, "_current_session_id", None)
-            if callable(getter):
-                product = str(getter() or "")
-        session_id = product or str(lane.harness_session_id() or "")
-        if not session_id:
-            return None
-        # 历史分页带进来的分支要**原样**用：撤回作用在钉死的那条分支上，不跟着当前走。
-        identity = (assistant.identity(session_id, branch_id=str(branch_id))
-                    if branch_id else assistant.identity(session_id))
-        return panel, assistant, assistant.client(), identity, session_id
-    except Exception:  # noqa: BLE001 - 身份拼不出来 = 这条路不存在
-        log.info("撤回：会话身份不可用", exc_info=True)
+    # 撤回入口可以给产品会话或线上会话。附件账和分支草稿都以归一后的线上身份为准。
+    product = str(session_id or "")
+    if not product:
+        getter = getattr(panel, "_current_session_id", None)
+        if callable(getter):
+            product = str(getter() or "")
+    session_id = product or str(lane.harness_session_id() or "")
+    if not session_id:
         return None
+    return panel, assistant, session_id
 
 
-def _recall(panel, assistant, client, identity, session_id, turn, *, anchor_event_id) -> RecallOutcome:
-    # 1) 锚点：只用**已经读到的**事件（不另开分页读取；找不到就说找不到）。
+def _original_words(client, payload, digest, record, bound_intent):
+    from . import harness_sessions
+
+    original = user_text_ref_digest(payload)
+    if not original and bound_intent is not None:
+        original = bound_intent.original_digest
+    if original:
+        source = {'userTextVersion': 1, 'userTextRef': {'digest': original}}
+    elif record is not None and record.refs:
+        from .attachment_ref import DISPLAY_ATTACHMENT_PREFIX
+
+        if record.display_text.startswith('请查看附件' + DISPLAY_ATTACHMENT_PREFIX):
+            return ''
+        return record.text if record.text.strip() else None
+    elif 'contentRef' in payload or 'userTextRef' in payload or not payload:
+        return None
+    elif digest:
+        # 仅旧式内联事件允许按锚点摘要走转录切分器。
+        source = {'contentRef': {'digest': digest}}
+    else:
+        text = _text_from_payload(payload)
+        return text if text.strip() else None
+    try:
+        text = harness_sessions._user_text(client, source, strict=True)[0]
+    except Exception:  # noqa: BLE001 - 预览可能截断，不能冒充原文
+        log.warning('撤回原话读取失败', exc_info=True)
+        return None
+    return text if text and text.strip() else None
+
+
+def _handoff_failed(panel, turn, report, reason):
+    from .recall_action import PROBLEM_RECALL
+
+    message = f'引擎已创建分支，但{reason}。输入区已保留，请刷新会话后核对。'
+    problem = getattr(panel, '_show_attachment_problem', None)
+    if callable(problem):
+        problem(message, kind=PROBLEM_RECALL)
+    return RecallOutcome(STATUS_FAILED, turn_id=turn, reason=message,
+                         facts=_quiescence_facts(report))
+
+
+@dataclass
+class _RecallFetched:
+    """worker 取回、GUI 应用的一次撤回数据（纯数据，无 Qt）。"""
+
+    identity: object
+    branch_id: str
+    text: str
+    record: object
+    missing: tuple
+    kept: tuple
+    facts: tuple
+    report: object
+
+
+@dataclass
+class _RecallAborted:
+    """服务端已经 fork，但 worker 侧拿不到可用数据（GUI 用 ``_handoff_failed`` 统一报）。"""
+
+    report: object
+    reason: str
+
+
+def _recall_fetch(assistant, session_id, turn, *, anchor_event_id, bound_intent,
+                  expected_branch, branch_id, config):
+    """worker 侧：解析在线身份（当前头）→ 投影锚点 → 服务端撤回 → 原话/附件 → 切新分支。
+
+    **绝不碰 Qt**：只做网络/磁盘读写，把纯数据交回 GUI。命中「fork 已发生但数据不全」时返回
+    :class:`_RecallAborted`（由 GUI 用 ``_handoff_failed`` 报，不改输入区）；更早的失败直接
+    返回一个终态 :class:`RecallOutcome`。C09 的「换头拒撤」就在第 1 步的在线复查里。
+    """
+    client = assistant.client()
+    if client is None:
+        return RecallOutcome(STATUS_UNSUPPORTED, turn_id=turn,
+                             reason="旧引擎还不支持消息撤回（R2b）；这一版只在执行引擎下可用")
+    # 1) 身份：显式分支（历史分页带进来的）走 `gui_identity` 的本地已知身份，不查在线；
+    #    未指定分支时那次 `assistant.identity` 就是「当前头」在线复查（C09 的换头拒撤）。
+    #    两者都在 worker 上做，GUI 线程不碰。
+    from . import gui_identity
+
+    if branch_id:
+        identity = gui_identity.local_identity(
+            assistant, session_id, branch_id=branch_id, client=client)
+        if identity is None:
+            identity = assistant.identity(session_id, branch_id=branch_id)
+    else:
+        identity = assistant.identity(session_id)
+    if expected_branch and identity.branch_id != expected_branch:
+        return RecallOutcome(STATUS_FOREIGN, turn_id=turn, reason='分支已切换，请刷新会话再撤回')
+    # 2) 锚点：只用**已经读到的**事件（不另开分页读取；找不到就说找不到）。
     events = ()
     try:
         events = tuple(client.projection(identity).events)
@@ -652,7 +987,10 @@ def _recall(panel, assistant, client, identity, session_id, turn, *, anchor_even
     if not anchor:
         return RecallOutcome(STATUS_NOT_FOUND, turn_id=turn,
                              reason="找不到这条消息的锚点（可能已经被保留窗口扫掉）")
-    # 2) 服务端三步（停 → 等真实静止 → 追加分支）。
+    if (found and found['eventId'] != anchor) or (bound_intent and (
+            bound_intent.turn_id != turn or bound_intent.event_id != anchor)):
+        return RecallOutcome(STATUS_FOREIGN, turn_id=turn, reason='消息锚点已变化，请刷新会话')
+    # 3) 服务端三步（停 → 等真实静止 → 追加分支）。
     report = client.recall(identity, anchor_event_id=anchor, turn_id=turn)
     if not report.forked:
         # 拒答就是拒答：输入区一个字都不动，绝不假装"已经拿回来了"。
@@ -661,54 +999,202 @@ def _recall(panel, assistant, client, identity, session_id, turn, *, anchor_even
             reason = ("这一轮还没被证明停下来，所以没有撤回（可以等它结束后再试）：" + reason)
         return RecallOutcome(STATUS_REFUSED, turn_id=turn, reason=reason,
                              branch_id="", facts=_quiescence_facts(report))
-    # 3) 正文：优先读锚点指向的 blob（原文），拿不到才退回记录里的正文。
-    text = ""
-    digest = report.anchor_digest
-    if digest:
+    # 4) 原话与附件（读 blob / 核对账本都留在这里，仍不碰 Qt）。
+    record, missing = _attachment_record(config, identity, identity.session_id, turn, bound_intent)
+    text = _original_words(client, (found or {}).get('payload', {}), report.anchor_digest,
+                           record, bound_intent)
+    if text is None:
+        return _RecallAborted(report=report, reason='没能读回原文')
+    kept: tuple = ()
+    if record is not None:
         try:
-            text = client.read_blob_text(digest)
-        except Exception:  # noqa: BLE001 - blob 读不到要如实说，不许静默空着
-            log.warning("撤回：原文 blob 读不出来（%s）", digest, exc_info=True)
-    if not text:
-        text = _text_from_payload((found or {}).get("payload"))
-    facts = list(_quiescence_facts(report))
-    if not text:
-        facts.append("原文没能读回来（记录里没有正文、blob 也读不到）：请自己重打一遍")
-    # 4) 附件：按**原回合**的账逐条核对，核不上的保留文字并逐项说明。
-    kept, missing = _attachment_plan(panel, assistant, session_id, turn)
-    # 5) 草稿 + 光标 + 落到输入区（不发送）。
-    cursor = _cursor_for(panel, session_id, text)
-    _fill_composer(panel, text, cursor, kept, missing)
-    # 6) 分支成为当前；旧分支留在 store 里可审计。
-    config = getattr(panel, "config", None)
-    saved = remember_branch(config, session_id, report.branch_id)
+            from . import attachment_ref
+
+            kept, extra = attachment_ref.verify_all(record.refs)
+            missing = list(missing) + list(extra)
+        except Exception:  # noqa: BLE001 - 核不上就是核不上（保留文字）
+            log.info('撤回：附件核对失败（保留文字）', exc_info=True)
+            kept = ()
+    # 5) 切到新分支（订阅也是一次 RPC，仍留在 worker）。
     try:
-        client.attach(assistant.identity(session_id, branch_id=report.branch_id))
+        client.attach(assistant.identity(identity.session_id, branch_id=report.branch_id))
     except Exception:  # noqa: BLE001 - 切不过去不影响"已经撤回"，但要记事实
         log.info("撤回后 attach 新分支失败（下一轮仍会按登记表走新分支）", exc_info=True)
+    facts = list(_quiescence_facts(report))
     facts.extend(_side_effect_facts(client, identity, turn, found))
-    if not saved:
-        # 服务端的 fork **已经发生、不可回滚**；这一进程内也已经切到新分支（内存登记）。
-        # 但"分支记录没落盘"是一件用户必须知道的事：重启之后这条会话会缺这条记录，
-        # 所以这里**不许**报完全成功，也不许继续用旧分支。
-        outcome = RecallOutcome(
-            STATUS_RESTORED_UNSAVED, turn_id=turn, text=text, cursor=cursor,
-            attachments=tuple(kept), missing=tuple(missing), branch_id=report.branch_id,
-            facts=tuple(facts) + (
-                "这一版已切到新分支，不会再用旧分支",
-                "分支记录没保存进盘：重启之后这条会话可能找不到这一步，"
-                "再撤回一次同一条就会重试写入",
-            ),
-            branch_record=branch_record_state(config, session_id),
-            reason="已撤回，但分支记录没保存（本进程内已切到新分支；重启前请再点一次撤回以重试写盘）")
-        _announce(panel, outcome)
-        return outcome
-    outcome = RecallOutcome(
-        STATUS_OK, turn_id=turn, text=text, cursor=cursor, attachments=tuple(kept),
-        missing=tuple(missing), branch_id=report.branch_id, facts=tuple(facts), reason="",
-        branch_record="saved")
-    _announce(panel, outcome)
+    return _RecallFetched(identity=identity, branch_id=report.branch_id, text=text,
+                          record=record, missing=tuple(missing), kept=tuple(kept),
+                          facts=tuple(facts), report=report)
+
+
+def _recall(panel, assistant, session_id, turn, *, anchor_event_id, bound_intent,
+            expected_branch, branch_id) -> RecallOutcome:
+    """GUI 线程：把 worker 取回的数据落到输入区；取数（网络/磁盘）全在 worker。
+
+    「迟到不覆盖」：点击时记下本地会话 id 与 `_composer_context()`（线上 owner + epoch）；
+    worker 回来若任一项已变（切到线上别的会话，或同一 owner 重开导致 epoch 推进），只把
+    新分支草稿写进**目标 owner**、不碰当前编辑区（也不清当前 owner 的草稿）。
+    """
+    config = getattr(panel, "config", None)
+    start_session = _panel_session_id(panel)
+    start_context = _composer_context_of(panel)
+    fetched = _run_off_gui(lambda: _recall_fetch(
+        assistant, session_id, turn, anchor_event_id=anchor_event_id,
+        bound_intent=bound_intent, expected_branch=expected_branch,
+        branch_id=branch_id, config=config))
+    if isinstance(fetched, RecallOutcome):
+        return fetched
+    if isinstance(fetched, _RecallAborted):
+        return _handoff_failed(panel, turn, fetched.report, fetched.reason)
+
+    identity = fetched.identity
+    owner = _recalled_owner(identity, fetched.branch_id)
+    if owner is None:
+        return _handoff_failed(panel, turn, fetched.report, '无法确认新分支')
+    session_changed = bool(start_session) and _panel_session_id(panel) != start_session
+    switched = session_changed or _composer_context_changed(panel, start_context)
+    source = _recalled_owner(identity, identity.branch_id)
+
+    if switched:
+        # 迟到结果不覆盖当前会话的输入：只把新分支草稿落到目标 owner。
+        cursor = _cursor_for(panel, owner, fetched.text, source=source)
+        branch_saved = remember_branch(config, session_id, fetched.branch_id)
+        _note_recalled_branch(panel, owner, turn)
+        draft_saved = _write_recall_draft(panel, owner, fetched, cursor)
+        kept, missing = fetched.kept, fetched.missing
+    else:
+        # 先按当前 owner 保存输入区（失败就一个分支记录都不写、输入区原样），与既有撤回口径一致。
+        preserve = getattr(panel, '_stash_before_recall', None)
+        if callable(preserve) and not preserve():
+            return _handoff_failed(panel, turn, fetched.report, '当前草稿未能完整保存')
+        cursor = _cursor_for(panel, owner, fetched.text, source=source)
+        branch_saved = remember_branch(config, session_id, fetched.branch_id)
+        _note_recalled_branch(panel, owner, turn)
+        rebind_for = getattr(panel, '_rebind_draft_for_owner', None)
+        rebind = getattr(panel, '_rebind_draft', None)
+        if callable(rebind_for):
+            rebind_for(owner)
+        elif callable(rebind):
+            rebind()
+        kept, missing = _restore_attachments(panel, fetched.record, list(fetched.missing))
+        draft_saved = _fill_composer(
+            panel, fetched.text, cursor, missing, owner=owner)
+
+    outcome, notice = _recall_outcome(
+        config, session_id, turn, fetched, cursor=cursor, kept=kept, missing=missing,
+        branch_saved=branch_saved, draft_saved=draft_saved, switched=switched,
+        session_changed=session_changed)
+    if switched:
+        from .recall_action import PROBLEM_RECALL
+
+        _announce(panel, outcome, notice=notice, persistent=True, kind=PROBLEM_RECALL)
+    else:
+        _announce(panel, outcome, notice=notice)
     return outcome
+
+
+def _recall_outcome(config, session_id, turn, fetched, *, cursor, kept, missing,
+                    branch_saved: bool, draft_saved: bool,
+                    switched: bool, session_changed: bool = True) -> tuple[RecallOutcome, str]:
+    """switched 与非 switched 共用同一份结果构造：未落盘不许报完全成功。"""
+    facts = list(fetched.facts)
+    unsaved_branch = not branch_saved
+    unsaved_draft = not draft_saved
+    if switched and session_changed:
+        left = "当前已切换到别的会话"
+        draft_where = "回到原会话可见草稿"
+        draft_missing = "回到原会话也看不到这份草稿"
+    elif switched:
+        left = "当前编辑区已不是点击撤回时的那一份"
+        draft_where = "切到目标分支可见草稿"
+        draft_missing = "切到目标分支也看不到这份草稿"
+    else:
+        left = draft_where = draft_missing = ""
+    if unsaved_branch or unsaved_draft:
+        facts.append("服务端已创建新分支：fork 已经发生、不可回滚")
+    if unsaved_branch:
+        facts.extend((
+            "这一版已切到新分支，不会再用旧分支",
+            "分支记录没保存进盘：重启之后这条会话可能找不到这一步，"
+            "再撤回一次同一条就会重试写入",
+        ))
+    if unsaved_draft:
+        if switched:
+            facts.append(f"新分支草稿没保存进盘：{draft_missing}，"
+                         "当前输入没有被覆盖")
+        else:
+            facts.append("新分支草稿没保存进盘：切换或关闭会话后原文可能丢失，"
+                         "请手动保留或重试写入")
+
+    notice = ""
+    if switched:
+        if not unsaved_branch and not unsaved_draft:
+            notice = (f"已撤回这一条（新分支已记录）；{left}，"
+                      f"没有覆盖当前输入，{draft_where}。")
+        elif unsaved_branch and not unsaved_draft:
+            notice = (f"已撤回这一条，但分支记录没保存：服务端已创建新分支、这一步不可回滚；"
+                      f"现在这一版已经在新分支上（不会写回旧分支）；{left}，"
+                      f"没有覆盖当前输入，{draft_where}；"
+                      f"重启前请再撤回一次同一条，让记录重试写盘。")
+        elif not unsaved_branch and unsaved_draft:
+            notice = (f"已撤回这一条（新分支已记录），但新分支草稿没保存："
+                      f"服务端已创建新分支、这一步不可回滚；{left}，"
+                      f"没有覆盖当前输入，{draft_missing}。")
+        else:
+            notice = (f"已撤回这一条，但分支记录和草稿都没保存："
+                      f"服务端已创建新分支、这一步不可回滚；现在这一版已经在新分支上"
+                      f"（不会写回旧分支）；{left}，没有覆盖当前输入，"
+                      f"{draft_missing}；重启前请再撤回一次同一条，让记录重试写盘。")
+        facts.append(notice)
+    elif unsaved_branch and not unsaved_draft:
+        notice = ("已撤回这一条，但分支记录没保存：现在这一版已经在新分支上"
+                  "（不会写回旧分支）；重启前请再撤回一次同一条，让记录重试写盘。")
+    elif not unsaved_branch and unsaved_draft:
+        notice = ("已撤回这一条，但新分支草稿没保存：服务端已创建新分支"
+                  "（不会写回旧分支）；原文仍在输入区，但关闭或切换会话后可能丢失，"
+                  "请先手动保留，再撤回一次同一条可重试写入。")
+    elif unsaved_branch and unsaved_draft:
+        notice = ("已撤回这一条，但分支记录和草稿都没保存：服务端已创建新分支"
+                  "（不会写回旧分支）；原文仍在输入区，但新分支草稿没保存，"
+                  "关闭或切换会话后可能丢失；重启前请再撤回一次同一条，"
+                  "让记录重试写盘。")
+
+    if not unsaved_branch and not unsaved_draft:
+        reason = ""
+        status = STATUS_OK
+    else:
+        status = STATUS_RESTORED_UNSAVED
+        if unsaved_branch and unsaved_draft:
+            reason = ("已撤回，但分支记录和草稿都没保存（服务端已创建新分支，"
+                      "本进程内已切到新分支；重启前请再点一次撤回以重试写盘）")
+        elif unsaved_branch:
+            reason = ("已撤回，但分支记录没保存（本进程内已切到新分支；"
+                      "重启前请再点一次撤回以重试写盘）")
+        else:
+            reason = ("已撤回，但新分支草稿没保存（服务端已创建新分支、不可回滚；"
+                      "原文请先手动保留，再点一次撤回可重试写入草稿）")
+    outcome = RecallOutcome(
+        status, turn_id=turn, text=fetched.text, cursor=cursor,
+        attachments=tuple(kept), missing=tuple(missing), branch_id=fetched.branch_id,
+        facts=tuple(facts), reason=reason,
+        branch_record="saved" if branch_saved else branch_record_state(config, session_id))
+    return outcome, notice
+
+
+def _write_recall_draft(panel, owner, fetched, cursor) -> bool:
+    """切换会话后把撤回草稿直接落进目标 owner（不经过当前编辑区）；返回是否落盘。"""
+    from .composer_draft import store_for_owner
+
+    try:
+        from . import attachment_ref
+
+        refs = [attachment_ref.make_ref(path) for path in fetched.kept]
+        written = store_for_owner(panel, owner).write(
+            fetched.text, cursor_pos=cursor, refs=refs)
+    except Exception:  # noqa: BLE001 - 写目标草稿失败也不碰当前输入
+        log.info("撤回：切换会话后写目标草稿失败", exc_info=True)
+        return False
+    return bool(getattr(written, "ok", False) and not getattr(written, "truncated", False))
 
 
 def _quiescence_facts(report) -> tuple:
@@ -740,19 +1226,30 @@ def _side_effect_facts(client, identity, turn, found) -> list:
     return facts
 
 
-def _attachment_plan(panel, assistant, session_id, turn) -> tuple[list, list]:
-    """→ ``(可挂回的路径, 逐项缺失原因)``。账读不到就整批报"核对不了"，不静默少挂。"""
-    config = getattr(panel, "config", None)
-    try:
-        from . import attachment_store, attachment_ref
+def _attachment_record(config, identity, session_id, turn, intent=None):
+    from . import attachment_store
 
+    try:
         ledger = attachment_store.AttachmentLedger(config, session_id)
-        record = next((item for item in ledger.turns() if item.turn_id == turn), None)
+        if identity is None:
+            return next((item for item in ledger.turns() if item.turn_id == turn), None), []
+        anchor = attachment_store.harness_anchor(identity, turn)
+        if intent and intent.source_anchor:
+            anchor = intent.source_anchor if intent.source_anchor[:3] == anchor[:3] else ()
+        record, proven = ledger.lookup_harness(anchor)
+        if not proven or record is None or not (record.refs or record.harness_empty):
+            return None, ['找不到能核对这一轮的附件记录，请检查是否需要重新附上文件']
+        return record, []
     except Exception:  # noqa: BLE001 - 账本读不出来：这一轮有没有附件都成了未知
-        log.info("撤回：附件账读不出来（%s）", turn, exc_info=True)
-        return [], ["这一轮的附件记录读不出来：没法确认带了哪些附件"]
+        log.info('撤回：附件账读不出来（%s）', turn, exc_info=True)
+        return None, ['这一轮的附件记录读不出来：没法确认带了哪些附件']
+
+
+def _restore_attachments(panel, record, missing):
+    from . import attachment_ref
+
     if record is None:
-        return [], []
+        return [], missing
     kept, missing = attachment_ref.verify_all(record.refs)
     if not kept:
         return [], missing
@@ -769,23 +1266,44 @@ def _attachment_plan(panel, assistant, session_id, turn) -> tuple[list, list]:
     return added, missing
 
 
-def _cursor_for(panel, session_id, text) -> int:
-    """光标：R0 草稿里有同一句就用它的光标，否则落在句尾（不假装记得）。"""
-    config = getattr(panel, "config", None)
-    try:
-        from . import draft_store
+def _cursor_for(panel, owner, text, *, source=None) -> int:
+    """优先用目标稿，首次 fork 缺稿时才查来源分支。只认逐字相同的正文。"""
+    from .composer_draft import store_for_owner
 
-        read = draft_store.DraftStore(config, session_id).read()
+    try:
+        read = store_for_owner(panel, owner).read()
+        if read.state == READ_MISSING and source is not None and source != owner:
+            read = store_for_owner(panel, source).read()
     except Exception:  # noqa: BLE001 - 草稿读不出来就按句尾
-        read = None
-    if read is not None and getattr(read, "ok", False) and read.draft is not None:
-        draft = read.draft
-        if draft.text == text and 0 <= int(draft.cursor_pos or 0) <= len(text):
-            return int(draft.cursor_pos)
+        log.info('撤回时无法读取草稿光标', exc_info=True)
+        return len(text)
+    if read.ok and read.draft.text == text:
+        return read.draft.cursor_pos
     return len(text)
 
 
-def _fill_composer(panel, text, cursor, kept, missing) -> None:
+def _recalled_owner(identity, branch_id):
+    """按线上会话与指定分支解析撤回的来源稿或目标稿。"""
+    from .turn_queue import ComposerOwner
+
+    session = str(getattr(identity, "session_id", "") or "")
+    branch = str(branch_id or "")
+    if not session or not branch:
+        return None
+    return ComposerOwner(session, branch)
+
+
+def _note_recalled_branch(panel, owner, turn_id) -> None:
+    """把旧回合的编辑归属切到新 fork，避免 `_selected_branch` 仍被旧 turn 压住。"""
+    if owner is None:
+        return
+    lane = getattr(panel, "_harness_lane", None)
+    note = getattr(lane, "note_recalled_branch", None)
+    if callable(note):
+        note(owner.session_id, turn_id, owner.branch_id)
+
+
+def _fill_composer(panel, text, cursor, missing, *, owner=None) -> bool:
     """正文 + 光标进输入区，并**立刻落成本会话草稿**（关窗/换会话/重启都还在）。"""
     setter = getattr(panel, "set_input_text", None)
     if callable(setter):
@@ -793,31 +1311,53 @@ def _fill_composer(panel, text, cursor, kept, missing) -> None:
     mover = getattr(panel, "_set_composer_cursor", None)
     if callable(mover) and text:
         mover(cursor)
-    if missing:
-        problem = getattr(panel, "_show_attachment_problem", None)
-        if callable(problem):
-            problem("撤回时这些附件没能一起带回来（正文已经放回输入区）：\n"
-                    + "\n".join(f"· {reason}" for reason in missing)
-                    + "\n需要的话重新附上它们再发。")
+    problem = getattr(panel, '_show_attachment_problem', None)
+    if callable(problem) and missing:
+        notes = ['撤回时这些附件没能一起带回来，请核对后重新附上。']
+        notes.extend(f'· {reason}' for reason in missing)
+        problem('\n'.join(notes))
     stash = getattr(panel, "_stash_draft", None)
+    stash_for = getattr(panel, "_stash_draft_for_owner", None)
+    if owner is not None and callable(stash_for):
+        return stash_for(owner) is not False
     if callable(stash):
-        stash()
+        return stash() is not False
+    return True
 
 
-def _announce(panel, outcome: RecallOutcome, *, retry_hint: str = "") -> None:
+def _show_recall_problem(panel, message: str, *, kind: str = "") -> None:
+    problem = getattr(panel, "_show_attachment_problem", None)
+    if not callable(problem):
+        return
+    if kind:
+        try:
+            problem(message, kind=kind)
+            return
+        except TypeError:
+            pass
+    problem(message)
+
+
+def _announce(panel, outcome: RecallOutcome, *, retry_hint: str = "",
+              notice: str = "", persistent: bool = False, kind: str = "") -> None:
     """一句回执（R3 才做入口与动效；这里只说事实，三态各自不同）。
 
     ``retry_hint`` 只换"怎么补写"那半句：两条引擎的补写入口不同（Harness 是"再撤回一次
     同一条"，旧引擎是"下一次提问 / 刷新列表"），说法必须跟着真实入口走。
     """
     flash = getattr(panel, "_flash_attachment_notice", None)
-    problem = getattr(panel, "_show_attachment_problem", None)
     if outcome.status == STATUS_RESTORED_UNSAVED:
         # 这一句是**持续可见**的问题行：没补写成功，用户得知道。
-        if callable(problem):
+        if notice:
+            text = notice
+        else:
             hint = retry_hint or "重启前请再撤回一次同一条，让记录重试写盘。"
-            problem("已撤回这一条，但分支记录没保存："
+            text = ("已撤回这一条，但分支记录没保存："
                     "现在这一版已经在新分支上（不会写回旧分支）；" + hint)
+        _show_recall_problem(panel, text, kind=kind)
+        return
+    if persistent and notice:
+        _show_recall_problem(panel, notice, kind=kind)
         return
     if callable(flash):
         extra = f"（另有 {len(outcome.facts)} 条事实，见 tooltip）" if outcome.facts else ""
@@ -839,6 +1379,7 @@ __all__ = [
     "STOP_WINDOW_S",
     "Intent",
     "anchor_event",
+    "attribution_branch",
     "branch_record_state",
     "intent_text",
     "intents",

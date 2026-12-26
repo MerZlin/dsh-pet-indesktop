@@ -115,6 +115,9 @@ class WorkspaceRow:
             button.setVisible(self.label_visible)
             button.setToolTip(self.detail)
             button.setAccessibleName(self.accessible_name)
+            menu = button.menu() if hasattr(button, "menu") else None
+            if hasattr(menu, "header_fit"):
+                menu.header_fit.refresh(self.label)
         if fact is not None:
             fact.setText(self.fact_text)
             fact.setVisible(self.fact_visible)

@@ -44,12 +44,12 @@ PANEL_SHEET = ROOT / "pet" / "assistant" / "assistant_styles.qss"
 
 #: 设置页那一族近白表面（本批收成语义令牌；值不变，观感因此不变）。
 SETTINGS_SURFACES = {
-    #: 2026-11-25 用户裁定「全产品一套暖白」：设置页页面底不再是冷白 #F7F8FA，
-    #: 与对话页同用 `PAPER #FBFAF7`；悬停/选中/分隔跟着落到暖阶（见 `theme.py` 同名注释）。
+    #: 2026-12-21 印象工作台：设置页页面底与对话页同用 `PAPER #FBFAF7`；
+    #: 悬停/选中/分隔落在同一支冷阶（见 `theme.py` 同名注释）。
     "SURFACE_PAGE": "#FBFAF7",
-    "SURFACE_HOVER": "#F5F4F0",
-    "SURFACE_SELECTED": "#EDEBE4",
-    "SURFACE_RULE": "#F0EEE8",
+    "SURFACE_HOVER": "#F5F1EA",
+    "SURFACE_SELECTED": "#E8EDF2",
+    "SURFACE_RULE": "#ECE6DC",
 }
 
 
@@ -116,8 +116,8 @@ def test_one_group_surface_rule():
     blocks = _settings_blocks()
     group = blocks["QWidget#assistant-settings-host QFrame#settings-group"]
     card = blocks["QWidget#assistant-settings-host QFrame#assistant-settings-card"]
-    assert group["background"].upper() == card["background"].upper() == theme.FIELD.upper()
-    assert group["border-radius"] == card["border-radius"] == f"{theme.RADIUS_CARD}px"
+    assert group["background"].upper() == card["background"].upper() == "TRANSPARENT"
+    assert group["border-radius"] == card["border-radius"] == "0px"
     assert group.get("border") in ("none", cards_none := "none"), group
     assert card.get("border") in ("none", cards_none), card
 
@@ -127,14 +127,14 @@ def test_one_type_scale_for_page_group_and_row_titles():
     """页标题 16/500、组标题 14/500、行标题 13/500——层级靠字号，不靠 600/700。"""
     settings = _settings_blocks()
     page = settings["QWidget#assistant-settings-host QLabel#assistant-settings-title"]
-    assert page["font-size"] == "16px" and page["font-weight"] == "500", page
+    assert page["font-size"] == "18px" and page["font-weight"] == "500", page
     group = settings["QWidget#assistant-settings-host QLabel#settings-group-title"]
-    assert group["font-size"] == "14px" and group["font-weight"] == "500", group
+    assert group["font-size"] == "16px" and group["font-weight"] == "500", group
     row = settings["QWidget#assistant-settings-host QLabel#settings-row-title"]
-    assert row["font-size"] == "13px" and row["font-weight"] == "500", row
+    assert row["font-size"] == "14px" and row["font-weight"] == "500", row
     # 辅助页（设置/记录/迁移）的页标题字体由 Python 给，所以它在真实控件上量
-    title_font = theme.sans_font(16, FONT_500)
-    assert title_font.pixelSize() == 16 and title_font.weight() == FONT_500
+    title_font = theme.sans_font(18, FONT_500)
+    assert title_font.pixelSize() == 18 and title_font.weight() == FONT_500
 
 
 # ------------------------------------------------------------ 4. hover 不是选中
@@ -146,7 +146,7 @@ def test_hover_wash_is_not_the_selection_wash():
     assert nav_hover["background"].upper() == theme.SURFACE_HOVER.upper(), nav_hover
     nav_checked = settings[
         'QWidget#assistant-settings-host QPushButton#assistant-settings-nav-item:checked']
-    assert nav_checked["background"].upper() == theme.SURFACE_SELECTED.upper(), nav_checked
+    assert nav_checked["background"].upper() == theme.WATER_SOFT.upper(), nav_checked
     panel = _panel_blocks()
     for selector in ("QFrame#assistantTaskLogRow:hover",
                      "QPushButton#assistantTaskLogMenu:hover"):
@@ -156,17 +156,18 @@ def test_hover_wash_is_not_the_selection_wash():
 
 # ------------------------------------------------------------ 5. 轴对齐（真实几何）
 @pytest.mark.parametrize(("width", "height"), [(940, 680), (860, 580), (1440, 900)])
-def test_the_settings_column_starts_where_the_chat_column_starts(tmp_path, width, height):
-    """设置正文列不许比对话正文**更靠左**；窄档两者左边必须同一条线。"""
+def test_settings_and_chat_columns_are_independently_centered(tmp_path, width, height):
+    """对话列封顶 760、设置列封顶 720，各自在主区居中，不要求左缘相同。"""
+    from pet.assistant.settings_rows import SETTINGS_SCROLL_SLOT
+
     panel, _service, _config = _panel(tmp_path)
     panel.resize(width, height)
     panel.show()
     _pump()
     _pump_deferred()
     try:
-        # 对话正文左缘必须在**开设置之前**量：进设置页会把常驻侧栏收起来，聊天页
-        # 自己的几何随之改变（量到的就不是"对话正文在哪"了）。
         composer_left = panel.composer.mapTo(panel, QPoint()).x()
+        composer_center = composer_left + panel.composer.width() / 2
         panel.open_settings()
         _pump(6)
         _pump_deferred()
@@ -174,19 +175,15 @@ def test_the_settings_column_starts_where_the_chat_column_starts(tmp_path, width
         host.select("models")
         _pump(6)
         _pump_deferred()
-        groups = [g for g in host.ai_window().findChildren(QFrame, "settings-group")
-                  if g.isVisible()]
-        assert groups, "设置页没有组面"
-        group_left = groups[0].mapTo(panel, QPoint()).x()
-        print(f"{width}x{height}: composer={composer_left} group={group_left}")
-        # 设置列（封顶 720）与对话列（封顶 760）是**两条各自居中的列**，所以左缘本来就
-        # 不必然相等：窄档可用宽把两列都夹住，差的是页边距（24）与对话轴的差；宽档差的
-        # 是两列宽度差的一半。判据是"实测有界"——不靠改数字把四页重新排一遍。
-        delta = group_left - composer_left
-        if width < 1000:
-            assert -32 <= delta <= 0, (width, delta)      # 设置列可以更靠左，但不许更靠右
-        else:
-            assert 0 <= delta <= 64, (width, delta)
+        # 模型主从页整列测量对象 = modelProviderWorkspace（含左栏与右详情），不是右侧第一个分组面
+        workspace = host.ai_window().findChild(QWidget, "modelProviderWorkspace")
+        assert workspace is not None and workspace.isVisible(), "找不到模型主从工作区"
+        group_center = workspace.mapTo(panel, QPoint()).x() + workspace.width() / 2
+        main_center = (panel.main_frame.mapTo(panel, QPoint()).x()
+                       + panel.main_frame.width() / 2)
+        assert abs(composer_center - main_center) <= 1, (width, composer_center, main_center)
+        assert abs(group_center - main_center) <= SETTINGS_SCROLL_SLOT / 2, (
+            width, group_center, main_center)
     finally:
         panel.close()
         panel.deleteLater()
@@ -261,10 +258,9 @@ def _now():
 def test_the_window_prefix_really_matches_the_in_page_pages(tmp_path):
     """`QDialog#ai-settings-window` 在页内**真的命中**：它就是页内嵌着的那扇窗。
 
-    这条前缀不是死规则——四页（模型/对话偏好/记忆/高级）全是它的孩子，目标页那几条
-    `ai-settings-goal-*` 规则也挂在同一前缀下。**实测的边界**：目标页今天不装进页内
-    宿主（`settings_host` 用 `include_goal=False` 装配），所以那几条规则在页内没有控件
-    可命中——它们服务的是独立窗那条路径，不是"页内失效、要换作用域"。
+    这条前缀不是死规则——四页（模型/对话偏好/记忆/高级）全是它的孩子。**实测的边界**：
+    「后台目标」页 2026-11-30 已撤（判据层留给模型工具），所以那几条 `ai-settings-goal-*`
+    规则现在一条控件都命中不到；本用例钉的是前缀命中这条事实本身，不替那批 QSS 作保。
     """
     panel, _service, _config = _open_settings(tmp_path)
     try:
@@ -280,14 +276,14 @@ def test_the_window_prefix_really_matches_the_in_page_pages(tmp_path):
             chain.append(node.objectName())
             node = node.parentWidget()
         assert "ai-settings-window" in chain, chain
-        # 目标页不在页内那一份装配里（事实，不是缺陷）：规则仍对着独立窗
+        # 撤掉的那一页确实不在（事实，不是缺陷）：设置里没有它的控件
         assert window.findChild(QWidget, "ai-settings-goal-page") is None
         import inspect
 
         from pet.assistant import settings_host as host_mod
 
         source = inspect.getsource(host_mod.SettingsHost)
-        assert "include_goal=False" in source, "页内装配的 include_goal 变了，需重核目标页规则"
+        assert "include_goal=False" in source, "页内装配的 include_goal 变了，需重核折叠页"
     finally:
         panel.close()
         panel.deleteLater()

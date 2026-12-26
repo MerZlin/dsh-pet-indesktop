@@ -2219,6 +2219,14 @@ class TestAgentLinkChainingAndActivity:
         assert "{callId}" not in bubbles[-1]
         assert "{step}" not in bubbles[-1]
 
+    @pytest.mark.parametrize("mode", ["legacy", "whale_maid"])
+    def test_activity_without_session_name_uses_simple_builtin_copy(self, tmp_path, mode):
+        """内置文案没有真实会话名时不留空框，也不把动作标签重复当宾语。"""
+        mgr, _win, bubbles, _clock = self._make_mgr(tmp_path)
+        mgr.cfg.data["dialogue_mode"] = mode
+        mgr._on_agent_activity("opencode", "read")
+        assert bubbles == ["OpenCode 正在读文件…"]
+
     def test_activity_bubble_text_is_truncated_at_source(self, tmp_path):
         """过程汇报文案源头截断：自定义模板塞进超长命令时截到 80 字 + 「…」。
 

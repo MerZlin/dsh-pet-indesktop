@@ -12,8 +12,8 @@
 ``all_rows`` 快照，换顺序会换认领结果、也就换了「待分类（开发期）」的成员。因此骨架
 里是**原地替换**成一行调用。
 
-**行从哪来**：本域不造行控件。桌宠页的行由骨架建页时构造，音乐关联的行由
-``pet/music/settings.py`` 构造；本模块只做认领与排布。「角色与素材」的内容本体在
+**行从哪来**：本域只做认领与排布。桌宠页的大部分行由骨架建页时构造，底部活动带行由
+``pet/settings_pet_controls.py`` 构造，音乐关联的行由 ``pet/music/settings.py`` 构造。「角色与素材」的内容本体在
 ``pet/character_packs_page.py``，这里只加一张标签（硬行数预算口径同骨架注释）。
 
 **不碰**：侧栏、页面栈、搜索索引与写盘——``music_*`` / ``collision_*`` 的键由骨架的
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import QWidget
 
 from .. import feature_activation as _fa
 from ..music import settings as settings_music
+from ..settings_pet_controls import floor_line_row
 from ..settings_widgets import SettingRow, SettingsTabContainer
 
 #: 骨架传进来的认领闭包：``claim("setting_id", ...)``。
@@ -84,7 +85,8 @@ def build_desk_pet_domain(
         "动作与碰撞",
         page_content(
             [
-                ("动画与移动", claim("playback_speed", "animation_gap", "idle_low_fps", "no_move")),
+                ("动画与移动", [*claim("playback_speed", "animation_gap", "idle_low_fps", "no_move"),
+                              floor_line_row(dialog)]),
                 ("拖拽与弹射", claim("drag_physics", "drop_gravity", "throw_strength", "slingshot_enabled", "lock_position", "shift_drag")),
                 ("边缘探头", claim("edge_probe")),
                 ("生小肥鱼", claim("spawn_inherit_size", "spawn_scale", "clear_spawned_pets")),

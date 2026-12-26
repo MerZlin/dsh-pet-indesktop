@@ -1,56 +1,60 @@
 # -*- coding: utf-8 -*-
-"""「AI 与助手」窗口里的**第六页：后台目标**（§16.4 的产品面）。
+"""后台目标的**判据层**（§16.4；2026-11-30 起设置里没有这一页了）。
 
-## 这一页存在的理由
+## 为什么只剩逻辑
 
-目标（goal）的全部权威都在 Rust 侧：`acceptance` 的判定、预算、无进展、完成与否
-（`crates/pet-harness/src/goals/`）。缺的一直是**用户能按到的那一下**：没有它的日子里，
-"持续做至完成"只存在于设计与测试里，用户既打不开也关不掉。这一页就是那一下。
+2026-11-25 那一版在设置里加了一页「后台目标」，页面上是一张表单：写目标、填验收命令、
+勾四档判据、按「持续做至完成」。2026-11-30 用户否掉了它，并说清要的是什么——**任务过程
+中自动触发**，不是在设置里手填表。那张表单（`GoalWidget`）因此整块删除，[`GoalCard`] 与
+[`GoalPage`] 原样留下：怎么建、怎么暂停/继续、怎么按计划推进、人工核对要带哪些参数，
+这些事实与 Qt 无关。对话里的目标条复用这一层读目标和处理用户动作，不提供创建表单。
+
+目标（goal）的全部权威仍在 Rust 侧：`acceptance` 的判定、预算、无进展、完成与否
+（`crates/pet-harness/src/goals/`）。
 
 ## 三条不许让的规矩
 
-1. **普通任务不会自己变成长程。** 打开这一页、刷新列表、甚至在对话里跑完一轮，都**不**
-   建目标。只有用户点「持续做至完成」才发 `goal.create`，而 `confirmedBy` 必须原样写
-   [`AUTHORISING_GESTURE`]——一个 `true` 是页面能默认出来的东西，手势不是。
-2. **完成与否不由模型的话决定。** 卡片只显示引擎给的 `status` / `decision` /
-   `uncovered` / 证据引用。模型说 DONE 而判据没过时，这一页照实写「模型说做完了，但还有
-   判据没过」——这正是 `completionProposals` 存在的意义。
+1. **普通任务不会自己变成长程。** 读一次列表、甚至在对话里跑完一轮，都**不**建目标。
+   只有真正的用户手势才发 `goal.create`，而 `confirmedBy` 必须原样写
+   [`AUTHORISING_GESTURE`]——一个 `true` 是界面能默认出来的东西，手势不是。
+   （工具化之后这一条不变：工具替用户按下这一下之前，必须先拿到他的授权。）
+2. **完成与否不由模型的话决定。** 卡片只搬引擎给的 `status` / `decision` /
+   `uncovered` / 证据引用；模型说 DONE 只是引擎记录里的一次提议（`completionProposals`），
+   产品不为它单独写一句结论。
 3. **读不到 ≠ 没有目标。** 后端不服务目标（`-32601`）与"一个目标都没有"是两件事，
    前者要说出原因，后者才是空表。
 
-判据层 [`GoalPage`] 不依赖 Qt：`goal.create/pause/resume/list` 的**参数与次序**都在这里，
-控件壳 [`GoalWidget`] 只负责把它们画出来。
+判据层 [`GoalPage`] 不依赖 Qt：`goal.create/pause/resume/list` 的**参数与次序**都在这里
+（原来的控件壳已删除，见上）。
 
 ## 第五件事：按计划自动推进（W39）
 
-卡片上还有一个开关，默认**关**。打开它就建一条 `class: goal` 的定时项（走调度器既有的
-创建面，见 [`goal_schedule`]），关掉就撤掉那条；判定与文案全部在 `goal_schedule` 里，
-本页只做两件它必须做的事：把开关画出来、把用户点的那一下转成一次判定调用。
+4.5 的界面不提供定时入口。旧开关调用的内部能力仍保留（`enable_schedule` /
+`disable_schedule` / `rearm_schedule`，见 [`goal_schedule`]）。对话里的续作由面板发起：
+用户可点「继续」，也可以在可见面板内对当前会话绑定的目标自动续作（`goal_autocontinue`）。
 
-## 第六件事：人工核对的入口（W40）
+## 第六件事：人工核对（W40）
 
-`manual` 判据（"用户自己核对"）的产品面一直是空的：RPC `goal.attestManual` 早就有，
-界面上却没有地方能按它，于是这一类判据在界面上根本走不通。卡片上因此多了一段：
-把**缺哪条判据**和那条判据的 `criterionId` / `attempt` / `workspaceDigest` 摊给用户看，
-让他写一句核对说明后按「我已核对」。
+`manual` 判据（"用户自己核对"）由对话里的目标条提供签认入口。这一层只处理核对的判据和 RPC：
+`attest_targets()` 说清**缺哪条判据**、缺哪个参数（`criterionId` / `attempt` / `turnId` /
+`workspaceDigest`），`GoalPage.attest()` 把一句核对说明转成一次 `goal.attestManual`。
 
 判定与措辞全部在 [`goal_attest`]（零 Qt）：能不能核对、缺什么、记下来的是什么话，都不
-在这一层重新发明。这一层只做两件事：把那段画出来、把按钮那一下转成一次 RPC。三条
-不许让写在 `goal_attest` 的模块文档里，其中最要紧的一条是**措辞绝不说"已验证/已完成"**
-——服务端记的是 `user_attested`，那是用户的话，不是机器验证。
+在这一层重新发明。三条不许让写在 `goal_attest` 的模块文档里，其中最要紧的一条是
+**措辞绝不说"已验证/已完成"**——服务端记的是 `user_attested`，那是用户的话，不是机器验证。
 
 ## 第七件事：另外两档判据（W61）
 
-`crates/pet-harness/src/goals/acceptance.rs` 的 `CriterionKind` 有四档，这一页原来只会写
+`crates/pet-harness/src/goals/acceptance.rs` 的 `CriterionKind` 有四档，这一层原来只会写
 两档：一条命令（`check`）和"你自己核对"（`manual`）。于是**"按产物校验"和"按评分规则"
 这两种"做完"的口径，用户既表达不了也没法改**，而判定引擎（`service.rs` 的
-`evaluate_artifact` / `evaluate_rubric`）早就在跑。现在卡片上多了两个开关，字段逐字照
-Rust 侧来（`artifact`：`path` + `expect{exists|sha256|sizeMin}`；`rubric`：`rubricRef` +
-`judgeRef` + `rubricSha`），形状与措辞全在 [`goal_criteria`]（零 Qt）。
+`evaluate_artifact` / `evaluate_rubric`）早就在跑。`GoalPage.create()` 因此多接两份
+`evidence`，字段逐字照 Rust 侧来（`artifact`：`path` + `expect{exists|sha256|sizeMin}`；
+`rubric`：`rubricRef` + `judgeRef` + `rubricSha`），形状与措辞全在 [`goal_criteria`]（零 Qt）。
 
 `rubric` 那一档多一道闸：judge 是**宿主注册的进程**（`<store>/goal-judges.json`），
 没注册时引擎要等到判的那一刻才记一条 `judge_unavailable`——那正是"接受之后静默判不过"。
-所以这一页在**建之前**就问一次注册表：读不到 / 没注册 / 登记了但跑不起来，都当场说
+所以这一层在**建之前**就问一次注册表：读不到 / 没注册 / 登记了但跑不起来，都当场说
 「不可用」并给出下一步（哪个文件、那一条长什么样），一个字节都不发。
 
 ## 第八件事：评分规则从零写（W69-F1）
@@ -61,67 +65,44 @@ blob 的口子（`ipc/1` 只有 `blob.read`）。于是"配一条评分规则"�
 落成内容寻址的 blob 并回填 `rubricRef`/`rubricSha`（`goals/rubric_text.rs`）：一次往返，
 也不给产品一个通用写入口。三条跟着来的事实：
 
-* **摘要不由页面算**：它是服务端落盘那一次给出的地址（同一份文本两次是同一个 ref），
-  页面只把它读回来报给人（[`goal_criteria.rubric_refs`]）。
+* **摘要不由这一层算**：它是服务端落盘那一次给出的地址（同一份文本两次是同一个 ref），
+  这一层只把它读回来报给人（[`goal_criteria.rubric_refs`]）。
 * **写内容寻址的 blob 要说清是谁在写**：`goal.create` 因此带上 `identity`（与「我已核对」
   同一份注入），缺哪一维当场点名、一个字节都不发；服务端还挡身份不符（`goals/service.rs`
   的 `validate_host_identity`）。
-* **上限与可打印字符的判据只有一份**（Rust 侧）：页面不复制阈值，引擎拒的那句话原样带回。
+* **上限与可打印字符的判据只有一份**（Rust 侧）：这一层不复制阈值，引擎拒的那句话原样带回。
+
+## 第九件事：预算（2026-12-08）
+
+引擎的卡片把「没有上限」写成三个 `u64::MAX`（IPC 契约要求三整数，见
+`rpc.rs::card_budget`）。这一层只认这一个哨兵：进度写「不限」，`exhausted_limits()`
+永不把它当耗尽，卡片也不因此要求用户加点数——没有显式上限的目标照旧自动续作。
+用户显式设的上限用完时，`resume(..., budget/budget_add)` 用**同一条记录**原地恢复
+（判据与证据都不动）；加多少由用户现填，这一层不给默认点数。
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import shlex
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-from . import goal_attest, goal_criteria, goal_schedule
+from . import goal_attest, goal_criteria, goal_provenance, goal_schedule, off_gui
 
 #: 授权手势。必须与 Rust `goals::rpc::AUTHORISING_GESTURE` 逐字相同：
-#: 页面发的东西就是服务端认的东西，中间不许再翻译一次。
+#: 发出去的东西就是服务端认的东西，中间不许再翻译一次。
 AUTHORISING_GESTURE = "user_clicked_continue_until_done"
-
-#: 入口按钮的对象名（测试与无障碍用它找控件）。
-CONTINUE_BUTTON_OBJECT_NAME = "assistantGoalContinueBtn"
-
-#: 人工核对那一段的对象名（测试与无障碍用它找控件）。
-ATTEST_TARGET_OBJECT_NAME = "ai-settings-goal-attest-target"
-ATTEST_PARAMS_OBJECT_NAME = "ai-settings-goal-attest-params"
-ATTEST_MEANING_OBJECT_NAME = "ai-settings-goal-attest-meaning"
-ATTEST_ATTESTED_OBJECT_NAME = "ai-settings-goal-attest-attested"
-ATTEST_NOTE_OBJECT_NAME = "assistantGoalAttestNote"
-ATTEST_BUTTON_OBJECT_NAME = "assistantGoalAttestBtn"
-
-#: 定时推进开关的三个对象名（测试与无障碍用它找控件）。
-SCHEDULE_TOGGLE_OBJECT_NAME = "assistantGoalScheduleToggle"
-SCHEDULE_MINUTES_OBJECT_NAME = "assistantGoalScheduleMinutes"
-SCHEDULE_CAPTION_OBJECT_NAME = "assistantGoalScheduleCaption"
-
-#: 「按产物校验」那一档的对象名（W61）。
-ARTIFACT_TOGGLE_OBJECT_NAME = "assistantGoalArtifactToggle"
-ARTIFACT_PATH_OBJECT_NAME = "assistantGoalArtifactPath"
-ARTIFACT_EXISTS_OBJECT_NAME = "assistantGoalArtifactExists"
-ARTIFACT_SHA_OBJECT_NAME = "assistantGoalArtifactSha"
-ARTIFACT_SIZE_OBJECT_NAME = "assistantGoalArtifactSize"
-
-#: 「按评分规则」那一档的对象名（W61；`RUBRIC_TEXT_OBJECT_NAME` 自 W69-F1 起收的是
-#: **人写的规则文本**，不再是"已存在那份 blob 的摘要"——产品没有写 blob 的口子）。
-RUBRIC_TOGGLE_OBJECT_NAME = "assistantGoalRubricToggle"
-RUBRIC_JUDGE_OBJECT_NAME = "assistantGoalRubricJudge"
-RUBRIC_TEXT_OBJECT_NAME = "assistantGoalRubricText"
-RUBRIC_STATE_OBJECT_NAME = "assistantGoalRubricState"
-
-#: 卡片上那两种判据各画一行（`：` 后面接引擎给的事实）。
-CARD_ARTIFACT_OBJECT_NAME = "ai-settings-goal-card-artifact"
-CARD_RUBRIC_OBJECT_NAME = "ai-settings-goal-card-rubric"
 
 #: 状态 → 一句人话（闭集与 Rust `GoalStatus` 逐字对应）。
 STATUS_LABELS = {
     "active": "可推进（执行情况以投递回执为准）",
     "paused": "已暂停",
     "waiting_user": "等你回答",
+    "waiting_review": "待你验收",
     "blocked": "卡住了",
     "completed": "已完成（判据都有证据）",
     "cancelled": "已取消",
@@ -129,7 +110,7 @@ STATUS_LABELS = {
 
 #: 决定 → 一句人话（与 Rust `GoalDecision` 逐字对应）。
 DECISION_LABELS = {
-    "continue": "还会继续",
+    "continue": "可手动继续",
     "replan": "下一步换个做法",
     "ask_user": "等你回答",
     "pause": "停下了",
@@ -139,8 +120,60 @@ DECISION_LABELS = {
 }
 
 #: 默认验收命令的超时/输出上界（与 Rust 侧 `check` 的必填字段对应）。
+#: `timeoutMs` 是每条验收命令的**显式**预算：`GoalPage(default_timeout_ms=...)` 或
+#: `create(..., timeout_ms=...)` 可以配置，创建时写进 criterion 的 `timeoutMs` 字段。
+#: 宿主评分规则注册表的 `timeoutMs` 上限（`goal_criteria.JUDGE_TIMEOUT_MS_MAX`）仍与
+#: Rust `goals/process_judge.rs` 同源，不靠这里的默认值改变。
 DEFAULT_TIMEOUT_MS = 120_000
 DEFAULT_MAX_OUTPUT_BYTES = 262_144
+
+#: 引擎在 IPC 的三整数里用 `u64::MAX` 表示「没有上限」（`rpc.rs::card_budget`：
+#: `budget.max_continuations.unwrap_or(UNBOUNDED)`）。产品只在这一个常量上认这个
+#: 哨兵：显示「不限」、永不判耗尽、永不据此弹预算动作。把别的巨大数字也当无上限
+#: 就成了猜；哨兵只有一个。
+UNBOUNDED = (1 << 64) - 1
+
+#: 三档上限的唯一映射：`budgetSpent` 键 / `goal.resume.budgetAdd` 键 / `goal.budget` 键 /
+#: 人话标签 / 输入单位。进度、耗尽判定、卡片动作都从这一张表取，不各写一份。
+_LIMIT_ROWS = (
+    ("continuations", "addContinuations", "maxContinuations", "续作轮数", "轮"),
+    ("workRequests", "addWorkRequests", "maxWorkRequests", "请求次数", "次"),
+    ("activeMs", "addActiveMs", "maxActiveMs", "活动时长", "毫秒"),
+)
+
+
+@dataclass(frozen=True)
+class SpentLimit:
+    """一档**显式**上限被用完：引擎给的两个数 + 界面要说的话。"""
+
+    key: str          # budgetSpent 里的键
+    add_key: str      # goal.resume budgetAdd 里的键
+    budget_key: str   # goal.budget 里的键
+    label: str        # 「续作轮数」
+    unit: str         # 「轮」
+    spent: int
+    limit: int
+
+
+def explicit_limit(budget: Mapping[str, Any], key: str) -> int | None:
+    """这一档的上限；`None` = 没有上限（缺键 / null / `u64::MAX` 哨兵）。"""
+    value = (budget or {}).get(key)
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    if number < 0 or number >= UNBOUNDED:
+        return None
+    return number
+
+
+def _count(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 @dataclass
@@ -154,13 +187,20 @@ class GoalCard:
     decision: str
     next_action: str
     uncovered: list[str] = field(default_factory=list)
-    completion_proposals: int = 0
     spent: dict = field(default_factory=dict)
     budget: dict = field(default_factory=dict)
     evidence: list[dict] = field(default_factory=list)
     acceptance: dict = field(default_factory=dict)
     #: 这次核对对应的 workspace 摘要（引擎给了才有；`goal.attestManual` 的必需参数）。
     workspace_digest: str = ""
+    waiting_reason: str = ""
+    consumed_turns: int = 0
+    continuation_turns: int = 0
+    current_reason: str = ""
+    completion_proposals: int | None = None
+    #: 模型自己拟的那一句。引擎 2026-12-11 起把它和事实源分开：`objective` 恒等于用户
+    #: 原话（`basis`），模型那句只住在这里（`objectiveLabel`，缺省 = 没有独立标签）。
+    objective_label: str = ""
 
     @classmethod
     def of(cls, payload: dict) -> "GoalCard":
@@ -172,12 +212,18 @@ class GoalCard:
             decision=str(payload.get("decision") or ""),
             next_action=str(payload.get("nextAction") or ""),
             uncovered=[str(item) for item in payload.get("uncovered") or []],
-            completion_proposals=int(payload.get("completionProposals") or 0),
             spent=dict(payload.get("budgetSpent") or {}),
             budget=dict(payload.get("budget") or {}),
             evidence=[dict(item) for item in payload.get("evidence") or []],
             acceptance=dict(payload.get("acceptance") or {}),
             workspace_digest=str(payload.get("workspaceDigest") or ""),
+            waiting_reason=str(payload.get("waitingReason") or ""),
+            consumed_turns=int(payload.get("consumedTurns") or 0),
+            continuation_turns=int((payload.get("budgetSpent") or {}).get("continuations") or 0),
+            current_reason=str(payload.get("nextAction") or ""),
+            completion_proposals=(int(payload.get("completionProposals") or 0)
+                                  if "completionProposals" in payload else None),
+            objective_label=str(payload.get("objectiveLabel") or ""),
         )
 
     def status_text(self) -> str:
@@ -187,37 +233,42 @@ class GoalCard:
         return label
 
     def progress_text(self) -> str:
-        """预算与轮次：一句话说清"它还能烧多少"。"""
+        """预算与轮次：一句话说清"它还能烧多少"；显式上限之外一律写「不限」。"""
         spent = self.spent or {}
-        budget = self.budget or {}
         return (
-            f"续作 {spent.get('continuations', 0)}/{budget.get('maxContinuations', '?')} · "
-            f"请求 {spent.get('workRequests', 0)}/{budget.get('maxWorkRequests', '?')} · "
-            f"活动 {int(spent.get('activeMs', 0)) // 1000}s/"
-            f"{int(budget.get('maxActiveMs', 0)) // 1000}s"
+            f"续作 {_count(spent.get('continuations'))}/"
+            f"{self._limit_text('maxContinuations')} · "
+            f"请求 {_count(spent.get('workRequests'))}/"
+            f"{self._limit_text('maxWorkRequests')} · "
+            f"活动 {_count(spent.get('activeMs')) // 1000}s/"
+            f"{self._limit_text('maxActiveMs', scale=1000)}"
         )
 
-    def completion_text(self) -> str:
-        """完成这件事，只按证据说。"""
-        if self.status == "completed":
-            passed = [item for item in self.evidence if item.get("passed")]
-            return f"已完成：{len(passed)} 条判据都有机器证据"
-        if self.completion_proposals:
-            missing = "、".join(self.uncovered) or "（未列出）"
-            return (
-                f"模型说过 {self.completion_proposals} 次做完了，但 {missing} 还没有通过证据"
-                " —— 那只是提议，不算完成"
-            )
-        return "还没做完"
+    def _limit_text(self, budget_key: str, *, scale: int = 1) -> str:
+        limit = explicit_limit(self.budget, budget_key)
+        if limit is None:
+            return "不限"
+        return f"{limit // scale}s" if scale > 1 else str(limit)
 
-    def evidence_text(self) -> str:
-        if not self.evidence:
-            return "还没有证据"
-        parts = []
-        for item in self.evidence:
-            mark = "通过" if item.get("passed") else "未通过"
-            parts.append(f"{item.get('criterionId', '?')}={mark}")
-        return " · ".join(parts)
+    def exhausted_limits(self) -> tuple[SpentLimit, ...]:
+        """哪些**显式**上限已经用完（`u64::MAX` / 缺键 / null 永远不算）。
+
+        只认记录里的两个数，不看停因措辞：引擎在受理口与 runner 口都按
+        `spent >= max` 拒，这里与它同一口径，卡片因此不会对一个还能跑的
+        「无限」目标摆出加预算动作。
+        """
+        rows = []
+        for key, add_key, budget_key, label, unit in _LIMIT_ROWS:
+            limit = explicit_limit(self.budget, budget_key)
+            if limit is None:
+                continue
+            spent = _count(self.spent.get(key))
+            if spent >= limit:
+                rows.append(SpentLimit(key, add_key, budget_key, label, unit, spent, limit))
+        return tuple(rows)
+
+    def at_explicit_limit(self) -> bool:
+        return bool(self.exhausted_limits())
 
     def criteria(self) -> list[dict]:
         """引擎给的那张判据表（`acceptance.criteria`），一行一条，**不看类型**。
@@ -242,8 +293,11 @@ class GoalPage:
     """判据层：读列表、建目标、暂停/继续、按计划自动推进。不依赖 Qt。"""
 
     def __init__(self, connection: Any, *, schedule=None, attest_identity=None,
-                 judge_registry=None):
+                 judge_registry=None, default_timeout_ms: int = DEFAULT_TIMEOUT_MS):
         self._connection = connection
+        #: 本页创建 `check` 判据时使用的默认 `timeoutMs` 显式预算；调用方或
+        #: `create(timeout_ms=...)` 可覆盖，实际值仍写进每条 criterion。
+        self._default_timeout_ms = max(1, int(default_timeout_ms))
         self._cards: list[GoalCard] = []
         self._problem = ""
         self._loaded = False
@@ -287,6 +341,11 @@ class GoalPage:
         """上一次动作被拒的原因（人话）；空 = 没被拒。"""
         return self._last_reason
 
+    @property
+    def default_timeout_ms(self) -> int:
+        """创建 `check` 判据时当前生效的默认超时预算（毫秒）。"""
+        return self._default_timeout_ms
+
     def describe(self) -> str:
         if self._problem:
             return self._problem
@@ -299,9 +358,15 @@ class GoalPage:
 
     # ------------------------------------------------------------------ 写
     def create(self, objective: str, command: str = "", *,
-               timeout_ms: int = DEFAULT_TIMEOUT_MS, conditions: str = "",
-               artifact: dict | None = None, rubric: dict | None = None) -> bool:
-        """按用户确认的条件创建，并向既有执行口投递一次。
+               timeout_ms: int | None = None, conditions: str = "",
+               artifact: dict | None = None, rubric: dict | None = None,
+               source_quote: str = "") -> bool:
+        """按用户确认的条件创建；只有调度器才投递定时窗口。
+
+        `source_quote` 是**触发这次创建的用户原话**。`goal.create` 这条 RPC 只收
+        `objective`/`acceptance`/`confirmedBy`，没有 basis 字段（引擎的工具入口才有，见
+        [`goal_provenance`]），所以原话落不了盘：产品只能在发出去之前拿它做字面校验，
+        objective 缺了原话点名的交付物就退回，并把缺的词写进拒因。
 
         `artifact` / `rubric` 各接一份 **Rust 认的 `evidence` 原样**（不在这里换形状）：
         `{"path", "expect"}`；评分规则有两种形状——`{"judgeRef", "rubricText"}`（人刚写的，
@@ -311,10 +376,19 @@ class GoalPage:
         （与这条缝存在之前的形状一致）。
         """
         objective = str(objective or "").strip()
+        effective_timeout_ms = (
+            self._default_timeout_ms if timeout_ms is None else int(timeout_ms)
+        )
         argv = _split_command(command)
         if not objective:
             self._last_reason = "先写一句目标，再点「持续做至完成」。"
             return False
+        if source_quote:
+            problem = goal_provenance.quote_problem(source_quote, objective)
+            if problem:
+                # 缺词就一个字节都不发：建出来的是模型改写的版本，原话从此只活在日志里。
+                self._last_reason = problem
+                return False
         if str(command or "").strip() and not argv:
             self._last_reason = "验收命令的引号没有配对，请修改或留空。"
             return False
@@ -329,7 +403,7 @@ class GoalPage:
                 "kind": "check",
                 "evidence": {
                     "command": argv, "cwd": ".",
-                    "timeoutMs": max(1, int(timeout_ms)),
+                    "timeoutMs": max(1, effective_timeout_ms),
                     "maxOutputBytes": DEFAULT_MAX_OUTPUT_BYTES, "expectedExit": 0,
                 },
                 "independence": "machine",
@@ -388,7 +462,7 @@ class GoalPage:
         if not reply.get("accepted"):
             self._last_reason = _refusal_text(reply.get("reason"), reply.get("detail"))
             return False
-        self._submit(str(reply.get("goalId") or ""))
+        self._last_reason = "已创建目标。"
         # "拿到 ref"这一步要落在人眼前：它是服务端落盘那一次回填进判据的地址
         # （`goal_criteria.rubric_refs`），不是页面自己算的。
         landed = goal_criteria.rubric_refs(reply.get("acceptance"))
@@ -399,44 +473,58 @@ class GoalPage:
         self.load()
         return True
 
-    def _submit(self, goal_id: str) -> bool:
-        if not goal_id:
-            self._last_reason = "启动失败：创建回执没有目标编号，请刷新后核对，勿重复创建。"
-            return False
-        try:
-            reply = self._call("goal.submitWindow", {
-                "goalId": goal_id, "windowKey": f"user-start-{uuid.uuid4().hex}",
-            })
-            if reply.get("accepted") is not True:
-                raise RuntimeError(reply.get("reason") or "没有收到投递回执")
-            delivery = reply.get("delivery")
-            if delivery in {"accepted", "already_accepted"}:
-                self._last_reason = "已开始：引擎已确认投递（不代表目标已完成）。"
-            elif delivery == "queued":
-                self._last_reason = "等待启动：引擎已入队，启动时间由引擎安排。"
-            else:
-                raise RuntimeError("没有可识别的投递回执，请刷新后核对，勿重复提交")
-        except Exception as error:  # noqa: BLE001
-            self._last_reason = f"启动失败：{_one_line(error)}"
-            return False
-        return True
-
     def pause(self, goal_id: str, revision: int) -> bool:
         return self._change("goal.pause", goal_id, revision)
 
-    def resume(self, goal_id: str, revision: int) -> bool:
-        """继续：引擎恢复之后再走**与创建同一条**投递路径，否则「继续」只是改状态。
+    def resume(self, goal_id: str, revision: int, *, budget: Mapping[str, Any] | None = None,
+               budget_add: Mapping[str, Any] | None = None) -> bool:
+        """恢复目标；`budget` / `budgetAdd` 与引擎的 `goal.resume` 逐字同形。
 
-        回执口径与 [`_submit`] 一致（已开始 / 等待 / 失败），界面照实显示。
+        这是「原地加预算」唯一的入口：同一份记录、同一批判据与证据，只把上限抬高
+        （`budgetAdd`）或改成给定值/撤掉（`budget` 里给 `null`）。不新建目标。
         """
-        if not self._change("goal.resume", goal_id, revision, reload=False):
+        params: dict[str, Any] = {
+            "goalId": goal_id,
+            "expectedRevision": int(revision),
+            "mutationId": self._resume_mutation(goal_id, revision, budget, budget_add),
+        }
+        if budget is not None:
+            params["budget"] = dict(budget)
+        if budget_add is not None:
+            params["budgetAdd"] = dict(budget_add)
+        try:
+            reply = self._call("goal.resume", params)
+        except Exception as error:  # noqa: BLE001
+            self._last_reason = f"没能继续：{_one_line(error)}"
             return False
-        started = self._submit(goal_id)
+        if not reply.get("accepted"):
+            self._last_reason = _refusal_text(reply.get("reason"))
+            self.load()
+            return False
+        self._last_reason = ""
         self.load()
-        return started
+        return True
 
-    def _change(self, method: str, goal_id: str, revision: int, *,
-                reload: bool = True) -> bool:
+    @staticmethod
+    def _resume_mutation(goal_id, revision, budget, budget_add) -> str:
+        """同一次加预算的同一个幂等键；金额不同就是另一次意图。
+
+        只拿 `goalId:revision` 不够：同一 revision 上先发 2 轮、再改成 5 轮是两次
+        不同的写，服务端会把同键不同内容判成 mutation conflict。没有 budget 的
+        普通恢复保持旧键，既有的双击幂等不受影响。
+        """
+        base = f"goal.resume:{goal_id}:{int(revision)}"
+        if budget is None and budget_add is None:
+            return base
+        shape = json.dumps([dict(budget or {}), dict(budget_add or {})],
+                           sort_keys=True, separators=(",", ":"))
+        return f"{base}:{hashlib.sha1(shape.encode('utf-8')).hexdigest()[:16]}"
+
+    def card(self, goal_id: str) -> GoalCard | None:
+        """这张卡当前的事实（不要求它可续作；读失败/不存在就是 None）。"""
+        return self._card(goal_id)
+
+    def _change(self, method: str, goal_id: str, revision: int) -> bool:
         try:
             reply = self._call(
                 method,
@@ -453,8 +541,7 @@ class GoalPage:
             self._last_reason = _refusal_text(reply.get("reason"))
             return False
         self._last_reason = ""
-        if reload:
-            self.load()
+        self.load()
         return True
 
     # ------------------------------------------------------ 评分规则 judge
@@ -548,7 +635,7 @@ class GoalPage:
         except Exception as error:  # noqa: BLE001
             self._last_reason = f"没能记下你的核对：{_one_line(error)}"
             return False
-        if not reply.get("accepted"):
+        if reply.get("accepted") is not True:
             reason = str(reply.get("reason") or "")
             self._last_reason = goal_attest.refusal_text(reason)
             if reason in {"revision_conflict", "goal revision conflict or terminal goal"}:
@@ -596,7 +683,8 @@ class GoalPage:
 
     # ------------------------------------------------------------------
     def _call(self, method: str, params: dict) -> dict:
-        reply = self._connection.call(method, params)
+        reply = off_gui.run(lambda: self._connection.call(method, params),
+                            name="assistant-goal-rpc")
         if not isinstance(reply, dict):
             raise RuntimeError(f"{method} 回了非对象的结果")
         return reply
@@ -657,624 +745,3 @@ def _refusal_text(reason: Any, detail: Any = "") -> str:
 def _one_line(error: Any) -> str:
     text = str(error).strip().replace("\n", " ")
     return text[:300] if text else f"{type(error).__name__}"
-
-
-# ---------------------------------------------------------------------------
-# 控件壳
-# ---------------------------------------------------------------------------
-
-
-def _qt():
-    from PySide6.QtWidgets import (
-        QHBoxLayout,
-        QLabel,
-        QLineEdit,
-        QPushButton,
-        QScrollArea,
-        QVBoxLayout,
-        QWidget,
-    )
-
-    return QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget
-
-
-class GoalWidget:
-    """目标、普通话条件确认、高级命令、目标控制和定时推进开关。"""
-
-    def __init__(self, page: GoalPage, parent=None):
-        from PySide6.QtCore import QObject, Signal
-
-        QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget = _qt()
-        self.page = page
-        self._busy = False
-
-
-        class Surface(QWidget):
-            def showEvent(surface, event):
-                super().showEvent(event)
-                self.reload()
-
-        class Result(QObject):
-            finished = Signal(bool, str)
-            #: 开关动作的回执（ok, 一句话, goal_id）。与创建分开一条：两者的收尾不同。
-            schedule_finished = Signal(bool, str, str)
-
-        self.widget = Surface(parent)
-        self._result = Result(self.widget)
-        self._result.finished.connect(self._created)
-        self._result.schedule_finished.connect(self._scheduled)
-        self.widget.setObjectName("ai-settings-goal-page")
-        layout = QVBoxLayout(self.widget)
-
-        self.summary = QLabel()
-        self.summary.setObjectName("ai-settings-goal-summary")
-        self.summary.setWordWrap(True)
-        layout.addWidget(self.summary)
-
-        self.objective = QLineEdit()
-        self.objective.setObjectName("ai-settings-goal-objective")
-        self.objective.setPlaceholderText("要它一直做的那件事（一句话，判据会随着目标一起存下来）")
-        layout.addWidget(self.objective)
-
-        self.conditions = QLineEdit()
-        self.conditions.setObjectName("ai-settings-goal-conditions")
-        self.conditions.setPlaceholderText("做到什么算完？可留空，多条用分号隔开")
-        self.conditions.setAccessibleName("做到什么算完")
-        layout.addWidget(self.conditions)
-        advanced = QPushButton("高级：验收命令（可选）")
-        advanced.setCheckable(True)
-        self.command = QLineEdit()
-        self.command.setObjectName("ai-settings-goal-command")
-        self.command.setPlaceholderText("可选：退出 0 = 通过，例如 python -m pytest -q")
-        self.command.setVisible(False)
-        advanced.toggled.connect(self.command.setVisible)
-        layout.addWidget(advanced)
-        layout.addWidget(self.command)
-
-        # 「按产物校验」：三个期望键就是 `service.rs::evaluate_artifact` 认的那三个。
-        self.artifact_toggle = QPushButton(f"{goal_criteria.ARTIFACT_TIER_LABEL}（可选）")
-        self.artifact_toggle.setObjectName(ARTIFACT_TOGGLE_OBJECT_NAME)
-        self.artifact_toggle.setCheckable(True)
-        self.artifact_toggle.setToolTip(goal_criteria.ARTIFACT_MEANING)
-        self.artifact_body = QWidget()
-        artifact_layout = QVBoxLayout(self.artifact_body)
-        artifact_layout.setContentsMargins(0, 0, 0, 0)
-        self.artifact_path = QLineEdit()
-        self.artifact_path.setObjectName(ARTIFACT_PATH_OBJECT_NAME)
-        self.artifact_path.setPlaceholderText("产物路径（工作区相对，例如 out/report.md）")
-        artifact_layout.addWidget(self.artifact_path)
-        artifact_row = QHBoxLayout()
-        from PySide6.QtWidgets import QCheckBox
-
-        self.artifact_exists = QCheckBox("要求它存在")
-        self.artifact_exists.setObjectName(ARTIFACT_EXISTS_OBJECT_NAME)
-        self.artifact_exists.setChecked(True)
-        artifact_row.addWidget(self.artifact_exists)
-        self.artifact_sha = QLineEdit()
-        self.artifact_sha.setObjectName(ARTIFACT_SHA_OBJECT_NAME)
-        self.artifact_sha.setPlaceholderText("可选：字节摘要 sha256:<64 位小写十六进制>")
-        artifact_row.addWidget(self.artifact_sha, 1)
-        self.artifact_size = QLineEdit()
-        self.artifact_size.setObjectName(ARTIFACT_SIZE_OBJECT_NAME)
-        self.artifact_size.setPlaceholderText("最小字节")
-        self.artifact_size.setFixedWidth(96)
-        artifact_row.addWidget(self.artifact_size)
-        artifact_layout.addLayout(artifact_row)
-        artifact_note = QLabel(goal_criteria.ARTIFACT_MEANING)
-        artifact_note.setWordWrap(True)
-        artifact_layout.addWidget(artifact_note)
-        self.artifact_body.setVisible(False)
-        self.artifact_toggle.toggled.connect(self.artifact_body.setVisible)
-
-        # 「按评分规则」：judge 是**宿主注册的进程**，没注册就必须当场说不可用。
-        self.rubric_toggle = QPushButton(f"{goal_criteria.RUBRIC_TIER_LABEL}（可选）")
-        self.rubric_toggle.setObjectName(RUBRIC_TOGGLE_OBJECT_NAME)
-        self.rubric_toggle.setCheckable(True)
-        self.rubric_body = QWidget()
-        rubric_layout = QVBoxLayout(self.rubric_body)
-        rubric_layout.setContentsMargins(0, 0, 0, 0)
-        from PySide6.QtWidgets import QComboBox, QPlainTextEdit
-
-        from .readonly_fact import WrappingFact
-
-        self.rubric_judge = QComboBox()
-        self.rubric_judge.setObjectName(RUBRIC_JUDGE_OBJECT_NAME)
-        rubric_layout.addWidget(self.rubric_judge)
-        # 规则是**人写的多行文本**：产品没有写 blob 的口子（`ipc/1` 只有 `blob.read`），
-        # 所以这一格收文本，由 `goal.create` 落成内容寻址的 blob 并回填 `rubricRef`
-        # （`goals/rubric_text.rs`）。原来那一格要一个"已经存在的那份 blob 的摘要"——
-        # 用户手上不可能有，于是这一档永远配不完。
-        self.rubric_text = QPlainTextEdit()
-        self.rubric_text.setObjectName(RUBRIC_TEXT_OBJECT_NAME)
-        self.rubric_text.setPlaceholderText(
-            "这份规则要它做到什么（一条一行；提交时按内容寻址固定下来，之后改就是另一份）"
-        )
-        self.rubric_text.setFixedHeight(72)
-        rubric_layout.addWidget(self.rubric_text)
-        # 这一句是**成句的只读事实**（"判不判得了 + 为什么 + 下一步"）：换行读全，不横滚。
-        # W69：它以前是裸 `QLabel`，而 `minimumSizeHint().width()` 取的是最长那个不可断的
-        # token——这句话里嵌着一条注册表路径（实测 624px），打开这一档就把整页顶宽。
-        # `WrappingFact` 把这条例外的长度封顶，并在 tooltip 里留一份没被折过的全文。
-        self.rubric_state = WrappingFact()
-        self.rubric_state.setObjectName(RUBRIC_STATE_OBJECT_NAME)
-        rubric_layout.addWidget(self.rubric_state)
-        self.rubric_body.setVisible(False)
-        self.rubric_toggle.toggled.connect(self.rubric_body.setVisible)
-
-        # 两个开关**同一行**：竖向空间是这一页的稀缺资源（展开后表单会挤掉卡片列表），
-        # 各占一行白花 26px 换不来任何可读性。
-        tier_row = QHBoxLayout()
-        tier_row.addWidget(self.artifact_toggle)
-        tier_row.addWidget(self.rubric_toggle)
-        tier_row.addStretch(1)
-        layout.addLayout(tier_row)
-        layout.addWidget(self.artifact_body)
-        layout.addWidget(self.rubric_body)
-
-        self.confirmation = QLabel()
-        self.confirmation.setWordWrap(True)
-        layout.addWidget(self.confirmation)
-        self.confirm_button = QPushButton("确认条件并开始")
-        self.confirm_button.setObjectName("assistantGoalConfirmBtn")
-        self.confirm_button.setEnabled(False)
-        self.confirm_button.clicked.connect(self._confirm)
-        layout.addWidget(self.confirm_button)
-
-        row = QHBoxLayout()
-        self.continue_button = QPushButton("持续做至完成")
-        self.continue_button.setObjectName(CONTINUE_BUTTON_OBJECT_NAME)
-        self.continue_button.setToolTip(
-            "只有点了这个按钮才会开始长程推进；普通对话不会自己变成长程任务。"
-        )
-        self.continue_button.clicked.connect(self._on_continue)
-        row.addWidget(self.continue_button)
-        row.addStretch(1)
-        layout.addLayout(row)
-
-        self.status = QLabel()
-        self.status.setObjectName("ai-settings-goal-status")
-        self.status.setWordWrap(True)
-        layout.addWidget(self.status)
-
-        self._cards_holder = QWidget()
-        self._cards_layout = QVBoxLayout(self._cards_holder)
-        scroll = QScrollArea()
-        scroll.setObjectName("ai-settings-goal-cards")
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(self._cards_holder)
-        layout.addWidget(scroll, 1)
-
-        self.objective.textChanged.connect(self._sync_button)
-        self.command.textChanged.connect(self._sync_button)
-        self.conditions.textChanged.connect(self._sync_button)
-        for editor in (self.artifact_path, self.artifact_sha, self.artifact_size):
-            editor.textChanged.connect(self._sync_button)
-        self.rubric_text.textChanged.connect(self._sync_button)
-        self.rubric_judge.currentIndexChanged.connect(self._sync_button)
-        self._sync_judges()
-        self._sync_button()
-        self.page.load()
-        self.refresh()
-
-    # ------------------------------------------------- 判据的两档（W61）
-    def _sync_judges(self) -> None:
-        """读一次宿主注册表，把 judge 清单和"这一档现在能不能用"画出来。
-
-        注册表是**宿主**的文件（`<store>/goal-judges.json`），所以每次进确认这一步都重读
-        一次：用户可能刚照上一句提示补完那一条，页面不该让他重开窗口才看见。
-        """
-        self.page.bind_judges(
-            goal_criteria.host_judges(goal_criteria.find_store_root(self.widget))
-        )
-        registry = self.page.judges()
-        chosen = str(self.rubric_judge.currentData() or "")
-        self.rubric_judge.blockSignals(True)
-        self.rubric_judge.clear()
-        names = registry.names()
-        if not names:
-            self.rubric_judge.addItem(
-                "（读不到注册表）" if not registry.readable() else "（一条 judge 都没注册）", ""
-            )
-        for name in names:
-            self.rubric_judge.addItem(name, name)
-        if chosen:
-            index = self.rubric_judge.findData(chosen)
-            if index < 0:
-                index = 0
-            self.rubric_judge.setCurrentIndex(index)
-        self.rubric_judge.blockSignals(False)
-        self._sync_rubric_state()
-
-    def _sync_rubric_state(self) -> None:
-        reference = str(self.rubric_judge.currentData() or "")
-        caption = self.page.judge_availability(reference).caption()
-        self.rubric_state.setText(caption)
-        # 全文另一个出口：折行会把里面那条路径硬折开，悬停读一份没折过的。
-        self.rubric_state.setToolTip(caption)
-
-    def _artifact_evidence(self) -> tuple[dict | None, str]:
-        """这一档填了没有。**路径留空 = 这一档不生效**（与验收命令同一条口径）。"""
-        text = self.artifact_path.text().strip()
-        if not text:
-            return None, ""
-        try:
-            return goal_criteria.artifact_evidence(
-                text,
-                exists=self.artifact_exists.isChecked(),
-                sha256=self.artifact_sha.text(),
-                size_min=self.artifact_size.text(),
-            ), ""
-        except goal_criteria.CriteriaError as error:
-            return None, str(error)
-
-    def _rubric_evidence(self) -> tuple[dict | None, str]:
-        text = self.rubric_text.toPlainText()
-        if not text.strip():
-            return None, ""
-        try:
-            return goal_criteria.rubric_text_evidence(
-                str(self.rubric_judge.currentData() or ""), text
-            ), ""
-        except goal_criteria.CriteriaError as error:
-            return None, str(error)
-
-    def _rubric_identity_problem(self, rubric: dict | None) -> str:
-        """写这段文本缺什么身份（空串 = 不缺）。
-
-        只有**文本**那一档要身份：它要被落成 store 里的一份内容寻址的 blob
-        （`goals/rubric_text.rs` 的 `rubric_identity_required`）。缺哪一维就点名哪一维，
-        与「我已核对」那一行同一个判据（`goal_attest.identity_gaps`）。
-        """
-        if not rubric or goal_criteria.RUBRIC_TEXT_KEY not in (rubric or {}):
-            return ""
-        gaps = goal_attest.identity_gaps(self.page.identity())
-        if not gaps:
-            return ""
-        return "评分规则这段现在发不出去：缺 identity 里的" + "、".join(gaps) + "。"
-
-    def _on_continue(self) -> None:
-        self._sync_judges()
-        statements = condition_statements(self.conditions.text(), self.objective.text())
-        command = self.command.text().strip()
-        artifact, artifact_problem = self._artifact_evidence()
-        # judge 能不能判要**先**问：注册表里一条都没有时，说"没选 judge"没有意义——用户
-        # 要读的是"宿主没注册，去哪儿加那一条"。
-        status = self.page.judge_availability(str(self.rubric_judge.currentData() or ""))
-        if self.rubric_text.toPlainText().strip() and not status.registered:
-            rubric, rubric_problem = None, status.caption()
-        else:
-            rubric, rubric_problem = self._rubric_evidence()
-        lines = ["请确认完成条件："] + [
-            f"{index}. {statement}" for index, statement in enumerate(statements, 1)
-        ]
-        if command:
-            lines.append(f"机器检查：{command} 退出 0")
-        if artifact:
-            lines.append(
-                f"{goal_criteria.ARTIFACT_TIER_LABEL}：{goal_criteria.artifact_statement(artifact)}"
-            )
-        if rubric:
-            lines.append(
-                f"{goal_criteria.RUBRIC_TIER_LABEL}：{goal_criteria.rubric_statement(rubric)}"
-            )
-        problem = artifact_problem or rubric_problem or self._rubric_identity_problem(rubric)
-        if problem:
-            # 判不了的一条判据不许被确认：建完之后由引擎记一条 `judge_unavailable` 等于
-            # 让用户以为它算得出来（`service.rs::evaluate_rubric`）。缺身份同理——发出去
-            # 也只会被服务端拒（`rubric_identity_required`），当场说清缺哪一维。
-            lines.append(problem)
-            self.confirmation.setText("\n".join(lines))
-            self.confirm_button.setEnabled(False)
-            return
-        if artifact:
-            lines.append(f"{goal_criteria.ARTIFACT_TIER_LABEL}：{goal_criteria.ARTIFACT_MEANING}")
-        if not (command or artifact or rubric):
-            lines.append(
-                "没有独立判据，这一轮会是「已答复，未独立核验」：交付后仍需你自己核对，"
-                "引擎不会把它标成通过。"
-            )
-        self.confirmation.setText("\n".join(lines))
-        self.confirm_button.setEnabled(True)
-
-    def _confirm(self) -> None:
-        import threading
-
-        objective, command, conditions = (
-            self.objective.text(), self.command.text(), self.conditions.text()
-        )
-        artifact, artifact_problem = self._artifact_evidence()
-        rubric, rubric_problem = self._rubric_evidence()
-        problem = (
-            artifact_problem or rubric_problem or self._rubric_identity_problem(rubric)
-        )
-        if problem:
-            self.confirmation.setText(problem)
-            self.confirm_button.setEnabled(False)
-            return
-        self._busy = True
-        self._sync_button()
-        self.status.setText("等待启动：正在创建并投递，尚未收到引擎回执。")
-        self.status.show()
-        result = self._result
-        page = self.page
-
-        def run():
-            ok = page.create(objective, command, conditions=conditions,
-                             artifact=artifact, rubric=rubric)
-            try:
-                result.finished.emit(ok, page.last_reason())
-            except RuntimeError:
-                pass
-
-        threading.Thread(target=run, name="goal-start", daemon=True).start()
-
-    def _created(self, ok: bool, reason: str) -> None:
-        self._busy = False
-        if ok:
-            self.objective.clear()
-            self.command.clear()
-            self.conditions.clear()
-            for editor in (self.artifact_path, self.artifact_sha, self.artifact_size):
-                editor.clear()
-            self.rubric_text.clear()
-            self.artifact_exists.setChecked(True)
-            self.confirmation.clear()
-        self._sync_button()
-        self.refresh()
-        self.status.setText(reason)
-        self.status.setVisible(bool(reason))
-
-    def _sync_button(self) -> None:
-        self.continue_button.setEnabled(bool(self.objective.text().strip()) and not self._busy)
-        self.confirm_button.setEnabled(False)
-        self.confirmation.clear()
-        for editor in (self.objective, self.command, self.conditions,
-                       self.artifact_path, self.artifact_sha, self.artifact_size,
-                       self.rubric_text):
-            editor.setEnabled(not self._busy)
-        self._sync_rubric_state()
-
-    # ---------------------------------------------------------------- 画
-    def refresh(self) -> None:
-        _, QLabel, _, QPushButton, _, QVBoxLayout, QWidget = _qt()
-        self.summary.setText(self.page.describe())
-        reason = self.page.last_reason()
-        self.status.setText(reason if reason else "")
-        self.status.setVisible(bool(reason))
-
-        while self._cards_layout.count():
-            item = self._cards_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-
-        for card in self.page.cards():
-            box = QWidget()
-            box_layout = QVBoxLayout(box)
-            head = QLabel(f"{card.objective}")
-            head.setWordWrap(True)
-            head.setObjectName("ai-settings-goal-card-objective")
-            box_layout.addWidget(head)
-            state = QLabel(card.status_text())
-            state.setObjectName("ai-settings-goal-card-status")
-            box_layout.addWidget(state)
-            detail = QLabel(
-                f"{card.completion_text()} · {card.progress_text()} · "
-                f"下一步：{card.next_action or '（未给）'}"
-            )
-            detail.setWordWrap(True)
-            detail.setObjectName("ai-settings-goal-card-detail")
-            box_layout.addWidget(detail)
-            proof = QLabel(card.evidence_text())
-            proof.setWordWrap(True)
-            proof.setObjectName("ai-settings-goal-card-evidence")
-            box_layout.addWidget(proof)
-            for criterion in card.criteria():
-                row = self._criterion_row(card, criterion)
-                if row is not None:
-                    box_layout.addWidget(row)
-            for target in self.page.attest_targets(card.goal_id):
-                box_layout.addWidget(self._attest_block(card, target))
-            if card.status in {"active", "paused", "blocked"}:
-                pause = card.status == "active"
-                action = QPushButton("暂停" if pause else "继续")
-                action.setObjectName("assistantGoalPauseBtn" if pause else "assistantGoalResumeBtn")
-                action.clicked.connect(lambda _checked=False, c=card, p=pause: self._change_card(c, p))
-                box_layout.addWidget(action)
-            # 开关画在"活的"卡片上；但**开着的那一个永远要能关**——目标跑完（completed）
-            # 之后卡片只剩只读信息，那条还在触发的定时项就会失去出口，只能等它连失败被自动
-            # 暂停，或者去另一个面板里翻。
-            current = self.page.schedule_state(card.goal_id)
-            if current.enabled or card.status in {"active", "paused", "blocked"}:
-                box_layout.addWidget(self._schedule_row(card, current))
-            self._cards_layout.addWidget(box)
-
-    def _criterion_row(self, card: GoalCard, criterion: dict):
-        """产物档与评分规则档各画一行：这一条查什么、现在算不算过、judge 在哪。
-
-        `check` / `manual` 不画（前者在确认那一屏已经写清，后者有自己的核对入口），
-        这两种也不许在这里长成第三个入口。
-        """
-        _, QLabel, _, _, _, _, _ = _qt()
-        kind = str(criterion.get("kind") or "")
-        evidence = criterion.get("evidence") or {}
-        passed = bool(card.criterion_evidence(criterion.get("id")).get("passed"))
-        if kind == goal_criteria.KIND_ARTIFACT:
-            text = f"{goal_criteria.ARTIFACT_TIER_LABEL} · " \
-                   f"{goal_criteria.artifact_statement(evidence)}"
-            scope = goal_criteria.artifact_scope_text()
-            if passed and scope:
-                text = f"{text} · {scope}"
-            elif not passed:
-                text = f"{text}（这一轮还没有通过证据）"
-            label = QLabel(text)
-            label.setObjectName(CARD_ARTIFACT_OBJECT_NAME)
-            label.setWordWrap(True)
-            return label
-        if kind == goal_criteria.KIND_RUBRIC:
-            status = self.page.judge_availability(evidence.get("judgeRef"))
-            text = (
-                f"{goal_criteria.RUBRIC_TIER_LABEL} · "
-                f"{goal_criteria.rubric_statement(evidence)} · {status.caption()}"
-            )
-            label = QLabel(text)
-            label.setObjectName(CARD_RUBRIC_OBJECT_NAME)
-            label.setWordWrap(True)
-            return label
-        return None
-
-    def _attest_block(self, card: GoalCard, target: goal_attest.AttestTarget):
-        """一条人工判据的核对入口：参数摊开 + 一句说明 + 「我已核对」。"""
-        from PySide6.QtWidgets import (
-            QHBoxLayout,
-            QLabel,
-            QLineEdit,
-            QPushButton,
-            QVBoxLayout,
-            QWidget,
-        )
-
-        box = QWidget()
-        box_layout = QVBoxLayout(box)
-        box_layout.setContentsMargins(0, 0, 0, 0)
-        title = QLabel(
-            f"人工核对 · {target.criterion_id}：{target.statement}"
-            + ("（引擎说这条还没有机器证据）" if target.uncovered else "")
-        )
-        title.setObjectName(ATTEST_TARGET_OBJECT_NAME)
-        title.setWordWrap(True)
-        box_layout.addWidget(title)
-        params = QLabel(target.params_text())
-        params.setObjectName(ATTEST_PARAMS_OBJECT_NAME)
-        params.setWordWrap(True)
-        box_layout.addWidget(params)
-        meaning = QLabel(goal_attest.MEANING_CAPTION)
-        meaning.setObjectName(ATTEST_MEANING_OBJECT_NAME)
-        meaning.setWordWrap(True)
-        box_layout.addWidget(meaning)
-        if target.attested:
-            done = QLabel(target.attested_text())
-            done.setObjectName(ATTEST_ATTESTED_OBJECT_NAME)
-            done.setWordWrap(True)
-            box_layout.addWidget(done)
-        note = QLineEdit()
-        note.setObjectName(ATTEST_NOTE_OBJECT_NAME)
-        note.setPlaceholderText(goal_attest.NOTE_PLACEHOLDER)
-        note.setToolTip("没有说明的确认等于没有核对，所以这里必须写点什么。")
-        note.setEnabled(target.can_attest)
-        button = QPushButton(goal_attest.ATTEST_BUTTON_TEXT)
-        button.setObjectName(ATTEST_BUTTON_OBJECT_NAME)
-        button.setAccessibleName(goal_attest.ATTEST_BUTTON_TEXT)
-        button.setToolTip(
-            "点它会把你的说明记成 user_attested（你的话，不是机器验证）。"
-        )
-        button.setEnabled(False)
-        note.textChanged.connect(
-            lambda text, key=button, item=target: key.setEnabled(
-                item.can_attest and not goal_attest.confirmation_error(text)
-            )
-        )
-        button.clicked.connect(
-            lambda _checked=False, goal_id=card.goal_id,
-            criterion_id=target.criterion_id, editor=note: self._attest(
-                goal_id, criterion_id, editor
-            )
-        )
-        row = QHBoxLayout()
-        row.addWidget(note, 1)
-        row.addWidget(button)
-        box_layout.addLayout(row)
-        return box
-
-    def _attest(self, goal_id: str, criterion_id: str, editor) -> None:
-        self.page.attest(goal_id, criterion_id, editor.text())
-        self.refresh()
-
-    def _schedule_row(self, card: GoalCard, current: goal_schedule.GoalScheduleState):
-        """定时推进那一行：开关 + 间隔 + 一句"错过的时间窗不补跑"。
-
-        `setChecked` 在接线**之前**：否则画一次卡片就等于用户点了一下，默认关的那条规矩
-        会在第一次重画时被自己破掉。
-        """
-        from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
-
-        box = QWidget()
-        box_layout = QVBoxLayout(box)
-        box_layout.setContentsMargins(0, 0, 0, 0)
-        row = QHBoxLayout()
-        toggle = QCheckBox("按计划自动推进")
-        toggle.setObjectName(SCHEDULE_TOGGLE_OBJECT_NAME)
-        minutes = QLineEdit(str(current.interval_min))
-        minutes.setObjectName(SCHEDULE_MINUTES_OBJECT_NAME)
-        minutes.setFixedWidth(56)
-        unit = QLabel("分钟一次")
-        caption = QLabel(current.caption())
-        caption.setObjectName(SCHEDULE_CAPTION_OBJECT_NAME)
-        caption.setWordWrap(True)
-        toggle.setChecked(bool(current.enabled))
-        toggle.setToolTip(
-            "打开后由定时任务按间隔自动推进这个目标；关掉就撤掉那条定时项。"
-        )
-        if current.reason:
-            toggle.setEnabled(False)
-            minutes.setEnabled(False)
-        toggle.toggled.connect(
-            lambda checked, goal_id=card.goal_id, editor=minutes: self._toggle_schedule(
-                goal_id, checked, editor
-            )
-        )
-        row.addWidget(toggle)
-        row.addWidget(minutes)
-        row.addWidget(unit)
-        row.addStretch(1)
-        box_layout.addLayout(row)
-        box_layout.addWidget(caption)
-        return box
-
-    def _toggle_schedule(self, goal_id: str, checked: bool, minutes) -> None:
-        """拨开关：判定与落盘都在 worker 线程（建任务可能要等确认卡，最长 40 秒）。"""
-        import threading
-
-        self._busy = True
-        self._sync_button()
-        self.status.setText("正在改定时推进…")
-        self.status.show()
-        interval = minutes.text()
-        result = self._result
-        page = self.page
-
-        def run():
-            ok = (
-                page.enable_schedule(goal_id, interval)
-                if checked
-                else page.disable_schedule(goal_id)
-            )
-            try:
-                result.schedule_finished.emit(ok, page.last_reason(), goal_id)
-            except RuntimeError:
-                pass
-
-        threading.Thread(target=run, name="goal-schedule", daemon=True).start()
-
-    def _scheduled(self, _ok: bool, reason: str, _goal_id: str) -> None:
-        # 这个槽在 GUI 线程跑（worker 线程的信号排队过来），正是调度器 QTimer 的归属线程
-        # ——开/关之后必须在这里重排一次，否则表根本没排上（见 `goal_schedule.rearm`）。
-        self.page.rearm_schedule()
-        self._busy = False
-        self._sync_button()
-        self.refresh()
-        self.status.setText(reason)
-        self.status.setVisible(bool(reason))
-
-    def _change_card(self, card: GoalCard, pause: bool) -> None:
-        change = self.page.pause if pause else self.page.resume
-        change(card.goal_id, card.revision)
-        self.refresh()
-
-    def reload(self) -> None:
-        if not self._busy:
-            # 注册表要在**显示的那一刻**再读一次：窗口装配这页的时候控件还没有父，
-            # 沿树问不到宿主 config（`ai_settings_entry.extra_pages` 先建页、后装窗）。
-            self._sync_judges()
-            self.page.load()
-            self.refresh()

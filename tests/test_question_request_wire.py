@@ -243,6 +243,30 @@ def test_question_respond_from_a_structured_request_keeps_the_full_identity():
     assert frame["params"]["answer"] == "report.md"
 
 
+def test_a_card_whose_identity_already_carries_the_request_id_answers_the_same_way():
+    """引擎把 `requestId` 放进卡片 identity 之后，两种帧写出的身份必须逐键相同。
+
+    `question_frame` 2026-12-12 起把这一维放进 `identity`（`question_scope_fault` 比的是
+    五维，卡片只给四维等于要求每个客户端自己知道第五维在兄弟字段上）。产品仍保留从
+    `params.requestId` 补一维的兼容层，好让旧引擎的帧照样答得回去 —— 所以这里钉的是
+    **两条路收敛到同一份身份**：既不多一个键，也不因为两处都写而分叉。
+    """
+    from pet.chat import question_card as question_mod
+
+    new_params = dict(_params())
+    new_params["identity"] = {**_identity(), "requestId": "request:n06-1"}
+    new_prompt = question_mod.QuestionPrompt.from_notification(new_params)
+    old_prompt = question_mod.QuestionPrompt.from_notification(_params())
+    assert new_prompt is not None and old_prompt is not None
+
+    written = new_prompt.respond_params("report.md")
+    assert set(written["identity"]) == set(_identity()) | {"requestId"}, (
+        "答复身份就是卡片那一份五维作用域：不多一维也不少一维")
+    assert written["identity"]["requestId"] == "request:n06-1"
+    assert written["identity"] == old_prompt.respond_params("report.md")["identity"], (
+        "旧帧（requestId 只在兄弟字段）与新帧必须写出同一份身份")
+
+
 # --------------------------------------------------------- ③ 面板挂卡（一问一张）
 class _FakeClient:
     """`question.respond` 那一跳的替身（只需要 `respond_question` 一个面）。"""
@@ -341,6 +365,7 @@ def test_the_panel_draws_one_card_per_question_and_answers_on_it(tmp_path):
         ]
         assert len(option_buttons) == 2
         option_buttons[1].click()
+        assert _pump(lambda: not card.is_pending, 5), "答复回执没有落卡"
         assert [params["questionId"] for params in client.sent] == [QUESTION]
         assert client.sent[0]["answer"] == "季度报告.md"
         assert client.sent[0]["questionRevision"] == 2

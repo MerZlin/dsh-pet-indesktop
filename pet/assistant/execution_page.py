@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""「对话偏好」整页（设置页重构 B2）：三组、七行、改完即写。
+"""「对话偏好」整页（设置页重构 B2）：三组、六行、改完即写。
 
 规格：`D:/dsh-pet-4.5/evidence/45/SETTINGS-REBUILD-SPEC-2026-11-21.md` §1.3（逐字文案）、
 §2.1 第 13 条（删「保存偏好」）、§2.2 第 15/16 条（搜索设置处置）、§5 B2。
@@ -16,18 +16,26 @@
    （`config.set` + 落盘，失败时回滚写意图）。两个入口写的是同一份 `Config`，本页不碰
    任何存储细节。
 4. **人设是文本框，落盘落在"停下来"那一刻**：每敲一个键写一次配置文件是拿磁盘换即时感。
-
-2026-11-26（两个界面偏好）：`窗口与任务` 组尾部新增两行——「工具步骤显示几行」（三档密度，
-`ui_prefs.STEP_DENSITY_*`）与「这一轮还在跑时按回车」（排队 / 立即插话，`ui_prefs.BUSY_SEND_*`）。
-两行都是下拉，都走 `save_local_values` 这条既有写盘路径，**出厂值不变**（标准 8 行、排队）；
-下拉项的标签与档位表逐位对齐，行数只从 `STEP_DENSITY_LINES` 拼，不在这里写第二份数字。
    所以 `textChanged` 只重启一枚单发定时器（`PERSONA_COMMIT_MS`），失焦立刻提交，
    `commit_persona()` 是唯一出口（用户停手 / 离开触发；测试直接调它，不靠 sleep）。
 
+2026-11-30（设置瘦身第一批）：「工具步骤显示几行」那一行**删掉**了——三档与设置项都不
+再是产品面：折叠行数固定 4 行（`ui_prefs.STEP_LINES`），卡片也不再读那个键。同批删掉相邻
+的「这一轮还在跑时按回车」（Enter 恒排队、`Ctrl+Enter` 恒插话是口径不是选项）。
+
 只读事实那一行（`EXEC_SCHEDULER_DESC`）没有行标题：规格 §1.3 的表格里它那一格写的是
-「（同组只读事实一行）」，逐字文案只有说明那一句，而 `settings_copy` 本批冻结、不许新增
-字面量。于是这一行的标题留空、标题标签收起，整句话按说明那一档字号显示（`INK_3` 12px），
-读屏名取这一句本身——不为了凑一个标题去编第二句中文。
+「（同组只读事实一行）」，逐字文案只有说明那一句。于是这一行的标题留空、标题标签收起，
+整句话按说明那一档字号显示（`INK_3` 12px），读屏名取这一句本身——不为了凑一个标题去编
+第二句中文。
+
+2026-12-16（UI 专项 S 批次）：人设输入框 Tab 离开输入框（不写入制表符）；中文候选组合
+期间不启动落盘计时器、`commit_persona()` 也不写预编辑文本，候选上屏/失焦后按既有路径落盘。
+
+2026-12-15（UI 专项 S2）：本页只做两件事——`settings_copy` 里的说明按“结果在前”改写，
+行状态按真实依赖先列不可用条件（`_sync_copy`）：联网依赖「允许助手动手」、来源依赖
+联网搜索开关、旧执行方式下关闭窗口的「继续跑完」不生效且目标续作开关锁住、没有宿主时
+定时任务入口禁用并说明条件。行结构、控件对象名、配置键和默认值一个都不变；写盘仍走
+`WebSearchSettings` / `save_local_values` 两个既有入口。
 """
 
 from __future__ import annotations
@@ -42,13 +50,19 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 
+from .goal_switch import KEY as GOAL_AUTOCONTINUE_KEY
+from .goal_switch import enabled as goal_autocontinue_enabled
+from . import harness_session
+from . import turn as turn_mod
 from .persona import PERSONA_MAX_CHARS
+from .search_enable import web_search_config
 from .settings_copy import (
-    EXEC_BUSY_SEND_DESC,
-    EXEC_BUSY_SEND_ITEMS,
-    EXEC_BUSY_SEND_TITLE,
+    EXEC_AUTO_GOAL_DESC,
+    EXEC_AUTO_GOAL_TITLE,
+    EXEC_AUTO_GOAL_UNSUPPORTED,
     EXEC_CLOSE_DESC,
     EXEC_CLOSE_ITEMS,
+    EXEC_CLOSE_LEGACY_UNAVAILABLE,
     EXEC_CLOSE_TITLE,
     EXEC_GROUP_PERSONA,
     EXEC_GROUP_WEB,
@@ -57,16 +71,16 @@ from .settings_copy import (
     EXEC_PERSONA_TITLE,
     EXEC_SCHEDULER_DESC,
     EXEC_SCHEDULER_OPEN,
-    EXEC_STEP_DENSITY_DESC,
-    EXEC_STEP_DENSITY_ITEM,
-    EXEC_STEP_DENSITY_ITEMS,
-    EXEC_STEP_DENSITY_TITLE,
+    EXEC_SCHEDULER_UNAVAILABLE,
+    EXEC_SEARCH_SOURCE_DESC,
+    EXEC_SEARCH_SOURCE_DISABLED,
+    EXEC_WEB_DESC,
+    EXEC_WEB_UNAVAILABLE,
 )
 from . import theme
-from . import ui_prefs
 from .settings_rows import SettingsGroup, SettingsPage, SettingsRow
 from .settings_sections import WebSearchSettings, save_local_values
-from .settings_visual import SettingsCombo
+from .settings_visual import SettingsCombo, SettingsToggle
 
 #: 人设输入框的高度（规格 §1.3 组 3：多行文本 92px）。
 PERSONA_HEIGHT = 92
@@ -85,12 +99,30 @@ def _normalized_persona(text) -> str:
 
 
 class _PersonaEdit(QPlainTextEdit):
-    """人设输入框：失焦就提交（不等那枚 600ms 定时器）。"""
+    """人设输入框：失焦就提交；中文候选组合期间不把预编辑当正文。"""
 
     commit_requested = Signal()
+    composition_ended = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._ime_composing = False
+        # Tab 离开输入框（键盘优先），不把制表符写进人设正文。
+        self.setTabChangesFocus(True)
+
+    def composing(self) -> bool:
+        return bool(self._ime_composing)
+
+    def inputMethodEvent(self, event) -> None:  # noqa: N802 - Qt API
+        was = self._ime_composing
+        super().inputMethodEvent(event)
+        self._ime_composing = bool(str(event.preeditString() or ""))
+        if was and not self._ime_composing:
+            self.composition_ended.emit()
 
     def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802 - Qt API
         super().focusOutEvent(event)
+        self._ime_composing = False
         self.commit_requested.emit()
 
 
@@ -123,6 +155,9 @@ class ExecutionPage(SettingsPage):
 
     #: 有一行写成功了（宿主接 `SaveNotice`，与「模型」页那条 `saved` 同一条回执）。
     saved = Signal()
+    #: 自动续作开关 off→on（写盘成功之后）：宿主据此让目标控制器按引擎当前事实
+    #: 重读等着的目标。只是事件，不在这里发起任何回合。
+    goal_autocontinue_resumed = Signal()
 
     def __init__(self, config, parent=None, *, on_open_scheduler=None) -> None:
         web_search = WebSearchSettings(config)
@@ -144,7 +179,11 @@ class ExecutionPage(SettingsPage):
         persona.setFrameShape(QFrame.Shape.NoFrame)
         persona.setAccessibleName(EXEC_PERSONA_TITLE)
 
+        web_rows = web_search.rows()
         close_row = SettingsRow(EXEC_CLOSE_TITLE, EXEC_CLOSE_DESC, control=close)
+        automatic = SettingsToggle()
+        automatic.setAccessibleName(EXEC_AUTO_GOAL_TITLE)
+        automatic_row = SettingsRow(EXEC_AUTO_GOAL_TITLE, EXEC_AUTO_GOAL_DESC, control=automatic)
         # P2 附项 A-①：这一行右端一枚真入口（不再只写"去右键菜单里找"）。
         open_scheduler = QPushButton(EXEC_SCHEDULER_OPEN)
         open_scheduler.setObjectName("assistantOpenScheduler")
@@ -154,41 +193,20 @@ class ExecutionPage(SettingsPage):
             open_scheduler.clicked.connect(lambda _checked=False: on_open_scheduler())
         else:
             open_scheduler.setEnabled(False)
-            open_scheduler.setToolTip("这个窗口没有接上定时任务面板")
+            open_scheduler.setToolTip(EXEC_SCHEDULER_UNAVAILABLE)
+            open_scheduler.setAccessibleDescription(EXEC_SCHEDULER_UNAVAILABLE)
         fact_row = SettingsRow("", EXEC_SCHEDULER_DESC, action=open_scheduler)
         fact_row.title_label.hide()          # 见模块文档最后一段：这一行没有行标题
         fact_row.setAccessibleName(EXEC_SCHEDULER_DESC)
         persona_row = SettingsRow(EXEC_PERSONA_TITLE, EXEC_PERSONA_DESC, control=persona)
 
-        # 两枚界面偏好下拉（`ui_prefs`）。`data` = 这一项的真实取值，于是"选中的项"与"存着
-        # 的值"是同一个东西——不需要第二层状态机（与上面那个关窗下拉同一条做法）。
-        density = SettingsCombo()
-        density.setObjectName("assistantStepDensity")
-        density.setAccessibleName(EXEC_STEP_DENSITY_TITLE)
-        density.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        for mode in ui_prefs.STEP_DENSITY_MODES:
-            # 档位 → 标签**按键查表**（`EXEC_STEP_DENSITY_ITEMS`），不按位置 zip：漏一条
-            # 标签会在这里 KeyError（构造期就炸），重排档位也不会让标签错位。行数从档位表
-            # 拼（`EXEC_STEP_DENSITY_ITEM`）：标签里那"8 行"与卡片真正留的几行是同一个数字。
-            density.addItem(
-                EXEC_STEP_DENSITY_ITEM.format(
-                    EXEC_STEP_DENSITY_ITEMS[mode], ui_prefs.STEP_DENSITY_LINES[mode]), mode)
-        density_row = SettingsRow(EXEC_STEP_DENSITY_TITLE, EXEC_STEP_DENSITY_DESC,
-                                  control=density)
-
-        busy = SettingsCombo()
-        busy.setObjectName("assistantBusySend")
-        busy.setAccessibleName(EXEC_BUSY_SEND_TITLE)
-        busy.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        for mode in ui_prefs.BUSY_SEND_MODES:
-            busy.addItem(EXEC_BUSY_SEND_ITEMS[mode], mode)
-        busy_row = SettingsRow(EXEC_BUSY_SEND_TITLE, EXEC_BUSY_SEND_DESC, control=busy)
-
         groups = (
-            SettingsGroup(EXEC_GROUP_WEB, web_search.rows()),
-            # 两行偏好在只读事实那一行**之后**：那一条讲的是定时任务（与关窗无关的事），
-            # 用户改完关窗行为顺手看到的两条选择排在同一组尾巴上。
-            SettingsGroup(EXEC_GROUP_WINDOW, (close_row, fact_row, density_row, busy_row)),
+            SettingsGroup(EXEC_GROUP_WEB, web_rows),
+            # 这一行偏好在只读事实那一行**之后**：那一条讲的是定时任务（与关窗无关的事），
+            # 用户改完关窗行为顺手看到的那条选择排在同一个组的尾巴上。
+            # 2026-11-30：「工具步骤显示几行」那一行删除——折叠行数是产品固定值
+            # （`ui_prefs.STEP_LINES`）。
+            SettingsGroup(EXEC_GROUP_WINDOW, (close_row, fact_row, automatic_row)),
             SettingsGroup(EXEC_GROUP_PERSONA, (persona_row,)),
         )
         note = QLabel("")
@@ -200,9 +218,15 @@ class ExecutionPage(SettingsPage):
 
         self.config = config
         self.web_search = web_search
+        self.web_row, self.search_source_row = web_rows
         self.close_combo = close
-        self.density_combo = density
-        self.busy_combo = busy
+        self.close_row = close_row
+        self.goal_autocontinue_toggle = automatic
+        # 这一行的说明会在旧执行方式下改口（见 `refresh`）：留住行本身才换得掉。
+        self.automatic_row = automatic_row
+        self.scheduler_row = fact_row
+        self.persona_row = persona_row
+        automatic.clicked.connect(self._on_autocontinue_clicked)
         self.persona_edit = persona
         self.note = note
         self.web_search.setParent(self)
@@ -214,18 +238,15 @@ class ExecutionPage(SettingsPage):
             for row in group.rows:
                 row.installEventFilter(self._grow)
         persona.textChanged.connect(self._restart_persona_timer)
+        persona.composition_ended.connect(self._restart_persona_timer)
         persona.commit_requested.connect(self.commit_persona)
         close.activated.connect(self._on_close_activated)
-        density.activated.connect(lambda _index: self._on_pref_activated(
-            density, ui_prefs.STEP_DENSITY_KEY, ui_prefs.step_density))
-        busy.activated.connect(lambda _index: self._on_pref_activated(
-            busy, ui_prefs.BUSY_SEND_KEY, ui_prefs.busy_send_mode))
         web_search.save_succeeded.connect(self._on_written)
         web_search.save_failed.connect(self._on_failed)
+        web_search._web_search_enabled.toggled.connect(lambda _checked: self._sync_copy())
         if config is None:
             close.setEnabled(False)
-            density.setEnabled(False)
-            busy.setEnabled(False)
+            automatic.setEnabled(False)
             persona.setEnabled(False)
         self.refresh()
 
@@ -239,17 +260,12 @@ class ExecutionPage(SettingsPage):
         self.web_search.refresh_web_search()
         if self.config is None:
             return
+        self._sync_copy()
+        self._sync_autocontinue()
         keep = bool(self.config.get("assistant_keep_running_on_close", False))
         index = self.close_combo.findData(keep)
         if index >= 0:
             self.close_combo.setCurrentIndex(index)
-        # 两个界面偏好：回显的是**读函数**给出的那一档（脏值 / 未设置都会落到出厂档），
-        # 所以下拉里选中项与卡片/输入区真正用的那一档永远是同一档。
-        for combo, current in ((self.density_combo, ui_prefs.step_density(self.config)),
-                               (self.busy_combo, ui_prefs.busy_send_mode(self.config))):
-            index = combo.findData(current)
-            if index >= 0:
-                combo.setCurrentIndex(index)
         if self.persona_edit.hasFocus() or self._persona_timer.isActive():
             return
         stored = _normalized_persona(self.config.get("assistant_persona", ""))
@@ -258,6 +274,67 @@ class ExecutionPage(SettingsPage):
             self.persona_edit.setPlainText(stored)
             self.persona_edit.blockSignals(blocking)
 
+    def _set_row_copy(self, row, text: str) -> None:
+        """只换一行的说明文字与读屏描述，并按新文案高度当场重算行几何。"""
+        if row.description_text == text:
+            return
+        row.description_text = text
+        row.desc_label.setText(text)
+        row.setAccessibleDescription(text)
+        for widget in (row.control, row.action):
+            if widget is not None:
+                widget.setAccessibleDescription(text)
+        row.sync_height()
+
+    def _sync_copy(self) -> None:
+        """按当前配置刷新本页说明：结果在前，不可用时条件句排在效果说明之前。"""
+        if self.config is None:
+            return
+        tools_on = turn_mod.capability_facts(self.config).tools
+        self._set_row_copy(
+            self.web_row,
+            EXEC_WEB_DESC if tools_on else EXEC_WEB_UNAVAILABLE + "\n" + EXEC_WEB_DESC,
+        )
+        enabled = bool(web_search_config(self.config).get("enabled", False))
+        self._set_row_copy(
+            self.search_source_row,
+            EXEC_SEARCH_SOURCE_DESC if enabled
+            else EXEC_SEARCH_SOURCE_DISABLED + "\n" + EXEC_SEARCH_SOURCE_DESC,
+        )
+        self._set_row_copy(
+            self.close_row,
+            EXEC_CLOSE_DESC if self.autocontinue_supported()
+            else EXEC_CLOSE_LEGACY_UNAVAILABLE + "\n" + EXEC_CLOSE_DESC,
+        )
+
+    def autocontinue_supported(self) -> bool:
+        """这一轮的引擎**有没有**自动续作那条执行链（只有内置引擎有）。"""
+        if self.config is None:
+            return False
+        return harness_session.engine_mode(self.config) != harness_session.ENGINE_OFF
+
+    def _sync_autocontinue(self) -> None:
+        """开关只在**真能续作**的执行方式下可拨；否则锁住，并把原因写在那一行上。
+
+        改前（审计榜第 7 条）：旧引擎下这一行照常可拨，拨完状态行报「已保存」，而它背后
+        没有任何执行链——用户反复调也调不出一次续作。锁住 + 写明条件，是这一行唯一诚实的
+        样子；不隐藏是因为"为什么没有"也该看得见。
+        """
+        supported = self.autocontinue_supported()
+        base = EXEC_AUTO_GOAL_DESC
+        self.goal_autocontinue_toggle.setChecked(goal_autocontinue_enabled(self.config))
+        self.goal_autocontinue_toggle.setEnabled(supported)
+        if supported:
+            self.goal_autocontinue_toggle.setToolTip("")
+            self.goal_autocontinue_toggle.setAccessibleDescription(base)
+            self._set_row_copy(self.automatic_row, base)
+            return
+        # 不可用先列条件：旧执行方式的条件句在前，预算与续作说明在后（审计 P2-03）。
+        note = EXEC_AUTO_GOAL_UNSUPPORTED + "\n" + base
+        self.goal_autocontinue_toggle.setToolTip(EXEC_AUTO_GOAL_UNSUPPORTED)
+        self.goal_autocontinue_toggle.setAccessibleDescription(EXEC_AUTO_GOAL_UNSUPPORTED)
+        self._set_row_copy(self.automatic_row, note)
+
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         """切回本页时重读一次（别的入口可能在这期间改过配置）。"""
         super().showEvent(event)
@@ -265,23 +342,24 @@ class ExecutionPage(SettingsPage):
 
     # ------------------------------------------------------------------ 写
     def _restart_persona_timer(self) -> None:
-        """打了一个字：把落盘再往后推一个 `PERSONA_COMMIT_MS`（停手才写）。"""
+        """打了一个字：把落盘再往后推一个 `PERSONA_COMMIT_MS`（停手才写）。
+
+        中文候选组合中不启动落盘计时器：预编辑还不是正文，停手落盘会把半句拼音
+        或上一段文字提前写盘。
+        """
+        if self.persona_edit.composing():
+            self._persona_timer.stop()
+            return
         self._persona_timer.start()
 
-    def _on_pref_activated(self, combo, key: str, read) -> None:
-        """两枚界面偏好下拉的共同写入口：换项即写，值没变就什么都不做。
-
-        `read(config)` 是"这个键现在的真实取值"（`ui_prefs` 的读函数）。拿它比对是为了
-        "没变不写盘、不报已保存"——与「关闭助手窗口后」那一行同一条口径；也正因为读的是
-        读函数而不是 `config.get`，脏值（手改成未知档）在一次"选回标准"之后会被真正写成
-        标准，而不是被当成"没变"卡住。
-        """
-        if self.config is None:
+    def _on_autocontinue_clicked(self, value: bool) -> None:
+        was = goal_autocontinue_enabled(self.config)
+        if not self._finish(save_local_values(self.config, {GOAL_AUTOCONTINUE_KEY: value})):
+            self.refresh()
             return
-        value = str(combo.currentData() or "")
-        if not value or value == read(self.config):
-            return
-        self._finish(save_local_values(self.config, {key: value}))
+        if value and not was:
+            # off→on 是一次既有事件：控制器按引擎当前事实重读等着的目标（见宿主接线）。
+            self.goal_autocontinue_resumed.emit()
 
     def _on_close_activated(self, index: int) -> None:
         if self.config is None or index < 0:
@@ -293,6 +371,9 @@ class ExecutionPage(SettingsPage):
 
     def commit_persona(self) -> bool:
         """把人设当场落盘（失焦 / 停手 / 测试显式调）。返回是否写成功。"""
+        if self.persona_edit.composing():
+            self._persona_timer.stop()
+            return False
         self._persona_timer.stop()
         if self.config is None:
             return False
@@ -317,10 +398,12 @@ class ExecutionPage(SettingsPage):
         同一次事件循环里，回执因此仍然只出现一次；这里不去拆那条老线：它是"这一节自己
         能报成功"的唯一入口，拆掉要改一个本批冻结的宿主。
         """
+        self._sync_copy()
         self.note.clear()
         self.note.hide()
         self.saved.emit()
 
     def _on_failed(self, error: str) -> None:
+        self._sync_copy()
         self.note.setText(str(error))
         self.note.show()

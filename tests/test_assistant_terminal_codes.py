@@ -698,13 +698,13 @@ def test_the_missing_criterion_line_does_not_hand_the_user_homework():
     fix = terminal_report.PENDING_CRITERION_FIX
     for forbidden in ("在提交里声明", "verification 命令", "补法：", "就在这里写"):
         assert forbidden not in fix, (forbidden, fix)
-    assert "不会被判成完成" in fix, fix
-    assert "没有独立核验" in fix, fix
+    assert "不会被标成完成" in fix, fix
+    assert "没有独立核验" not in fix and "判据" not in fix, fix
 
     detail = terminal_report.pending_items_detail(
         [{"code": "verification_inconclusive"}])
     assert "在提交里声明" not in detail, detail
-    assert "不会被判成完成" in detail, detail
+    assert "不会被标成完成" in detail, detail
     # 真正点名的那一条照旧如实呈现（不能因为改了措辞就把它吞掉）
     assert "verification_inconclusive" in detail or "原话" in detail, detail
 

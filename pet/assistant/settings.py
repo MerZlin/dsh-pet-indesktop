@@ -1,29 +1,32 @@
 # -*- coding: utf-8 -*-
-"""「高级」页（设置页重构 B3）：三组、九行、改完即写。
+"""「高级」页（设置页重构 B3，S6 补引擎分域与允许动手影响）：三组、九行、改完即写。
 
 规格：`D:/dsh-pet-4.5/evidence/45/SETTINGS-REBUILD-SPEC-2026-11-21.md` §1.5（三组与逐字
-文案）、§2.3/§2.4（轮数上限与额外可读目录：产品没有写入面）、§2.5（#20–#28）、§2.6
-（#29–#36）、§5 B3。
+文案）、§2.3/§2.4（轮数上限与额外可读目录）、§2.5（#20–#28）、§2.6（#29–#36）、§5 B3；
+S6：`ui-overhaul/DESIGN-DIRECTION.md`「高级、目录与迁移」。
 
 这一页以前是"旧抽屉平铺"：五张卡 + 一层「更多」折叠 + 页脚「保存/撤销改动」+ 一整套草稿
 机制。现在它是四页之一（左列「高级」），按用户目标分三组：
 
-    执行引擎（谁跑这一轮 / 能不能动手 / 写文件问不问 / 两个超时）
+    执行引擎（能不能动手 + 开着的影响 / 写文件问不问 / 两个超时）
     工具（工具管理、旧引擎配方：两条一次性入口）
-    诊断与数据（默认收起：七行只读事实 + 旧引擎写入目录 + 旧数据迁移）
+    诊断与数据（默认收起：内置引擎事实 / 旧引擎事实 / 两种引擎共用事实；
+                旧引擎目录只在旧引擎下出现；迁移入口两种引擎都保留）
 
 四条口径：
 
 1. **行结构只有一套**：三组都用 `settings_rows.SettingsPage/SettingsGroup/SettingsRow`
-   造；本页不 `card()`、不自己摆布局、不画分组线。中文字面量一个都不写在这里——全部
-   取自 `settings_copy`（四页逐字文案的唯一出处）。
+   造；本页不 `card()`、不自己摆布局、不画分组线。原有逐字文案全部取自 `settings_copy`
+   （四页逐字文案的唯一出处）；S6 新增的「开着的影响」与诊断分节标题因
+   `settings_copy.py` 不在本批写集里，放在本模块顶部常量并保持无内部术语。
 2. **没有保存按钮**（§1.0 第 4 条：偏好即时）。每改一个控件就当场写：成功发
    `settings_saved`（宿主那枚 `SaveNotice` 是唯一回执），失败写进页脚那一行且**不发**
    成功信号。
 3. **写盘路径都是既有的**：普通键走 `settings_sections.save_local_values`
    （`config.set` + 落盘 + 失败回滚**写意图**）；写文件档位那条授权键走本模块既有的
    `_apply_write_trust`（先落盘、后生效 + 回滚不产生写意图）；MCP 超时走
-   `mcp_settings.McpSettings.upsert`（`ToolTimingSettings` 那份）。**没有第二个写入者。**
+   `mcp_settings.McpSettings.upsert`（`ToolTimingSettings` 那份）；额外可读目录走
+   `extra_read_dirs.write_roots`（同一个 `save_local_values`）。**没有第二个写入者。**
 4. **权限档位只在顶栏**（§1.0 第 5 条）：`chat_agent_exec_trust_mode` 那一行、页内确认条、
    「已生效：…」全部删除；`chat_agent_write_enabled` / `chat_agent_exec` 两枚开关也从
    用户面移除（§2.5 #21/#22）——键、默认值与运行时读侧一个字节都没动，它们的当前值在
@@ -32,8 +35,10 @@
 **兼容缝（不是死代码，谁在调都写着）**：`panel.py` 仍在调 `activate()`
 （`:3015`）/ `sync_pending()`（`:3295`）/ `stash_pending()`（`:7465`）/ `is_dirty()`
 （`:3544`）与模块级的 `has_stashed_draft()`（`:3548`），`settings_host.py` 仍在调
-`use_inline_layout()`（`:220`）。这几处是空实现（脏恒 False），调用方因此一个字节都不用
-改；每个方法的 docstring 都写着"这是兼容 seam + 谁在调"，删的时候两处一起改。
+`use_inline_layout()`（`:220`）。除 `stash_pending()` 外是空实现（脏恒 False）；
+`stash_pending()` 在关窗收口时把仍在排队/加载期的模型写盘连接交给存活控制器持有到
+最后一笔，调用方因此一个字节都不用改；每个方法的 docstring 都写着"这是兼容 seam +
+谁在调"，删的时候两处一起改。
 """
 
 from __future__ import annotations
@@ -55,8 +60,6 @@ from PySide6.QtWidgets import (
 
 from . import settings_diagnostics, theme
 from .settings_copy import (
-    ADVANCED_ENGINE_DESC,
-    ADVANCED_ENGINE_TITLE,
     ADVANCED_GROUP_DIAG,
     ADVANCED_GROUP_ENGINE,
     ADVANCED_GROUP_TOOLS,
@@ -81,6 +84,7 @@ from .settings_rows import (
     SettingsGroup,
     SettingsPage,
     SettingsRow,
+    sync_height,
 )
 from .settings_visual import CONTENT_WIDTH
 from .settings_sections import ToolTimingSettings, save_local_values
@@ -121,11 +125,11 @@ CAPABILITY_STATES = (
 CAPABILITY_SOURCE_PREFIX = "来源："
 
 #: 这一页造出来的那几枚控件在 ``rows`` 里的行键（既有 objectName 一律保留：测试、
-#: 截图脚本与「点设置 → 迁移」那条线都按它们找）。
-ROW_ENGINE = "assistant_harness_engine"
+#: 截图脚本与「点设置 → 迁移」那条线都按它们找）。2026-11-30 起 `assistant_harness_engine`
+#: 不再有行（开关删除，读取保留），所以 `ROW_ENGINE` 也一起删了。
+ROW_TOOLS_GATE = "chat_agent_tools"
 #: 「现在应用」那枚按钮的字（唯一出处）。
 APPLY_ENGINE_TEXT = "现在应用"
-ROW_TOOLS_GATE = "chat_agent_tools"
 ROW_WRITE_TRUST = "chat_agent_write_trust_mode"
 ROW_WRITE_ROOT = "chat_agent_write_root"
 ROW_MANAGE = "assistant_ai_settings"
@@ -134,6 +138,18 @@ ROW_MIGRATION = "assistant_migration_entry"
 
 #: 诊断组里那块内容的 objectName（只读事实 + 写入目录 + 迁移入口都在里面）。
 DIAGNOSTICS_OBJECT = "assistant-settings-diagnostics"
+
+#: 高级页的引擎影响说明与诊断分节标题：先说开着能做什么、再点明两种引擎各自受什么约束
+#: （权限档 / 旧写入目录与写授权）；原有逐字契约（`ADVANCED_TOOLS_GATE_DESC` 等）继续从
+#: `settings_copy` 取。诊断组默认折叠，刷新/切引擎读回不改变折叠态。
+TOOLS_IMPACT_COPY = (
+    "开着时，助手可以读写文件、运行命令、建定时任务和读网页；"
+    "能用到哪一步由当前引擎与权限档决定：内置引擎按审批档，旧引擎另看旧写入目录与写授权。"
+)
+DIAG_HEADING_BUILTIN = "内置引擎"
+DIAG_HEADING_LEGACY = "旧引擎"
+DIAG_HEADING_SHARED = "两种引擎共用"
+DIAG_HEADING_DIRS = "旧引擎目录"
 
 
 class WriteTrustPicker(QFrame):
@@ -276,11 +292,10 @@ def verify_mode_facts(config) -> tuple[str, str]:
     if spec is None:
         if text:
             return VERIFY_MODE_OFF, (
-                "已显式关掉独立验证（off/none/false/0/no）：这一轮不会被判成完成，"
+                "已关闭验证（off/none/false/0/no）：这一轮不做检查，"
                 "缺什么就如实说什么。")
         return VERIFY_MODE_UNSET, (
-            "没有声明判据：Harness 不会替你补一份产物判据，这一轮照常交付，"
-            "界面写「已答复，未独立核验」。")
+            "没有设置验证：这一轮不做额外检查，照常给出答复。")
     mode = str(spec.get("mode") or "command").strip().lower()
     if mode == "artifacts":
         return "artifacts", (
@@ -288,13 +303,6 @@ def verify_mode_facts(config) -> tuple[str, str]:
             "没有做功能验证——它不是「测试通过」。")
     command = " ".join(str(item) for item in (spec.get("command") or ()))
     return "command", f"命令档：真的跑一次进程，退出码非 0 就是没通过（{command}）。"
-
-
-def harness_timeout_facts(config) -> float:
-    """单回合等待上限（秒）：读 `harness_session.terminal_timeout` 那一份。"""
-    from . import harness_session as session_mod
-
-    return float(session_mod.terminal_timeout(config))
 
 
 @dataclass(frozen=True)
@@ -495,17 +503,13 @@ def capability_inventory(config) -> tuple[CapabilityFact, ...]:
         "broken": CAPABILITY_UNAVAILABLE,
     }.get(verify_mode, CAPABILITY_UNCONFIGURED)
     rows.append(CapabilityFact(
-        "验证判据", verify_state, verify_detail, "assistant_harness_verify"))
+        "验证方式", verify_state, verify_detail, "assistant_harness_verify"))
 
     if is_harness:
         tier = session_mod.approval_mode(config)
         rows.append(CapabilityFact(
             "审批档", CAPABILITY_ENABLED, f"{tier}：{approval_copy(tier)}",
             "assistant_harness_approval"))
-        rows.append(CapabilityFact(
-            "单回合上限", CAPABILITY_ENABLED,
-            f"{harness_timeout_facts(config):.0f} 秒；到点就按「没等到」结束这一轮。",
-            "assistant_harness_timeout"))
         binary_state, binary_detail = _harness_binary_state()
         rows.append(CapabilityFact("Harness 可执行文件", binary_state, binary_detail,
                                    "PET_HARNESS_BIN / 构建产物"))
@@ -590,8 +594,7 @@ def harness_scope_hint(config) -> str:
         # 判据写坏只坏这一项：这一行讲的是"下一回合按什么跑"，不该因为它整行读不出来
         # （与能力清单同一条按行收口的规则，W30-N07）。
         verify_mode = "写坏了（这一轮不提交）"
-    return (f"当前引擎：{engine_name}；审批 {tier} · 验证 {verify_mode} · "
-            f"单回合 {harness_timeout_facts(config):.0f} 秒（这三项就是下一回合真正生效的值）。")
+    return f"当前引擎：{engine_name}；审批 {tier} · 验证 {verify_mode}。"
 
 
 def _hairline(parent: QWidget) -> QWidget:
@@ -666,7 +669,6 @@ class AssistantSettingsDrawer(SettingsPage):
         QObject 部分还不存在——在那一刻碰 `self.某个 Signal` 会把它绑到一个空源上，
         之后永远抛 `RuntimeError: Signal source has been deleted`。
         """
-        self._engine_toggle.clicked.connect(self._save_execution_switch)
         self._tools_toggle.clicked.connect(
             lambda checked: self._write({"chat_agent_tools": bool(checked)}))
         self._write_trust.chosen.connect(self._on_write_trust_clicked)
@@ -714,11 +716,28 @@ class AssistantSettingsDrawer(SettingsPage):
         """造三组（+ 页脚失败说明）。**不碰 `self` 作为父控件**：本方法在
         `SettingsPage.__init__` 之前跑，`self` 的 C++ 对象还不存在。"""
         # ---- 组 1「执行引擎」-------------------------------------------------
-        self._engine_toggle = SettingsToggle()
-        self._engine_toggle.setObjectName("assistantHarnessEngine")
-        engine_row = self._row(ROW_ENGINE, ADVANCED_ENGINE_TITLE, ADVANCED_ENGINE_DESC,
-                               control=self._engine_toggle)
-        # 行内提示（重启后生效 / 写盘失败）：平时为空且不占位
+        # 2026-11-30（设置瘦身第一批）：组内第一行原本是「用内置引擎运行」开关（`ROW_ENGINE`），
+        # 那一行删掉了。产品口径是"默认内置引擎"，而**读取保留**——`harness_session.engine_mode`
+        # 仍认 `assistant_harness_engine`，显式选过旧引擎（`off`）的用户继续走旧引擎，只是不再
+        # 有开关可拨：审计点名的那批用户没有被强制切走。
+        self._tools_toggle = SettingsToggle()
+        self._tools_toggle.setObjectName("assistantChatAgentTools")
+        tools_row = self._row(ROW_TOOLS_GATE, ADVANCED_TOOLS_GATE_TITLE,
+                              ADVANCED_TOOLS_GATE_DESC, control=self._tools_toggle)
+        self.tools_impact_note = QLabel(TOOLS_IMPACT_COPY, tools_row.copy)
+        self.tools_impact_note.setObjectName("settings-row-desc")
+        self.tools_impact_note.setWordWrap(True)
+        self.tools_impact_note.setFont(theme.sans_font(theme.AUX_PX))
+        # 标题 → 开着的影响 → 原有关掉说明：先说影响，再补关掉后的结果。
+        tools_row.copy.layout().insertWidget(1, self.tools_impact_note)
+        combined = f"{TOOLS_IMPACT_COPY} {ADVANCED_TOOLS_GATE_DESC}"
+        tools_row.setAccessibleDescription(combined)
+        if tools_row.control is not None:
+            tools_row.control.setAccessibleDescription(combined)
+
+        # 行内提示（重启后生效 / 写盘失败）：平时为空且不占位。
+        # 它原来挂在引擎那一行上；引擎行删除后挂在组内第一行（工具开关）上。提示**内容**
+        # 一个字没变：它说的是运行模式（exec tier）改了要重启，与引擎开关无关。
         self.execution_switch_note = QLabel("")
         #: P2 附项 A-④：需要重启的那点差别，页内给一枚「现在应用」（收口旧接线 →
         #: 下一次派发按新配置重建）。改前只有一句"重启后生效"，用户只能自己重启应用。
@@ -731,34 +750,30 @@ class AssistantSettingsDrawer(SettingsPage):
         self.execution_switch_note.setObjectName("assistant-settings-help")
         self.execution_switch_note.setWordWrap(True)
         self.execution_switch_note.hide()
-        self.apply_engine_button.hide()
-        engine_row.copy.layout().addWidget(self.execution_switch_note)
-        engine_row.copy.layout().addWidget(
+        tools_row.copy.layout().addWidget(self.execution_switch_note)
+        tools_row.copy.layout().addWidget(
             self.apply_engine_button, 0, Qt.AlignmentFlag.AlignLeft)
 
-        self._tools_toggle = SettingsToggle()
-        self._tools_toggle.setObjectName("assistantChatAgentTools")
-        tools_row = self._row(ROW_TOOLS_GATE, ADVANCED_TOOLS_GATE_TITLE,
-                              ADVANCED_TOOLS_GATE_DESC, control=self._tools_toggle)
-
         self._write_trust = WriteTrustPicker()
-        write_trust_row = self._row(ROW_WRITE_TRUST, ADVANCED_WRITE_TRUST_TITLE,
-                                    ADVANCED_WRITE_TRUST_DESC, control=self._write_trust)
+        write_trust_row = self._row(
+            ROW_WRITE_TRUST, ADVANCED_WRITE_TRUST_TITLE,
+            f"只对旧引擎生效，不影响内置引擎的写入或审批。{ADVANCED_WRITE_TRUST_DESC}",
+            control=self._write_trust,
+        )
 
         from .agent_pages import page_for_mcp
 
-        self.timing = ToolTimingSettings(self.config, page_for_mcp(self.config), None)
-        turn_row, mcp_row = self.timing.rows()
+        self.timing = ToolTimingSettings(page_for_mcp(self.config))
+        (mcp_row,) = self.timing.rows()
         # 这一页的字号是 12/13/14 三档（行标题 13、说明 12）。下拉与数字框不是 QLabel/
         # QAbstractButton，宿主那条 `QLabel / QAbstractButton { font-size }` 规则盖不到它们，
         # 于是它们会退回应用默认字号（点值，`pixelSize() == -1`）——整页因此多出第五档。
-        # 显式给这三枚控件本页的档位（B7 收口时若 QSS 补了规则，这里留着也不冲突）。
-        for control in (self.timing.turn, self.timing.server, self.timing.timeout):
+        # 显式给这两枚控件本页的档位（B7 收口时若 QSS 补了规则，这里留着也不冲突）。
+        for control in (self.timing.server, self.timing.timeout):
             control.setFont(theme.sans_font(theme.AUX_PX))
-        self._rows_by_key["assistant_harness_timeout"] = turn_row
         self._rows_by_key["assistant_mcp_timeout"] = mcp_row
         engine_group = SettingsGroup(ADVANCED_GROUP_ENGINE, (
-            engine_row, tools_row, write_trust_row, turn_row, mcp_row,
+            tools_row, write_trust_row, mcp_row,
         ))
 
         # ---- 组 2「工具」-----------------------------------------------------
@@ -780,9 +795,15 @@ class AssistantSettingsDrawer(SettingsPage):
         content_layout.setSpacing(0)
         #: 七行只读事实（内容由 `refresh()` 填，句式来自 `settings_copy`）
         self.fact_labels: list[QLabel] = []
-        for index in range(len(settings_diagnostics.facts(self.config))):
-            if index:
-                content_layout.addWidget(_hairline(diag_content))
+        self._diag_separators: list[QWidget] = []
+
+        def add_sep() -> QWidget:
+            sep = _hairline(diag_content)
+            content_layout.addWidget(sep)
+            self._diag_separators.append(sep)
+            return sep
+
+        def add_fact() -> QLabel:
             label = QLabel("", diag_content)
             label.setObjectName("settings-row-desc")
             label.setWordWrap(True)
@@ -790,15 +811,43 @@ class AssistantSettingsDrawer(SettingsPage):
                                      0, theme.SETTINGS_ROW_PAD_Y)
             content_layout.addWidget(label)
             self.fact_labels.append(label)
+            return label
 
+        add_fact()                                  # 0 执行引擎（通用）
+        add_sep()                                   # 0
+        self.diag_builtin_heading = self._diag_heading(
+            diag_content, DIAG_HEADING_BUILTIN)
+        content_layout.addWidget(self.diag_builtin_heading)
+        add_fact()                                  # 1 审批（内置引擎）
+        add_sep()                                   # 1
+        add_fact()                                  # 2 验证（内置引擎）
+        add_sep()                                   # 2
+        self.diag_legacy_heading = self._diag_heading(
+            diag_content, DIAG_HEADING_LEGACY)
+        content_layout.addWidget(self.diag_legacy_heading)
+        add_fact()                                  # 3 工具轮数上限（旧引擎）
+        add_sep()                                   # 3
+        add_fact()                                  # 4 额外可读目录（旧引擎）
+        add_sep()                                   # 4
+        self.diag_shared_heading = self._diag_heading(
+            diag_content, DIAG_HEADING_SHARED)
+        content_layout.addWidget(self.diag_shared_heading)
+        add_fact()                                  # 5 搜索来源（通用）
+        add_sep()                                   # 5
+        add_fact()                                  # 6 允许写文件/执行命令（通用）
+        add_sep()                                   # 6（下方：旧引擎目录 / 迁移）
+
+        self.diag_dirs_heading = self._diag_heading(
+            diag_content, DIAG_HEADING_DIRS)
+        content_layout.addWidget(self.diag_dirs_heading)
         #: P2 附项 A-②：「额外可读目录」在页内加/删（同一条既有键、同一个 writer）。
         from .extra_read_dirs import ExtraReadDirsEditor
 
         self.extra_read_dirs = ExtraReadDirsEditor(self.config, diag_content)
         self.extra_read_dirs.setObjectName("assistantExtraReadDirsEditor")
         self.extra_read_dirs.changed.connect(self._refresh_diagnostics)
-        content_layout.addWidget(_hairline(diag_content))
         content_layout.addWidget(self.extra_read_dirs)
+        add_sep()                                   # 7
 
         self._write_root = SettingsLineEdit()
         self._write_root.setObjectName("assistantChatAgentWriteRoot")
@@ -812,18 +861,20 @@ class AssistantSettingsDrawer(SettingsPage):
         self.write_root_restart_note.setWordWrap(True)
         self.write_root_restart_note.hide()
         write_root_row.copy.layout().addWidget(self.write_root_restart_note)
+        content_layout.addWidget(write_root_row)
+        add_sep()                                   # 8
 
         self._migration_btn = self._action_button("assistantMigrationBtn",
                                                   ADVANCED_MIGRATION_ACTION,
                                                   ADVANCED_MIGRATION_TITLE)
         migration_row = self._row(ROW_MIGRATION, ADVANCED_MIGRATION_TITLE,
                                   ADVANCED_MIGRATION_DESC, action=self._migration_btn)
-
-        content_layout.addWidget(_hairline(diag_content))
-        content_layout.addWidget(write_root_row)
-        content_layout.addWidget(_hairline(diag_content))
         content_layout.addWidget(migration_row)
+        self._write_root_row = write_root_row
+        self._migration_row = migration_row
+        self._diagnostics_builtin: bool | None = None
         diag_group = SettingsGroup(ADVANCED_GROUP_DIAG, (), detail=diag_content)
+        self._diag_content = diag_content
 
         # ---- 页脚：写盘失败的那一句（成功由宿主的 `SaveNotice` 给回执）----------
         note = QLabel("")
@@ -831,6 +882,22 @@ class AssistantSettingsDrawer(SettingsPage):
         note.setWordWrap(True)
         note.hide()
         return (engine_group, tools_group, diag_group), note
+
+    @staticmethod
+    def _diag_heading(parent: QWidget, text: str) -> QWidget:
+        """诊断区里的分节标题（容器包一个 13px QLabel，保持原事实行的直接子项顺序）。"""
+        holder = QWidget(parent)
+        holder.setObjectName("assistantDiagnosticsScope")
+        layout = QVBoxLayout(holder)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(0)
+        label = QLabel(text, holder)
+        label.setObjectName("settings-row-title")
+        label.setWordWrap(True)
+        label.setAccessibleName(text)
+        layout.addWidget(label)
+        holder.hide()
+        return holder
 
     @staticmethod
     def _action_button(object_name: str, text: str, accessible: str) -> QPushButton:
@@ -849,13 +916,8 @@ class AssistantSettingsDrawer(SettingsPage):
         cfg = self.config
         if cfg is None:
             return
-        from . import harness_session as session_mod
-
-        try:
-            built_in = session_mod.engine_mode(cfg) != session_mod.ENGINE_OFF
-        except Exception:  # noqa: BLE001 - 读不出来按出厂（内置）显示
-            built_in = True
-        self._engine_toggle.setChecked(built_in)
+        # 引擎开关那一行已删（2026-11-30）：不再有 `_engine_toggle` 要回填；`refresh` 只
+        # 按配置重填**还留在页上**的控件。
         self._tools_toggle.setChecked(bool(cfg.get("chat_agent_tools", True)))
         self._write_root.setText(str(cfg.get("chat_agent_write_root", "") or ""))
         self.timing.refresh()
@@ -880,9 +942,36 @@ class AssistantSettingsDrawer(SettingsPage):
         self.outer.setContentsMargins(side, 0, side, 0)
 
     def _refresh_diagnostics(self) -> None:
-        for label, text in zip(self.fact_labels,
-                               settings_diagnostics.facts(self.config), strict=True):
-            label.setText(text)
+        scoped = settings_diagnostics.scoped_facts(self.config)
+        built_in = settings_diagnostics.uses_builtin_engine(self.config)
+        for label, fact in zip(self.fact_labels, scoped, strict=True):
+            label.setText(fact.text)
+            applies = (
+                fact.scope == settings_diagnostics.FACT_BOTH
+                or (built_in and fact.scope == settings_diagnostics.FACT_BUILTIN)
+                or (not built_in and fact.scope == settings_diagnostics.FACT_LEGACY)
+            )
+            label.setVisible(applies)
+        self._apply_engine_scope(built_in)
+
+    def _apply_engine_scope(self, built_in: bool) -> None:
+        """诊断与目录按当前引擎分开：内置引擎只看内置事实，旧引擎才出现旧目录。"""
+        if self._diagnostics_builtin == built_in:
+            return
+        self._diagnostics_builtin = built_in
+        legacy = not built_in
+        self.diag_builtin_heading.setVisible(built_in)
+        self.diag_legacy_heading.setVisible(legacy)
+        self.diag_shared_heading.setVisible(True)
+        self.diag_dirs_heading.setVisible(legacy)
+        self.extra_read_dirs.setVisible(legacy)
+        self._write_root_row.setVisible(legacy)
+        self._migration_row.setVisible(True)
+        # 0..8 九个分隔：内置引擎去掉隐藏事实与旧目录之间的线，只留 0/1/2/5/6。
+        visible_separators = {0, 1, 2, 5, 6} if built_in else {0, 3, 4, 5, 6, 7, 8}
+        for index, separator in enumerate(self._diag_separators):
+            separator.setVisible(index in visible_separators)
+        sync_height(self._diag_content)
 
     def section_titles(self) -> list[str]:
         """三组的标题（按屏上顺序；测试与自审读它）。"""
@@ -905,10 +994,13 @@ class AssistantSettingsDrawer(SettingsPage):
         row.setAccessibleDescription(str(text))
 
     def _refresh_execution_note(self) -> None:
-        """引擎那一行的行内提示：只在"启动参数与配置不一致"时出现（重启后生效）。
+        """组内那行提示：只在"启动参数与配置不一致"时出现（重启后生效）。
 
         写盘失败不写在这里：失败是**这一次操作**的结果，统一落在页脚那一行（与
         联网/人设两页同一条口径），否则同一句反馈会长出两个出处。
+
+        它挂在组内第一行（`ROW_TOOLS_GATE`，引擎行删除后的第一行）上，所以这里同步的
+        也是那一行的高度。
         """
         text = self._execution_mode_restart_copy()
         self.execution_switch_note.setText(text)
@@ -916,7 +1008,7 @@ class AssistantSettingsDrawer(SettingsPage):
         self.apply_engine_button.setVisible(bool(text))
         # 提示行显隐会改变本行的高：行是 Fixed 策略，父布局缓存了上一次的 sizeHint，
         # 光靠 `setVisible` 收不回去（见 `settings_rows.sync_height` 的实测）。
-        row = self._rows_by_key.get(ROW_ENGINE)
+        row = self._rows_by_key.get(ROW_TOOLS_GATE)
         if row is not None:
             row.sync_height()
 
@@ -985,13 +1077,6 @@ class AssistantSettingsDrawer(SettingsPage):
     def _on_failed(self, error: str) -> None:
         self.note.setText(str(error))
         self.note.show()
-
-    def _save_execution_switch(self, checked) -> None:
-        from .harness_session import ENGINE_DEFAULT, ENGINE_OFF
-
-        value = ENGINE_DEFAULT if checked else ENGINE_OFF
-        self._write({"assistant_harness_engine": value})
-        self._refresh_execution_note()
 
     def _apply_engine_now(self) -> None:
         """「现在应用」：把引擎/执行档的改动**现在**应用掉（复用 lane 的收口 + 懒建）。
@@ -1131,7 +1216,19 @@ class AssistantSettingsDrawer(SettingsPage):
         """面板切回对话页时调（`panel.py::AssistantPanel.back_to_conversation`）。**空实现**：没有待保存状态可广播。"""
 
     def stash_pending(self) -> None:
-        """面板关窗时调（`panel.py::AssistantPanel._release`）。**空实现**：值已经落盘，没有草稿要交接。"""
+        """面板关窗时调（`panel.py::AssistantPanel._release`）。即时写入已经提交；若模型
+        写盘或加载期提交还在排队，把真实 lane 连接交给存活控制器持有到最后一笔收口。"""
+        try:
+            from .ai_settings_entry import host_of
+
+            host = host_of(self)
+            settings_host = getattr(host, "settings_host", None)
+            window = getattr(settings_host, "_ai_window", None)
+            hold = getattr(window, "_hold_connection_for_close", None)
+            if callable(hold):
+                hold(host)
+        except Exception:  # noqa: BLE001 - 关窗收口不许因为交接连接而抛
+            log.warning("关窗交接模型写盘连接失败（已忽略）", exc_info=True)
 
     def use_inline_layout(self) -> None:
         """宿主装配时调（`settings_host.py::SettingsHost.__init__`）。**空实现**：这一页自己就是
@@ -1157,7 +1254,6 @@ __all__ = [
     "APPROVAL_CHOICES",
     "AssistantSettingsDrawer",
     "CAPABILITY_STATES",
-    "ROW_ENGINE",
     "ROW_MANAGE",
     "ROW_MIGRATION",
     "ROW_RECIPES",

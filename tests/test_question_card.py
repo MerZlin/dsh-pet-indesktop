@@ -114,6 +114,107 @@ def test_an_answer_that_was_not_sent_does_not_mark_the_card_answered(app):
     assert "重新连接" in card.hint_text(), "发不出去要说明白，而不是假装答完了"
 
 
+def _late_result():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(resolved=False, late=True)
+
+
+def _question_result(resolved, late):
+    from pet.harness_client import QuestionResult
+
+    return QuestionResult(
+        question_id="question:ask-1-1-1",
+        question_revision=1,
+        resolved=resolved,
+        late=late,
+        answered_at="2026-11-16T01:00:00.000Z",
+    )
+
+
+@pytest.mark.parametrize("make_result", [
+    lambda: _late_result(),
+    lambda: _question_result(resolved=False, late=True),
+])
+def test_a_late_answer_result_is_shown_as_expired_not_answered(app, make_result):
+    """服务端 `resolved=false, late=true`：已按过期处理，不能画成已答并记下用户原文。"""
+    host = qc.QuestionCardHost(lambda method, params: make_result())
+    card = host.card_for(notification())
+    card.answered.emit(card.question_id, 1, "深色的，别动 ~/.ssh")
+    assert card.status == qc.STATUS_EXPIRED
+    assert not card.can_answer
+    assert card.answer_text() == "", "晚到的答案不是已答原文"
+    assert "深色的，别动 ~/.ssh" not in card.hint_text()
+    assert "已回答" not in card.hint_text()
+    assert card.kicker_text() == qc.KICKER_CLOSED
+
+
+def test_a_refused_answer_result_has_a_clear_failure_explanation(app):
+    """其他 `resolved=false`：明确说明未受理，不记为已回答。"""
+    from types import SimpleNamespace
+
+    result = SimpleNamespace(resolved=False, late=False)
+    host = qc.QuestionCardHost(lambda method, params: result)
+    card = host.card_for(notification())
+    card.answered.emit(card.question_id, 1, "深色")
+    assert not card.can_answer
+    assert card.status != qc.STATUS_ANSWERED
+    assert card.answer_text() == ""
+    assert "深色" not in card.hint_text()
+    assert "没有被受理" in card.hint_text(), card.hint_text()
+    assert card.kicker_text() == qc.KICKER_CLOSED
+
+
+def test_a_resolved_answer_result_marks_the_card_answered(app):
+    """正常路径 `resolved=true, late=false`：保持已回答并展示用户原话。"""
+    host = qc.QuestionCardHost(
+        lambda method, params: _question_result(resolved=True, late=False))
+    card = host.card_for(notification())
+    card.answered.emit(card.question_id, 1, "深色")
+    assert card.status == qc.STATUS_ANSWERED
+    assert not card.can_answer
+    assert card.answer_text() == "深色"
+    assert card.hint_text() == "已回答：深色"
+    assert card.kicker_text() == qc.KICKER_ANSWERED
+
+
+def test_authoritative_redelivery_after_a_late_result_can_correct_the_card(app):
+    """晚到结果不锁死为已答；同一问的权威重投可纠正，再次成功答复生效。"""
+    from types import SimpleNamespace
+
+    replies = [
+        SimpleNamespace(resolved=False, late=True),
+        _question_result(resolved=True, late=False),
+    ]
+    sent = []
+
+    def send(method, params):
+        sent.append((method, params))
+        return replies[min(len(sent) - 1, len(replies) - 1)]
+
+    host = qc.QuestionCardHost(send)
+    card = host.card_for(notification())
+    card.answered.emit(card.question_id, 1, "深色")
+    assert card.status == qc.STATUS_EXPIRED
+    assert card.answer_text() == ""
+    assert len(sent) == 1
+
+    redelivered = host.card_for(notification())
+    assert redelivered is card, "权威重投仍复用同一张卡"
+    assert card.can_answer, "迟到的旧结论不能让权威重投无法纠正"
+    assert card.status == ""
+    assert card.kicker_text() == qc.KICKER_WAITING
+    assert "已回答" not in card.hint_text() and "没等到回答" not in card.hint_text()
+    assert card._skip.isEnabled() and all(button.isEnabled() for button in card._options)
+
+    card.answered.emit(card.question_id, 1, "浅色")
+    assert len(sent) == 2
+    assert card.status == qc.STATUS_ANSWERED
+    assert card.answer_text() == "浅色"
+    assert card.hint_text() == "已回答：浅色"
+    assert not card.can_answer
+
+
 def test_a_concluded_card_refuses_new_answers(app):
     sent = []
     host = qc.QuestionCardHost(lambda method, params: sent.append((method, params)))

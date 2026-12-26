@@ -138,6 +138,7 @@ def _with_receipt(fake, *, turn_id: str, online_session: str = "") -> None:
     def submit_turn(text, **kwargs):
         turn = real(text, **kwargs)
         turn.identity = types.SimpleNamespace(
+            profile_id="profile:local", backend_id="backend:local-harness", branch_id="branch:main",
             session_id=online_session or session_mod.session_token(
                 kwargs.get("session_id") or ""))
         turn.harness_turn_id = str(turn_id)
@@ -274,23 +275,28 @@ def test_a_page_reads_once_per_turn_and_never_on_a_bare_repaint(tmp_path, monkey
     source = _Source("session:a", "turn:a-1")
     widget = page_mod.MemoryWidget(_page(source, tmp_path=tmp_path))
     try:
+        assert widget.wait_for_idle(5.0), widget.pending_text()
         assert len(reads) == 1, f"开页应当按需读一次：{reads}"
         assert widget.rows_list.count() == 0
         assert "本轮记忆使用记录暂不可读取" in widget.turn_audit.text()
 
         widget.widget.show()
         widget.refresh()
+        assert widget.wait_for_idle(5.0), widget.pending_text()
         assert len(reads) == 1, f"同一个回合重画却读了一次：{reads}"
 
         widget.refresh()
+        assert widget.wait_for_idle(5.0), widget.pending_text()
         assert len(reads) == 1, "同一个回合重画又读了一次（缓存没生效）"
 
         source.ctx = page_mod.TurnContext.of("session:a", "turn:a-2")
         widget.refresh()
+        assert widget.wait_for_idle(5.0), widget.pending_text()
         assert len(reads) == 2, f"换了回合却没重读：{reads}"
         assert widget.page.turn_context().turn_id == "turn:a-2"
 
         widget.refresh()
+        assert widget.wait_for_idle(5.0), widget.pending_text()
         assert len(reads) == 2, "换过之后同一个回合又读了一次（缓存没生效）"
     finally:
         widget.widget.deleteLater()
@@ -316,7 +322,7 @@ def test_the_terminal_only_finishes_its_own_turn_and_reads_no_store(tmp_path, mo
     panel, lane, _fake, _workspace = _panel(tmp_path)
     try:
         lane._memory_turn = page_mod.TurnContext.of(
-            session_mod.session_token("s"), "turn:b-2")
+            lane.harness_session_id(), "turn:b-2")
         reads = _counting_reads(monkeypatch)
         lane._note_memory_terminal(
             types.SimpleNamespace(
@@ -346,9 +352,10 @@ def test_the_terminal_notification_refreshes_a_visible_page_once(tmp_path, monke
     旧 state，不是产品行为。
     """
     panel, lane, _fake, _workspace = _panel(tmp_path)
-    lane._memory_turn = page_mod.TurnContext.of("session:t", "turn:t-1")
+    lane._memory_turn = page_mod.TurnContext.of(lane.harness_session_id(), "turn:t-1")
     widget = page_mod.MemoryWidget(_page(lambda: lane, tmp_path=tmp_path))
     try:
+        assert widget.wait_for_idle(5.0), widget.pending_text()
         panel.settings_host = types.SimpleNamespace(
             _ai_window=types.SimpleNamespace(memory_widget=widget))
 
@@ -363,10 +370,12 @@ def test_the_terminal_notification_refreshes_a_visible_page_once(tmp_path, monke
         widget.widget.show()
         lane._memory_finished = ("", "")
         widget.refresh()
+        assert widget.wait_for_idle(5.0), widget.pending_text()
         assert widget.page.turn_context().finished is False, "页面没有跟着 lane 回到未结束"
         reads.clear()
 
         lane.on_terminal(_TerminalView("turn:t-1", lane.harness_session_id()))
+        assert widget.wait_for_idle(5.0), widget.pending_text()
         assert len(reads) == 1, f"页面开着，终态通知应当读一次：{reads}"
         assert lane.turn_context().finished is True
         assert widget.page.turn_context().finished is True, "页面没有跟上这一轮的终态"

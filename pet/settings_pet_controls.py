@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from . import autostart as autostart_mod
 from . import platform_facts
-from . import catalog
+from . import catalog, settings_copy
 from .agent_link import AgentLinkManager
 from .music.lyric_controller import (
     LEAD_MAX_SECONDS,
@@ -39,6 +39,7 @@ from .config import (
     DEFAULT_SELF_TALK_MIN_INTERVAL,
     DEFAULT_SELF_TALK_TEXTS,
     _float_or_default,
+    floor_line_enabled,
 )
 from .context_menus.icons import vector_widget_icon
 from .fun_image_popup import oijingjing_image_path, resolve_fun_asset
@@ -103,6 +104,17 @@ def self_talk_intervals(host) -> tuple[float, float]:
     return min(values), max(values)
 
 
+def floor_line_row(host) -> SettingRow:
+    host.floor_line_check = ToggleSwitch(host)
+    host.floor_line_check.setChecked(floor_line_enabled(host.config))
+    return SettingRow("floor_line_enabled", settings_copy.FLOOR_LINE_TITLE,
+                      settings_copy.FLOOR_LINE_HINT, host.floor_line_check, host)
+
+
+def write_floor_line(host) -> None:
+    host.config.set("floor_line_enabled", host.floor_line_check.isChecked())
+
+
 def write_bubble_click_through(host) -> None:
     """把「气泡鼠标穿透」写回 config（`modern_settings_dialog._write_config` 的一行调用）。
 
@@ -156,9 +168,6 @@ CROSS_SCREEN_HINT = (
     + GLOBAL_SCOPE_NOTE
 )
 
-#: 混合缩放跨屏（**试验**开关，默认关、重启级）的说明。必须写清三件事：
-#: 它只在"多块屏缩放不一致"时有用、它靠窗口的原生坐标换算、算不准就自动收回成
-#: 「只留在启动那块屏」。默认关与本机无法验证这两点都要让用户看见（契约 §8/§10）。
 #: 跨屏尺寸策略（4.5 小项）的取值 → 文案。取值真源在 ``pet/config.py``；
 #: 这里只是**呈现层**的标签表，不复制状态。
 CROSS_SCREEN_SIZE_MODE_LABELS = (
@@ -168,14 +177,6 @@ CROSS_SCREEN_SIZE_MODE_LABELS = (
 CROSS_SCREEN_SIZE_MODE_HINT = (
     "跨屏后的大小怎么算。保持大小：跨屏前后看起来一样大（缩放不一致的两块屏之间"
     "会自动换算）；跟随缩放：大小跟着目标屏的缩放走，系统缩放更高的屏上会显得更大。"
-    + GLOBAL_SCOPE_NOTE
-)
-
-MIXED_CROSS_SCREEN_HINT = (
-    "试验功能，默认关闭。多块屏的缩放不一致（例如一块 100%、一块 200%）时，"
-    "让桌宠也能被拖到、抛到别的显示器上。它靠窗口的原生坐标换算来实现；"
-    "拿不到可信坐标的机器会自动收回成「桌宠只留在启动那块屏」，不会把桌宠放到看不见的地方。"
-    "真实双屏混合缩放下是否可见可点尚未验证，请在自己的双屏上实测；重启后生效。"
     + GLOBAL_SCOPE_NOTE
 )
 
@@ -193,7 +194,7 @@ GLOBAL_SCOPE_ROWS: tuple[tuple[str, str], ...] = (
     ("autostart", GLOBAL_SCOPE_NOTE),
     ("stream_capture", GLOBAL_SCOPE_NOTE),
     ("cross_screen", GLOBAL_SCOPE_NOTE),
-    ("mixed_cross_screen", GLOBAL_SCOPE_NOTE),
+    ("floor_line_enabled", GLOBAL_SCOPE_NOTE),
     # 气泡独立鼠标穿透（issue #367）：窗口级能力只有一份真值，说明末尾逐字带这句。
     ("bubble_click_through", GLOBAL_SCOPE_NOTE),
     ("harness_autostart", ALL_PETS_SCOPE_SENTENCE),
@@ -404,16 +405,6 @@ def build_pet_controls(host) -> None:
     if not _is_overlay_topology():
         host.cross_screen_check.setEnabled(False)
         host.cross_screen_check.setToolTip("仅单合成窗（overlay）拓扑生效")
-    # 混合缩放跨屏（**试验**、默认关、重启级）：多块屏缩放不一致时也允许宠离开
-    # 自己那块屏。默认关 = 与今天逐位相同；本机没有混合缩放的物理双屏，真实可见/
-    # 可点无法验证，所以它是显式试验开关而不是默认行为（契约见
-    # docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md）。
-    host.mixed_cross_screen_check = ToggleSwitch(host)
-    host.mixed_cross_screen_check.setChecked(
-        bool(host.config.get("allow_cross_screen_mixed_dpr", False)))
-    if not _is_overlay_topology():
-        host.mixed_cross_screen_check.setEnabled(False)
-        host.mixed_cross_screen_check.setToolTip("仅单合成窗（overlay）拓扑生效")
     # 跨屏尺寸策略（4.5 小项）：**父开关的二级选择**，只在「允许桌宠跨屏」打开时
     # 出现（关掉时整行隐藏，见 modern_settings_dialog 的行装配）。控件复用既有的
     # `ModernSelect`（带弹出菜单的自绘选择器）而不是再放一个 ToggleSwitch：这里

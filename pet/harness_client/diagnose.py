@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from .client import HarnessClient
@@ -25,7 +26,32 @@ from .errors import HarnessClientError
 from .transport import NamedPipeTransport
 
 
-def describe_endpoint(profile_id: str, *, timeout: float = 1.0) -> dict[str, Any]:
+def default_store_root() -> Path | None:
+    """产品默认 store 根（`<config.dir>/harness/store`，或配置里的 `assistant_harness_root`）。
+
+    只读配置文件、不构造 `Config`（诊断不写任何东西、也不跑配置迁移）。推导不出来
+    时返回 None，退回按 profile 单独派生的旧端点名。
+    """
+    try:
+        from .. import config as config_mod
+
+        data_dir = config_mod._default_base() / config_mod.APP_DIR_NAME
+        override = ""
+        try:
+            document = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            document = {}
+        if isinstance(document, dict):
+            override = str(document.get("assistant_harness_root") or "").strip()
+        if override:
+            return Path(override).expanduser()
+        return data_dir / "harness" / "store"
+    except Exception:  # noqa: BLE001 - 推导不出来就退回旧口径
+        return None
+
+
+def describe_endpoint(profile_id: str, *, timeout: float = 1.0,
+                      store_root=None) -> dict[str, Any]:
     """`profile_id` 的端点占用者是谁（只读，一次 `hello`）。
 
     返回的字典形状是稳定的（诊断输出与断言共用同一份）：
@@ -35,10 +61,14 @@ def describe_endpoint(profile_id: str, *, timeout: float = 1.0) -> dict[str, Any
       `serverPid` / `serverStartedAt` / `instanceId` / `instanceEpoch`：服务端自报；
     * `summary`：一句人话，点名占用者；`reason`：读不到时的原因。
 
-    这里**刻意**不给 `HarnessClient` 传 `expect`：诊断要回答的是"现在是谁"，而
-    不是"是不是我要的"。核对是使用方的责任（`HarnessSupervisor`）。
+    `store_root` 不给时按产品默认 store 根推导（`--root` 的默认口径）；推导不出来
+    才退回旧端点名。这里**刻意**不给 `HarnessClient` 传 `expect`：诊断要回答的是
+    "现在是谁"，而不是"是不是我要的"。核对是使用方的责任（`HarnessSupervisor`）。
     """
-    transport = NamedPipeTransport(profile_id, connect_timeout=float(timeout))
+    if store_root is None:
+        store_root = default_store_root()
+    transport = NamedPipeTransport(
+        profile_id, store_root=store_root, connect_timeout=float(timeout))
     try:
         transport.start()
     except HarnessClientError as error:
@@ -104,7 +134,7 @@ def describe_endpoint(profile_id: str, *, timeout: float = 1.0) -> dict[str, Any
 
 
 def main(argv: list[str] | None = None) -> int:
-    """`python -m pet.harness_client.diagnose <profileId> [--timeout S] [--json]`."""
+    """`python -m pet.harness_client.diagnose <profileId> [--root DIR] [--timeout S] [--json]`."""
     args = list(sys.argv[1:] if argv is None else argv)
     as_json = "--json" in args
     timeout = 1.0
@@ -116,12 +146,20 @@ def main(argv: list[str] | None = None) -> int:
             print("--timeout needs a number of seconds", file=sys.stderr)
             return 2
         del args[index:index + 2]
+    store_root = None
+    if "--root" in args:
+        index = args.index("--root")
+        if index + 1 >= len(args):
+            print("--root needs a directory", file=sys.stderr)
+            return 2
+        store_root = args[index + 1]
+        del args[index:index + 2]
     rest = [item for item in args if item != "--json"]
     if len(rest) != 1:
         print("usage: python -m pet.harness_client.diagnose <profileId> "
-              "[--timeout S] [--json]", file=sys.stderr)
+              "[--root DIR] [--timeout S] [--json]", file=sys.stderr)
         return 2
-    report = describe_endpoint(rest[0], timeout=timeout)
+    report = describe_endpoint(rest[0], timeout=timeout, store_root=store_root)
     if as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     elif report["occupied"]:

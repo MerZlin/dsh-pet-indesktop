@@ -4,8 +4,11 @@
 
 from __future__ import annotations
 
+import importlib
+import logging
 import threading
 import time
+from functools import partial
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPolygon, QTextBlockFormat, QTextCursor
@@ -23,7 +26,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from . import offthread
 from . import theme
+from .status_words import status_word
 from .activity_dock import (
     STATE_DONE,
     STATE_FAILED,
@@ -32,6 +37,7 @@ from .activity_dock import (
     STATE_STOPPED,
     ActivityHeader,
     ActivitySection,
+    DisclosureButton,
     StatusGlyph,
 )
 
@@ -40,7 +46,13 @@ PANEL_OBJECT = "assistant-background-services"
 HEADER_TITLE = "后台服务"
 ROW_OBJECT = "assistant-background-row"
 ROW_BUTTON_OBJECT = "assistant-background-button"
-STATE_TEXT = {"running": "正在运行", "exited": "已退出", "stopped": "已停止"}
+STATE_TEXT = {state: status_word(state) for state in ("running", "exited", "stopped")}
+_STOP_REASONS = {
+    "turn_end": "本轮已结束",
+    "session_end": "对话已结束",
+    "user_stop": "你已停止这个服务",
+    "timeout": "运行超时",
+}
 STATUS_COLORS = {"●": theme.INLINE_ACTIVE, "✓": theme.INLINE_META, "✕": theme.INLINE_FAILURE,
                  "○": theme.INLINE_META, "■": theme.INLINE_META}
 ROW_HEIGHT = theme.ACTION_ROW_HEIGHT
@@ -51,6 +63,11 @@ STOP_TEXT = "停止"
 ACTION_NOTE_MAX = 200
 #: 明细块标签列的固定宽（像素）：所有行共用这一列，值因此从同一个左边界起排。
 INLINE_FIELD_LABEL_WIDTH = 72
+#: 后台 RPC 的两种结局（投递载荷里只带它们与纯数据，不带调用方对象）。
+KIND_REFRESH = "refresh"
+KIND_ACTION = "action"
+
+log = logging.getLogger(__name__)
 
 
 class InlineText(QLabel):
@@ -68,7 +85,7 @@ class InlineText(QLabel):
             painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
 
 
-class InlineDisclosure(QPushButton):
+class InlineDisclosure(DisclosureButton):
     def __init__(self, parent):
         super().__init__(parent)
         self.setObjectName("assistant-inline-disclosure")
@@ -76,6 +93,18 @@ class InlineDisclosure(QPushButton):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAutoDefault(False)
+        self._caret_direction = ""
+
+    def set_caret_direction(self, direction: str) -> None:
+        """行尾折叠标记方向（"right" 收起 / "down" 展开 / "" 不画）。"""
+        direction = direction if direction in ("right", "down") else ""
+        if direction != self._caret_direction:
+            self._caret_direction = direction
+            self.update()
+
+    def caret_direction(self) -> str:
+        """当前折叠标记方向（用例读它，不读字符）。"""
+        return self._caret_direction
 
     def paintEvent(self, event):
         option = QStyleOptionButton()
@@ -96,6 +125,8 @@ class InlineDisclosure(QPushButton):
             text = self.fontMetrics().elidedText(self.text()[2:], Qt.TextElideMode.ElideRight, rect.width())
             painter.setPen(self.palette().buttonText().color())
             painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+        if self._caret_direction:
+            self.paint_trailing_caret(painter, self._caret_direction == "down")
 
 
 class InlineDetails(QFrame):
@@ -286,6 +317,28 @@ def _duration(ms: int) -> str:
         (hours, "小时"), (mins, "分"), (secs, "秒")) if value)
 
 
+def service_command(service) -> str:
+    """后台服务那一行显示的命令（换行压成一行，屏上只出现一次）。"""
+    args = tuple(getattr(service, "args", ()) or ())
+    return " ".join(" ".join((getattr(service, "program", "") or "未知命令", *args)).splitlines())
+
+
+def service_state_text(service) -> str:
+    """行右侧那一格的状态词；异常退出与正常退出分开说。"""
+    if service.state == "exited" and service.exit_code not in (None, 0):
+        return "异常退出"
+    return STATE_TEXT.get(service.state, "状态未知")
+
+
+def service_glyph_state(service) -> str:
+    """后台服务的图形状态：行与标题/计数共用同一份判据。"""
+    if service.is_running:
+        return STATE_RUNNING
+    if service.state == "exited":
+        return STATE_DONE if service.exit_code in (None, 0) else STATE_FAILED
+    return STATE_STOPPED
+
+
 class BackgroundServiceRow(QFrame):
     """动作只影响这一个服务，不动回合。"""
 
@@ -304,12 +357,13 @@ class BackgroundServiceRow(QFrame):
         head = QHBoxLayout()
         head.setSpacing(12)
         layout.addLayout(head)
+        self._head = head
 
         self.expand_button = InlineDisclosure(self)
         self.expand_button.clicked.connect(self.toggle)
         head.addWidget(self.expand_button, 1)
         summary = QHBoxLayout(self.expand_button)
-        summary.setContentsMargins(0, 0, 0, 0)
+        summary.setContentsMargins(0, 0, InlineDisclosure.CARET_SLOT, 0)
         summary.setSpacing(8)
         self.status_glyph = StatusGlyph(STATE_PENDING, self.expand_button)
         summary.addWidget(self.status_glyph, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -374,6 +428,10 @@ class BackgroundServiceRow(QFrame):
     def is_expanded(self) -> bool:
         return self._expanded
 
+    def caret_direction(self) -> str:
+        """这一行行尾的折叠标记方向（"right" / "down"）。"""
+        return self.expand_button.caret_direction()
+
     def detail_text(self) -> str:
         return "\n".join(filter(None, (self.log.toPlainText(), self.detail_label.text())))
 
@@ -412,11 +470,9 @@ class BackgroundServiceRow(QFrame):
     def _render(self) -> None:
         service = self._service
         running = service.is_running
-        state = STATE_TEXT.get(service.state, "状态未知")
-        if service.state == "exited" and service.exit_code not in (None, 0):
-            state = "异常退出"
+        state = service_state_text(service)
         self.status_glyph.set_state(self.state())
-        command = " ".join(" ".join((service.program or "未知命令", *service.args)).splitlines())
+        command = service_command(service)
         # 命令在屏上只出现**一次**（标题行不再套一层 `运行(...)` 的调试括号）。
         self.text_label.setText(command)
         self.text_label.setToolTip(command)
@@ -426,6 +482,10 @@ class BackgroundServiceRow(QFrame):
         self.lifetime_label.setText(age if running and age else "")
         self.lifetime_label.setVisible(bool(self.lifetime_label.text()))
         self.stop_button.setVisible(running)
+        self.stop_button.setToolTip(
+            f"只停这一个后台服务「{command}」：不动这一轮；请在 3 秒内再次点击确认")
+        self.stop_button.setAccessibleName(f"停止后台服务：{command}")
+        self._sync_action_column()
         self.retain_button.setVisible(service.owner_scope == "turn" and running)
         retained = "已保留，回合结束也不会停它"
         self.retain_button.setToolTip("模型请求保留，只有你能决定"
@@ -436,22 +496,43 @@ class BackgroundServiceRow(QFrame):
             extra.append(retained)
         if service.exit_code is not None:
             extra.append(f"退出码 {service.exit_code}")
+        reason = ""
         if service.stop_reason:
-            extra.append(f"停止原因：{service.stop_reason}")
+            reason = _STOP_REASONS.get(service.stop_reason, "停止原因未知")
+            extra.append(reason)
         self.expand_button.setAccessibleName(f"{action}后台服务详情：{state}，{command}")
         self.expand_button.setAccessibleDescription("；".join(extra))
+        if service.stop_reason:
+            extra.append(f"停止原因：{service.stop_reason}")
         self.expand_button.setToolTip("\n".join((f"{action}后台服务详情 · {state}", command, *extra)))
+        self.expand_button.set_caret_direction("down" if self._expanded else "right")
         if self._expanded:
-            self._render_detail()
+            self._render_detail(reason)
+
+    def showEvent(self, event):  # noqa: N802 - Qt API
+        super().showEvent(event)
+        self._sync_action_column()
+
+    def changeEvent(self, event):  # noqa: N802 - Qt API
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.StyleChange:
+            self._sync_action_column()
+
+    def _sync_action_column(self) -> None:
+        """没有行动按钮的行保留同样宽的行动列：折叠标记与状态词因此对齐在同一条竖线。"""
+        visible = [] if self.stop_button.isHidden() else [self.stop_button]
+        spacing = self._head.spacing()
+        reserve = self.stop_button.sizeHint().width()
+        if not visible:
+            margin = reserve + spacing
+        else:
+            used = sum(button.sizeHint().width() for button in visible) + spacing * len(visible)
+            margin = max(0, reserve + spacing - used)
+        self._head.setContentsMargins(0, 0, margin, 0)
 
     def state(self) -> str:
         """这一行**画出来**的图形状态（与 `StateText` 同一个判据）。"""
-        service = self._service
-        if service.is_running:
-            return STATE_RUNNING
-        if service.state == "exited":
-            return STATE_DONE if service.exit_code in (None, 0) else STATE_FAILED
-        return STATE_STOPPED
+        return service_glyph_state(self._service)
 
     def state_text(self) -> str:
         return self.state_label.text()
@@ -460,23 +541,24 @@ class BackgroundServiceRow(QFrame):
         """屏上那颗图形**实际**画成的状态（与 `state()` 同一个判据）。"""
         return self.status_glyph.state()
 
-    def _render_detail(self) -> None:
+    def _render_detail(self, reason: str) -> None:
         service = self._service
-        self.log.set_lines(self._log_lines())
+        self._render_log()
         footer = f"pid {service.pid}" if service.pid else ""
         if footer and service.active_processes is not None:
             footer += f" · 还有 {service.active_processes} 个子进程"
-        if service.stop_reason or (service.exit_code not in (0, None)):
-            result = " · ".join(filter(None, (service.stop_reason,
-                                  f"退出码 {service.exit_code}" if service.exit_code is not None else "")))
+        if reason or service.exit_code not in (0, None):
+            code = f"退出码 {service.exit_code}" if service.exit_code is not None else ""
+            result = " · ".join(filter(None, (reason, code)))
             footer = "\n".join(filter(None, (result, footer)))
         self.detail_label.setText(footer)
         self.detail_label.setVisible(bool(footer))
 
-    def _log_lines(self) -> list[str]:
+    def _render_log(self) -> None:
         service = self._service
         lines = []
-        for stream in (service.stdout, service.stderr):
+        errors = []
+        for name, stream in (("标准输出", service.stdout), ("错误输出", service.stderr)):
             lines.extend((stream.text or "").rstrip("\n").splitlines())
             if stream.omitted_bytes:
                 lines.append(f"日志不全：已显示 {stream.kept_bytes} 字节，"
@@ -484,15 +566,18 @@ class BackgroundServiceRow(QFrame):
             if stream.missing_chunks:
                 lines.append(f"日志缺 {stream.missing_chunks} 块：这一段读不全，不当作完整日志")
             if stream.blob_error:
-                lines.append(f"日志写入失败：{stream.blob_error}")
-        return lines
+                lines.append(f"{name}的日志未能保存")
+                errors.append(f"{name}：{stream.blob_error}")
+        self.log.set_lines(lines)
+        self.log.setToolTip("\n".join(errors))
 
 
 class BackgroundServicesPanel(QFrame):
     """活动坞（`background` 槽）里的**后台服务**：标题行 + 每个服务一行。
 
-    标题行给出真实数量与运行数（`1 个 · 1 个在跑`），每个服务一行；没有服务时由调用方
-    移除整块。标题行可点，用来收起/展开所有行（默认展开：用户起的服务不该藏着）。
+    标题行给出真实数量与在跑/失败/已停计数（`1 个 · 1 个在跑`），折叠时中间保留当前
+    服务的命令与状态；每个服务一行，没有服务时整块收起。标题行可点，用来收起/展开所有
+    行（默认展开：用户起的服务不该藏着）。
     """
 
     retainRequested = Signal(str, int)
@@ -536,35 +621,78 @@ class BackgroundServicesPanel(QFrame):
             widget.setVisible(self._expanded)
         self._render_header()
 
+    def status_counts(self) -> dict[str, int]:
+        """后台服务的真实计数（全部服务都算：在跑 / 失败 / 已停 / 正常退出）。"""
+        counts = {"total": len(self._services), "running": 0, "failed": 0,
+                  "stopped": 0, "done": 0}
+        keys = {STATE_RUNNING: "running", STATE_FAILED: "failed",
+                STATE_STOPPED: "stopped", STATE_DONE: "done"}
+        for service in self._services:
+            key = keys.get(service_glyph_state(service))
+            if key:
+                counts[key] += 1
+        return counts
+
     def meta_from_rows(self) -> str:
-        """标题行右侧的真实数量与运行数。"""
-        services = self._services
-        total = len(services)
+        """标题行右侧的真实数量：在跑 / 失败 / 已停分别计数，不把失败混成"都已结束"。"""
+        counts = self.status_counts()
+        total = counts["total"]
         if not total:
             return "0 个"
-        running = sum(1 for service in services if service.is_running)
-        if running:
-            return f"{total} 个 · {running} 个在跑"
-        return f"{total} 个 · 都已结束"
+        parts = [f"{total} 个"]
+        if counts["failed"]:
+            parts.append(f"{counts['failed']} 个失败")
+        if counts["running"]:
+            parts.append(f"{counts['running']} 个在跑")
+        if counts["stopped"]:
+            parts.append(f"{counts['stopped']} 个已停")
+        if counts["done"] and (counts["failed"] or counts["running"] or counts["stopped"]):
+            parts.append(f"{counts['done']} 个已退出")
+        if not (counts["failed"] or counts["running"] or counts["stopped"]):
+            parts.append("都已结束")
+        return " · ".join(parts)
 
     def header_state(self) -> str:
-        services = self._services
-        if any(service.is_running for service in services):
+        counts = self.status_counts()
+        if counts["running"]:
             return STATE_RUNNING
-        if any(service.state == "exited" and service.exit_code not in (None, 0)
-               for service in services):
+        if counts["failed"]:
             return STATE_FAILED
-        if services and all(service.state == "exited" for service in services):
+        if self._services and counts["done"] == counts["total"]:
             return STATE_DONE
         return STATE_STOPPED
+
+    def current_service(self):
+        """折叠时保留的那一个对象：先看在跑的，再看失败的，最后第一条。"""
+        services = self._services
+        if not services:
+            return None
+        for service in services:
+            if service.is_running:
+                return service
+        for service in services:
+            if service_glyph_state(service) == STATE_FAILED:
+                return service
+        return services[0]
+
+    def current_text(self) -> str:
+        """折叠时标题行中间保留的对象与当前动作（命令 · 状态）。"""
+        service = self.current_service()
+        if service is None:
+            return ""
+        return f"{service_command(service)} · {service_state_text(service)}"
 
     def _render_header(self) -> None:
         self.header.set_glyph(self.header_state())
         self.header.set_meta(self.meta_from_rows())
+        self.header.set_current("" if self._expanded else self.current_text())
         self.header.set_expanded(self._expanded)
+        current = "" if self._expanded else self.current_text()
         self.header.setAccessibleName(" ".join(
-            filter(None, (HEADER_TITLE, self.meta_from_rows()))))
-        self.header.setToolTip("收起后台服务" if self._expanded else "展开后台服务")
+            filter(None, (HEADER_TITLE, self.meta_from_rows(), current))))
+        self.header.setAccessibleDescription(current)
+        tip = "收起后台服务" if self._expanded else "展开后台服务"
+        self.header.setToolTip("\n".join(filter(None, (tip, current))))
 
     def show_services(self, services, *, quiescent: bool | None = None) -> None:
         """把一批服务画上去（幂等：同一批再喂一遍不重建控件）。"""
@@ -588,6 +716,7 @@ class BackgroundServicesPanel(QFrame):
         self._widgets = widgets
         self._render_header()
         self._relayout(widgets)
+        self.setVisible(bool(services))
 
     def set_row_note(self, task_id: str, text: str, *, failed: bool = False) -> None:
         for widget in self._widgets:
@@ -607,13 +736,36 @@ class BackgroundServicesPanel(QFrame):
             widget.setVisible(self._expanded)
 
 
+def _prefetch_rpc_modules() -> None:
+    """调用线程（GUI）：把后台 RPC 的调用面先取进 `sys.modules`，worker 只读缓存。
+
+    为什么必须在这里：`run_action` 是这块界面唯一的线程闸门，而 worker 只拿到调用方给的
+    `callable_`（`background.list/retain/stop` 都落在 `pet.harness_client.client`）。如果
+    那个 callable 的**第一次**调用才把客户端模块载进来，那次 import 就落在后台线程上——
+    与 `heavy_imports.py` 模块 docstring 记的那族崩溃同源（`marshal` 一个 `.pyc` 与进程里
+    另一根线程的 GC 撞车，`0xC0000005`；崩时线程已经持 import 锁，加锁修不了）。
+
+    预取是旁路：失败只记，真要用时该抛的还会抛（与预热模块同一条纪律）。
+    """
+    try:
+        importlib.import_module("pet.harness_client.client")
+    except Exception:  # noqa: BLE001 - 预取失败不许影响这次调用
+        log.warning("后台动作没能预取 RPC 客户端模块（真调用时会自己 import）", exc_info=True)
+
+
 def run_action(callable_, on_result) -> None:
     """在工作线程里跑一次动作，把 `(结果, 错误)` 交回给队列连接的回调。
 
     为什么不在 GUI 线程直接调：`background.retain/stop` 是 RPC，最长 20 秒；同步调等于
-    用户点一下界面就不响应。回调必须由调用方接到 `Qt.ConnectionType.QueuedConnection`
-    的信号上（本模块的调用方就是那么接的）。
+    用户点一下界面就不响应。回调必须是**模块级函数 + 纯数据**（`functools.partial`），
+    落到 GUI 线程的信号上——`BackgroundBridge` 用的是 `offthread.ResultPort` 的 `posted`
+    （跨线程自动排队）；把控件/跳板的绑定方法交给线程就是把它交回非 GUI 线程析构。
+
+    import 的位置也是这条契约的一部分：RPC 模块由 :func:`_prefetch_rpc_modules` 在调用
+    线程先取好，worker 里只有一次字典命中（见那个函数的 docstring）。
     """
+    _prefetch_rpc_modules()
+
     def work() -> None:
         result = None
         error = ""
@@ -626,6 +778,12 @@ def run_action(callable_, on_result) -> None:
     threading.Thread(target=work, name="assistant-background-action", daemon=True).start()
 
 
+def _post_outcome(post, kind: str, action: str, task_id: str, result, error) -> bool:
+    """工作线程：把一次 `background.*` 的结局投回 GUI 线程（模块级函数 + 纯数据）。"""
+    what = f"后台服务结局（{'停止/保留' if kind == KIND_ACTION else '列表'} / {task_id or '—'}）"
+    return offthread.deliver(post, (kind, action, task_id, result, error), what=what)
+
+
 class BackgroundBridge(QObject):
     """把 `background.*` 的三类异步结果送回 GUI 线程的唯一钉子。
 
@@ -633,16 +791,38 @@ class BackgroundBridge(QObject):
     * `acted(action, taskId, control|None, error)` —— 保留/停止的结局。
 
     三个 RPC 都在工作线程里跑；没有它就得在 GUI 线程同步等 20 秒。
+
+    结局落点是 `offthread.ResultPort`：工作线程只拿 `port()` 那枚记号句柄（**不持有**
+    本对象），所以"面板先死、worker 后收口"时释放本对象的仍是 GUI 线程。
+
+    必须有 **GUI 侧父宿主**（`HarnessLane._background_hop` 传 `QApplication`）：本对象与它的
+    `_hop`（`ResultPort`）互相连接成环，Python 侧收不干净；无父时 C++ 析构只能等 GC，
+    而 GC 落在哪根线程，`~QObject` 就在哪根线程上（`pet/qt_delivery.py` 的开头）。关窗时
+    由 lane `deleteLater()` 收回，所以它不会陪应用活到进程结束。
     """
 
     refreshed = Signal(object, str)
     acted = Signal(str, str, object, str)
 
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._hop = offthread.ResultPort(self)
+        self._hop.posted.connect(self._on_posted)
+
     def request_refresh(self, callable_) -> None:
-        run_action(callable_, lambda result, error: self.refreshed.emit(result, error))
+        run_action(callable_, partial(_post_outcome, self._hop.port(), KIND_REFRESH, "", ""))
 
     def request_action(self, action: str, task_id: str, callable_) -> None:
-        run_action(
-            callable_,
-            lambda result, error: self.acted.emit(action, task_id, result, error),
-        )
+        run_action(callable_,
+                   partial(_post_outcome, self._hop.port(), KIND_ACTION, action, task_id))
+
+    def _on_posted(self, payload) -> None:
+        """GUI 线程：工作线程那次 RPC 的结局到了（载荷只有纯数据）。"""
+        try:
+            kind, action, task_id, result, error = payload
+        except (TypeError, ValueError):
+            return
+        if kind == KIND_ACTION:
+            self.acted.emit(action, task_id, result, error)
+        else:
+            self.refreshed.emit(result, error)

@@ -20,9 +20,8 @@
   拿不到某项事实时一律按"不通知"处理（宁可漏一条，也不要在用户明确说过
   "别打扰我"的时候打扰他）。
 
-面板在写盘确认之后调用 :meth:`DeliveryNoticeMixin._notify_delivery`。Mixin 负责
-按回合占位、读窗口与配置事实，再走注入的 `AppShell.system_notify` 出口；点击走
-`entry.reveal_session`（打开该实例面板 + 切回那一轮所在的会话）。
+旧引擎走写盘屏障；Harness 走已确认的终态回调，身份与文案都取终态投影。
+两条路共用窗口门禁和 `AppShell.system_notify` 出口；点击走 `entry.reveal_session`。
 """
 
 from __future__ import annotations
@@ -47,10 +46,22 @@ _TAIL = "，点一下回到那一轮结果"
 #: 失败时的尾巴说的是"看现场"——那才是用户点进去要做的事。
 _FAILED_TAIL = "，点一下回到那一轮看现场"
 
-_FAILED_BODY = "这一轮没做成" + _FAILED_TAIL
 _STOPPED_BODY = "这一轮按你的要求停下了" + _TAIL
 _DONE_BODY = "这一轮做完了" + _TAIL
 _ENDED_BODY = "这一轮结束了" + _TAIL
+
+
+def _with_tail(head: str, tail: str) -> str:
+    """结论句 + 动作尾巴：**同一件事只收一次句号**。
+
+    `delivered_unverified_state()` 那一句自带句号（「已答复。」），直接拼
+    尾巴就成了「。，点一下…」。这条规则只有一处：`_body` 的两个出口与 `build_notice`
+    都走它，谁也别再各拼一次字符串（修前 `build_notice` 单独抄了一遍这个判断）。
+    """
+    text = str(head or "").strip()
+    if text.endswith("。"):
+        text = text[:-1]
+    return f"{text}{tail}"
 
 #: 桌宠那句短话（同一份事实的短说法）：它只许**重复**正文已经说过的事，绝不自己
 #: 加一句新的结论。**为什么不再带「点我看」**：气泡下面会有一颗按钮（`pet_voice.
@@ -105,20 +116,22 @@ class Notice:
 
 
 def _body(outcome: str, code: str) -> str:
-    """正文：四值说"这一轮怎么了"，原因码说"以什么方式结束的"（措辞与状态行同源）。
+    """正文：原因码说"以什么方式结束的"，四值说"这一轮怎么了"（措辞与状态行同源）。
 
-    原因码比四值更具体，所以它优先：截断/轮数上限/部分做成这些都不许被一句
-    「做完了」盖过去（正常回复结束那一句才配说「做完了」）。
+    原因码比四值更具体，所以它优先：截断/轮数上限/部分做成/网络中断这些都不许被一句
+    「这一轮没做成」盖过去（正常回复结束那一句才配说「做完了」）。修前这条规则只写在
+    这段文档里，代码里却是四值先赢——`verification_inconclusive`、`turn_stream_idle`
+    这些具体码因此都漏成了通用失败句（Astra 三问 P1-3）。
     """
     value = str(outcome or "")
     code = str(code or "")
     # 「没人判过」与「判过没通过」是相反的两句话（D4.5-A8）。四值仍是 failed，但正文
     # 必须说"无法判定"，否则用户在自己的回答从没被检查过时读到「没做成」——那是替一个
     # 不存在的判据下结论。
-    if code in (reason.REASON_VERIFICATION_INCONCLUSIVE, reason.REASON_STATE_UNKNOWN):
+    if terminal_report.is_inconclusive(code) or code == reason.REASON_STATE_UNKNOWN:
         # 两个都是"这一轮没有可用的结论"：一个说缺判据，一个说连码都认不出。它们都
         # 不许被终态兜底成「没做成」（D4.5-A8 开口-1）。
-        return f"{terminal_report.state_text_for(code)}{_TAIL}"
+        return _with_tail(terminal_report.state_text_for(code), _TAIL)
     # 用户自己按的停止由四值说清（"这一轮按你的要求停下了" 是真的），不因为多一个
     # 认不出的码就改口径。
     if value == journal.OUTCOME_STOPPED:
@@ -131,20 +144,32 @@ def _body(outcome: str, code: str) -> str:
         return _DONE_BODY if value == journal.OUTCOME_COMPLETED else _ENDED_BODY
     if not terminal_report.is_known_code(code):
         # 认不出的码：说"状态未知"，原始码点进去能查。既不说做成，也不冒充失败。
-        return f"{terminal_report.state_text_for(code)}{_TAIL}"
-    if value == journal.OUTCOME_FAILED:
-        return _FAILED_BODY
+        return _with_tail(terminal_report.state_text_for(code), _TAIL)
+    # 具体码压过四值（本模块第一段那条规则）：四值只说"失败"，码说得出是哪一种失败，
+    # 用户要做的下一步全在后半句里。尾巴仍按四值选——失败那一轮点进去是去看现场。
     state = terminal_report.state_text_for(code)
-    if state and state != _NORMAL_STATE:
-        return f"{state}{_TAIL}"
-    if value == journal.OUTCOME_COMPLETED:
-        return _DONE_BODY
-    return _ENDED_BODY
+    if not state or state == _NORMAL_STATE:
+        return _DONE_BODY if value == journal.OUTCOME_COMPLETED else _ENDED_BODY
+    tail = _FAILED_TAIL if value == journal.OUTCOME_FAILED else _TAIL
+    return _with_tail(state, tail)
 
 
 def build_notice(*, instance_id="", session_id="", turn_id="", outcome="",
-                 code="") -> Notice:
-    """→ 一条 :class:`Notice`（纯函数：同样的输入永远同样的通知）。"""
+                 code="", summary="") -> Notice:
+    """→ 一条 :class:`Notice`（纯函数：同样的输入永远同样的通知）。
+
+    `summary` 是**投影给的那一句具体结论**（`view.summary`）。给了它就用它，但**不许因此
+    丢掉尾巴**：`_TAIL`/`_FAILED_TAIL` 是「点一下回到那一轮」这个动作，属于通知本身，
+    不属于哪一句话的措辞。修前这里是 `body=summary or _body(...)`——一句具体结论就把
+    动作一起吞了，用户收到通知却点不回去。
+    """
+    if not summary:
+        body = _body(outcome, code)
+    else:
+        # 具体结论自己可能带句号（`delivered_unverified_state()` 是「已答复，未独立核验。」）：
+        # 标点规则只有 `_with_tail` 一处，别再各拼一次（修前这里是第二份实现）。
+        tail = _FAILED_TAIL if str(outcome or "") == journal.OUTCOME_FAILED else _TAIL
+        body = _with_tail(summary, tail)
     return Notice(
         instance_id=str(instance_id or ""),
         session_id=str(session_id or ""),
@@ -152,7 +177,7 @@ def build_notice(*, instance_id="", session_id="", turn_id="", outcome="",
         outcome=str(outcome or ""),
         code=str(code or ""),
         title=TITLE,
-        body=_body(outcome, code),
+        body=body,
     )
 
 
@@ -230,34 +255,58 @@ class DeliveryNoticeMixin:
         if state.get("journal") is None:
             return   # 没有流水就没有可回跳的那一轮（载荷里的 turn_id 会是空的）
         try:
-            if not self._delivery_notices.claim(turn_id):
-                return
-            self._emit_delivery_notice(turn_id, state)
+            verdict = state.get("verdict")
+            self._notify_confirmed_terminal(
+                session_id=str(state.get("session_id") or ""), turn_id=turn_id,
+                outcome=str(getattr(verdict, "outcome", "") or state.get("outcome") or ""),
+                code=str(getattr(verdict, "code", "") or state.get("code") or ""),
+            )
         except Exception:  # noqa: BLE001 - 通知是旁路，坏了不许影响交付结果
             log.exception("后台交付通知发射失败（已忽略，交付结果不受影响）")
 
-    def _emit_delivery_notice(self, turn_id: str, state: dict) -> None:
-        """判定 + 载荷 + 交给既有出口（三件事都在这一屏里，读起来是一条链）。"""
-        if not should_notify(
-                delivered=True,
-                hidden=self.isHidden(),
-                minimized=self.isMinimized(),
-                enabled=self._notifications_enabled(),
-                quiet=self._quiet_now()):
-            return
-        notifier = self._system_notifier
-        if not callable(notifier):
-            return   # 没拿到出口（独立进程/替身）：不发，也不假装发了
-        verdict = state.get("verdict")
-        notice = build_notice(
-            instance_id=str(getattr(self.config, "instance_id", "") or ""),
-            session_id=str(state.get("session_id") or ""),
-            turn_id=str(turn_id or ""),
-            outcome=str(getattr(verdict, "outcome", "") or state.get("outcome") or ""),
-            code=str(getattr(verdict, "code", "") or state.get("code") or ""),
-        )
-        notifier(notice.title, notice.body,
-                 on_click=self._notice_click(notice.session_id))
+    def _notify_harness_terminal(self, view) -> None:
+        try:
+            self._notify_confirmed_terminal(
+                session_id=view.session_id, turn_id=view.turn_id,
+                outcome=view.outcome, code=view.outcome_code, summary=view.summary,
+            )
+        except Exception:  # noqa: BLE001 - 通知是旁路，坏了不许影响交付结果
+            log.exception("读取 Harness 终态通知失败（已忽略，交付结果不受影响）")
+
+    def _ui_visibility(self):
+        """面板此刻的 (hidden, minimized)；C++ 对象已销毁时返回 None（不碰任何 UI）。"""
+        try:
+            return bool(self.isHidden()), bool(self.isMinimized())
+        except RuntimeError:
+            return None
+
+    def _notify_confirmed_terminal(self, *, session_id: str, turn_id: str, outcome: str,
+                                   code: str, summary: str = "") -> None:
+        try:
+            if not session_id:
+                return
+            visibility = self._ui_visibility()
+            if visibility is None:
+                return  # 面板已销毁：迟到的终态不占名额、不发通知、不碰界面
+            if not self._delivery_notices.claim(turn_id):
+                return
+            hidden, minimized = visibility
+            if not should_notify(
+                    delivered=True, hidden=hidden, minimized=minimized,
+                    enabled=self._notifications_enabled(), quiet=self._quiet_now()):
+                return
+            notifier = self._system_notifier
+            if not callable(notifier):
+                return
+            notice = build_notice(
+                instance_id=getattr(self.config, "instance_id", ""),
+                session_id=session_id, turn_id=turn_id, outcome=outcome, code=code,
+                summary=summary,
+            )
+            notifier(notice.title, notice.body,
+                     on_click=self._notice_click(notice.session_id, notice.turn_id))
+        except Exception:  # noqa: BLE001 - 通知是旁路，坏了不许影响交付结果
+            log.exception("后台交付通知发射失败（已忽略，交付结果不受影响）")
 
     def _notifications_enabled(self) -> bool:
         """「系统通知」开关（与聊天窗同一个键）；读不到按关闭处理（不打扰）。"""
@@ -279,22 +328,33 @@ class DeliveryNoticeMixin:
             log.exception("读取免打扰状态失败（按免打扰处理）")
             return True
 
-    def _notice_click(self, session_id: str):
-        """点通知的回调：只捕获**注入的那份**回跳，不捕获面板本身。
+    def _notice_click(self, session_id: str, turn_id: str = ""):
+        """点通知的回调：只捕获**注入的那份**回跳与保存的身份，不捕获面板本身。
 
         面板可能在发完通知之后被延迟释放（隐藏 → 终态 → 释放），所以回调绝不能
         握住 `self`：它拿的是 `entry.reveal_session` 绑在实例上的偏函数，那一边
-        会重新走 `open_panel(instance)`，必要时新建一个面板。
+        会重新走 `open_panel(instance)`，必要时新建一个面板。点击用通知保存的会话
+        身份回跳，并核对选择回执（返回 True 才算切过去了）；拿不到回执就明确失败，
+        不猜相近会话。
         """
         target = self._reveal_session
-        if not callable(target):
+        saved = str(session_id or "")
+        if not callable(target) or not saved:
             return None
+        turn = str(turn_id or "")
 
-        def _click(session_id=session_id, target=target) -> None:
+        def _click(saved=saved, turn=turn, target=target):
             try:
-                target(session_id)
+                switched = target(saved)
             except Exception:  # noqa: BLE001 - 点通知不许把界面炸掉
                 log.exception("点通知回到会话失败（已忽略）")
+                return False
+            if switched is not True:
+                log.warning(
+                    "点通知回跳没有拿到选择回执（会话可能已删除或面板正忙）：%s turn=%s",
+                    saved, turn)
+                return False
+            return True
 
         return _click
 

@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
-"""第六页「后台目标」：手势、完成口径与"读不到≠没有"。
+"""后台目标的判据层（`goal_page.GoalPage`）：手势、完成口径与"读不到≠没有"。
 
-这一页最要紧的一条不在长相上：**普通任务不许自己变成长程**。所以这里的用例大半是在钉
-"什么情况下*不*发 `goal.create`"，以及发出去的那一次带的是手势而不是一个页面能默认出来的
-`true`。
+设置里那张「后台目标」表单 2026-11-30 已撤（用户要的是"任务过程中自动触发"，不是手填表），
+所以这里只剩逻辑层：怎么建、怎么暂停/继续、怎么按计划推进、人工核对带哪些参数。最要紧
+的一条没有变：**普通任务不许自己变成长程**——这里的用例大半是在钉"什么情况下*不*发
+`goal.create`"，以及发出去的那一次带的是手势而不是一个界面能默认出来的 `true`。
 """
 
 from __future__ import annotations
 
 import json
 import sys
-import types
 
 import pytest
 
@@ -62,23 +62,6 @@ class ListingAfterCreate(FakeConnection):
         return super().call(method, params)
 
 
-def _run_confirm(widget, qt_app):
-    """点「确认条件并开始」，等 goal-start worker 线程把回执送回来。"""
-    from PySide6.QtCore import QEventLoop, QTimer
-
-    loop = QEventLoop()
-    widget._result.finished.connect(loop.quit)
-    guard = QTimer()
-    guard.setSingleShot(True)
-    guard.setInterval(5000)
-    guard.timeout.connect(loop.quit)
-    guard.start()
-    widget.confirm_button.click()
-    loop.exec()
-    guard.stop()
-    qt_app.processEvents()
-
-
 def card(**overrides):
     payload = {
         "goalId": "goal:one",
@@ -110,22 +93,12 @@ def test_opening_the_page_never_creates_a_goal():
     assert "还没有后台目标" in page.describe()
 
 
-def test_without_a_goal_nothing_is_sent_and_without_a_check_the_page_says_unverified(qt_app):
+def test_without_a_goal_nothing_is_sent():
     connection = FakeConnection({("goal.list", lambda _p: True): empty_list()})
     page = goal_page.GoalPage(connection).load()
     assert page.create("", "python -m pytest -q") is False
     assert connection.methods() == ["goal.list"], "目标为空时本地就该挡住，不许发 RPC"
     assert "先写一句目标" in page.last_reason()
-
-    widget = goal_page.GoalWidget(page)
-    widget.objective.setText("把报告写完")
-    widget.continue_button.click()
-    assert "goal.create" not in connection.methods(), "确认条件之前不许建"
-    assert widget.confirm_button.isEnabled()
-    assert (
-        "没有独立判据，这一轮会是「已答复，未独立核验」" in widget.confirmation.text()
-    ), "命令是可选的，但不留判据就必须把这一轮的核验口径说清楚"
-    widget.widget.deleteLater()
 
 
 def test_the_create_call_carries_the_gesture_not_a_boolean():
@@ -157,6 +130,33 @@ def test_the_create_call_carries_the_gesture_not_a_boolean():
     assert criterion["independence"] == "machine"
 
 
+def test_the_check_timeout_is_a_configurable_explicit_budget():
+    connection = FakeConnection(
+        {
+            ("goal.list", lambda _p: True): empty_list(),
+            ("goal.create", lambda _p: True): {"accepted": True, "goalId": "goal:one"},
+        }
+    )
+    page = goal_page.GoalPage(connection, default_timeout_ms=45_000).load()
+    assert page.default_timeout_ms == 45_000
+    assert page.create("把报告写完", "python -m pytest -q") is True
+    criterion = _create_params(connection)["acceptance"]["criteria"][0]
+    assert criterion["evidence"]["timeoutMs"] == 45_000
+
+    second = FakeConnection(
+        {
+            ("goal.list", lambda _p: True): empty_list(),
+            ("goal.create", lambda _p: True): {"accepted": True, "goalId": "goal:two"},
+        }
+    )
+    page2 = goal_page.GoalPage(second, default_timeout_ms=45_000).load()
+    assert page2.create("把报告写完", "python -m pytest -q", timeout_ms=7_500) is True
+    criterion = _create_params(second)["acceptance"]["criteria"][0]
+    assert criterion["evidence"]["timeoutMs"] == 7_500
+    assert page2.default_timeout_ms == 45_000
+    assert goal_page.GoalPage(FakeConnection()).default_timeout_ms == goal_page.DEFAULT_TIMEOUT_MS
+
+
 def test_a_refused_create_says_why_and_adds_no_card():
     connection = FakeConnection(
         {
@@ -181,42 +181,94 @@ def test_a_failed_call_is_a_sentence_not_a_traceback():
     assert page.cards() == [], "读不到不是没有"
 
 
-# ---------------------------------------------------------------------------
-# 完成口径：只按证据
-# ---------------------------------------------------------------------------
-
-
-def test_a_model_done_without_evidence_is_shown_as_a_proposal():
-    subject = goal_page.GoalCard.of(
-        card(completionProposals=2, uncovered=["check:acceptance"], status="paused")
-    )
-    text = subject.completion_text()
-    assert "只是提议" in text or "不算完成" in text
-    assert "check:acceptance" in text
-
-
-def test_completed_counts_the_passing_evidence():
-    subject = goal_page.GoalCard.of(
-        card(
-            status="completed",
-            decision="complete",
-            uncovered=[],
-            evidence=[
-                {"criterionId": "check:acceptance", "passed": True, "evidenceRef": "sha256:a"},
-            ],
-        )
-    )
-    assert subject.completion_text().startswith("已完成")
-    assert "1 条判据" in subject.completion_text()
-    assert "未通过" not in subject.evidence_text()
-
-
 def test_progress_reports_the_editable_budget():
     subject = goal_page.GoalCard.of(card())
     text = subject.progress_text()
     assert "续作 1/20" in text
     assert "请求 3/100" in text
     assert "12s/1800s" in text
+
+
+def test_unbounded_limits_read_as_unlimited_and_never_exhaust():
+    subject = goal_page.GoalCard.of(card(
+        budget={"maxContinuations": goal_page.UNBOUNDED,
+                "maxWorkRequests": goal_page.UNBOUNDED,
+                "maxActiveMs": goal_page.UNBOUNDED},
+        budgetSpent={"continuations": 999, "workRequests": 999, "activeMs": 9_999_000},
+    ))
+    text = subject.progress_text()
+    assert str(goal_page.UNBOUNDED) not in text
+    assert text.count("不限") == 3
+    assert subject.exhausted_limits() == ()
+    assert subject.at_explicit_limit() is False
+
+
+def test_a_budget_without_ceiling_keys_is_unlimited_too():
+    for budget in ({}, {"maxContinuations": None, "maxWorkRequests": None, "maxActiveMs": None}):
+        subject = goal_page.GoalCard.of(card(budget=budget,
+                                             budgetSpent={"continuations": 50,
+                                                          "workRequests": 50,
+                                                          "activeMs": 50_000}))
+        assert subject.progress_text().count("不限") == 3
+        assert subject.exhausted_limits() == (), budget
+
+
+def test_only_a_reached_explicit_ceiling_is_reported():
+    subject = goal_page.GoalCard.of(card(
+        budgetSpent={"continuations": 3, "workRequests": 4, "activeMs": 5_000},
+        budget={"maxContinuations": 3, "maxWorkRequests": goal_page.UNBOUNDED,
+                "maxActiveMs": 5_000},
+    ))
+    limits = subject.exhausted_limits()
+    assert [(row.key, row.add_key, row.spent, row.limit) for row in limits] == [
+        ("continuations", "addContinuations", 3, 3),
+        ("activeMs", "addActiveMs", 5_000, 5_000),
+    ]
+    text = subject.progress_text()
+    assert "续作 3/3" in text
+    assert "请求 4/不限" in text
+    assert "活动 5s/5s" in text
+
+
+def test_resume_with_budget_add_sends_the_engine_shape():
+    connection = FakeConnection({
+        ("goal.list", lambda _p: True): empty_list(),
+        ("goal.resume", lambda _p: True): {"accepted": True},
+    })
+    page = goal_page.GoalPage(connection).load()
+    assert page.resume("goal:one", 4, budget_add={"addContinuations": 2}) is True
+    method, params = next(item for item in connection.calls if item[0] == "goal.resume")
+    assert method == "goal.resume"
+    assert params["goalId"] == "goal:one"
+    assert params["expectedRevision"] == 4
+    assert params["budgetAdd"] == {"addContinuations": 2}
+    assert "budget" not in params
+    assert params["mutationId"]
+
+
+def test_resume_with_an_absolute_budget_can_remove_a_ceiling():
+    connection = FakeConnection({
+        ("goal.list", lambda _p: True): empty_list(),
+        ("goal.resume", lambda _p: True): {"accepted": True},
+    })
+    page = goal_page.GoalPage(connection).load()
+    assert page.resume("goal:one", 4, budget={"maxContinuations": None}) is True
+    _, params = next(item for item in connection.calls if item[0] == "goal.resume")
+    assert params["budget"] == {"maxContinuations": None}
+    assert "budgetAdd" not in params
+
+
+def test_the_add_budget_mutation_is_stable_per_intent():
+    page = goal_page.GoalPage(FakeConnection())
+    same = [page._resume_mutation("goal:one", 4, None, {"addContinuations": 2})
+            for _ in range(2)]
+    other = page._resume_mutation("goal:one", 4, None, {"addContinuations": 5})
+    plain = page._resume_mutation("goal:one", 4, None, None)
+    assert same[0] == same[1]
+    assert same[0] != other
+    assert other != plain
+    assert plain != same[0]
+    assert plain == "goal.resume:goal:one:4"
 
 
 # ---------------------------------------------------------------------------
@@ -230,7 +282,6 @@ def test_pause_and_resume_send_the_revision_they_read():
             ("goal.list", lambda _p: True): empty_list(),
             ("goal.pause", lambda _p: True): {"accepted": True},
             ("goal.resume", lambda _p: True): {"accepted": True},
-            ("goal.submitWindow", lambda _p: True): {"accepted": True, "delivery": "accepted"},
         }
     )
     page = goal_page.GoalPage(connection).load()
@@ -243,7 +294,7 @@ def test_pause_and_resume_send_the_revision_they_read():
 
 
 # ---------------------------------------------------------------------------
-# 控件壳
+# Qt 夹具：开关动作那几条用例要真事件循环（建任务可能等确认卡）
 # ---------------------------------------------------------------------------
 
 
@@ -253,68 +304,6 @@ def qt_app():
 
     app = QApplication.instance() or QApplication([])
     yield app
-
-
-def test_the_button_needs_only_an_objective_because_the_command_is_optional(qt_app):
-    connection = FakeConnection({("goal.list", lambda _p: True): empty_list()})
-    widget = goal_page.GoalWidget(goal_page.GoalPage(connection))
-    assert not widget.continue_button.isEnabled(), "目标为空时按钮能按 = 一次白等"
-    widget.objective.setText("把报告写完")
-    assert widget.continue_button.isEnabled(), "命令可选，只有目标就该能进确认这一步"
-    widget.objective.clear()
-    assert not widget.continue_button.isEnabled(), "目标清空之后按钮要重新变灰"
-    widget.widget.deleteLater()
-
-
-def test_the_first_click_only_confirms_and_the_confirm_creates_then_starts(qt_app):
-    connection = FakeConnection(
-        {
-            ("goal.list", lambda _p: True): empty_list(),
-            ("goal.create", lambda _p: True): {"accepted": True, "goalId": "goal:one"},
-            ("goal.submitWindow", lambda _p: True): {"accepted": True, "delivery": "accepted"},
-        }
-    )
-    page = goal_page.GoalPage(connection).load()
-    widget = goal_page.GoalWidget(page)
-    widget.objective.setText("把报告写完")
-    widget.command.setText("python -m pytest -q")
-    assert "goal.create" not in connection.methods()
-    widget.continue_button.click()
-    qt_app.processEvents()
-    assert "goal.create" not in connection.methods(), "第一次点下去只展示确认，不许建"
-    assert widget.confirm_button.isEnabled()
-    assert "退出 0" in widget.confirmation.text()
-
-    _run_confirm(widget, qt_app)
-    methods = connection.methods()
-    assert "goal.create" in methods
-    assert "goal.submitWindow" in methods
-    assert methods.index("goal.create") < methods.index("goal.submitWindow"), (
-        "创建即启动：建完必须紧接着投递"
-    )
-    assert widget.objective.text() == "", "建完之后输入框该清掉"
-    widget.widget.deleteLater()
-
-
-def test_a_created_goal_is_drawn_once_the_worker_finishes(qt_app):
-    from PySide6.QtWidgets import QLabel
-
-    connection = ListingAfterCreate()
-    page = goal_page.GoalPage(connection).load()
-    widget = goal_page.GoalWidget(page)
-    heads = lambda: [  # noqa: E731 - 一行取卡头，比三个循环体短
-        label.text()
-        for label in widget.widget.findChildren(QLabel, "ai-settings-goal-card-objective")
-    ]
-    assert heads() == []
-
-    widget.objective.setText("把报告写完")
-    widget.continue_button.click()
-    _run_confirm(widget, qt_app)
-    assert "goal.create" in connection.methods()
-    assert heads() == ["把报告写完"], "创建成功后要重新读列表，把新目标卡画出来"
-    widget.widget.deleteLater()
-
 
 
 # ---------------------------------------------------------------------------
@@ -347,36 +336,6 @@ def _scheduler(tmp_path, *, decision="allow", enabled=True):
     )
     service.start()
     return service
-
-
-class FakeScheduler:
-    """控件壳用例用的替身：只回答 `tasks()`、收 draft、撤任务（判定留给真调度器）。"""
-
-    def __init__(self):
-        self.rows: list[dict] = []
-        self.drafts: list[dict] = []
-        self.cancelled: list[str] = []
-
-    def is_enabled(self):
-        return True
-
-    def tasks(self):
-        return [dict(row) for row in self.rows]
-
-    def create_task(self, draft, *, turn=""):
-        self.drafts.append(dict(draft))
-        row = dict(draft)
-        row["task_id"] = f"task-{len(self.drafts)}"
-        row["state"] = "enabled"
-        self.rows.append(row)
-        return dict(row), ""
-
-    def cancel_task(self, task_id):
-        self.cancelled.append(str(task_id))
-        for row in self.rows:
-            if row.get("task_id") == task_id:
-                row["state"] = "cancelled"
-        return True
 
 
 def _schedule(service):
@@ -517,119 +476,46 @@ def test_a_role_task_pointing_at_the_same_goal_is_left_alone(qt_app, tmp_path):
     )
 
 
-def _run_schedule(widget, qt_app, action):
-    """跑一次开关动作，等 goal-schedule worker 把回执送回来。"""
-    from PySide6.QtCore import QEventLoop, QTimer
-
-    loop = QEventLoop()
-    widget._result.schedule_finished.connect(loop.quit)
-    guard = QTimer()
-    guard.setSingleShot(True)
-    guard.setInterval(5000)
-    guard.timeout.connect(loop.quit)
-    guard.start()
-    action()
-    loop.exec()
-    guard.stop()
-    qt_app.processEvents()
-
-
-def test_the_card_draws_the_switch_off_and_states_the_no_replay_rule(qt_app):
-    from PySide6.QtWidgets import QCheckBox, QLabel
-
-    page = _page(FakeConnection({("goal.list", lambda _p: True): _listing()}), FakeScheduler())
-    widget = goal_page.GoalWidget(page)
-    toggles = widget.widget.findChildren(QCheckBox, "assistantGoalScheduleToggle")
-    assert len(toggles) == 1
-    assert toggles[0].isChecked() is False, "卡片上的开关默认必须是关"
-    captions = [
-        label.text()
-        for label in widget.widget.findChildren(QLabel, "assistantGoalScheduleCaption")
-    ]
-    assert captions and "错过的时间窗不补跑" in captions[0], (
-        "卡片上必须写明错过的时间窗不补跑"
-    )
-    widget.widget.deleteLater()
-
-
-def test_clicking_the_switch_creates_and_withdraws_through_the_page(qt_app):
-    from PySide6.QtWidgets import QCheckBox
-
-    service = FakeScheduler()
-    page = _page(FakeConnection({("goal.list", lambda _p: True): _listing()}), service)
-    widget = goal_page.GoalWidget(page)
-    toggle = widget.widget.findChildren(QCheckBox, "assistantGoalScheduleToggle")[0]
-
-    _run_schedule(widget, qt_app, toggle.click)
-    assert len(service.drafts) == 1, "拨开关要真的走调度器的创建面"
-    assert service.drafts[0]["action"] == {"class": "goal", "goal_id": PRODUCTION_GOAL_ID}
-    assert page.schedule_state(PRODUCTION_GOAL_ID).enabled is True
-
-    toggle = widget.widget.findChildren(QCheckBox, "assistantGoalScheduleToggle")[0]
-    assert toggle.isChecked() is True, "建成之后卡片要画回开着的状态"
-    _run_schedule(widget, qt_app, toggle.click)
-    assert service.cancelled, "关掉要撤那条定时项"
-    assert page.schedule_state(PRODUCTION_GOAL_ID).enabled is False
-    widget.widget.deleteLater()
-
 def test_turning_it_on_arms_the_timer_on_the_thread_that_owns_it(tmp_path, qt_app):
-    """「开了」必须等于「表会响」。
-
-    开关动作跑在 worker 线程（建任务可能要等确认卡 40 秒，不许卡住界面），而调度器的
-    QTimer 属于 GUI 线程：Qt 拒绝在别的线程给它上表（实测：`rearm()` 只改
-    `armed_delay_ms`，`isActive()` 仍是 False）。于是 worker 里建完的那一条**不会触发**，
-    直到别的原因再重排一次——这就是一个看起来开着、实际不响的死开关。收尾必须回到 GUI
-    线程再 `rearm()` 一次。
-    """
+    """worker 收到创建成功时，服务已在 GUI 线程完成提交并启动定时器。"""
     import threading
+
+    from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, Signal
+
+    class Completion(QObject):
+        finished = Signal()
 
     service = _scheduler(tmp_path)
     page = _page(FakeConnection({("goal.list", lambda _p: True): _listing()}), service).load()
-    seen = {}
+    assert not service.timer.isActive()
+    completion = Completion()
+    loop = QEventLoop()
+    completion.finished.connect(loop.quit, Qt.ConnectionType.QueuedConnection)
+    watchdog = QTimer(loop)
+    watchdog.setSingleShot(True)
+    watchdog.timeout.connect(loop.quit)
+    enabled = None
 
-    def work():
-        seen["ok"] = page.enable_schedule(PRODUCTION_GOAL_ID, 30)
-        seen["armed_in_worker"] = service.timer.isActive()
+    def enable_in_worker():
+        nonlocal enabled
+        try:
+            enabled = page.enable_schedule(PRODUCTION_GOAL_ID, 30)
+        finally:
+            completion.finished.emit()
 
-    thread = threading.Thread(target=work)
-    thread.start()
-    thread.join()
-    assert seen["ok"] is True
-    assert seen["armed_in_worker"] is False, (
-        "worker 线程里 Qt 不给 GUI 的 QTimer 上表；若这条变了，请重新核对本用例的前提"
-    )
-    assert service.armed_delay_ms() > 0, "重排算过的延迟要在记录里看得见"
+    worker = threading.Thread(target=enable_in_worker, daemon=True)
+    worker.start()
+    watchdog.start(10_000)
+    loop.exec()
+    assert watchdog.isActive(), "worker 没有及时回报提交结果"
+    watchdog.stop()
+    assert enabled is True
+    assert service.timer.thread() == service.thread() == qt_app.thread()
+    assert service.timer.isActive() is True
+    assert service.armed_delay_ms() > 0
 
     assert page.rearm_schedule() is True
-    assert service.timer.isActive() is True, "回到 GUI 线程之后表必须真的排上，否则开关是死的"
-
-
-def test_a_finished_goal_keeps_its_switch_visible_so_it_can_be_turned_off(qt_app, tmp_path):
-    """开关画在"活的"卡片上，但**开着的那一个永远要能关**。
-
-    反过来的形态是个陷阱：目标刚跑完（`completed`），卡片上不再画开关，于是那条还在触发的
-    定时项在界面上没有出口——用户只能去另一个面板里找它，或者等它自己连失败 5 次被自动暂停。
-    """
-    from PySide6.QtWidgets import QCheckBox
-
-    service = _scheduler(tmp_path)
-    connection = FakeConnection(
-        {
-            ("goal.list", lambda _p: True): {
-                "kind": "goal.list",
-                "goals": [
-                    card(goalId=PRODUCTION_GOAL_ID, status="completed", decision="complete")
-                ],
-            }
-        }
-    )
-    page = _page(connection, service).load()
-    assert page.enable_schedule(PRODUCTION_GOAL_ID, 30) is True
-    widget = goal_page.GoalWidget(page)
-    toggles = widget.widget.findChildren(QCheckBox, "assistantGoalScheduleToggle")
-    assert len(toggles) == 1, "已经开着定时项的卡片必须留一个开关，哪怕目标已完成"
-    assert toggles[0].isChecked() is True
-    widget.widget.deleteLater()
+    assert service.timer.isActive() is True
 
 
 # ---------------------------------------------------------------------------
@@ -913,81 +799,6 @@ def test_an_identity_without_a_turn_is_reported_instead_of_being_sent():
     ), "服务器那句英文错要有中文出处"
 
 
-def test_the_card_draws_the_attest_entry_and_says_what_it_means(qt_app):
-    from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton
-
-    page, _connection = attest_page(attest_listing())
-    widget = goal_page.GoalWidget(page)
-    buttons = widget.widget.findChildren(QPushButton, goal_page.ATTEST_BUTTON_OBJECT_NAME)
-    assert len(buttons) == 1
-    assert buttons[0].text() == "我已核对"
-    assert buttons[0].isEnabled() is False, "还没写说明就不许按"
-    labels = widget.widget.findChildren(QLabel, goal_page.ATTEST_MEANING_OBJECT_NAME)
-    assert labels, "卡片上必须写明「我已核对」记的是什么"
-    meaning = labels[0].text()
-    assert "user_attested" in meaning
-    assert "不算机器验证" in meaning or "不是机器验证" in meaning
-    assert "已验证" not in meaning and "已完成" not in meaning
-    params_text = widget.widget.findChildren(QLabel, goal_page.ATTEST_PARAMS_OBJECT_NAME)[0].text()
-    assert MANUAL_ID in params_text
-    assert GOOD_DIGEST in params_text, "把 workspaceDigest 摊给用户看"
-    assert "2" in params_text
-    notes = widget.widget.findChildren(QLineEdit, goal_page.ATTEST_NOTE_OBJECT_NAME)
-    assert len(notes) == 1
-    widget.widget.deleteLater()
-
-
-def test_the_note_unlocks_the_button_and_the_click_sends_it(qt_app):
-    from PySide6.QtWidgets import QLineEdit, QPushButton
-
-    page, connection = attest_page(
-        attest_listing(), reply={"accepted": True, "status": "waiting_user"}
-    )
-    widget = goal_page.GoalWidget(page)
-    note_text = "我把报告第 3 节和源表逐行核过"
-    note = widget.widget.findChildren(QLineEdit, goal_page.ATTEST_NOTE_OBJECT_NAME)[0]
-    note.setText(note_text)
-    button = widget.widget.findChildren(QPushButton, goal_page.ATTEST_BUTTON_OBJECT_NAME)[0]
-    assert button.isEnabled() is True, "写了说明就该能按"
-    button.click()
-    qt_app.processEvents()
-    sent = attest_sent(connection)
-    assert len(sent) == 1
-    assert sent[0]["confirmationText"] == note_text
-    widget.widget.deleteLater()
-
-
-def test_a_card_missing_the_parameters_shows_the_missing_list_and_stays_disabled(qt_app):
-    from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton
-
-    page, _connection = attest_page(attest_listing(attempt=None, digest=None))
-    widget = goal_page.GoalWidget(page)
-    params_text = widget.widget.findChildren(QLabel, goal_page.ATTEST_PARAMS_OBJECT_NAME)[0].text()
-    assert "现在还不能核对" in params_text
-    assert "attempt" in params_text and "workspaceDigest" in params_text
-    assert widget.widget.findChildren(QPushButton, goal_page.ATTEST_BUTTON_OBJECT_NAME)[0].isEnabled() is False
-    note = widget.widget.findChildren(QLineEdit, goal_page.ATTEST_NOTE_OBJECT_NAME)[0]
-    assert note.isEnabled() is False, "核对不了的判据上不许让用户对着空表单写字"
-    widget.widget.deleteLater()
-
-
-def test_the_attest_row_names_the_criterion_that_is_still_missing_machine_evidence(qt_app):
-    """卡片要说得清"缺的是哪一条"，而不是只说"还没做完"。
-
-    `manual` 判据在引擎里**永远**算在 `uncovered` 里（`acceptance.rs:210` 的
-    `criterion.kind != Manual` 把人工判据排除在"已覆盖"之外），所以这一行会一直在——
-    这正是"核对不等于验证"的另一种说法。
-    """
-    from PySide6.QtWidgets import QLabel
-
-    page, _connection = attest_page(attest_listing())
-    widget = goal_page.GoalWidget(page)
-    title = widget.widget.findChildren(QLabel, goal_page.ATTEST_TARGET_OBJECT_NAME)[0].text()
-    assert MANUAL_ID in title
-    assert "机器证据" in title
-    widget.widget.deleteLater()
-
-
 def test_an_already_attested_criterion_says_who_recorded_it(qt_app):
     page, _connection = attest_page(
         attest_listing(
@@ -1105,20 +916,6 @@ def test_the_attest_row_says_which_attempt_of_which_turn_you_are_attesting():
     assert "不是现在这个状态" in text, "不许让用户以为核对的是此刻的状态"
 
 
-def test_the_card_draws_which_attempt_the_button_will_cover(qt_app):
-    from PySide6.QtWidgets import QLabel
-
-    page, _connection = attest_page(
-        attest_listing(turn=JUDGED_TURN), identity=FIVE_DIM_IDENTITY
-    )
-    widget = goal_page.GoalWidget(page)
-    params_text = widget.widget.findChildren(QLabel, goal_page.ATTEST_PARAMS_OBJECT_NAME)[0].text()
-    assert "第 2 次尝试" in params_text
-    assert JUDGED_TURN in params_text
-    assert "不是现在这个状态" in params_text
-    widget.widget.deleteLater()
-
-
 def test_a_row_without_a_turn_is_still_refused_even_though_the_identity_has_one():
     """反过来也要守住：行上没有回合时，注入那份身份自带的回合也**不许**顶上去。
 
@@ -1133,31 +930,6 @@ def test_a_row_without_a_turn_is_still_refused_even_though_the_identity_has_one(
     assert "turnId" in target.missing
     assert page.attest("goal:one", MANUAL_ID, "核过") is False
     assert attest_sent(connection) == []
-
-
-def test_the_button_on_a_wired_card_sends_the_row_turn_when_clicked(qt_app):
-    """界面这一侧的同一条验收：说明框能写、按钮能按、按下去只发一次。"""
-    from PySide6.QtWidgets import QLineEdit, QPushButton
-
-    page, connection = attest_page(
-        attest_listing(turn=JUDGED_TURN),
-        identity=FIVE_DIM_IDENTITY,
-        reply={"accepted": True, "status": "waiting_user"},
-    )
-    widget = goal_page.GoalWidget(page)
-    note = widget.widget.findChildren(QLineEdit, goal_page.ATTEST_NOTE_OBJECT_NAME)[0]
-    assert note.isEnabled() is True, "四个事实齐了，说明框必须能写"
-    button = widget.widget.findChildren(QPushButton, goal_page.ATTEST_BUTTON_OBJECT_NAME)[0]
-    assert button.isEnabled() is False, "还没写说明就不许按"
-    note.setText("报告第 3 节和源表逐行核过")
-    assert button.isEnabled() is True
-    button.click()
-    qt_app.processEvents()
-    sent = attest_sent(connection)
-    assert len(sent) == 1, "按下去必须真的发一次"
-    assert sent[0]["identity"]["turnId"] == JUDGED_TURN
-    assert sent[0]["attempt"] == 2
-    widget.widget.deleteLater()
 
 
 # ---------------------------------------------------------------------------
@@ -1313,164 +1085,6 @@ def test_a_rubric_reference_that_is_not_a_digest_is_refused_here():
         goal_criteria.rubric_evidence(JUDGE_REF, "rubric:one")
 
 
-def _criteria_listing(*criteria, evidence=(), judge_evidence=None):
-    rows = list(criteria)
-    payload = card(
-        acceptance={"mode": "all", "criteria": rows},
-        uncovered=[row["id"] for row in rows],
-        evidence=list(evidence),
-    )
-    return {"kind": "goal.list", "goals": [payload]}
-
-
-def artifact_row(**overrides):
-    evidence = {"path": "out/report.md", "expect": {"exists": True, "sizeMin": 2048}}
-    evidence.update(overrides.pop("evidence", {}))
-    payload = {
-        "id": "artifact:acceptance",
-        "statement": "产物 out/report.md 满足声明的那几条期望",
-        "required": True,
-        "kind": "artifact",
-        "evidence": evidence,
-        "independence": "machine",
-    }
-    payload.update(overrides)
-    return payload
-
-
-def rubric_row(**overrides):
-    payload = {
-        "id": "rubric:acceptance",
-        "statement": "评分规则 judge:independent 判过那份 rubric",
-        "required": True,
-        "kind": "rubric",
-        "evidence": {"rubricRef": GOOD_DIGEST, "judgeRef": JUDGE_REF, "rubricSha": GOOD_DIGEST},
-        "independence": "machine",
-    }
-    payload.update(overrides)
-    return payload
-
-
-def test_the_artifact_section_creates_the_criterion_the_engine_checks(qt_app, tmp_path):
-    connection = FakeConnection(
-        {
-            ("goal.list", lambda _p: True): empty_list(),
-            ("goal.create", lambda _p: True): {"accepted": True, "goalId": "goal:one"},
-        }
-    )
-    page = goal_page.GoalPage(connection, judge_registry=_store_with_judges(tmp_path))
-    widget = goal_page.GoalWidget(page)
-    widget.objective.setText("把报告写完")
-    widget.artifact_toggle.setChecked(True)
-    widget.artifact_path.setText("out/report.md")
-    widget.artifact_size.setText("2048")
-    widget.continue_button.click()
-    assert "按产物校验" in widget.confirmation.text(), "确认这一步要把这一档说的是什么摊开"
-    _run_confirm(widget, qt_app)
-    criterion = _create_params(connection)["acceptance"]["criteria"][0]
-    assert criterion["kind"] == "artifact"
-    assert criterion["evidence"]["path"] == "out/report.md"
-    assert criterion["evidence"]["expect"] == {"exists": True, "sizeMin": 2048}
-    widget.widget.deleteLater()
-
-
-def test_a_rubric_without_a_registered_judge_says_unavailable_and_cannot_be_confirmed(
-    qt_app, tmp_path
-):
-    from PySide6.QtWidgets import QLabel
-
-    connection = FakeConnection({("goal.list", lambda _p: True): empty_list()})
-    page = goal_page.GoalPage(connection, judge_registry=_store_with_judges(tmp_path))
-    widget = goal_page.GoalWidget(page)
-    widget.objective.setText("把报告写完")
-    widget.rubric_toggle.setChecked(True)
-    widget.rubric_text.setPlainText("报告要有结论")
-    qt_app.processEvents()
-    state = widget.widget.findChildren(QLabel, goal_page.RUBRIC_STATE_OBJECT_NAME)[0]
-    assert "不可用" in state.text(), f"没注册就必须当场说不可用：{state.text()!r}"
-    assert goal_criteria.JUDGE_REGISTRY_NAME in state.text()
-    widget.continue_button.click()
-    assert widget.confirm_button.isEnabled() is False, "判不了的一条判据不许被确认"
-    assert "不可用" in widget.confirmation.text()
-    assert "goal.create" not in connection.methods()
-    widget.widget.deleteLater()
-
-
-def test_a_registered_judge_makes_the_rubric_row_say_where_it_came_from(qt_app, tmp_path):
-    from PySide6.QtWidgets import QLabel
-
-    connection = FakeConnection({("goal.list", lambda _p: True): empty_list()})
-    page = goal_page.GoalPage(connection, judge_registry=_store_with_judges(tmp_path, JUDGE_REF))
-    widget = goal_page.GoalWidget(page)
-    widget.rubric_toggle.setChecked(True)
-    qt_app.processEvents()
-    state = widget.widget.findChildren(QLabel, goal_page.RUBRIC_STATE_OBJECT_NAME)[0]
-    assert JUDGE_REF in state.text()
-    assert "不可用" not in state.text()
-    assert goal_criteria.JUDGE_REGISTRY_NAME in state.text(), "要说清这份登记是从哪读到的"
-    widget.widget.deleteLater()
-
-
-def test_the_card_draws_the_artifact_row_and_reuses_the_w58_scope_sentence(qt_app, tmp_path):
-    from PySide6.QtWidgets import QLabel
-
-    from pet.assistant import harness_lane
-
-    connection = FakeConnection(
-        {
-            ("goal.list", lambda _p: True): _criteria_listing(
-                artifact_row(),
-                evidence=[{"criterionId": "artifact:acceptance", "passed": True,
-                           "evidenceRef": GOOD_DIGEST, "goalRevision": 2, "attempt": 1,
-                           "independence": "machine"}],
-            )
-        }
-    )
-    page = goal_page.GoalPage(connection, judge_registry=_store_with_judges(tmp_path)).load()
-    widget = goal_page.GoalWidget(page)
-    rows = widget.widget.findChildren(QLabel, goal_page.CARD_ARTIFACT_OBJECT_NAME)
-    assert len(rows) == 1, "产物判据要有一行，否则用户看不出这一条到底查什么"
-    text = rows[0].text()
-    assert "按产物校验" in text and "out/report.md" in text
-    assert harness_lane.ARTIFACT_SCOPE_TEXT in text, (
-        "产物档的措辞只许有一份：这一行要用 W58 那一句，不许另写一句近义话"
-    )
-    widget.widget.deleteLater()
-
-
-def test_the_card_names_the_unregistered_judge_on_the_rubric_row(qt_app, tmp_path):
-    from PySide6.QtWidgets import QLabel
-
-    connection = FakeConnection(
-        {("goal.list", lambda _p: True): _criteria_listing(rubric_row())}
-    )
-    page = goal_page.GoalPage(connection, judge_registry=_store_with_judges(tmp_path)).load()
-    widget = goal_page.GoalWidget(page)
-    rows = widget.widget.findChildren(QLabel, goal_page.CARD_RUBRIC_OBJECT_NAME)
-    assert len(rows) == 1
-    text = rows[0].text()
-    assert "按评分规则" in text and JUDGE_REF in text
-    assert "不可用" in text, "已经建好的那条判据判不了，卡片上也必须说出来"
-    assert goal_criteria.JUDGE_REGISTRY_NAME in text
-    widget.widget.deleteLater()
-
-
-def test_the_card_says_which_judge_a_rubric_was_pinned_to(qt_app, tmp_path):
-    from PySide6.QtWidgets import QLabel
-
-    connection = FakeConnection(
-        {("goal.list", lambda _p: True): _criteria_listing(rubric_row())}
-    )
-    page = goal_page.GoalPage(
-        connection, judge_registry=_store_with_judges(tmp_path, JUDGE_REF)
-    ).load()
-    widget = goal_page.GoalWidget(page)
-    text = widget.widget.findChildren(QLabel, goal_page.CARD_RUBRIC_OBJECT_NAME)[0].text()
-    assert JUDGE_REF in text and GOOD_DIGEST in text
-    assert "不可用" not in text
-    widget.widget.deleteLater()
-
-
 def test_nothing_the_new_criteria_copy_claims_verified_or_complete(tmp_path):
     from pet.assistant import goal_attest
 
@@ -1487,39 +1101,6 @@ def test_nothing_the_new_criteria_copy_claims_verified_or_complete(tmp_path):
     for text in texts:
         for claim in goal_attest.FORBIDDEN_CLAIMS:
             assert claim not in text, f"判据文案不许说「{claim}」：{text!r}"
-
-
-def test_the_widget_finds_the_hosts_judge_registry_through_the_window(qt_app, tmp_path):
-    """宿主注册表在 `<config.dir>/harness/store/` 下（`harness_session.harness_root`）。
-
-    那扇窗只把 config 挂在 `_config` 上、面板余量 0，页面拿不到参数——所以沿控件树问，
-    与 `ai_settings_entry.host_of` 认 `_config_link` / `_harness_lane` 同一套办法。这条
-    用例钉的是"生产路径上真能读到"，不是"注入的时候能读到"。
-    """
-    from PySide6.QtWidgets import QLabel, QWidget
-
-    store = tmp_path / "harness" / "store"
-    store.mkdir(parents=True)
-    (store / goal_criteria.JUDGE_REGISTRY_NAME).write_text(
-        json.dumps({JUDGE_REF: _judge_spec()}), encoding="utf-8"
-    )
-
-    class Host(QWidget):
-        def __init__(self):
-            super().__init__()
-            # 与真 config 同形：读得到 `.dir`，`assistant_harness_root` 没配（走默认位置）。
-            self._config = types.SimpleNamespace(dir=str(tmp_path))
-
-    host = Host()
-    connection = FakeConnection({("goal.list", lambda _p: True): empty_list()})
-    widget = goal_page.GoalWidget(goal_page.GoalPage(connection), host)
-    widget.rubric_toggle.setChecked(True)
-    qt_app.processEvents()
-    state = widget.widget.findChildren(QLabel, goal_page.RUBRIC_STATE_OBJECT_NAME)[0]
-    assert JUDGE_REF in state.text(), f"沿控件树没读到宿主注册表：{state.text()!r}"
-    assert "不可用" not in state.text()
-    widget.widget.deleteLater()
-    host.deleteLater()
 
 
 # ---------------------------------------------------------------------------
@@ -1573,7 +1154,6 @@ def test_a_rubric_written_as_text_travels_as_text_and_names_who_is_writing_it(tm
     connection = FakeConnection({
         ("goal.list", lambda _p: True): empty_list(),
         ("goal.create", lambda _p: True): _rubric_receipt(),
-        ("goal.submitWindow", lambda _p: True): {"accepted": True, "delivery": "accepted"},
     })
     page = _rubric_page(connection, store)
     rule = "1. 报告里有结论\n2. 结论引用了实测数字"
@@ -1597,7 +1177,6 @@ def test_the_reference_the_engine_landed_comes_back_to_the_person(tmp_path):
     connection = FakeConnection({
         ("goal.list", lambda _p: True): empty_list(),
         ("goal.create", lambda _p: True): _rubric_receipt(),
-        ("goal.submitWindow", lambda _p: True): {"accepted": True, "delivery": "accepted"},
     })
     page = _rubric_page(connection, store)
     assert page.create(
@@ -1655,61 +1234,9 @@ def test_a_rubric_that_pins_an_existing_reference_carries_no_identity(tmp_path):
     connection = FakeConnection({
         ("goal.list", lambda _p: True): empty_list(),
         ("goal.create", lambda _p: True): _rubric_receipt(),
-        ("goal.submitWindow", lambda _p: True): {"accepted": True, "delivery": "accepted"},
     })
     page = _rubric_page(connection, store, identity=None)
     assert page.create("把报告写完", rubric=goal_criteria.rubric_evidence(JUDGE_REF, GOOD_DIGEST))
     params = _create_params(connection)
     assert "identity" not in params, "只有写文本才需要身份；钉已有 ref 的路径逐字节不变"
     assert params["acceptance"]["criteria"][0]["evidence"]["rubricRef"] == GOOD_DIGEST
-
-
-def test_the_rubric_section_creates_a_criterion_from_the_rule_the_person_typed(qt_app, tmp_path):
-    store = _store_with_judges(tmp_path, JUDGE_REF)
-    connection = FakeConnection({
-        ("goal.list", lambda _p: True): empty_list(),
-        ("goal.create", lambda _p: True): _rubric_receipt(),
-        ("goal.submitWindow", lambda _p: True): {"accepted": True, "delivery": "accepted"},
-    })
-    page = goal_page.GoalPage(
-        connection, judge_registry=store, attest_identity=FIVE_DIM_IDENTITY
-    )
-    widget = goal_page.GoalWidget(page)
-    widget.objective.setText("把报告写完")
-    widget.rubric_toggle.setChecked(True)
-    widget.rubric_text.setPlainText("报告要有结论，并给出复现命令")
-    qt_app.processEvents()
-    widget.continue_button.click()
-    assert "按评分规则" in widget.confirmation.text()
-    assert widget.confirm_button.isEnabled() is True
-    _run_confirm(widget, qt_app)
-    criterion = _create_params(connection)["acceptance"]["criteria"][0]
-    assert criterion["evidence"] == {
-        "judgeRef": JUDGE_REF, "rubricText": "报告要有结论，并给出复现命令"
-    }
-    widget.widget.deleteLater()
-
-
-def test_the_rubric_section_says_which_identity_is_missing_and_cannot_be_confirmed(
-    qt_app, tmp_path
-):
-    from PySide6.QtWidgets import QLabel
-
-    store = _store_with_judges(tmp_path, JUDGE_REF)
-    connection = FakeConnection({("goal.list", lambda _p: True): empty_list()})
-    page = goal_page.GoalPage(connection, judge_registry=store, attest_identity=None)
-    widget = goal_page.GoalWidget(page)
-    widget.objective.setText("把报告写完")
-    widget.rubric_toggle.setChecked(True)
-    widget.rubric_text.setPlainText("报告要有结论")
-    qt_app.processEvents()
-    widget.continue_button.click()
-    assert widget.confirm_button.isEnabled() is False, "写不了的规则不许被确认"
-    text = widget.confirmation.text()
-    assert "identity" in text and "profileId" in text, f"缺哪一维要点名：{text!r}"
-    state = widget.widget.findChildren(QLabel, goal_page.RUBRIC_STATE_OBJECT_NAME)[0]
-    assert "不可用" not in state.text(), (
-        "judge 是注册过的：这一句说的是缺身份，不是把 judge 说成不可用（两件事不许混）"
-    )
-    assert "goal.create" not in connection.methods()
-    widget.widget.deleteLater()

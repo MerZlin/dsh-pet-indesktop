@@ -243,7 +243,7 @@ def test_the_task_log_page_shows_the_running_turn_and_hides_when_idle(tmp_path):
         rows = strip.rows()
         assert len(rows) == 1
         row = rows[0]
-        assert row["status"] == "运行中"
+        assert row["status"] == "进行中"
         assert row["started"], "开始时间要看得见"
         assert "正在查看目录" in row["text"]
         assert row["can_stop"] is True
@@ -306,6 +306,91 @@ def test_the_stop_button_goes_through_the_one_existing_stop_entry(tmp_path):
         assert _pump_until(lambda: not panel._busy)
     finally:
         panel.deleteLater()
+        _pump_deferred()
+
+
+def test_the_stop_button_asks_for_a_second_click_like_the_other_stop_controls(tmp_path):
+    """三处「停止」同一份确认节奏：第一下只进确认态，3 秒内第二下才真的停。"""
+    panel, service, cfg = _panel(tmp_path)
+    try:
+        panel.show()
+        rid = _start_turn(panel, service)
+        _drawer, strip = _open_task_log(panel)
+        row = strip._rows[0]
+        button = row.stop_button
+        assert button.text() == jobs_ui.STOP_TEXT
+        assert "3 秒" in button.toolTip()
+        button.click()
+        app.processEvents()
+        assert service.stopped_calls == 0, "第一下只是进入确认态"
+        assert button.text() == f"确认{jobs_ui.STOP_TEXT}"
+        button.click()
+        app.processEvents()
+        assert service.stopped_calls == 1, "第二下才走既有 stop_message"
+        service.stopped.emit(rid)
+        assert _pump_until(lambda: not panel._busy)
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_a_progress_refresh_keeps_the_armed_stop_confirm(tmp_path):
+    """进度说明每变一次就重推一份快照；这次刷新不许把已按下的「确认停止」清回原样。
+
+    真实轮次里活动每一步都可能改进度行——旧实现每次 `apply` 都藏行重挂，3 秒确认态被
+    自己的刷新清掉，第二下永远落空。
+    """
+    panel, service, cfg = _panel(tmp_path)
+    try:
+        panel.show()
+        rid = _start_turn(panel, service)
+        _drawer, strip = _open_task_log(panel)
+        row = strip._rows[0]
+        button = row.stop_button
+        button.click()
+        app.processEvents()
+        assert button.text() == f"确认{jobs_ui.STOP_TEXT}"
+
+        service.activity.emit(rid, "status", "📁 正在查看目录：下载")
+        app.processEvents()
+        assert row.job_id() == panel.current_turn_job().job_id
+        assert button.text() == f"确认{jobs_ui.STOP_TEXT}", "进度刷新不该清掉确认态"
+
+        button.click()
+        app.processEvents()
+        assert service.stopped_calls == 1, "刷新之后第二下仍要真的停"
+        service.stopped.emit(rid)
+        assert _pump_until(lambda: not panel._busy)
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_the_armed_stop_confirm_does_not_follow_the_row_to_another_job():
+    """行被另一条任务复用时确认态必须清掉——否则「确认停止」停的是别人。"""
+    from types import SimpleNamespace
+
+    stopped: list[str] = []
+    strip = jobs_ui.JobsStrip(stop=lambda job_id: stopped.append(job_id) or True)
+    try:
+        def job(job_id, note=""):
+            return SimpleNamespace(job_id=job_id, title=f"任务 {job_id}",
+                                   status=job_mod.STATUS_RUNNING, started_at=0.0, note=note)
+
+        strip.apply((job("a"),))
+        button = strip._rows[0].stop_button
+        button.click()
+        assert button.text() == f"确认{jobs_ui.STOP_TEXT}"
+
+        strip.apply((job("b"),))
+        assert strip._rows[0].job_id() == "b"
+        assert button.text() == jobs_ui.STOP_TEXT, "换了任务，确认态不许跟着走"
+        button.click()
+        assert stopped == [], "B 的第一下只进确认态"
+        button.click()
+        assert stopped == ["b"]
+    finally:
+        strip.deleteLater()
         _pump_deferred()
 
 

@@ -26,8 +26,11 @@ optional_deps = ["vision", "voice"]
 menu_action_ids = ["assistant"]
 config_keys = ["assistant_persona", "assistant_harness_engine", "assistant_harness_approval",
   "assistant_harness_root", "assistant_harness_args", "assistant_harness_script",
-  "assistant_harness_verify", "assistant_harness_timeout", "assistant_reasoning_expanded",
-  "assistant_keep_running_on_close"]
+  "assistant_harness_verify", "assistant_reasoning_expanded", "assistant_keep_running_on_close",
+  "assistant_goal_autocontinue"]
+# `assistant_harness_engine` 仍是活键（读取保留：显式选过旧引擎的用户继续走旧引擎），
+# 所以它在上面那个桶里；`assistant_step_density` 零读点（折叠行数固定 4 行），进这个桶。
+legacy_config_keys = ["assistant_harness_timeout", "assistant_step_density"]
 needs_network = true
 needs_paid = true
 # R2-Wiring：助手回合默认交给 Rust Harness（`pet-harness` 子进程）执行，

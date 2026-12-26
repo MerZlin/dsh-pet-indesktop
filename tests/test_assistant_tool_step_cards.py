@@ -24,6 +24,7 @@ import pytest
 from pet.assistant import cards as asst_cards
 from pet.assistant import harness_projection as proj
 
+from PySide6.QtCore import QObject, QEventLoop, Qt, Signal  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -172,6 +173,103 @@ def test_the_same_operation_updates_one_card_instead_of_appending_lines():
         assert bubble.steps.tool_call_count() == 1, "步骤数按显示行数算 ⇒ 这次会说 2 步"
         assert [step["kind"] for step in bubble.steps.steps()] == [asst_cards.STEP_OK]
         assert bubble.steps.summary_text() == "1 步 ›", bubble.steps.summary_text()
+    finally:
+        bubble.deleteLater()
+
+
+def test_replaying_an_unchanged_tool_view_does_not_rebuild_the_qt_rows():
+    """重复投影帧不能在 GUI 线程无条件重建工具行。"""
+    p = proj.HarnessProjection()
+    p.apply(_tool_call(1, "operation:o1"))
+    p.apply(_transition(2, "operation:o1", "started"))
+    bubble = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "")
+
+    try:
+        cell = _cells(p.snapshot())[0]
+        rebuilds = []
+        original = bubble.steps._rebuild
+        bubble.steps._rebuild = lambda: (rebuilds.append(1), original())[1]
+        bubble.upsert_tool(cell)
+        rebuilds.clear()
+        delivered = []
+
+        class TerminalSignal(QObject):
+            terminal = Signal()
+
+        terminal = TerminalSignal()
+        terminal.terminal.connect(lambda: delivered.append(True), Qt.ConnectionType.QueuedConnection)
+        loop = QEventLoop()
+        terminal.terminal.connect(loop.quit, Qt.ConnectionType.QueuedConnection)
+        terminal.terminal.emit()
+        bubble.upsert_tool(cell)
+        loop.exec()
+        assert delivered == [True], "重复工具帧阻塞了 GUI 队列中的终态信号"
+        assert rebuilds == [], "相同工具事实的重复帧不应重建 Qt 行树"
+    finally:
+        bubble.deleteLater()
+
+
+
+def test_tool_rows_without_turn_identity_are_not_merged():
+    """身份缺少 turn_id 时不能把不同回合归并到同一张卡。"""
+    assert asst_cards.tool_card({
+        "operation_id": "operation:o1",
+        "text": "读取文件 a.txt",
+    }) is None
+
+
+def test_replaying_a_tool_row_with_a_new_reader_refreshes_the_reader():
+    """相同投影改用新读口后必须刷新分页 reader，而不重建卡片。"""
+    p = proj.HarnessProjection()
+    p.apply(_tool_call(1, "operation:o1"))
+    p.apply(_transition(2, "operation:o1", "started"))
+    bubble = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "")
+    def first_reader(*_args, **_kwargs):
+        return "first"
+
+    def next_reader(*_args, **_kwargs):
+        return "next"
+    try:
+        cell = dict(_cells(p.snapshot())[0], output_ref={
+            "digest": "sha256:" + "1" * 64, "total_bytes": 9})
+        bubble.upsert_tool(cell, read_output=first_reader)
+        original = bubble.steps._rebuild
+        rebuilds = []
+        bubble.steps._rebuild = lambda: (rebuilds.append(1), original())[1]
+        bubble.upsert_tool(cell, read_output=next_reader)
+        key = ("turn:t1", "operation:o1")
+        assert bubble.steps._readers[key] is next_reader
+        assert rebuilds == [], "同一投影更换等价 reader 不应重建行"
+        bubble.upsert_tool(cell, read_output=None)
+        assert bubble.steps._readers[key] is None, "读口消失后不能保留旧 reader"
+        assert rebuilds, "reader 消失后，行上的读取入口必须撤掉"
+    finally:
+        bubble.deleteLater()
+
+
+def test_unrendered_tool_projection_changes_refresh_the_card():
+    """ToolRow 完整投影中影响行语义的变化不能被部分卡片字段比较漏掉。"""
+    p = proj.HarnessProjection()
+    p.apply(_tool_call(1, "operation:o1"))
+    p.apply(_transition(2, "operation:o1", "started"))
+    bubble = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "")
+    try:
+        row = proj.ToolRow(
+            operation_id="operation:o1", turn_id="turn:t1", state="started",
+            approval="pending", approval_summary="需要批准", target="a.txt",
+            output_ref={"digest": "sha256:" + "1" * 64, "total_bytes": 9})
+        bubble.upsert_tool(row)
+        original = bubble.steps._rebuild
+        rebuilds = []
+        bubble.steps._rebuild = lambda: (rebuilds.append(1), original())[1]
+        changed = proj.ToolRow(
+            operation_id="operation:o1", turn_id="turn:t1", state="started",
+            approval="approved", approval_summary="已批准", target="a.txt",
+            output_ref={"digest": "sha256:" + "2" * 64, "total_bytes": 11})
+        bubble.upsert_tool(changed)
+        assert rebuilds, "ToolRow 投影变化被局部卡片字段比较吞掉"
+        assert bubble.steps.tool_cards()[0]["projection"]["approval"] == "approved"
+        assert bubble.steps.tool_cards()[0]["projection"]["output_ref"]["total_bytes"] == 11
     finally:
         bubble.deleteLater()
 

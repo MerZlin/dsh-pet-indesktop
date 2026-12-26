@@ -94,6 +94,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import heapq
 import json
 import logging
@@ -208,6 +209,9 @@ class SearchHit:
     occurrences: int
     exact_phrase: bool
     clipped: bool
+    #: 这一条落在第几轮（1 起；0 = 这份来源没有回合概念——旧引擎会话）。回合定位用它，
+    #: 不拿消息序号冒充"第几轮"。
+    turn: int = 0
 
     # -- `_short_title` 兼容面（字段值就是上面那几个，不是第二份数据） --------
     @property
@@ -246,6 +250,10 @@ class SearchReport:
     elapsed_ms: float
     cache_hits: int
     cache_misses: int
+    #: 这一页之后还有命中（`cursor` 非空时，"继续"能拿到下一页）。
+    has_more: bool = False
+    #: 下一页的不透明游标（只对**同一次查询**有效；空 = 没有下一页）。
+    cursor: str = ""
 
 
 # ---------------------------------------------------------------- 索引形态
@@ -259,6 +267,8 @@ class _IndexedMessage:
     index: int
     text: str
     truncated: bool
+    #: 1 起的回合序号；0 = 这份来源没有回合概念（旧引擎会话）。
+    turn: int = 0
 
 
 @dataclass(frozen=True)
@@ -277,6 +287,7 @@ class _IndexedSession:
     messages: tuple
     chars: int
     truncated_messages: int
+    truncated_scan: bool = False
 
 
 @dataclass(frozen=True)
@@ -467,8 +478,10 @@ class SessionSearcher:
         directories: Iterable[Any] | Any,
         *,
         role_priority: dict | None = None,
+        extra_provider=None,
     ) -> None:
         self.directories = _normalize_directories(directories)
+        self.extra_provider = extra_provider
         #: 角色档表（排序第 5 级）：缺省空表 = 所有角色同分，见 `DEFAULT_ROLE_PRIORITY`。
         self.role_priority = dict(role_priority or {})
         self._lock = threading.RLock()
@@ -485,6 +498,7 @@ class SessionSearcher:
     def for_config(
         cls, config, *, namespaces: Iterable[str] | None = None,
         role_priority: dict | None = None,
+        extra_provider=None,
     ) -> "SessionSearcher":
         """从 `Config` 派生搜索域：走 `pet.assistant.session.store()` 的**同一份根公式**。
 
@@ -502,7 +516,8 @@ class SessionSearcher:
         base = session_mod.store(config).root
         names = (ASSISTANT_NAMESPACE,) if namespaces is None else tuple(namespaces)
         return cls(
-            (base / str(name) for name in names), role_priority=role_priority)
+            (base / str(name) for name in names), role_priority=role_priority,
+            extra_provider=extra_provider)
 
     # ------------------------------------------------------------ 诊断
     def stats(self) -> dict:
@@ -542,12 +557,12 @@ class SessionSearcher:
         _check_cancel(cancel)
         indexed = 0
         seen = 0
-        for path, signature, character_id, _name in self._candidates():
+        for path, signature, character_id, name in self._all_candidates(cancel):
             if seen >= limit_sessions:
                 break
             _check_cancel(cancel)
             seen += 1
-            if self._load(path, signature, character_id) is not None:
+            if self._load(path, signature, character_id, name, cancel) is not None:
                 indexed += 1
         return indexed
 
@@ -559,6 +574,7 @@ class SessionSearcher:
         limit: int | None = None,
         cancel: Any = None,
         on_message: Callable[[int], None] | None = None,
+        cursor: str | None = None,
     ) -> SearchReport:
         """在搜索域里找 `query`；返回 :class:`SearchReport`，取消时抛 :class:`SearchCancelled`。
 
@@ -566,16 +582,25 @@ class SessionSearcher:
         `cancel` 只要求有 `is_set()`；**没有** `is_set()` 一律 `TypeError`（拒绝静默
         不生效的取消）。`on_message` 是扫描进度钩子（每看一条消息调一次，带已看
         条数），供调用方做进度显示或注入取消——它不改变任何结果。
+
+        `cursor` 是上一页报告给的**续读游标**（同一次查询才有意义）：排序是全序且
+        可复现的，所以下一页就是"排好序的命中里跳过前 N 条"。拿别的查询的游标来续
+        会抛 :class:`ValueError`——宁可让调用方重查，也不把两张表的行拼在一起。
+        翻页之间会话文件若被写了，排序会随之移动，页与页之间可能重一条或漏一条：
+        这是"不落盘快照"的代价，报告里不假装没有（用户点「继续显示」时才付一次重扫）。
         """
         started = time.perf_counter()
         if cancel is not None and not callable(getattr(cancel, "is_set", None)):
             raise TypeError("cancel 需要有 is_set()（threading.Event 的形状）")
-        top_n = MAX_RESULTS if limit is None else max(0, int(limit))
+        page = MAX_RESULTS if limit is None else max(0, int(limit))
         prepared, truncated_query = _prepare_query(query)
         if not prepared:
             return _make_report(
                 "", (), [], 0, 0, 0, 0, False, False, truncated_query, "empty_query", started,
                 cache_hits=0, cache_misses=0)
+        skip = _cursor_skip(cursor, prepared)
+        # 堆要装下"这一页之前的所有命中"，才能稳定地跳过它们；容量 = skip + page。
+        top_n = skip + page
         _check_cancel(cancel)
         terms = _query_terms(prepared)
         # 每个词只算一次 "有没有大小写"：放在消息循环里算就是 6 倍的 lower/upper，
@@ -596,16 +621,17 @@ class SessionSearcher:
         total = 0
         truncated_scan = False
 
-        for path, signature, character_id, _name in self._candidates():
+        for path, signature, character_id, name in self._all_candidates(cancel):
             if scanned_sessions >= MAX_SCAN_SESSIONS:
                 truncated_scan = True
                 break
             _check_cancel(cancel)
             scanned_sessions += 1
-            entry = self._load(path, signature, character_id)
+            entry = self._load(path, signature, character_id, name, cancel)
             if entry is None:
                 skipped += 1
                 continue
+            truncated_scan |= entry.truncated_scan
             exhausted = False
             for message in entry.messages:
                 if scanned_messages >= MAX_SCAN_MESSAGES:
@@ -634,6 +660,7 @@ class SessionSearcher:
             if exhausted:
                 break
 
+        _check_cancel(cancel)
         survivors = [(item.key, item.hit) for item in heap]
         # 两趟稳定排序：先按 (命名空间, 会话 id, 消息序号) 升序，再按 7 级判据降序。
         # 于是"完全并列"的结局是全序且可复现——重复查询顺序不变。
@@ -641,16 +668,20 @@ class SessionSearcher:
             pair[1].character_id, pair[1].session_id, pair[1].message_index))
         survivors.sort(key=lambda pair: pair[0], reverse=True)
 
+        shown = survivors[skip: skip + page] if page > 0 else []
+        has_more = page > 0 and total > skip + len(shown)
         return _make_report(
-            prepared, terms, [hit for _key, hit in survivors],
+            prepared, terms, [hit for _key, hit in shown],
             scanned_sessions, scanned_messages, skipped, total,
-            truncated_results=total > len(survivors),
+            truncated_results=has_more,
             truncated_scan=truncated_scan,
             truncated_query=truncated_query,
             reason="",
             started=started,
             cache_hits=self._hits - hits_before,
             cache_misses=self._misses - misses_before,
+            has_more=has_more,
+            cursor=_cursor_text(prepared, skip + len(shown)) if has_more else "",
         )
 
     # ------------------------------------------------------------ 枚举
@@ -714,8 +745,20 @@ class SessionSearcher:
         found.sort(key=lambda item: (-item[1][0], item[2], item[3]))
         return found
 
+    def _all_candidates(self, cancel):
+        found = self._candidates()
+        if self.extra_provider is None:
+            return found
+        from .harness_session import session_token
+
+        _check_cancel(cancel)
+        provided = self.extra_provider.candidates(cancel)
+        harness_ids = {item[3] for item in provided}
+        return [*provided, *(item for item in found
+                             if session_token(Path(item[0]).stem) not in harness_ids)]
+
     # ------------------------------------------------------------ 缓存
-    def _load(self, path: str, signature: tuple, character_id: str) -> _IndexedSession | None:
+    def _load(self, path: str, signature: tuple, character_id: str, name: str, cancel) -> _IndexedSession | None:
         """取索引形态：签名没变就用缓存，变了才重读重解析；读不出来 → `None`。"""
         with self._lock:
             cached = self._cache.get(path)
@@ -724,7 +767,10 @@ class SessionSearcher:
                 self._hits += 1
                 return cached
             self._misses += 1
-        entry = self._read_index(path, signature, character_id)
+        if path.startswith("harness:") and self.extra_provider is not None:
+            entry = self.extra_provider.load(path, signature, character_id, name, cancel)
+        else:
+            entry = self._read_index(path, signature, character_id)
         if entry is None:
             with self._lock:
                 self._files_skipped += 1
@@ -897,8 +943,30 @@ def _to_hit(match: _Match, message: _IndexedMessage, entry: _IndexedSession) -> 
         coverage=match.coverage,
         occurrences=match.occurrences,
         exact_phrase=match.exact_phrase,
-        clipped=clipped,
+        clipped=clipped or message.truncated,
+        turn=message.turn,
     )
+
+
+# ---------------------------------------------------------------- 续读游标
+def _cursor_text(prepared: str, skip: int) -> str:
+    """下一页的游标：查询指纹 + 已看条数（`skip` 只在同一次查询里有意义）。"""
+    return f"{_query_fingerprint(prepared)}:{max(0, int(skip))}"
+
+
+def _query_fingerprint(prepared: str) -> str:
+    return hashlib.sha256(prepared.encode("utf-8")).hexdigest()[:12]
+
+
+def _cursor_skip(cursor: Any, prepared: str) -> int:
+    """游标里的跳过条数；不是本查询给的游标就抛 `ValueError`（不拼两张表）。"""
+    text = str(cursor or "").strip()
+    if not text:
+        return 0
+    fingerprint, _, skip = text.partition(":")
+    if fingerprint != _query_fingerprint(prepared) or not skip.isdigit():
+        raise ValueError("搜索游标不属于这次查询，请重新搜索")
+    return int(skip)
 
 
 # ---------------------------------------------------------------- 杂项
@@ -939,6 +1007,8 @@ def _make_report(
     *,
     cache_hits: int,
     cache_misses: int,
+    has_more: bool = False,
+    cursor: str = "",
 ) -> SearchReport:
     return SearchReport(
         query=query,
@@ -955,6 +1025,8 @@ def _make_report(
         elapsed_ms=(time.perf_counter() - started) * 1000.0,
         cache_hits=cache_hits,
         cache_misses=cache_misses,
+        has_more=bool(has_more),
+        cursor=str(cursor or ""),
     )
 
 

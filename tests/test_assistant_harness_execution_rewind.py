@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import os
-import time
 from pathlib import Path
 
 import pytest
@@ -24,6 +23,9 @@ from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import turn_rewind as legacy_rewind  # noqa: E402
 from pet.chat.exec_runtime import peek_exec_runtime, reset_exec_runtime  # noqa: E402
 from pet.config import Config  # noqa: E402
+from tests.assistant_qt_support import (
+    wait_for_command_card, wait_for_command_decision, wait_for_qt,
+)
 from tests.test_assistant_panel import _FakeService, _pump_deferred  # noqa: E402
 from tests.test_harness_client_support import (  # noqa: E402
     harness_binary,
@@ -46,17 +48,6 @@ def _clean_exec_runtime():
     reset_exec_runtime()
     yield
     reset_exec_runtime()
-
-
-def _pump(predicate, budget=30.0):
-    deadline = time.monotonic() + budget
-    while time.monotonic() < deadline:
-        app.processEvents()
-        if predicate():
-            return True
-        time.sleep(0.01)
-    app.processEvents()
-    return predicate()
 
 
 def _make_panel(tmp_path, target, *, approval):
@@ -89,9 +80,9 @@ def _run_source_turn(panel, target, *, approval):
     assert turn_id
     client, identity = lane.turn.client, lane.turn.identity
     if approval == "ask":
-        assert _pump(lambda: lane._approval_card is not None), panel.state_text()
+        assert wait_for_qt(lambda: lane._approval_card is not None), panel.state_text()
         lane._approval_card.allow_button.click()
-    assert _pump(lambda: not panel._busy), panel.state_text()
+    assert wait_for_qt(lambda: not panel._busy), panel.state_text()
     assert target.read_bytes() == TOOL_WRITE
     read = client.read_rewind(identity, turn_id)
     assert len(read["entries"]) == 1
@@ -103,10 +94,10 @@ def _run_source_turn(panel, target, *, approval):
 def _start_undo(panel):
     panel.set_input_text("/undo")
     panel.send_message()
-    assert _pump(lambda: panel.pending_confirmation_dialog() is not None, 10), panel.state_text()
-    dialog = panel.pending_confirmation_dialog()
+    dialog = wait_for_command_card(panel)
     QTest.mouseClick(dialog.allow_button, Qt.MouseButton.LeftButton)
-    assert _pump(lambda: panel.pending_confirmation_dialog() is None, 10), panel.state_text()
+    wait_for_command_decision(panel)
+    assert panel.pending_confirmation_dialog() is None
 
 
 def _close(panel):
@@ -137,7 +128,7 @@ def test_undo_uses_execution_versions_and_preserves_external_edits(tmp_path, cas
                 target.write_bytes(EXTERNAL)
 
             _start_undo(panel)
-            assert _pump(lambda: panel._undo_job is None, 20), panel.state_text()
+            assert wait_for_qt(lambda: panel._undo_job is None, 20), panel.state_text()
             if case == "conflict":
                 assert target.read_bytes() == EXTERNAL
                 assert "没撤回" in panel.state_text(), panel.state_text()
@@ -161,11 +152,11 @@ def test_a_restore_denial_leaves_the_tool_version_and_says_so(tmp_path):
         try:
             lane, _turn_id, _read = _run_source_turn(panel, target, approval="ask")
             _start_undo(panel)
-            assert _pump(lambda: lane._approval_card is not None, 15), panel.state_text()
+            assert wait_for_qt(lambda: lane._approval_card is not None, 15), panel.state_text()
             lane._approval_card.deny_button.click()
             assert lane._approval_card.deny_button.text() == "确认不允许"
             lane._approval_card.deny_button.click()
-            assert _pump(lambda: panel._undo_job is None, 20), panel.state_text()
+            assert wait_for_qt(lambda: panel._undo_job is None, 20), panel.state_text()
             assert target.read_bytes() == TOOL_WRITE
             assert "没撤回" in panel.state_text(), panel.state_text()
         finally:
@@ -182,13 +173,13 @@ def test_the_page_stop_cancels_a_restore_waiting_for_approval(tmp_path):
         try:
             lane, _turn_id, _read = _run_source_turn(panel, target, approval="ask")
             _start_undo(panel)
-            assert _pump(lambda: lane._approval_card is not None, 15), panel.state_text()
+            assert wait_for_qt(lambda: lane._approval_card is not None, 15), panel.state_text()
             assert panel._undo_job is not None
             panel.show()
             app.processEvents()
             assert panel.stop_button.isVisible(), "撤销等待审批时用户也必须能停止"
             panel.stop_button.click()
-            assert _pump(lambda: panel._undo_job is None, 20), panel.state_text()
+            assert wait_for_qt(lambda: panel._undo_job is None, 20), panel.state_text()
             assert target.read_bytes() == TOOL_WRITE
             assert "撤回已取消" in panel.state_text(), panel.state_text()
         finally:
@@ -216,7 +207,7 @@ def test_reopening_the_harness_session_restores_the_same_historical_turn(tmp_pat
             assert lane.open_session(harness_session) is True, reopened.state_text()
             assert lane.latest_rewind_turn() == turn_id, "重开后必须能定位原来的 Harness 回合"
             _start_undo(reopened)
-            assert _pump(lambda: reopened._undo_job is None, 20), reopened.state_text()
+            assert wait_for_qt(lambda: reopened._undo_job is None, 20), reopened.state_text()
             assert target.read_bytes() == ORIGINAL
             assert "撤回了 1 处" in reopened.state_text(), reopened.state_text()
         finally:

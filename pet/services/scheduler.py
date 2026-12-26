@@ -42,6 +42,49 @@ from __future__ import annotations
 
 import logging
 from enum import Enum
+from weakref import ref
+
+_scheduler_app = None
+
+
+def assembly_for(config):
+    app = _scheduler_app() if _scheduler_app is not None else None
+    if app is not None and getattr(config, "dir", None) == app.config.dir:
+        return app
+    return None
+
+
+def set_scheduler_enabled(config, wanted: bool, service_provider, *, require_save=False) -> bool:
+    """Persist the toggle before starting or stopping the scheduler."""
+    key = "scheduler_enabled"
+    previous = bool(config.get(key, False))
+    if wanted == previous:
+        return True
+    save = getattr(config, "save", None)
+    if require_save and not callable(save):
+        return False
+    capture = getattr(config, "capture_write_intent", None)
+    restore = getattr(config, "restore_without_intent", None)
+    intent = capture(key) if callable(capture) and callable(restore) else None
+    try:
+        config.set(key, wanted)
+        saved = not callable(save) or save() is not False
+    except Exception:  # noqa: BLE001 - a failed save may not start the scheduler
+        logging.exception("保存定时任务开关失败")
+        saved = False
+    if not saved:
+        try:
+            if callable(restore):
+                restore(key, previous, intent)
+            else:
+                config.set(key, previous)
+        except Exception:  # noqa: BLE001 - never start after a failed save
+            logging.exception("回退定时任务开关的内存值失败")
+        return False
+    service = service_provider()
+    if service is not None:
+        service.on_enabled_changed(wanted)
+    return True
 
 
 class TodoTickOwner(str, Enum):
@@ -63,6 +106,8 @@ class SchedulerAssembly:
         """
         # Personal Agent v3 定时任务调度器：进程级单例（多窗共用一个内核、一个 QTimer）。
         # 默认关闭（D15）：关着时不构造服务、不建 timer、零唤醒；开关在任务面板里。
+        global _scheduler_app
+        _scheduler_app = ref(self)
         self.scheduler_service = None
         self.scheduler_panel = None
         # 「谁的 tick」两件事分开记：`_pending_todo_source` 是**谁**（与总开关无关，
@@ -101,7 +146,12 @@ class SchedulerAssembly:
         return getattr(self, "scheduler_service", None)
 
     def _sync_scheduler_service(self) -> None:
-        """按配置启停调度器；关闭时释放对象并交还待办 tick（结论由状态机统一给）。"""
+        """按配置启停唯一内核；停表后保留写者结算已提交的工作。
+
+        配置关闭走 ``scheduler_disabled`` 语义（与面板关闭同口）：等待返回的记忆
+        occurrence 必须作废并盖戳，重新开启后不得复活；真正的退出仍由
+        ``services/app_exit.py`` 以 ``app_exit`` 保留等待态跨重启。
+        """
         if self._scheduler_wanted():
             service = self._ensure_scheduler_service()
             if service is not None:
@@ -114,19 +164,10 @@ class SchedulerAssembly:
             service = getattr(self, "scheduler_service", None)
             if service is not None:
                 try:
-                    service.stop(cause="app_exit")
+                    service.stop(cause="scheduler_disabled")
                 except Exception:  # noqa: BLE001 - 停止失败不许挡住交还
                     logging.exception("停止定时任务调度器失败")
-        # 交还**必须**在释放对象之前：面板还开着时 `scheduler_service` 会被保留，摘源
-        # 要落在那个仍然活着的服务上。
         self._apply_todo_tick_state()
-        if not self._scheduler_wanted() and getattr(self, "scheduler_panel", None) is None:
-            service = getattr(self, "scheduler_service", None)
-            if service is not None:
-                from ..scheduler import runtime as scheduler_runtime
-
-                scheduler_runtime.clear_service()
-                self.scheduler_service = None
 
     # ------------------------------------------------------------ 待办 tick 归属
     def attach_todo_tick_source(self, todo_service) -> bool:
@@ -285,6 +326,10 @@ class SchedulerAssembly:
         legacy 拓扑走本方法；overlay 拓扑由 ``OverlayShell._on_suspend_changed`` 转发到
         同一个服务实例（同一进程，直接调用不经信号）。
         """
+        self._scheduler_suspended = bool(active)
+        host = getattr(self, "_schedule_host_operations", None)
+        if host is not None and active:
+            host.withdraw("no_surface")
         service = getattr(self, "scheduler_service", None)
         if service is None:
             return

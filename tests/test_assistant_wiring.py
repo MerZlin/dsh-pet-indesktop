@@ -45,9 +45,15 @@ def test_module_manifest_declares_the_assistant():
         "assistant_harness_args",
         "assistant_harness_script",
         "assistant_harness_verify",
-        "assistant_harness_timeout",
         "assistant_reasoning_expanded",
         "assistant_keep_running_on_close",
+        "assistant_goal_autocontinue",
+    ]
+    # `assistant_step_density` 2026-11-30 进这个桶（折叠行数固定 4 行，零读点；键与出厂值
+    # 只为不丢旧用户的值而保留），见 `docs/SETTINGS-CHANGE-GATES.md`。
+    assert module["legacy_config_keys"] == [
+        "assistant_harness_timeout",
+        "assistant_step_density",
     ]
     # R2-Wiring：默认引擎是 Harness 子进程，声明层必须如实说"会起外部进程"。
     assert module["needs_external_process"] is True
@@ -70,9 +76,13 @@ def test_feature_spec_exists_and_is_field_identical_to_the_manifest():
         "assistant_harness_args",
         "assistant_harness_script",
         "assistant_harness_verify",
-        "assistant_harness_timeout",
         "assistant_reasoning_expanded",
         "assistant_keep_running_on_close",
+        "assistant_goal_autocontinue",
+    )
+    assert spec.legacy_config_keys == (
+        "assistant_harness_timeout",
+        "assistant_step_density",
     )
     assert spec.needs_external_process is True
     assert spec.category == features.CATEGORY_INTELLIGENCE

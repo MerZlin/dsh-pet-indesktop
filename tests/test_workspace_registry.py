@@ -738,6 +738,34 @@ def test_reading_the_document_never_creates_or_writes_anything(tmp_path):
     assert after == before
 
 
+def test_reading_the_document_closes_the_sqlite_connection(tmp_path, monkeypatch):
+    store = tmp_path / "store-close"
+    store.mkdir()
+    _write_store(store, {"workspaces": []})
+    connections = []
+
+    class CloseTrackingConnection(sqlite3.Connection):
+        closed = False
+
+        def close(self):
+            self.closed = True
+            super().close()
+
+    original = registry.sqlite3.connect
+
+    def tracked_connect(*args, **kwargs):
+        kwargs["factory"] = CloseTrackingConnection
+        connection = original(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(registry.sqlite3, "connect", tracked_connect)
+    registry.read_execution_document(store)
+
+    assert connections
+    assert all(connection.closed for connection in connections)
+
+
 def test_an_empty_workspace_root_yields_no_identity_at_all(tmp_path):
     """取不到地址就不发身份：宁可让模型收到一条诚实的拒绝，也不编一个 id。"""
     store = tmp_path / "store-empty"

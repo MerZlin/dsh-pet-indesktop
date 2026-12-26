@@ -118,6 +118,7 @@ def build(app, *, probe=None, replies=None, execution=None, live_approval=None, 
     window = AiSettingsWindow(
         AiSettingsClient(connection), session_id="session:slot0", probe=probe, config=config
     )
+    assert window.wait_for_idle(), "initial config load did not settle"
     return window, connection
 
 
@@ -125,14 +126,16 @@ def test_the_panel_has_two_pages_and_a_custom_protocol_selector(app):
     window, _ = build(app)
     titles = [window.tabs.tabText(index) for index in range(window.tabs.count())]
     assert titles == ["模型与连接", "对话偏好"]
-    assert window.protocol_combo.isVisibleTo(window)
-    window.provider_combo.setCurrentText("Gemini")
+    # 主从详情里「连接与密钥」常显；接口格式下拉只在自定义预设下出现。
+    assert window._connection_group.disclosure is None
+    assert window.base_url_edit.isVisibleTo(window)
+    window.provider_combo.setCurrentIndex(0)
+    app.processEvents()
     assert not window.protocol_combo.isVisibleTo(window)
     window.provider_combo.setCurrentText("自定义")
+    app.processEvents()
     assert window.protocol_combo.isVisibleTo(window)
     window.base_url_edit.setText("https://api.example.invalid/v1")
-    # 首屏就能看到现在选的模型与端点，不需要先点开什么（B4：模型从单一下拉换成列表，
-    # 判据不变——"现在在用哪个"必须一眼看得见，且它在列表里戴着「在用」）。
     assert window.base_url_edit.text() == "https://api.example.invalid/v1"
     assert window.model_list.models() == ["exact-model-a"]
     assert window.model_list.in_use == "exact-model-a"
@@ -164,6 +167,7 @@ def test_a_commit_says_when_it_takes_effect(app):
         },
     )
     window._on_save(PAGE_EXECUTION)
+    assert window.wait_for_idle()
     assert "已保存" in window.status.text()
     assert "已生效" in window.status.text()
     window.deleteLater()
@@ -316,7 +320,9 @@ def test_changing_the_chip_still_updates_the_saved_modes(app, monkeypatch):
     monkeypatch.setenv("DSH_PET_ASSISTANT_ENGINE", "pipe")
     config = _FakeConfig()
     host = _ChipHost(config, HarnessConfigLink(lambda: connection))
-    assert host.choose_mode("host-auto") is True, "chip 没把这一档写下去"
+    host.choose_mode("host-auto")
+    assert host.wait_for_mode(5.0), host.mode_notice()
+    assert host.mode_outcome() is True, "chip 没把这一档写下去"
 
     assert connection.execution["execTier"] == "host-auto", connection.execution
     assert connection.execution["approvalMode"] == "allow", (
@@ -340,6 +346,7 @@ def test_the_workspace_page_still_reports_a_missing_connection(app):
             raise RuntimeError("引擎关着")
 
     unreadable = AiSettingsWindow(AiSettingsClient(Dead()), session_id="session:slot0")
+    assert unreadable.wait_for_idle()
     assert "读不到设置" in unreadable.status.text(), unreadable.status.text()
     assert not hasattr(unreadable, "approval_label")
     unreadable.deleteLater()
@@ -362,6 +369,7 @@ def test_save_after_engine_restart_refreshes_client_and_preserves_draft(app, tmp
     window = AiSettingsWindow(
         AiSettingsClient(dead_link), session_id="session:test", config=config
     )
+    assert window.wait_for_idle()
 
     # 把 window 的 _settings_owner 设为一个假的 owner，用于 connection_for
     owner = type('Owner', (), {'config': config})()
@@ -392,6 +400,7 @@ def test_save_after_engine_restart_refreshes_client_and_preserves_draft(app, tmp
 
     # 调用保存
     window._on_save(PAGE_EXECUTION)
+    assert window.wait_for_idle()
 
     # 验证保存成功，且 mock 连接收到了 config.patch 调用
     assert "已保存" in window.status.text()
@@ -427,6 +436,7 @@ def test_the_settings_page_never_writes_back_the_approval_mode(app, rendered, st
     draft = window._drafts[PAGE_EXECUTION]
     draft.document = dict(draft.document, approvalMode=stored)
     window._on_save(PAGE_EXECUTION)
+    assert window.wait_for_idle()
     patch = [params["patch"] for method, params in sent.calls
              if method == "config.patch"][-1]
     assert patch["approvalMode"] == stored, (
@@ -434,3 +444,89 @@ def test_the_settings_page_never_writes_back_the_approval_mode(app, rendered, st
         f"这一页从一个只读控件取了值，把它覆盖回渲染时那一档")
     window.deleteLater()
 
+
+
+# ------------------------------------------------------------------ P2 标签合并与焦点像素回归
+def test_label_delta_merge_keeps_remote_fields_and_clears_on_empty():
+    from pet.assistant.ai_settings_merge import _apply_form_delta, merge_reloaded_document
+    base_doc = {"connections": [{"connectionId": "c1", "label": "旧名", "baseUrl": "http://a/v1", "models": []}]}
+    local_doc = {"connections": [{"connectionId": "c1", "label": "新名", "baseUrl": "http://a/v1", "models": []}]}
+    remote_doc = {"connections": [{"connectionId": "c1", "label": "旧名", "baseUrl": "http://remote/v1", "models": []}]}
+    merged = merge_reloaded_document(base_doc, local_doc, remote_doc)
+    row = merged["connections"][0]
+    assert row["label"] == "新名" and row["baseUrl"] == "http://remote/v1"
+
+    # 本地清空 label → 合并时不保留旧 label（pop）
+    cleared_local = {"connections": [{"connectionId": "c1", "label": "", "baseUrl": "http://a/v1", "models": []}]}
+    merged_clear = merge_reloaded_document(base_doc, cleared_local, remote_doc)
+    assert "label" not in merged_clear["connections"][0]
+
+    # _apply_form_delta 直接语义核对：form/base_form 比较驱动 set/pop
+    r1 = {"connectionId": "c1", "label": "旧名"}
+    _apply_form_delta(r1, {"form": {"label": "   "}, "base_form": {"label": "旧名"}})
+    assert "label" not in r1
+    r2 = {"connectionId": "c1", "label": "旧名"}
+    _apply_form_delta(r2, {"form": {"label": " 供应商乙 "}, "base_form": {"label": "旧名"}})
+    assert r2["label"] == "供应商乙"
+
+
+def test_label_edit_commit_writes_cas_and_merges_remote_change(app):
+    from tests import test_assistant_model_list as catalog
+    doc = catalog.two_connections()
+    doc["connections"][0]["label"] = "初始名"
+    window, connection = catalog.build(doc)
+    try:
+        window.resize(1100, 720)
+        window.show()
+        window.wait_for_idle(5)
+        app.processEvents()
+        rev0 = connection.revision
+        window.label_edit.setText("主力改名为丙")
+        window.label_edit.editingFinished.emit()
+        assert catalog.pump_until(lambda: (
+            connection.document["connections"][0].get("label") == "主力改名为丙"
+            and window.provider_rail.rows[0].title_lab.text() == "主力改名为丙"))
+        window.wait_for_idle(5)
+        assert connection.revision == rev0 + 1
+    finally:
+        catalog.teardown(window)
+
+
+def _grab_diff(img_a, img_b):
+    from PySide6.QtGui import QImage
+    a = img_a.convertToFormat(QImage.Format.Format_RGB32)
+    b = img_b.convertToFormat(QImage.Format.Format_RGB32)
+    if a.width() != b.width() or a.height() != b.height():
+        return -1
+    ba = bytes(a.bits()[:a.sizeInBytes()])
+    bb = bytes(b.bits()[:b.sizeInBytes()])
+    return sum(1 for i in range(0, len(ba), 4) if ba[i:i + 4] != bb[i:i + 4])
+
+
+@pytest.mark.parametrize("which", ["test_button", "save_key_button"])
+def test_primary_model_buttons_focus_ring_visible_and_1px_geometry_stable(app, which):
+    from PySide6.QtCore import Qt
+    from tests import test_assistant_model_list as catalog
+    window, _conn = catalog.build(catalog.two_connections())
+    try:
+        window.resize(1180, 780)
+        window.show()
+        window.wait_for_idle(5)
+        window.api_key_edit.setText("fake-focus-token-not-real")
+        app.processEvents()
+        b = getattr(window, which)
+        b.setVisible(True)
+        b.setEnabled(True)
+        window.model_overview.switch_button.setFocus(Qt.FocusReason.OtherFocusReason)
+        app.processEvents()
+        assert not b.hasFocus()
+        size0 = b.size()
+        img0 = b.grab().toImage()
+        b.setFocus(Qt.FocusReason.TabFocusReason)
+        app.processEvents()
+        assert b.hasFocus() is True, f"{which} 未拿到真实键盘焦点"
+        img1 = b.grab().toImage()
+        assert b.size() == size0, f"{which} focus 改变了尺寸 {size0} -> {b.size()}"
+        assert _grab_diff(img0, img1) > 30, f"{which} 焦点前后像素几乎无变化"
+    finally:
+        catalog.teardown(window)

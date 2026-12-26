@@ -86,7 +86,7 @@ CLOUD_BASE_URL = "https://cloud.example.invalid/v1"
 
 
 def _facts():
-    """模型成对声明了窗口/输出（`catalog_entries` 判"可派单"的第三件事）。"""
+    """模型成对声明了窗口/输出（自动候选池过滤的一项能力事实）。"""
     return {"contextWindow": {"value": 131072, "source": "user"},
             "maxOutputTokens": {"value": 8192, "source": "user"}}
 
@@ -141,6 +141,10 @@ def _pick(combo, value):
     assert index >= 0, (value, [combo.itemData(i) for i in range(combo.count())])
     combo.setCurrentIndex(index)
     combo.activated.emit(index)
+    owner = combo.window()
+    wait = getattr(owner, "wait_for_idle", None)
+    if callable(wait):
+        wait()
 
 
 def _patched(connection):
@@ -192,6 +196,7 @@ def test_the_page_records_no_auth_only_when_the_user_says_so(app):
     """显式「不认证」→ 文档里那一格是 `none`；改回「带密钥」→ 那一格**整格消失**。"""
     connection = Connection(_document())
     window = AiSettingsWindow(AiSettingsClient(connection))
+    assert window.wait_for_idle()
     try:
         # 旧连接（文档里没有这一格）读成缺省那一档，且页面没替用户写过任何东西
         assert window.auth_combo.currentData() == "bearer"
@@ -212,9 +217,11 @@ def test_saving_an_old_connection_does_not_grow_an_auth_field(app):
     """一次无关的改动（换地址）不会给旧连接添上 `authMode`：缺省就是不写。"""
     connection = Connection(_document())
     window = AiSettingsWindow(AiSettingsClient(connection))
+    assert window.wait_for_idle()
     try:
         window.base_url_edit.setText("http://127.0.0.1:8000/v1")
         window.base_url_edit.editingFinished.emit()
+        assert window.wait_for_idle()
         row = _row(_patched(connection))
         assert row["baseUrl"] == "http://127.0.0.1:8000/v1"
         assert "authMode" not in row, row
@@ -225,6 +232,7 @@ def test_saving_an_old_connection_does_not_grow_an_auth_field(app):
 def test_a_connection_that_already_says_none_reads_back_as_none(app):
     """读回来那一格对准的那一项：用户上次说的话，进页就看得见（不必重选一次）。"""
     window = AiSettingsWindow(AiSettingsClient(Connection(_document(auth="none"))))
+    assert window.wait_for_idle()
     try:
         assert window.auth_combo.currentData() == "none"
     finally:
@@ -234,6 +242,7 @@ def test_a_connection_that_already_says_none_reads_back_as_none(app):
 def test_the_row_offers_both_ways_with_the_copy_from_one_place(app):
     """下拉里那两项与这一行的标题/说明都来自 `settings_copy`（页面里不写第二份中文）。"""
     window = AiSettingsWindow(AiSettingsClient(Connection(_document())))
+    assert window.wait_for_idle()
     try:
         labels = [window.auth_combo.itemText(index)
                   for index in range(window.auth_combo.count())]
@@ -392,10 +401,6 @@ def test_a_no_auth_connection_reports_not_required_and_reads_no_keychain():
     assert states == {"conn:local": fish_catalog.CREDENTIAL_NOT_REQUIRED,
                       "conn:cloud": fish_catalog.CREDENTIAL_PRESENT}, states
     assert secrets.asked == ["provider/cloud"], secrets.asked
-    # 主脑与力工挂在那条不认证的连接上：它们是**可派单**的，不是"缺密钥"
-    available, unavailable = fish_catalog.catalog_entries(_school(), states)
-    assert {view.role_id for view in available} == {"coordinator", "executor", "reviewer"}
-    assert unavailable == (), unavailable
 
 
 def test_the_child_environment_carries_a_key_only_for_the_roles_that_use_one(tmp_path, monkeypatch):

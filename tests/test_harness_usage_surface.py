@@ -38,6 +38,7 @@ from pet.assistant import harness_usage as usage_mod  # noqa: E402
 from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.config import Config  # noqa: E402
 from pet.harness_client import SessionIdentity, UsageReport  # noqa: E402
+from pet.harness_client import client as client_mod  # noqa: E402
 
 from tests.test_assistant_panel import _FakeService, _pump_deferred  # noqa: E402
 from tests.test_harness_client_support import harness_binary, isolated, write_script  # noqa: E402
@@ -190,6 +191,92 @@ def test_an_unreported_cache_is_unknown_rather_than_zero():
     assert "未知" in usage_mod.detail_lines(usage)[0]
 
 
+def test_cache_miss_classification_is_shown_with_a_chinese_label_and_amount():
+    usage = _usage(measured=1, cached=900)
+    cache = usage["requests"][0]["cache"]
+    cache.update({
+        "previousInputTokens": 1000,
+        "cacheMissTokens": 100,
+        "missKind": "normal_append",
+    })
+    line = usage_mod.detail_lines(usage)[0]
+    assert "正常追加" in line, line
+    assert "未缓存 100" in line, line
+
+    for kind, label in (
+        ("cold_start", "首请求"),
+        ("epoch_break", "前缀代换"),
+        ("shape_change", "请求形态变化"),
+        ("server_miss_or_unknown", "服务端/未知 miss"),
+        ("cache_unreported", "缓存未知"),
+    ):
+        cache["missKind"] = kind
+        cache["cacheMissTokens"] = None
+        line = usage_mod.detail_lines(usage)[0]
+        assert label in line, (kind, line)
+        assert "未缓存" not in line, (kind, line)
+
+
+def test_old_usage_rows_without_miss_fields_keep_the_old_detail_line():
+    usage = _usage(measured=1, cached=900)
+    line = usage_mod.detail_lines(usage)[0]
+    assert "命中 75%" in line
+    assert "未缓存" not in line
+    assert "首请求" not in line
+    assert "正常追加" not in line
+
+
+def test_request_shape_hints_show_only_when_the_row_carries_them():
+    usage = _usage(measured=1, cached=900)
+    row = usage["requests"][0]
+    cache = row["cache"]
+    cache.update({
+        "previousInputTokens": 1000,
+        "cacheMissTokens": 100,
+        "missKind": "normal_append",
+    })
+    # Old rows have no requestShape: the line is unchanged.
+    line = usage_mod.detail_lines(usage)[0]
+    assert "关思考" not in line
+    assert "无工具收尾" not in line
+    assert "形态变化" not in line
+
+    row["requestShape"] = {
+        "intent": "round",
+        "reasoningEnabled": False,
+        "toolsOffered": True,
+        "shapeChanges": ["reasoning_disabled"],
+    }
+    line = usage_mod.detail_lines(usage)[0]
+    assert "[关思考]" in line, line
+    assert "[形态变化: reasoning_disabled]" in line, line
+    assert "无工具收尾" not in line
+    assert line.index("正常追加") < line.index("[关思考]"), "shape hint follows the miss label"
+
+    row["requestShape"] = {
+        "intent": "finalization",
+        "reasoningEnabled": None,
+        "toolsOffered": False,
+        "shapeChanges": [],
+    }
+    line = usage_mod.detail_lines(usage)[0]
+    assert "[无工具收尾]" in line, line
+    assert "[关思考]" not in line
+    assert "形态变化" not in line
+
+    # Unknown/empty shape fields never invent a hint.
+    row["requestShape"] = {
+        "intent": "round",
+        "reasoningEnabled": None,
+        "toolsOffered": None,
+        "shapeChanges": [],
+    }
+    line = usage_mod.detail_lines(usage)[0]
+    assert "关思考" not in line
+    assert "无工具收尾" not in line
+    assert "形态变化" not in line
+
+
 def test_a_truncated_reply_does_not_present_its_partial_sum_as_the_whole():
     usage = _usage(measured=2, cached=10, truncated=True)
     line = usage_mod.summary_line(usage)
@@ -247,6 +334,109 @@ def test_a_refusal_is_not_turned_into_a_zero_usage_line():
     assert usage_mod.read_usage(client, _identity(), "turn:t9") is None
 
 
+class _LedgerClient:
+    """按 `limit_rows` 如实裁剪的替身：模拟服务端 `truncated` 的含义。"""
+
+    profile_id = "profile:test"
+
+    def __init__(self, total_rows):
+        self.rows = tuple(_rows(measured=total_rows))
+        self.calls = []
+
+    def usage(self, identity, *, turn_id=None, limit_rows=64, timeout=None):
+        self.calls.append(limit_rows)
+        picked = self.rows[:limit_rows]
+        return UsageReport(
+            turn_id=turn_id or "turn:t9",
+            requests=picked,
+            usage_complete=len(picked) == len(self.rows),
+            missing_request_ids=(),
+            truncated=len(picked) < len(self.rows),
+        )
+
+
+@pytest.mark.parametrize("total_rows", [65, 257, 1000])
+def test_read_usage_default_covers_a_long_turn_without_a_false_truncation(total_rows):
+    client = _LedgerClient(total_rows)
+    got = usage_mod.read_usage(client, _identity(), "turn:t9")
+    assert client.calls == [usage_mod.USAGE_QUERY_MAX_ROWS]
+    assert usage_mod.USAGE_QUERY_MAX_ROWS == 4096
+    assert len(got["requests"]) == total_rows
+    assert got["truncated"] is False
+    line = usage_mod.summary_line(got)
+    assert f"{total_rows} 次请求" in line, line
+    assert "明细已截断" not in line, line
+    # 展示裁剪仍是 UI 有界：只列前 DETAIL_LIMIT 条并说明剩余多少条。
+    detail = usage_mod.detail_lines(got)
+    assert len(detail) == usage_mod.DETAIL_LIMIT + 1, detail
+    assert detail[-1] == f"…另有 {total_rows - usage_mod.DETAIL_LIMIT} 次请求未列出"
+    assert "明细已截断" not in usage_mod.tooltip(got)
+
+
+def test_an_explicit_smaller_limit_still_reports_server_truncation():
+    client = _LedgerClient(100)
+    got = usage_mod.read_usage(client, _identity(), "turn:t9", limit_rows=64)
+    assert client.calls == [64]
+    assert len(got["requests"]) == 64
+    assert got["truncated"] is True
+    assert "明细已截断" in usage_mod.summary_line(got)
+
+
+def test_a_truncated_reply_with_many_rows_still_marks_the_summary():
+    usage = {
+        **_usage(measured=300, cached=10),
+        "truncated": True,
+    }
+    line = usage_mod.summary_line(usage)
+    assert "300 次请求" in line, line
+    assert "明细已截断" in line, line
+
+
+class _UsageRecordingClient(client_mod.HarnessClient):
+    def __init__(self, payload):
+        self.payload = payload
+        self.requests_seen = []
+
+    def _identity_wire(self, identity, **extra):
+        return {"sessionId": identity.session_id, **extra}
+
+    def _request(self, method, params, timeout):
+        self.requests_seen.append((method, dict(params)))
+        return self.payload
+
+
+def test_client_usage_defaults_to_the_raised_ceiling_and_accepts_it():
+    client = _UsageRecordingClient({
+        "kind": "usage",
+        "turnId": "turn:t9",
+        "requests": _rows(measured=100),
+        "usageComplete": True,
+        "missingRequestIds": [],
+        "truncated": False,
+    })
+    report = client.usage(_identity())
+    assert report.truncated is False
+    assert len(report.requests) == 100
+    assert client.requests_seen == [
+        ("usage.query", {
+            "identity": {"sessionId": "session:s", "turn_id": None},
+            "limitRows": client_mod.USAGE_QUERY_MAX_ROWS,
+        }),
+    ]
+    client.requests_seen.clear()
+    report = client.usage(_identity(), limit_rows=client_mod.USAGE_QUERY_MAX_ROWS)
+    assert client.requests_seen[0][1]["limitRows"] == 4096
+    assert len(report.requests) == 100
+
+
+def test_client_usage_rejects_limits_above_the_server_ceiling():
+    client = _UsageRecordingClient({"kind": "usage", "requests": []})
+    with pytest.raises(ValueError):
+        client.usage(_identity(), limit_rows=client_mod.USAGE_QUERY_MAX_ROWS + 1)
+    with pytest.raises(ValueError):
+        client.usage(_identity(), limit_rows=0)
+
+
 # ------------------------------------------------- 3. 真实面板路径
 def test_the_panel_shows_the_turns_usage_and_never_mixes_two_turns(tmp_path):
     """两个真实回合：状态行有本轮汇总，悬停有本轮明细，且两轮的 requestId 不串。"""
@@ -278,6 +468,7 @@ def test_the_panel_shows_the_turns_usage_and_never_mixes_two_turns(tmp_path):
                 lane = lane_mod.lane_for(panel)
                 assert lane is not None
                 assert _pump(lambda: not panel._busy), f"回合没有收口：{panel.state_text()}"
+                assert _pump(lambda: "次请求" in panel.state_text(), budget=10), panel.state_text()
                 seen.append({
                     "state": panel.state_text(),
                     "tooltip": panel._active_bubble().toolTip()

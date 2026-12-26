@@ -30,11 +30,12 @@ _RELEASE_WAIT_MS = 20
 _RELEASE_WAIT_ATTEMPTS = 100
 
 
-def _has_running_workers(service) -> bool:
+def has_running_workers(service) -> bool:
     """服务里还有没有没退出的 worker（含已 stop 但线程仍在校尾的）。
 
-    服务对象可能已随窗口销毁（``RuntimeError``），或测试替身没有这个方法——
-    两种情形都按「没有在飞 worker」处理，绝不让清理路径抛异常。
+    这是「worker 忙闲」的唯一契约：优先读 ``has_running_workers()``，缺席时回退到
+    ``busy``（属性或可调用）。服务对象可能已随窗口销毁（``RuntimeError``），或测试
+    替身没有这两个方法——两种情形都按「没有在飞 worker」处理，绝不让清理路径抛异常。
     """
     check = getattr(service, "has_running_workers", None)
     if callable(check):
@@ -62,18 +63,24 @@ def _detach_service(service) -> None:
 def _release_now(window, service) -> None:
     if getattr(window, "_release_committed", False):
         return
-    # DeferredDelete 不可逆：从这一刻起 entry 不得再复用，即使 C++ 对象尚未销毁。
-    window._release_committed = True
-    # 面板自己的回指/草稿只能在“确定要删”这一刻交接；提前做会让可撤销的
-    # 延迟释放在用户重开后留下半断开的 service。普通聊天窗没有这些 hook，行为不变。
+    # 最终交接才可能首次发现写盘失败。交接被否决时 entry 必须还能复用原窗口。
     finalize = getattr(window, "_finalize_release", None)
-    release_links = finalize if callable(finalize) else getattr(
-        window, "_release_service_links", None)
-    if callable(release_links):
-        try:
-            release_links()
-        except RuntimeError:
-            pass
+    if callable(finalize):
+        if finalize() is False:
+            window._release_scheduled = False
+            window._release_committed = False
+            return
+    else:
+        release_links = getattr(window, "_release_service_links", None)
+        if callable(release_links):
+            try:
+                release_links()
+            except RuntimeError:
+                pass
+    window._release_committed = True
+    notify = getattr(window, "_notify_release_committed", None)
+    if callable(notify):
+        notify()
     _detach_service(service)
     window.deleteLater()
 
@@ -93,7 +100,7 @@ def release_window_when_idle(window, service, *, guard=None) -> None:
     if getattr(window, "_release_scheduled", False):
         return
     window._release_scheduled = True
-    if not _has_running_workers(service):
+    if not has_running_workers(service):
         _release_when_ready(window, service, guard)
         return
     for worker in list(getattr(service, "_workers", None) or ()):
@@ -101,7 +108,7 @@ def release_window_when_idle(window, service, *, guard=None) -> None:
                                 Qt.ConnectionType.QueuedConnection)
     # 连上之后再复查一次：worker 可能恰好在「判定忙碌」和「建立连接」之间退出，
     # 那时 finished 已经发过了，没人再叫醒我们。
-    if not _has_running_workers(service):
+    if not has_running_workers(service):
         _release_when_ready(window, service, guard)
 
 
@@ -119,7 +126,7 @@ def _release_when_ready(window, service, guard, attempt: int = 0) -> None:
             # 取消本次排程：窗口还在用（用户重开/又有新回合），清标记让以后还能再排。
             window._release_scheduled = False
             return
-        if _has_running_workers(service):
+        if has_running_workers(service):
             if attempt < _RELEASE_WAIT_ATTEMPTS:
                 QTimer.singleShot(
                     _RELEASE_WAIT_MS,

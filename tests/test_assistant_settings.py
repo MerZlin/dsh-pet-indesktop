@@ -75,7 +75,6 @@ SETTINGS_KEYS = (
     "assistant_harness_engine",
     "chat_agent_tools",
     "chat_agent_write_trust_mode",
-    "assistant_harness_timeout",
     "chat_agent_write_root",
 )
 
@@ -178,10 +177,11 @@ def test_the_advanced_page_holds_only_the_user_facing_rows(tmp_path):
     drawer = _drawer(tmp_path)
     try:
         titles = [row.title_text for group in drawer.groups for row in group.rows]
-        assert titles == ["用内置引擎运行", "允许助手动手", "写文件前问我",
-                          "单回合最长", "外部工具超时", "工具管理", "旧引擎配方"]
+        # 2026-11-30（设置瘦身第一批）：「用内置引擎运行」那一行删除（默认内置引擎、读取保留）。
+        assert titles == ["允许助手动手", "写文件前问我",
+                          "外部工具超时", "工具管理", "旧引擎配方"]
         assert set(drawer.rows) == {
-            "assistant_harness_engine", "chat_agent_tools", "chat_agent_write_trust_mode",
+            "chat_agent_tools", "chat_agent_write_trust_mode",
             "chat_agent_write_root", "assistant_ai_settings", "chat_agent_exec_status",
             "assistant_migration_entry",
         }
@@ -310,7 +310,7 @@ def test_the_page_is_three_groups_with_white_faces(tmp_path):
             # 白面：B7 起组面规则只住在 `settings_visual.qss` 里（一条都没留在 Python 侧）
             assert group.styleSheet() == ""
             rule = _settings_rule("QFrame#settings-group")
-            assert rule.get("background") == theme.FIELD
+            assert rule.get("background") == "transparent"
     finally:
         drawer.deleteLater()
 
@@ -494,7 +494,7 @@ def test_setting_rows_are_forty_eight_tall_and_split_by_a_hairline(tmp_path):
     try:
         for group in drawer.groups:
             for row in group.rows:
-                assert row.minimumHeight() == theme.SETTINGS_ROW_MIN_H == 48
+                assert row.minimumHeight() == theme.SETTINGS_ROW_MIN_H == 56
             lines = [line for line in group.findChildren(QFrame, "settings-row-separator")
                      if line.parentWidget().parentWidget() is group]
             assert len(lines) == max(0, len(group.rows) - 1), group.title_text
@@ -511,14 +511,18 @@ def test_setting_rows_are_forty_eight_tall_and_split_by_a_hairline(tmp_path):
 # A5（2026-10-29）把首屏收敛成三区 + 免确认单独一组；B3（2026-11-21）把这一页重建成
 # `执行引擎 / 工具 / 诊断与数据` 三组。下面几条是 A5 那批用例的改写，判据强度不变。
 def test_the_engine_group_leads_with_the_capability_master_switch(tmp_path):
-    """「执行引擎」组首行是引擎开关，第二行是能力总闸；写/执行两枚开关已删除（§2.5）。"""
+    """「执行引擎」组首行是能力总闸；写/执行两枚开关已删除（§2.5）。
+
+    2026-11-30（设置瘦身第一批）：原来打头的那行「用内置引擎运行」也删了（默认内置引擎、
+    读取保留），所以组内第一行就是能力总闸；行序其余部分没动。
+    """
     drawer = _drawer(tmp_path)
     try:
         engine_group = drawer.groups[0]
         assert [row.title_text for row in engine_group.rows] == [
-            "用内置引擎运行", "允许助手动手", "写文件前问我", "单回合最长", "外部工具超时"]
-        assert engine_group.rows[0].control is drawer.rows["assistant_harness_engine"]
-        assert engine_group.rows[1].control is drawer.rows["chat_agent_tools"]
+            "允许助手动手", "写文件前问我", "外部工具超时"]
+        assert engine_group.rows[0].control is drawer.rows["chat_agent_tools"]
+        assert "assistant_harness_engine" not in drawer.rows
         for key in ("chat_agent_write_enabled", "chat_agent_exec",
                     "chat_agent_exec_trust_mode"):
             assert key not in drawer.rows

@@ -345,6 +345,8 @@ def test_the_drawer_shows_the_effective_tier_and_offers_no_way_to_change_it(tmp_
         menu = panel.mode_menu()
         assert menu.isVisible()
         menu.buttons()["read-only"].click()
+        assert panel.wait_for_mode(5.0), panel.mode_notice()
+        assert panel.mode_outcome() is True, panel.mode_notice()
         assert badge.text() == "只读"
         assert Config(base=cfg.dir.parent).get("assistant_harness_exec_tier") == "read-only"
     finally:
@@ -459,7 +461,9 @@ def test_choosing_a_mode_writes_both_knobs_and_the_child_is_told_that_tier(
     connection = _connection(service)
     monkeypatch.setattr(host, "_config_link", lambda: HarnessConfigLink(lambda: connection))
     try:
-        assert host.choose_mode("host-auto") is True
+        host.choose_mode("host-auto")
+        assert host.wait_for_mode(5.0), host.mode_notice()
+        assert host.mode_outcome() is True, host.mode_notice()
         assert service.patches == 1
         assert cfg.get("assistant_harness_exec_tier") == "host-auto"
         assert cfg.get("assistant_harness_approval") == "allow", (
@@ -493,6 +497,7 @@ def test_the_read_only_row_shows_both_tiers_when_startup_disagrees_with_the_docu
     from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QLabel
 
+    from pet.assistant import harness_session as session_mod
     from pet.assistant.harness_session import ENGINE_DEFAULT, HarnessAssistant
     from tests.test_assistant_panel import _panel, _pump_deferred
 
@@ -505,27 +510,38 @@ def test_the_read_only_row_shows_both_tiers_when_startup_disagrees_with_the_docu
     link = SimpleNamespace(failure=None)
     launch._client = link
     old_lane = getattr(panel, "_harness_lane", None)
-    panel._harness_lane = SimpleNamespace(_assistant=launch)
+    panel._harness_lane = SimpleNamespace(
+        _assistant=launch,
+        harness_session_id=lambda: session_mod.session_token(panel.current_session_id()),
+        plan_items=lambda: None,
+        plan_revision=lambda: None,
+    )
     try:
         panel.show()
         panel.open_settings()
         panel.settings_host.select("drawer")
         _pump_deferred()
         drawer = panel.settings_drawer
-        engine_row = drawer.findChild(QWidget, "settingRow_assistant_harness_engine")
-        verify_row = drawer.findChild(QWidget, "settingRow_assistant_harness_verify")
+        # 2026-11-30（设置瘦身第一批）：「用内置引擎运行」那一行删了，重启提示与「现在应用」
+        # 改挂在组内第一行（工具开关）上。提示说的是**运行模式**改了要重启，与引擎开关无关，
+        # 所以判据从那一行搬到这一行，一个字没放宽。
+        host_row = drawer.findChild(QWidget, "settingRow_chat_agent_tools")
+        assert drawer.findChild(QWidget, "settingRow_assistant_harness_engine") is None
 
         def shown_hints():
-            return [label for label in engine_row.findChildren(QLabel) if label.isVisible()]
+            return [label for label in host_row.findChildren(QLabel) if label.isVisible()]
 
-        # B3：引擎那一行现在有**标题 + 一句说明**（规格 §1.5 组 1 的逐字文案），
+        # B3：这一行有**标题 + 一句说明**（规格 §1.5 组 1 的逐字文案），
         # 重启提示是这两行之下**新出现**的第三个可见标签。
-        from pet.assistant import settings_copy
+        from pet.assistant import settings_copy, settings as settings_mod
 
         matching_labels = shown_hints()
-        matching_height = engine_row.height()
+        matching_height = host_row.height()
         assert [label.text() for label in matching_labels] == [
-            settings_copy.ADVANCED_ENGINE_TITLE, settings_copy.ADVANCED_ENGINE_DESC]
+            settings_copy.ADVANCED_TOOLS_GATE_TITLE,
+            settings_copy.ADVANCED_TOOLS_GATE_DESC,
+            settings_mod.TOOLS_IMPACT_COPY,
+        ]
 
         cfg.set("assistant_harness_exec_tier", "workspace")
         assert cfg.save() is True
@@ -542,17 +558,18 @@ def test_the_read_only_row_shows_both_tiers_when_startup_disagrees_with_the_docu
         assert all(word.lower() not in copy.lower() for word in (
             "Alt+M", "Harness", "pet-harness", "exec-tier", "assistant_harness_exec_tier",
         )), copy
-        assert hint.font().pixelSize() == 12
-        # 2026-11-22 设计 §2：12px 说明文字统一 `__INK_3__`（白底 4.97:1），不再用
-        # `INK_4`（3.22:1，"要读的一句话"不该是元信息的灰度）。字号/位置/可见性不变。
         from pet.assistant import theme as theme_mod
 
+        assert hint.font().pixelSize() == theme_mod.AUX_PX
+        # 2026-11-22 设计 §2：说明文字统一 `__INK_3__`（白底 4.97:1），不再用
+        # `INK_4`（3.22:1，"要读的一句话"不该是元信息的灰度）。
         assert (hint.palette().color(QPalette.ColorRole.WindowText).name().upper()
                 == theme_mod.INK_3.upper()), (
             hint.palette().color(QPalette.ColorRole.WindowText).name())
-        assert verify_row is None, "独立核验开关已从设置页删除"
-        assert engine_row.isAncestorOf(hint) and hint.isVisible(), "生效说明仍在引擎行内"
-        assert engine_row.height() > matching_height
+        assert drawer.findChild(QWidget, "settingRow_assistant_harness_verify") is None, (
+            "独立核验开关已从设置页删除")
+        assert host_row.isAncestorOf(hint) and hint.isVisible(), "生效说明仍挂在组内第一行上"
+        assert host_row.height() > matching_height
 
         panel.settings_host.select("models")
         assert not hint.isVisible()
@@ -562,7 +579,7 @@ def test_the_read_only_row_shows_both_tiers_when_startup_disagrees_with_the_docu
         _pump_deferred()
         assert shown_hints() == matching_labels
         assert not hint.isVisible()
-        assert engine_row.height() == matching_height
+        assert host_row.height() == matching_height
     finally:
         panel._harness_lane = old_lane
         panel.close()

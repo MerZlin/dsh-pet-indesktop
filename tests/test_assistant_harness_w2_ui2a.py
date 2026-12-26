@@ -40,6 +40,7 @@ from pet.assistant import terminal_report as report_mod  # noqa: E402
 from pet.chat import terminal_reason as reason  # noqa: E402
 from pet.harness_client import SessionIdentity, projection as canonical  # noqa: E402
 
+from tests.assistant_qt_support import wait_for_qt  # noqa: E402
 from tests.test_assistant_panel import _FakeService, _pump_deferred  # noqa: E402
 from tests.test_harness_client_support import (  # noqa: E402
     harness_binary,
@@ -296,7 +297,7 @@ def test_each_terminal_kind_has_its_own_recovery_title():
     # 没人判过的那一档不许说"没做成"（D4.5-A8 的两件事不能合并）。
     assert "没做成" not in offers[1].title
     # 每个标题都要能在同一份投影的状态行里找到同一个结论依据。
-    assert "未判定" in offers[1].title or "判据" in offers[1].title
+    assert offers[1].title == projection_mod.RECOVERY_TITLE_INCONCLUSIVE
     for view, offer in zip((cancelled, failed, budget), (offers[0], offers[2], offers[3])):
         assert offer.detail
 
@@ -516,6 +517,7 @@ def test_the_card_only_says_allowed_after_the_server_confirms(tmp_path):
         assert card is not None
         lane.turn = _ApprovalTurn(RuntimeError("boom"))
         card.allow_button.click()
+        assert wait_for_qt(card.is_resolved, 5), "审批回执没有落卡"
         # 服务端没确认：卡面（问句 + 来源行）一个字都不许写成"已允许"，
         # 卡上只留一句"未确认"，同一句也上状态行——这才是不替用户重复批准。
         assert "已允许" not in card.question_label.text()
@@ -567,19 +569,24 @@ def test_consecutive_approval_answers_keep_the_receipt_and_retire_the_old_card(
             shortcut = lane._approval_shortcut
             assert layout.count() == baseline + 1
             card.allow_button.click()
+            # 快捷键立刻撤：这一条已经答过，Esc 不许再发一次
+            assert lane._approval_shortcut is None and not shortcut.isEnabled()
+            assert wait_for_qt(
+                lambda: len(turn.calls) == index + 1 and card.is_resolved(), 5), (
+                "审批回执没有落卡")
             assert turn.calls[-1] == (request_id, "allow")
             # 回执卡还在原位（同一格里只有一张：旧的被换掉了）
             assert layout.count() == baseline + 1
             assert lane._approval_card is card and card.is_resolved()
             assert card.hint_text(), "回执必须落成卡上那一句只读事实"
-            # 快捷键立刻撤：这一条已经答过，Esc 不许再发一次
-            assert lane._approval_shortcut is None and not shortcut.isEnabled()
+            assert lane._approval_shortcut is None
             retired.append((card, shortcut))
         assert len(turn.calls) == 3
         # 三次之后只剩最后一张卡在册；前两张在下一条审批到来时被摘掉并销毁
         assert lane._approval_card is retired[-1][0]
         for widget, _shortcut in retired[:-1]:
-            QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
+            if isValid(widget):
+                QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
             assert not isValid(widget), "换卡之后旧卡必须收干净"
     finally:
         lane.turn = None

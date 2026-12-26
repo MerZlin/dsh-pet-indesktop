@@ -236,8 +236,9 @@ def _trimmed_install(monkeypatch, tmp_path: Path) -> None:
 
     两个杠杆都只动**输入事实**，判断仍由产品自己的函数做：
 
-    * `document_worker.text_layer_reader()` 返回 `None` = 这套部署没有 QtPdf 渲染面
-      （"能力是事实"那一档）；`document_worker_declaration()` 于是走它自己的
+    * `document_worker.qt_deployable()` 返回 `False` = 这套部署里没有 PySide6 渲染面
+      （"能力是事实"那一档；判据是部署事实，不是本进程的加载状态）；
+      `document_worker_declaration()` 于是走它自己的
       `if not described.get("textLayer"): return None`。
     * `skills_declaration()` 的 bundled 根由 `Path(__file__)` 推出；把本模块的 `__file__`
       指到一个 tmp 根，等于"`harness_session.py` 装在一个没有 `assets/skills` 的根下"——
@@ -247,7 +248,7 @@ def _trimmed_install(monkeypatch, tmp_path: Path) -> None:
     前提是 `__file__` 在 `harness_session.py` 里只有这一处用途（`grep -c "__file__"` 为 1）；
     这个数一变，"把 `__file__` 挪走"就不再等价于"挪走了随包技能根"，杠杆会越界。
     """
-    monkeypatch.setattr(session_mod.document_worker, "text_layer_reader", lambda: None)
+    monkeypatch.setattr(session_mod.document_worker, "qt_deployable", lambda: False)
     monkeypatch.setattr(
         session_mod, "__file__",
         str(tmp_path / "installed" / "pet" / "assistant" / "harness_session.py"))

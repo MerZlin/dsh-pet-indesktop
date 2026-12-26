@@ -38,6 +38,12 @@ __all__ = [
     "END_MISSED",
     "END_SKIPPED",
     "END_UNKNOWN",
+    "GOAL_FAILURE_CODES",
+    "GOAL_OUTCOME_UNKNOWN",
+    "GOAL_SUBMIT_ERROR",
+    "GOAL_SUBMIT_FAILED",
+    "GOAL_UNAVAILABLE",
+    "GOAL_UNKNOWN_CODES",
     "Presence",
     "ReplanResult",
     "TERMINAL_COMBOS",
@@ -51,6 +57,7 @@ __all__ = [
 
 # occurrence 结局的状态词表（§2.8.2.1 的封闭集合）。
 END_DELIVERED = "delivered"
+END_DEFERRED = "deferred"
 END_EXECUTED = "executed"
 END_SKIPPED = "skipped"
 END_DENIED = "denied"
@@ -63,6 +70,15 @@ DECISION_DISPATCH_TOOL = "tool"
 DECISION_DISPATCH_EXEC = "exec"
 #: 第四种派发：把一个到点变成一次 `submit_goal_window` 投递（后台目标的推进）。
 DECISION_DISPATCH_GOAL = "goal"
+
+#: 目标推进的失败终态码（动作层产出，审计封闭集从这里取同一份定义）。
+GOAL_UNAVAILABLE = "goal_unavailable"
+GOAL_SUBMIT_FAILED = "goal_submit_failed"
+GOAL_SUBMIT_ERROR = "goal_submit_error"
+GOAL_FAILURE_CODES = frozenset({GOAL_UNAVAILABLE, GOAL_SUBMIT_FAILED, GOAL_SUBMIT_ERROR})
+#: 目标推进写后回执未确认的封闭终态码（`outcome_unknown` 专用，不属于明确失败）。
+GOAL_OUTCOME_UNKNOWN = "goal_outcome_unknown"
+GOAL_UNKNOWN_CODES = frozenset({GOAL_OUTCOME_UNKNOWN})
 
 #: §2.8.2.1 的**(status, code) 封闭集合**。表外组合一律 audit 拒写。
 TERMINAL_COMBOS = frozenset(
@@ -88,8 +104,22 @@ TERMINAL_COMBOS = frozenset(
         (END_FAILED, "internal_error"),
         (END_MISSED, "beyond_grace"),
         (END_MISSED, "superseded_by_newer"),
+        (END_DELIVERED, "notification_deferred"),
+        (END_DEFERRED, "notification_deferred"),
+        (END_UNKNOWN, "notification_outcome_unknown"),
+        ("waiting", "waiting_return"),
+        (END_SKIPPED, "memory_dispatch_revoked"),
+        (END_SKIPPED, "receipt_backpressure"),
+        (END_FAILED, "memory_binding_invalid"),
+        (END_FAILED, "memory_authority_unavailable"),
+        (END_FAILED, "memory_conflict"),
+        (END_FAILED, "memory_refused"),
+        (END_UNKNOWN, "memory_authority_unavailable"),
+        (END_UNKNOWN, "memory_outcome_unknown"),
         (END_UNKNOWN, "crash_after_dispatch"),
     }
+    | {(END_FAILED, code) for code in GOAL_FAILURE_CODES}
+    | {(END_UNKNOWN, code) for code in GOAL_UNKNOWN_CODES}
 )
 
 
@@ -205,6 +235,9 @@ def _due_decision_hint(task, action, presence, *, late_s: int, catchup: str, gra
         return END_EXECUTED, "", DECISION_DISPATCH_TOOL, ""
     # A3/A4：必须有"人当场在"，其次要有呈现面。
     if not present:
+        if (isinstance(action, dict) and action.get("class") == model.ACTION_HARNESS_MEMORY
+                and task.get("kind") in (timeline.KIND_AT, timeline.KIND_AFTER)):
+            return "waiting", "waiting_return", "", ""
         return END_SKIPPED, "absent", "", ""
     if not surface:
         return END_SKIPPED, "no_surface", "", ""
@@ -266,14 +299,25 @@ def replan(
         if not task_id:
             continue
         runtime = model.task_runtime(new_state, task_id)
+        waiting_memory = (
+            runtime.get("waiting_return")
+            if isinstance(task.get("action"), dict)
+            and task["action"].get("class") == model.ACTION_HARNESS_MEMORY
+            and task.get("kind") in (timeline.KIND_AT, timeline.KIND_AFTER)
+            else ""
+        )
         scan = timeline.due_points(
             task,
             runtime.get("fired") or (),
             moment,
-            last_planned_utc=runtime.get("last_planned_utc") or "",
+            last_planned_utc="" if waiting_memory else runtime.get("last_planned_utc") or "",
             tz=tz,
             cap=cap,
         )
+        if waiting_memory and not scan.points:
+            waiting_at = timeline.parse_iso_utc(waiting_memory)
+            if waiting_at is not None and waiting_at <= moment:
+                scan = timeline.DueScan(points=(waiting_at,), newest=waiting_at)
         if scan.dst_adjusted:
             result.anomalies.append(("clock_jump_forward", task_id))
         if not scan.points:
@@ -304,19 +348,34 @@ def replan(
             planned_iso = timeline.format_iso_utc(newest)
             key = timeline.occurrence_key(task_id, planned_iso)
             late_s = int(max(0.0, (moment - newest).total_seconds()))
-            if key in (runtime.get("fired") or ()):
+            waiting = runtime.get("waiting_return") == planned_iso
+            if key in (runtime.get("fired") or ()) and not waiting:
                 result.anomalies.append(("already_terminal", task_id))
             else:
                 if not enabled:
                     status, code, dispatch, detail = (
                         END_SKIPPED, "scheduler_disabled", "", "",
                     )
+                    if waiting:
+                        runtime["waiting_return"] = ""
+                        model.remember_fired(runtime, key)
+                elif waiting and policy.presence_present(presence):
+                    status, code, dispatch, detail = (
+                        END_EXECUTED, "", DECISION_DISPATCH_TOOL, ""
+                    )
+                elif waiting:
+                    status, code, dispatch, detail = "waiting", "waiting_return", "", ""
                 else:
                     status, code, dispatch, detail = _due_decision_hint(
                         task, action, presence, late_s=late_s, catchup=catchup,
                         grace_s=int(grace_s), catchup_slack_s=int(catchup_slack_s),
                     )
-                model.remember_fired(runtime, key)
+                if status == "waiting" and code == "waiting_return":
+                    runtime["waiting_return"] = planned_iso
+                elif waiting and dispatch:
+                    runtime["waiting_return"] = ""
+                elif not waiting:
+                    model.remember_fired(runtime, key)
                 if scan.truncated:
                     detail = (detail + f" truncated:{scan.truncated}").strip()
                 if dispatch:
@@ -335,9 +394,11 @@ def replan(
                         detail=detail,
                     )
                 )
-            runtime["last_planned_utc"] = planned_iso or runtime.get("last_planned_utc", "")
-        # `at`/`after` 是一次性任务：occurrence 一旦被处置，任务转 finished。
-        if task.get("kind") in (timeline.KIND_AT, timeline.KIND_AFTER) and scan.newest is not None:
+            if not runtime.get("waiting_return"):
+                runtime["last_planned_utc"] = planned_iso or runtime.get("last_planned_utc", "")
+        # `at`/`after` 是一次性任务；等待返回的记忆仍是待办。
+        if (task.get("kind") in (timeline.KIND_AT, timeline.KIND_AFTER) and scan.newest is not None
+                and not runtime.get("waiting_return")):
             result.finished.append(task_id)
     if any(item.status == END_MISSED and item.code == "beyond_grace" for item in result.decisions):
         # 前跳（NTP 校正/休眠恢复/手动改时间）导致越过了多个到期点：按 §2.4 只补最新一次，
@@ -479,7 +540,7 @@ def apply_end(
         "detail": str(detail or ""),
     }
     paused_reason = ""
-    if status in (END_DELIVERED, END_EXECUTED):
+    if status in (END_DELIVERED, END_DEFERRED, END_EXECUTED, "waiting"):
         runtime["deny_streak"] = 0
         runtime["fail_streak"] = 0
     elif status == END_DENIED and code == "denied_by_user":
@@ -487,7 +548,7 @@ def apply_end(
         if int(runtime["deny_streak"]) >= model.DENY_STREAK_PAUSE:
             runtime["deny_streak"] = 0
             paused_reason = "deny_streak"
-    elif status in (END_FAILED, END_UNKNOWN):
+    elif status == END_FAILED:
         runtime["fail_streak"] = int(runtime.get("fail_streak") or 0) + 1
         if int(runtime["fail_streak"]) >= model.FAIL_STREAK_PAUSE:
             runtime["fail_streak"] = 0
@@ -499,6 +560,6 @@ def apply_end(
         paused_reason = "exec_disabled"
     if paused_reason:
         runtime["paused_reason"] = paused_reason
-    elif status in (END_DELIVERED, END_EXECUTED):
+    elif status in (END_DELIVERED, END_DEFERRED, END_EXECUTED, "waiting"):
         runtime["paused_reason"] = runtime.get("paused_reason") or ""
     return new_state, paused_reason

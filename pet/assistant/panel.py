@@ -51,6 +51,7 @@ import sys
 import uuid
 from pathlib import Path
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QPixmap
@@ -81,7 +82,7 @@ from ..chat.attachment_tray import (
     prepare_send_payload,
     send_snapshot,
 )
-from ..chat.lifecycle import release_window_when_idle
+from ..chat.lifecycle import has_running_workers, release_window_when_idle
 from ..chat.models import ChatMessage
 from ..chat.scroll_pin import ScrollPin
 from . import activity_lines
@@ -89,6 +90,7 @@ from . import attachment_ref as attachment_ref_mod
 from . import cards as cards_mod
 from . import compaction_retry
 from . import commands as commands_mod
+from . import command_center as command_center_mod
 from . import deferred_release as deferred_release_mod
 from . import draft_store as draft_store_mod
 from . import harness_attachments as attach_stage_mod
@@ -96,15 +98,26 @@ from . import heavy_imports
 from . import live_panels
 from . import notify as notify_mod
 from .. import platform_facts
+from .. import prepare_wait
+from .. import qt_delivery
 from . import reveal as reveal_mod
+from . import recovery_card
+from .recovery_card import _RecoveryCard as _RecoveryCard
 from . import send_prep as send_prep_mod
 from . import session as session_view
+from . import delivery_context
+from . import session_navigation
+from . import session_presence
+from . import session_rail_refresh
 from . import slash_palette as slash_palette_mod
 from . import slash_trigger as slash_trigger_mod
 from . import status_facts as status_facts_mod
+from . import impression
+from . import motion as motion_mod
 from . import theme
 from . import workspace_menu
 from . import write_confirm as write_confirm_mod
+from .plan_approval import APPROVED_PLAN_INSTRUCTION as APPROVED_PLAN_INSTRUCTION, PlanApprovalMixin
 from .undo_ui import UNDO_RUNNING_TEXT as _UNDO_RUNNING_TEXT, UndoUIMixin
 from .send_prep import PREPARE_CONTEXT_SWITCHED, PREPARE_STATE_TEXT
 # 启动第二刀：这几个兄弟模块只在**回合装配 / 续跑 / 用量 / 账本**路径上用到，打开
@@ -130,10 +143,6 @@ jobs_ui_mod = heavy_imports.lazy_module("pet.assistant.jobs_ui")
 harness_lane_mod = heavy_imports.lazy_module("pet.assistant.harness_lane")
 #: R2：Harness 会话的导航索引（侧栏列出/打开 Harness 会话；正文仍从投影读）。
 harness_sessions_mod = heavy_imports.lazy_module("pet.assistant.harness_sessions")
-#: D12 接线（会话全文检索）：内核 + 界面件。内核是 Qt-free 的纯数据层，界面件建在
-#: 侧栏的会话列表下面；两者都在"用户第一次在搜索框里打字"时才真的 import。
-session_search_mod = heavy_imports.lazy_module("pet.assistant.session_search")
-search_ui_mod = heavy_imports.lazy_module("pet.assistant.search_ui")
 #: `ask_user` 的界面件（问题卡 + 原因码人话）。与 `plan_card_mod` 同一条口径：打开
 #: 助手时不需要它，第一次真的有人提问（或第一条带 ask 码的播报行）才 import。
 ask_card_mod = heavy_imports.lazy_module("pet.assistant.ask_card")
@@ -168,30 +177,42 @@ from .chrome import (
     apply_model_gate,
     fit_header_title,
     format_relative_time,
+    DANGER_FALLBACKS,
+    MUTED_FALLBACKS,
     rail_actions_shown,
     rail_row_actions,
     rail_row_tip,
+    readable_hex,
+    theme_tokens,
     tinted_icon,
+    token_colour,
+    token_hex,
+    stop_icon_ink,
 )
 from .persona import resolve_persona
 from . import attachment_lifecycle
 from . import session_delete_confirm
-from . import ui_prefs
-from .close_confirm import attach_close_confirm, close_window
+from .close_confirm import attach_close_confirm, attach_close_tooltip, close_window, sync_close_tooltip
 from .problem_notice import (
     NOTICE_KIND_ATTACHMENT,
     NOTICE_KIND_PROBLEM,
-    PROBLEM_DRAFT,
-    PROBLEM_RECOVERY,
+    PROBLEM_PLAN_START,
     PROBLEM_REWIND,
     PROBLEM_SAVE,
     PROBLEM_SUPPLEMENTS,
     ProblemNoticeMixin,
 )
+from .composer_draft import ComposerDraftMixin
+from . import composer_sizing
+from .inline_surface import InlineFocusReveal, restore_focus
 from .mode_chip import ModeChipMixin
 from .queue_strip import TurnQueueMixin
+from .search_wiring import SearchWiringMixin
 from .sidebar import AssistantSidebar, group_sessions_for_rail
 from .state_row import attach_state_action, fit_state_text, waiting_answer_state
+
+if TYPE_CHECKING:
+    from .notes import RememberResult
 
 log = logging.getLogger(__name__)
 
@@ -221,6 +242,9 @@ PAGE_STOP_TEXT = "停止"
 #: 文案的**唯一真源**在内核（`commands.BUSY_NEW_SESSION_REASON_COPY`）：`/new` 的候选行
 #: 灰掉时显示的就是这一句，两处各写一句会漂（2026-10-31 SLASH-3）。
 BUSY_NEW_SESSION_REASON = commands_mod.BUSY_NEW_SESSION_REASON_COPY
+#: 本地命令在回合运行中/后台撤回中的统一拒绝回执。
+REMEMBER_BUSY_TEXT = "这一轮还在运行：等它结束再记住（没有写入记忆）"
+UNDO_BLOCKS_CLEAR_TEXT = "上一次撤回还没做完，等它一下再清空"
 #: 细头那颗「工作区」小按钮弹出的小面板里，那行路径的上标签。
 WORKSPACE_LABEL = "位置"
 
@@ -229,12 +253,11 @@ WORKSPACE_LABEL = "位置"
 TITLE_CHARS = 28
 #: 就地改名能接受的最长标题（存储侧只裁剪首尾空白，超长在这里收口）。
 SESSION_TITLE_MAX_CHARS = 80
-#: 输入区自动增高时最多量多少字符（超过上限后高度恒为上限，不必量完整篇长文）。
-_COMPOSER_MEASURE_CHARS = 4000
 
 #: `/clear` 确认卡的等待上限（秒）。与执行确认卡同一个窗口大小：它问的不是"要不要执行
 #: 一条命令"，而是"要不要把这段对话丢掉"，超时一律**不清**（fail-closed）。
 _CLEAR_CONFIRM_TIMEOUT_S = 60.0
+_RUNNING_DELETE_REASON = "这一轮还在跑，等它停下才能删除。"
 
 #: 失败/停止终态的正文标记与它的读侧（`terminal_state_of` / `terminal_reason_in`）都在
 #: `terminal_report`：写进去与读回来必须是同一个口径，隔着几千行就会只改到一边。
@@ -322,10 +345,11 @@ class _TrustBadge(QPushButton):
     （工作区 / 状态 / 这枚）同一把尺；22px 的 `TAG_*` 一族不在这里用。
     """
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, config=None) -> None:
         from .mode_chip import mode_label   # 唯一词表：构造期就上屏/被读屏念到，不许留旧名
 
         super().__init__(mode_label("host-auto"), parent)
+        self._config = config
         self.setObjectName("assistantExecTrustBadge")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAutoDefault(False)
@@ -334,7 +358,8 @@ class _TrustBadge(QPushButton):
         # 键盘用户走侧栏底部「设置」进那一页，入口不变。
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         # 初值是宽档的语义色（琥珀）；严格档的灰由 `mode_chip.refresh_mode_chip` 换掉。
-        self.setIcon(tinted_icon(self, "shield", theme.WARN_TEXT, theme.BADGE_ICON))
+        self.setIcon(tinted_icon(
+            self, "shield", token_hex("WARN_TEXT", config=config), theme.BADGE_ICON))
         self.setIconSize(QSize(theme.BADGE_ICON, theme.BADGE_ICON))
         self.setFixedHeight(theme.BADGE_HEIGHT)
         self.setToolTip(
@@ -345,7 +370,7 @@ class _TrustBadge(QPushButton):
         self.hide()
 
 
-def _shell_shadow_pixmap(size, ratio: float = 1.0) -> QPixmap:
+def _shell_shadow_pixmap(size, ratio: float = 1.0, fill: str | None = None) -> QPixmap:
     """离屏渲染一张「圆角卡片 + 中性外侧阴影」，供面板 `paintEvent` 贴到卡片四周。
 
     为什么阴影不是挂在外壳上的 `QGraphicsDropShadowEffect`：那会让**任何子控件重绘**
@@ -376,7 +401,7 @@ def _shell_shadow_pixmap(size, ratio: float = 1.0) -> QPixmap:
     painter = QPainter(card)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(theme.SURFACE))
+    painter.setBrush(QColor(fill) if fill else token_colour("SURFACE"))
     shape = QPainterPath()
     shape.addRoundedRect(QRectF(0.0, 0.0, float(width), float(height)), radius, radius)
     painter.drawPath(shape)
@@ -416,7 +441,7 @@ class _ConfirmHop(QObject):
     `AssistantPanel._on_command_confirmation_decided` 里）。
     """
 
-    decided = Signal(str)
+    decided = Signal(str, str)
 
 
 class _PrepareHop(QObject):
@@ -434,18 +459,15 @@ class _PrepareHop(QObject):
     finished = Signal(object, object)
 
 
-#: 发送前附件取材的**等待上限**（秒）。到点就这一轮不发、如实说原因：界面宁可让用户
-#: 重按一次发送，也不许把他关在一个没有反馈的等待里（这条等待是嵌套在发送路径里的）。
-ATTACHMENT_PREPARE_TIMEOUT = 30.0
 #: 四种**自己造成的**中断原因（用户在等附件的时候动了手：停止 / 关窗 / 超时 / 切会话）。
+#: `PREPARE_TIMEOUT` 只是"到点了"这一枚记号；给用户看的那句话由
+#: `prepare_wait.timeout_reason` 按**工作量**写出来（见该模块文档：30 秒是拍的，已废）。
 PREPARE_STOPPED = "已停止"
 PREPARE_CLOSED = "窗口关掉了"
 PREPARE_TIMEOUT = "附件准备超时"
+#: 单飞闸挡住第二个请求时那句话（两处入口共用一份：用户不该在两扇窗里读到两种说法）。
+PREPARE_BUSY_TEXT = "上一句还在准备，等它读完再发这一句"
 #: 准备期间会话被切走 / 等附件那句话，都在 `send_prep` 里（快照身份的唯一一份判断）。
-#: 计划已批准、但这一轮还在跑：派发被排到收口之后（`_start_pending_plan`）。
-PENDING_PLAN_START = "pending"
-
-
 @dataclass(frozen=True)
 class _PrepareOutcome:
     """一次发送准备的结果：`payload` 为 None = 没成功，`reason` 是给用户看的那句话。"""
@@ -457,6 +479,9 @@ class _PrepareOutcome:
     #: 结果回来时**它已经不属于眼前这份输入**（会话/输入代次换了）：调用方必须原样收手
     #: ——不派发、不上屏、不碰现在的输入区与草稿（那是另一条会话的东西）。
     stale: bool = False
+    #: 这一次失败**再按一次发送就能重试**（读不完 / 到点 / 面板正忙）。调用方据此把提示
+    #: 写成"可重试"，自动续作据此把它当暂时原因，而不是永久停因。
+    retryable: bool = False
 
 
 class _AskUserBridge(QObject):
@@ -514,16 +539,6 @@ MIRROR_PUBLISHED_STATES: tuple[str, ...] = (
     _MIRROR_STOPPED,
 )
 
-#: 计划批准之后自动派发的那条**用户可见指令**（4.5.0 P0-3）。
-#:
-#: 为什么是一句"用户说的话"而不是一条伪造的助手回答：批准之后要真的开一个回合，而
-#: 回合的输入天然属于用户——它是用户点「开始执行」这一下的语义。写成用户消息，历史、
-#: 落盘、`U0,A0` 顺序、记忆提炼（`memory_text` 同一条字符串）全都自动正确；写成助手
-#: 正文则是把"没发生过的一段回答"塞进档案，那是最难被用户发现的一类造假。
-#: 计划正文不必在这里重复：`plan_mode` 的 `executing` 注入段已经把它带进 system 提示。
-APPROVED_PLAN_INSTRUCTION = "按已批准计划开始执行。"
-
-
 def assistant_mirror_manager(host):
     """面板手里的桌宠宿主 → 接收助手状态的管理器；拿不到返回 ``None``。
 
@@ -551,98 +566,14 @@ def assistant_mirror_manager(host):
     return None
 
 
-class _RecoveryCard(QFrame):
-    """「上次这一轮没做完」：真实计数 + 继续 / 重试 / 放弃三个显式动作。
-
-    为什么是一张卡而不是一条状态行：这一轮的信息（完成几个、几个结果未知、是否曾
-    停止）是**用户做决定要看的证据**，而三个动作是**新的用户授权**（继续/重试会发
-    模型请求，放弃只标终态）。塞进状态行会把"证据"和"提示"混成一句，也放不下三个入口。
-
-    文案纪律：只说事实（`turn_journal.recovery_card_text` 给的计数与原因码），不劝、
-    不猜、不承诺"能恢复成功"。写不进去的那一轮（`degraded`）不给「继续」——记录
-    不完整时不宣称可恢复。
-    """
-
-    def __init__(self, parent, *, title: str, detail: str, can_continue: bool,
-                 on_continue, on_retry, on_abandon, can_retry: bool = True,
-                 on_retrieve=None, has_supplements: bool = False) -> None:
-        super().__init__(parent)
-        self.setObjectName("assistant-recovery")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(8)
-
-        self.title_label = QLabel(title, self)
-        self.title_label.setObjectName("assistant-recovery-title")
-        self.title_label.setFont(theme.sans_font(theme.BODY_PX, QFont.Weight.DemiBold))
-        self.title_label.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.title_label)
-
-        self.detail_label = QLabel(detail, self)
-        self.detail_label.setObjectName("assistant-recovery-detail")
-        self.detail_label.setWordWrap(True)
-        self.detail_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.detail_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.detail_label)
-
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
-        self.continue_button = self._action(
-            "继续这一轮", on_continue, "assistant-recovery-continue",
-            "带着上一轮的折叠事实开一个新回合：先核对真实产物，不重放旧动作")
-        self.retry_button = self._action(
-            "重试", on_retry, "assistant-recovery-retry",
-            "用原来那句话重新开一个回合（上一轮保持未完成的历史）")
-        self.abandon_button = self._action(
-            "放弃", on_abandon, "assistant-recovery-abandon",
-            "只在这里标成放弃：不发请求、不动任何文件")
-        self.retrieve_button = None
-        if on_retrieve is not None and has_supplements:
-            self.retrieve_button = self._action(
-                "取回补充", on_retrieve, "assistant-recovery-retrieve",
-                "把保存下来的补充原话与附件放回输入区（不会自动发送）")
-        self.continue_button.setEnabled(bool(can_continue))
-        if not can_continue:
-            self.continue_button.setToolTip(
-                "这一轮的事件记录不完整或不可读，无法据此准确继续；可以重试或放弃。")
-        self.retry_button.setEnabled(bool(can_retry))
-        if not can_retry:
-            self.retry_button.setToolTip(
-                "这条会话里已经找不到那一轮的原始用户输入；不能拿另一句话冒充重试，"
-                "只能放弃或重开会话。")
-        row.addWidget(self.continue_button)
-        row.addWidget(self.retry_button)
-        if self.retrieve_button is not None:
-            row.addWidget(self.retrieve_button)
-        row.addWidget(self.abandon_button)
-        row.addStretch(1)
-        layout.addLayout(row)
-
-    def _action(self, text: str, handler, name: str, tip: str) -> QPushButton:
-        button = QPushButton(text, self)
-        button.setObjectName(name)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setAutoDefault(False)
-        button.setDefault(False)
-        button.setToolTip(tip)
-        button.setAccessibleName(text)
-        button.setAccessibleDescription(tip)
-        button.clicked.connect(lambda _checked=False, fn=handler: fn())
-        return button
-
-    def text(self) -> str:
-        """卡上两行字的合并视图（测试与证据脚本按它读事实，不读控件内部）。"""
-        return f"{self.title_label.text()}\n{self.detail_label.text()}"
-
-
 class AssistantPanel(
     UndoUIMixin,
+    PlanApprovalMixin,
     ProblemNoticeMixin,
+    ComposerDraftMixin,
     TurnQueueMixin,
     ModeChipMixin,
+    SearchWiringMixin,
     notify_mod.DeliveryNoticeMixin,
     QDialog,
 ):
@@ -711,25 +642,23 @@ class AssistantPanel(
         self._persistence_rejected = False
         self._delivery_save_failed = False
         self._move_zones: list[QWidget] = []
-        self._accent = theme.accent_for(config)
 
         self.settings = config.chat_settings()
         self.store = session_view.store(config)
         self.session = self._get_session()
         # 启动第二刀：`ChatService` 是**引擎**，不是窗口的一部分。没有注入 service 时
-        # 这里只留空槽（`self._service is None`），等首帧画出来之后由后台预热把它备好、
-        # 再在 GUI 线程建出来（见 `_start_heavy_warmup` / `_on_heavy_ready`）。任何
+        # 这里只留空槽（`self._service is None`），等首帧画出来之后由预热把它备好、
+        # 再在同一个 GUI 线程建出来（见 `_start_heavy_warmup` / `_on_heavy_ready`）。任何
         # 提前碰 `self.service` 的路径（`service` 属性）会就地建——行为与改动前一致，
         # 只是那一次付全价，不会悄悄坏掉。
         self._service = None
         self._service_wired = False
         self._warm_kicked = False
+        #: 第一次 paintEvent 已经画过了（预热要等它，见 `_kick_heavy_warmup`）
+        self._first_paint_done = False
         #: 预热完成后的那一次收口已经做过了（幂等；`_poll_heavy_ready` 会反复问）
         self._warm_ready_done = False
-        #: 首次发送要用的两条只读查询（provider 配置 / 执行器装配）已经付过了
-        #: （幂等；见 `_ensure_lookup_warm`）
-        self._lookup_warmed = False
-        #: 盯着预热的 80 ms 定时器（只在预热的几百毫秒里跑，就绪即停）
+        #: 推进预热分片的定时器（0 ms：一片一拍，就绪即停）
         self._warm_timer: QTimer | None = None
         #: 执行卡片 Presenter（首帧之后随 `_attach_service` 一起建，见 `_attach_exec_cards`）
         self.exec_cards = None
@@ -739,6 +668,7 @@ class AssistantPanel(
         #: 本轮 agent 运行环境（关闭时要拿它的执行协调器发布回合失效）
         self._active_runtime = None
         self._busy = False
+        self._busy_owner = None
         #: 4.5.0 P0-2：**在途的发送准备任务**（附件取材在 worker 线程上跑时的那一份）。
         #: 它是单飞闸（同一时刻只允许一个）、也是关窗/停止时的取消凭据。None = 没有在跑。
         #: 内容：token / payload / cancelled / hop。
@@ -753,6 +683,9 @@ class AssistantPanel(
         #: 旧实现只认"有没有任务"，A 的正文与附件就跟着当前会话发到了 B）。
         #: 光比会话 id 不够：A→B→A 三个来回之后 id 又相等了，而输入区早已被替换过。
         self._composer_epoch = 0
+        #: 会话代际：每次换会话/重载（`_load_session`）以及原地换承载时 +1。
+        #: 后台撤回回执按它作废，绝不把旧会话的结果写进新会话。
+        self._session_generation = 0
         #: K6A 本轮补充队列（`pet/chat/steering.py`；`prepare_turn` 装配，忙时按发送键用它）
         self._steering = None
         #: 队列绑定的回合 id（= 本轮用户消息 id）：拿错回合/会话的 offer 一律被拒
@@ -820,12 +753,6 @@ class AssistantPanel(
         #: 回合代次（每次真派发 +1）：交付屏障与镜像发布都按它认「这是哪一轮」，
         #: 旧轮的慢写盘结算时不许把新回合的 working 盖成终态。
         self._turn_serial = 0
-        #: D12 接线：会话全文检索的**唯一**一个检索器（懒建；每次重建 = 每次付冷态）
-        #: 与它的控制器（worker/令牌/去抖都在 `search_ui` 里）。
-        self._session_searcher = None
-        self._search_controller = None
-        #: 最近一次**完整**的检索报告（测试与探针读它；None = 还没有过）。
-        self._search_report = None
         #: 已 offer、**还没落盘**的补充：id → 消息对象（steering 事件到达时按它落盘）
         self._steering_pending: dict[str, ChatMessage] = {}
         #: 同上，id → 屏上的气泡（落盘顺序与屏上顺序要一致，必要时整块挪到回答之后）
@@ -861,6 +788,7 @@ class AssistantPanel(
         #: 回调只认方法（不依赖任何控件），所以装配可以早于建窗。
         self._commands = commands_mod.CommandRegistry()
         self._bind_command_handlers()
+        self._command_center = command_center_mod.CommandCenter(self._commands)
         #: 候选面板现在"开着"没有。**真源是这个布尔**，不是控件的 `isVisible()`：面板
         #: 没 show 时子控件也报不可见，键盘拦截不该因此失效（离屏用例与探针同理）。
         self._palette_open = False
@@ -903,8 +831,10 @@ class AssistantPanel(
         # （那时预热已经把模块备好，剩 ~20 ms）；在那之前顶栏状态行是空的、
         # 「免确认执行」徽标不亮——两个都只是事实陈述，晚几百毫秒出现不影响操作。
         self._status_refreshed = False
-        #: 预热还没跑完时按下发送：等引擎装好再派（见 `send_message` / `_on_heavy_ready`）
-        self._send_when_ready = False
+        self._send_when_ready: tuple | None = None
+        # 改完再撤销、移除再挂同一路径也是新输入，不能只比较最后的值。
+        self.input.textChanged.connect(self._cancel_warm_send)
+        self.attachments.changed.connect(self._cancel_warm_send)
         self.refresh_sessions()
         self._load_session()
         # 调用方注入了 service（测试替身、或复用既有引擎的宿主）：立刻接上，语义与
@@ -984,77 +914,62 @@ class AssistantPanel(
         self._service_wired = True
 
     def _kick_heavy_warmup(self) -> None:
-        """第一次显示之后才起后台预热（启动第二刀）。
+        """第一次显示之后排预热（启动第二刀）：**等第一次真的画出来**再开始。
 
-        为什么不在 `__init__` 里起：预热会抢 CPU 与 GIL，构造期起它等于和"把窗口画
-        出来"抢同一段时间。这里用 `singleShot(0)` 再退一步，让这一帧先把 paint 处理完，
-        再让预热线程开始 import——窗口已经在屏上了，桌宠动画照常跑。
+        为什么不在 `__init__` 里排、也不在 `showEvent` 里直接开始：预热现在跑在 GUI
+        线程上（见 `heavy_imports` 的模块 docstring），抢在第一帧之前跑等于把首帧往后
+        推。而首帧本身要 ~0.45 s（布局 + 卡片阴影），任何固定让位时间都猜不准——改前
+        那条预热线程是 `sleep(60 ms)` 让位的，现在没有线程可让位了，所以改成盯住
+        `paintEvent`：第一次 paint 落地后才排队，那一帧无论如何都先上屏。
         """
         if self._warm_kicked:
             return
         self._warm_kicked = True
-        QTimer.singleShot(0, self, self._start_heavy_warmup)
+        if self._first_paint_done:
+            QTimer.singleShot(0, self, self._start_heavy_warmup)
 
     def _start_heavy_warmup(self) -> None:
-        """起后台预热，并用一个很轻的轮询把"就绪"接回 GUI 线程。
+        """用一拍 0 ms 的定时器推进预热的分片，每一片做完就问一次"就绪了没有"。
 
-        为什么轮询而不是跨线程信号：预热只做 import 与一次字体度量，没有"进度事件"
-        可发；一条 80 ms 的定时器在整段预热（≈0.6 s）里只跑七八拍，代价可以忽略，
-        却省掉一整个"回调对象可能已经被销毁"的失败面（预览脚本里就真撞过一次
-        `Signal source has been deleted`）。定时器只做一件事：`warm_ready()` 一真就收摊。
+        为什么分片：预热现在跑在 **GUI 线程**上（后台 import 线程会在 GC 里吃
+        `0xC0000005`，见 `heavy_imports` 的模块 docstring），一次做完就是一段 0.9–2 s
+        的冻结。`heavy_imports.warm()` 每次只做 `WARM_SLICE_S` 那么久，定时器在片与片
+        之间把事件循环还给重绘与输入。
 
-        `self.font()` 在这里取（GUI 线程），交给预热线程去做 `⋯` 的字形整形：那一步
-        必须用**本面板的字体**（气泡继承它），而拿控件字体这件事只能在 GUI 线程做。
+        为什么轮询而不是信号：预热只做 import 与一次字体度量，没有"进度事件"可发；
+        一拍只问一句 `warm()`（它顺手推一片），代价可以忽略，却省掉一整个"回调对象
+        可能已经被销毁"的失败面（预览脚本里就真撞过一次 `Signal source has been
+        deleted`）。定时器只做一件事：`warm()` 返 True 就收摊。
+
+        `self.font()` 在这里取（GUI 线程），交给字形预热去做 `⋯` 的整形：那一步必须
+        用**本面板的字体**（气泡继承它），而拿控件字体这件事只能在 GUI 线程做。
         """
         if heavy_imports.warm_ready():
             self._on_heavy_ready()
             return
-        heavy_imports.warm(self.font())
         if self._warm_timer is None:
             self._warm_timer = QTimer(self)
-            self._warm_timer.setInterval(80)
+            self._warm_timer.setInterval(0)
             self._warm_timer.timeout.connect(self._poll_heavy_ready)
         self._warm_timer.start()
+        self._poll_heavy_ready()
 
     def _poll_heavy_ready(self) -> None:
-        if not heavy_imports.warm_ready():
+        if not heavy_imports.warm(self.font()):
             return
         if self._warm_timer is not None:
             self._warm_timer.stop()
         self._on_heavy_ready()
 
-    def _ensure_lookup_warm(self) -> None:
-        """把"首次发送时才算得出来"的两条只读查询在 GUI 线程先跑一遍（幂等）。
-
-        两笔都是**进程内一次性**，而且都必须在本线程做：
-
-        * `turn.provider_config_for` —— 钥匙串后端探测与凭据读取（`SecretStore`）；
-        * `exec_runtime_for` —— 启用自检（真跑一次子进程）+ `ExeRegistry.build` +
-          确认面 broker。**必须 GUI 线程**：broker 是 QObject（`exec_runtime.py:342`），
-          后台线程里造它就是跨线程建 Qt 对象。
-
-        实测（本树，模块已预热）：`provider_config_for` 1.9 ms（钥匙串那 337 ms 已由
-        `_warm_credential_store` 在后台线程付掉），`exec_runtime_for` 冷 **182.4 ms**、
-        热 5.1 ms。后者就是这一条要吃掉的东西。
-
-        为什么调用点有两处（`_on_heavy_ready` 与 `_send_text` 开头）：预热完成与"用户
-        按下发送"之间隔着一次 80 ms 轮询，用户可能正好抢在那条缝里发送。放在
-        `_send_text` 开头保证**任何**一条发送路径都先过这里；幂等标记让第二次之后
-        只是一个布尔判断。失败只记不抛：算不出来时发送路径自己会再试（慢一点，但可用）。
-        """
-        if self._lookup_warmed:
-            return
-        self._lookup_warmed = True
+    def _ensure_exec_runtime(self) -> None:
+        """按需在 GUI 线程注册进程级执行器，确认 broker 是 QObject。"""
         try:
-            turn_mod.provider_config_for(self.config)
-        except Exception:  # noqa: BLE001 - 只读查询：失败时发送路径会自己再算一次
-            log.warning("预热 provider 配置失败（首次发送时会重算）", exc_info=True)
-        try:
-            from ..chat.exec_runtime import exec_runtime_for
+            from ..chat.exec_runtime import exec_runtime_for, peek_exec_runtime
 
-            exec_runtime_for(self.config)
-        except Exception:  # noqa: BLE001 - 执行器可关可缺：失败时发送路径会自己再算
-            log.warning("预热执行器装配失败（首次发送时会重算）", exc_info=True)
+            if peek_exec_runtime() is None:
+                exec_runtime_for(self.config)
+        except Exception:  # noqa: BLE001 - Python 执行器可缺，不阻断 Harness 发送
+            log.warning("助手执行器装配失败", exc_info=True)
 
     def _on_heavy_ready(self) -> None:
         """预热完成（或本来就不需要）：在 GUI 线程把真 `ChatService` 建出来并接线。
@@ -1065,9 +980,11 @@ class AssistantPanel(
         if self._warm_ready_done:
             return
         self._warm_ready_done = True
-        # 首次发送要用的两条只读查询先在这里付掉（≈180 ms，见 `_ensure_lookup_warm`）：
-        # 放在"这一轮真的派出去"之前，用户按下发送时就不用再等它们。
-        self._ensure_lookup_warm()
+        try:
+            turn_mod.provider_config_for(self.config)
+        except Exception:  # noqa: BLE001 - 回合装配会重新读取凭据
+            log.warning("预热 provider 配置失败（首次发送时会重算）", exc_info=True)
+        self._ensure_exec_runtime()
         # D3 接线：任务注册表也在这里建（实测 import + 构造 ≈ 28 ms）。它必须在
         # "真正派发"那一刻已经可用，而那条路径的预算只有 150 ms——把这一笔留在
         # 首次发送里会把实测顶到 177 ms（`test_first_send_is_instant_on_a_real_display`
@@ -1087,10 +1004,25 @@ class AssistantPanel(
                 self.refresh_status()
             except Exception:  # noqa: BLE001 - 顶栏是事实陈述，读不到就保持空行
                 log.warning("首帧之后刷新顶栏状态失败（已忽略）", exc_info=True)
-        # 预热期间按下的发送：屏上已经说了"正在准备"，现在真的把它派出去。
-        if self._send_when_ready:
-            self._send_when_ready = False
-            self.send_message()
+        pending, self._send_when_ready = self._send_when_ready, None
+        if pending is not None:
+            context, revision, paths = pending
+            if (self._busy or context != self._composer_context()
+                    or revision != self.input.document().revision()
+                    or paths != tuple(self.attachment_paths)):
+                self._set_state("会话或输入已变化，这次没有发送")
+                return
+            owner, _ = context
+            self._send_text(self.input_text(), clear_input=True, attachment_paths=paths,
+                            queue_owner=owner if owner.branch_id else None)
+
+    def _composer_context(self) -> tuple:
+        return self._composer_owner(), self._composer_epoch
+
+    def _cancel_warm_send(self) -> None:
+        if self._send_when_ready is not None:
+            self._send_when_ready = None
+            self._set_state("已取消等待发送，按发送键可重新发送")
 
 
     # ------------------------------------------------------------ 数据
@@ -1151,12 +1083,10 @@ class AssistantPanel(
         # 状态点是细头与底部状态行共用的同一枚（同一份"这轮在干嘛"的真值）
         self.status_dot = StatusDot(self)
 
-        # 2026-11-01 结构回接（ops5.5 评审唯一一刀）：**常驻侧栏回来了**。品牌、新对话、
-        # 会话搜索、会话列表、底部的设置与任务记录都在这一列里（208 / 窄端 200），
-        # 主区是它右边那张白纸。侧栏自己的构造与几何全在 `pet/assistant/sidebar.py`
-        # （骨架文件有行数预算，而且"侧栏有哪些块"本来就是另一件事）。
+        self.thought_clock = impression.ImpressionClock(self)
         self.sidebar = AssistantSidebar(
-            self, pet_window=self.pet_window, config=self.config)
+            self, pet_window=self.pet_window, config=self.config,
+            clock=self.thought_clock)
         # 点组头 = 切工作区；提交口与接线都在 `workspace_menu`（见 `attach_rail` 的理由）。
         workspace_menu.attach_rail(self)
         body.addWidget(self.sidebar)
@@ -1168,6 +1098,8 @@ class AssistantPanel(
         self.recent_label = self.sidebar.recent_label
         self.rail_empty = self.sidebar.rail_empty
         self.new_session_button = self.sidebar.new_session_button
+        self.sessions_button = self.sidebar.sessions_button
+        self.session_library = self.sidebar.session_library
 
         self.main_frame = QFrame(self)
         self.main_frame.setObjectName("assistant-main")
@@ -1190,7 +1122,7 @@ class AssistantPanel(
         self.page_stack.setObjectName("assistant-pages")
         main.addWidget(self.page_stack, 1)
         self._current_page = PAGE_CONVERSATION
-        #: 进辅助页时记下的现场（触发控件 / 滚动值 / 输入文字与光标）
+        #: 进辅助页时记下的现场（触发控件 / 滚动值 / 编辑归属）
         self._page_return: dict = {}
         #: 辅助页显示期间被暂停的视觉 timer（脉冲 / 转圈）
         self._visual_paused = False
@@ -1206,7 +1138,7 @@ class AssistantPanel(
         self.conversation_body = QWidget(self.conversation)
         self.conversation_body.setObjectName("assistant-conversation-body")
         self.conversation_layout = QVBoxLayout(self.conversation_body)
-        # 内容轴（A1）：列宽 = min(760, 可用 − 48)，剩下的左右留白就是内容轴。
+        # 工作轴：列宽 = min(960, 可用 − 48)，宽屏回合锚点在轴内另占一栏。
         # 具体数值由 `content_axis()` 在 resizeEvent / 进页 / 返回时算一次（这里给初值）。
         self.conversation_layout.setContentsMargins(
             theme.CONTENT_AXIS, 18, theme.CONTENT_AXIS, 12)
@@ -1217,7 +1149,8 @@ class AssistantPanel(
         self.reveal = reveal_mod.MessageReveal(self.conversation, self)
 
         self.empty_state = AssistantEmptyState(
-            self, pet_window=self.pet_window, config=self.config)
+            self, pet_window=self.pet_window, config=self.config,
+            clock=self.thought_clock)
         self.empty_state.suggestion_picked.connect(self._on_suggestion)
         # 空态放在一个透明滚动区里：极窄或极矮时宁可让内容滚，
         # 也不要把窗口的最小高度顶上去（真机首轮就是被顶到 597）。
@@ -1228,7 +1161,10 @@ class AssistantPanel(
         self.empty_page.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.empty_page.setWidget(self.empty_state)
         self.conversation_stack = QStackedWidget(self)
+        from .decision_dock import MIN_MESSAGE_AREA
+
         self.conversation_stack.setObjectName("assistant-conversation-stack")
+        self.conversation_stack.setMinimumHeight(MIN_MESSAGE_AREA)
         self.conversation_stack.addWidget(self.empty_page)
         self.conversation_stack.addWidget(self.conversation)
 
@@ -1258,8 +1194,24 @@ class AssistantPanel(
         # 待办、子任务与后台服务是运行事实，不是对话内容；统一收进输入栏上方的活动坞。
         from .activity_dock import ActivityDock
 
-        self.activity_dock = ActivityDock(bottom)
+        self.activity_dock = ActivityDock(bottom, clock=self.thought_clock)
         bottom_layout.addWidget(self.activity_dock)
+        self.activity_dock.set_budget_provider(self._activity_dock_budget)
+        from .ai_settings_entry import attest_identity_source
+        from .goal_action_history import GoalActionHistory
+        from .goal_autocontinue import GoalAutocontinue
+        from .goal_conversation_card import GoalConversationCard, goal_connection
+        from .goal_continue import submit as submit_goal_continuation
+
+        self.goal_action_history = GoalActionHistory(self)
+        self.goal_autocontinue = GoalAutocontinue(self)
+        self.goal_conversation_card = GoalConversationCard(
+            lambda: goal_connection(self), lambda connection: attest_identity_source(self, connection),
+            self.activity_dock,
+            submit_continuation=lambda link, goal: submit_goal_continuation(self, link, goal),
+            action_history=self.goal_action_history,
+        )
+        self.activity_dock.set_widget("goals", self.goal_conversation_card)
 
         # 一轮的状态行（正在处理… / 完成 / 失败：原因原文）：贴着输入区上方。
         # 失败原因可能很长，所以它占整行宽度、可换行——不做省略号。
@@ -1268,6 +1220,11 @@ class AssistantPanel(
         state_row = QHBoxLayout()
         state_row.setContentsMargins(0, 0, 0, 0)
         state_row.setSpacing(8)
+        self.status_flow = impression.ImpressionField(
+            bottom, clock=self.thought_clock, variant="ribbon")
+        self.status_flow.setFixedSize(72, 18)
+        self.status_flow.hide()
+        state_row.addWidget(self.status_flow, 0, Qt.AlignmentFlag.AlignVCenter)
         self.state_label = QLabel("", bottom)
         self.state_label.setObjectName("assistant-state")
         self.state_label.setWordWrap(True)
@@ -1323,14 +1280,7 @@ class AssistantPanel(
         bottom_layout.addWidget(self.attachments)
         # F2：图片能不能收由"这个模型能看图吗"当场决定（给的是可调用，不是快照）。
         self.attachments.image_gate = lambda: attach_stage_mod.image_pick_gate_for(self.config)
-        #: B1b 上一次**成功落盘**的草稿签名 `(session_id, text, cursor_pos, 附件路径)`。
-        #: 只在六个明确时机存草稿；签名没变就一次盘都不碰（打字过程零磁盘写）。
-        self._draft_sig: tuple | None = None
-        #: 上一次草稿**没存下来**的原因（空串 = 没有未解决的问题）。它跨会话成立，
-        #: 所以换会话之后还要接着说（见 `_report_leftover_draft_problem`）。
-        self._draft_problem = ""
-        #: 本会话复用的 `DraftStore`（换会话才换对象，见 `_draft_store`）。
-        self._draft_store_cache = None
+        self._init_composer_draft()
         # W9-UX：回合进行中提交的消息进**队列**而不是打断这一轮（Kimi Code 的既有交互）。
         # 控件与状态机在 `pet/assistant/queue_strip.py`，这里只有"建一次 + 挂上去"。
         self._build_queue_strip(bottom, bottom_layout)
@@ -1342,13 +1292,15 @@ class AssistantPanel(
         # 预算由**读数**给（不是快照）：坞每次排高前现读对话页与输入区，于是"窗口没变但
         # 内容变了"（挂卡/展开预览）也算得对；排过版前读到的 0 = 不封顶。
         self.decision_dock.set_budget_provider(lambda: decision_budget(
-            self.conversation_page.height(), self.composer.height()))
+            self.conversation_page.height(), self._composer_budget_height()))
         bottom_layout.insertWidget(bottom_layout.count(), self.decision_dock)
         # 审批的兼容容器 = 宿主第一格：`_approval_panel_container` / `_approval_panel_layout`
         # 这两个名字仍指向真实控件与真实布局，既有应答路径一个字都不用改。
         self._approval_panel_container = self.decision_dock.holder("approval")
         self._approval_panel_container.setObjectName('assistant-approval-panel-container')
         self._approval_panel_layout = self.decision_dock.layout_for("approval")
+        InlineFocusReveal(self.activity_dock)
+        InlineFocusReveal(self.decision_dock, self.decision_dock.scroll_area())
         bottom_layout.addWidget(self._build_composer(bottom))
         # 用量读数在输入框下方右侧：同一格、同一份数据；隐藏时布局跳过它 ⇒ 零高。
         bottom_layout.addWidget(self.usage_label, 0)
@@ -1361,13 +1313,23 @@ class AssistantPanel(
         self._slash_palette.activated.connect(self._on_palette_activated)
         self._slash_palette.hide()
 
+        from .side_question_ui import SideQuestionHost
+
+        self.side_question_ui = SideQuestionHost(
+            self, conversation_page_layout, bottom_layout, self.conversation_stack, bottom,
+            on_cancel=self._cancel_side_question)
+        self._conversation_primary = self.side_question_ui.primary
+        self._conversation_primary.installEventFilter(self)
+        from .side_question_wiring import SideQuestionController
+
+        self._side_question = SideQuestionController(
+            self, resolve_target=self._side_question_target,
+            show_result=self.show_side_question_result)
+
         self.page_stack.addWidget(self.conversation_page)
 
-        # 正文检索的结果区：挂在**侧栏会话列表下面**（面板建它，侧栏只给位置）。
-        # 懒模块，第一次真正搜正文才 import；没有查询时它自己 `hide()`，一格都不占。
-        self.fulltext_results = search_ui_mod.SessionSearchResults(self.sidebar)
-        self.fulltext_results.activated.connect(self._on_search_hit_activated)
-        self.sidebar.attach_search_results(self.fulltext_results)
+        # 正文检索的结果区：挂在**侧栏会话列表下面**（细节与续读/留痕在 `search_wiring`）。
+        self.build_search_results()
 
         # 两张辅助页：设置 / 任务记录。**整页接管主区**（不是浮层、不压窄侧栏），
         # 页内只有一个「返回对话」出口。内容仍是既有的 `AssistantSettingsDrawer` /
@@ -1410,7 +1372,7 @@ class AssistantPanel(
         被特殊化成"标题藏起来、页头压到 32px"，因为它的正文宿主（`settings_host`）把
         标题与「返回对话」搬进了自己那一行。结果是同一颗按钮在设置页与任务记录页横向差
         71px、纵向差 9px、字号 13 对 12，分隔线一个有、一个没有，设置页里「模型」还出现
-        两次（左列选中项 + 页内标题）。现在正文宿主不碰页头，这里也不许按页分叉。
+        两次（顶部分类选中项 + 页内标题）。现在正文宿主不碰页头，这里也不许按页分叉。
         """
         page = QWidget(self.page_stack)
         page.setObjectName(f"assistant-page-{key.replace('_', '-')}")
@@ -1427,7 +1389,7 @@ class AssistantPanel(
         title = QLabel(PAGE_TITLES[key], head)
         title.setObjectName("assistant-page-title")
         # 2026-11-21 设置批：页标题 16/500（空态 H1 才是 20/22）——层级靠字号不靠字重。
-        title.setFont(theme.sans_font(16, QFont.Weight.Medium))
+        title.setFont(theme.sans_font(theme.PAGE_TITLE_PX, QFont.Weight.Medium))
         row.addWidget(title, 1)
 
         # 忙时那一行：只在真的有回合在跑时出现。停止与返回都在这一行里——
@@ -1526,6 +1488,7 @@ class AssistantPanel(
                 busy_probe=self.has_live_work)
             content_layout.addWidget(self.migration_surface)
         elif key == PAGE_TASK_LOG:
+            from .harness_records import observe_schedule_receipts, provider_for, records_mode
             from .task_log import TaskLogDrawer
 
             # D3 接线：活动任务区从**面板**拿数据与停止入口——那一页不认识注册表，
@@ -1534,26 +1497,21 @@ class AssistantPanel(
                 self.config, chrome["content"],
                 jobs_provider=self.active_jobs, stop_job=self._stop_job_by_id,
                 unconfirmed_provider=self.unconfirmed_jobs,
-                resolve_job=self._resolve_unconfirmed_job)
+                resolve_job=self._resolve_unconfirmed_job,
+                records_provider=lambda: provider_for(self),
+                records_mode=lambda: records_mode(self.config))
+            observe_schedule_receipts(self.task_log_drawer, self.config)
             content_layout.addWidget(self.task_log_drawer)
         self._page_built[key] = True
 
     def _build_header(self) -> QFrame:
-        """细头：用户给这条会话起的名字 + 工作区那一格（+ 能力事实 / 态标 / 徽标）。
-
-        2026-11-01 结构回接之后品牌与三个入口都搬走了：品牌在侧栏顶，新对话/设置/任务
-        记录在侧栏里，历史页没有（会话列表常驻）。2026-11-11 D3.3 起细头**不再复述用户
-        首句**（见 `header_title`）：它只写"我给这条会话起的名字"，没起过就空着。标题允许
-        省略一行，但**不许挤掉关闭按钮**（位置由顶栏右端的固定留白保证，见 `_header_row`）。
-        """
+        """全局任务记录、会话名、工作区与执行权限。"""
         header = QFrame(self)
         header.setObjectName("assistant-header")
         header.setFixedHeight(HEADER_HEIGHT)
         row = QHBoxLayout(header)
-        # 右侧留出浮层窗口按钮的位置（28 + 28 + 间距 + 边距）；左边贴内容轴。
-        self._header_controls_gutter = 108
-        row.setContentsMargins(
-            theme.CONTENT_AXIS, 0, self._header_controls_gutter, 0)
+        # 窗口按钮建好后由 _apply_axis 按实际宽度留位。
+        row.setContentsMargins(theme.CONTENT_AXIS, 0, theme.CONTENT_AXIS, 0)
         row.setSpacing(10)
         self._header_row = row
 
@@ -1565,6 +1523,7 @@ class AssistantPanel(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.title_label.setMinimumWidth(0)
         self.title_label.installEventFilter(self)
+        row.addWidget(self.sidebar.task_log_button)
         row.addWidget(self.title_label, 1)
         #: 省略前的完整标题（tooltip 给全文）；空串 = 空会话没有名字可写
         self._header_title_text = ""
@@ -1583,29 +1542,14 @@ class AssistantPanel(
         # 构造期先收起：`refresh_status()` 是首帧之后才跑的（启动第二刀，见 `__init__`），
         # 在那之前这里没有路径可写；一个只有下拉箭头、没有字的按钮读起来像坏掉了。
         self.workspace_button.hide()
+        self.exec_trust_badge = _TrustBadge(header, config=self.config)
+        self.exec_trust_badge.clicked.connect(self.toggle_mode_menu)
         row.addWidget(self.workspace_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        from . import model_switcher as model_switcher_mod
-
-        self.status_label = QPushButton("", header)
-        self.status_label.setObjectName("assistant-status")
-        self.status_label.setFixedWidth(200)
-        self.status_label.setFixedHeight(theme.BADGE_HEIGHT)
-        self.status_label.setFlat(True)
-        self.status_label.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.status_label.setAccessibleName("当前模型（点击切换）")
-        self.model_menu = model_switcher_mod.build(self, header)
-        self.status_label.setMenu(self.model_menu)
-        row.addWidget(self.status_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        # P1-2 计划模式态标：**一行字 + 一个可点切换**（`off` 时整个控件收起）。
-        # 它排在能力事实之后、免确认徽标之前：状态先于档位，而且它是用户自己开的东西。
+        row.addWidget(self.exec_trust_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         self.plan_badge_button = plan_card_mod.PlanStateBadge(header)
         self.plan_badge_button.activated.connect(self._on_plan_badge_clicked)
         row.addWidget(self.plan_badge_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        # 权限的唯一常驻入口：三档都从这里切换，输入区不再重复一枚模式 chip。
-        self.exec_trust_badge = _TrustBadge(header)
-        self.exec_trust_badge.clicked.connect(self.toggle_mode_menu)
-        row.addWidget(self.exec_trust_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.workspace_menu = self._build_workspace_menu(header)
         self.workspace_button.setMenu(self.workspace_menu)
@@ -1630,15 +1574,18 @@ class AssistantPanel(
         self.minimize_button.setObjectName("assistant-window-minimize")
         self.minimize_button.setFixedSize(28, 28)
         self.minimize_button.setIcon(
-            tinted_icon(self.minimize_button, "minimize", theme.INK_MUTED, 14))
+            tinted_icon(self.minimize_button, "minimize",
+                        token_hex("INK_MUTED", config=self.config), 14))
         self.minimize_button.setToolTip("最小化")
         self.minimize_button.setAccessibleName("最小化")
         self.close_button = QPushButton(controls)
         self.close_button.setObjectName("assistant-window-close")
         self.close_button.setFixedSize(28, 28)
         self.close_button.setIcon(
-            tinted_icon(self.close_button, "exit", theme.INK_MUTED, 14))
+            tinted_icon(self.close_button, "exit",
+                        token_hex("INK_MUTED", config=self.config), 14))
         self.close_button.setToolTip("关闭并释放窗口")
+        attach_close_tooltip(self.close_button)
         self.close_button.setAccessibleName("关闭")
         for button in (self.minimize_button, self.close_button):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1650,7 +1597,7 @@ class AssistantPanel(
         controls.raise_()
 
     def _build_composer(self, parent) -> QFrame:
-        """工作台命令行：56px 外壳 + 左侧「指令」小字 + 36px 深色圆形发送键。
+        """自适应编辑区与底部操作行。
 
         输入框用**聊天窗同一个** `AttachmentTextEdit`（`pet/chat/attachment_tray.py`）：
         拖本地文件、Ctrl+V 粘图/粘文件的两条入口与 AI 对话逐字一致，不是另写一套。
@@ -1658,18 +1605,17 @@ class AssistantPanel(
         composer = QFrame(parent)
         composer.setObjectName("assistant-composer")
         composer.setFixedHeight(theme.COMPOSER_HEIGHT)
-        layout = QHBoxLayout(composer)
-        # v3：输入区是内容轴的一部分；两个 32×32 控件同底距 12、底部锚定，
-        # 中心线 = H − 28，与行数/DPI 无关（不再是"旗标对了但盒子 30 vs 36"）。
-        # 2026-11-21：输入卡是 24px 大圆角表面（`theme.RADIUS_COMPOSER`），左右内距
-        # 跟活动卡一样取 16，两张纸的边缘才对得上一条线。
-        layout.setContentsMargins(16, 10, 16, 12)
+        column = QVBoxLayout(composer)
+        column.setContentsMargins(16, 8, 16, 12)
+        column.setSpacing(2)
+        layout = QHBoxLayout()
         layout.setSpacing(8)
         self.attach_button = QPushButton(composer)
         self.attach_button.setObjectName("assistant-attach")
         self.attach_button.setFixedSize(32, 32)
         self.attach_button.setIcon(tinted_icon(
-            self.attach_button, "attach", theme.INK_MUTED, 16))
+            self.attach_button, "attach",
+            token_hex("INK_MUTED", config=self.config), 16))
         self.attach_button.setIconSize(QSize(16, 16))
         self.attach_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.attach_button.setToolTip("添加文件")
@@ -1680,15 +1626,16 @@ class AssistantPanel(
         self.input = AttachmentTextEdit(composer)
         self.input.setObjectName("assistant-input")
         self.input.setPlaceholderText(cards_mod.COMPOSER_IDLE_HINT)
-        self.input.setToolTip("Enter 发送，Shift+Enter 换行")
+        self.input.setToolTip("Enter 发送，Shift+Enter 换行。输入 / 查看命令，↑↓ 选择，Tab 补全。")
         self.input.setFrameShape(QFrame.Shape.NoFrame)
-        self.input.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.input.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.send_button = QPushButton(composer)
         self.send_button.setObjectName("assistant-send")
         self.send_button.setFixedSize(32, 32)
         self.send_button.setIcon(
-            tinted_icon(self.send_button, "send", theme.SURFACE, 16,
-                        disabled_color=theme.INK_MUTED))
+            tinted_icon(self.send_button, "send",
+                        token_hex("SURFACE", config=self.config), 16,
+                        disabled_color=token_hex("INK_MUTED", config=self.config)))
         self.send_button.setIconSize(QSize(16, 16))
         self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
         # 首帧那句与忙时那句同一个出处（`cards.composer_send_tooltip` 的常量）：写死一份
@@ -1702,14 +1649,30 @@ class AssistantPanel(
         self.stop_button.setObjectName("assistant-stop")
         self.stop_button.setFixedSize(32, 32)
         self.stop_button.setIcon(
-            tinted_icon(self.stop_button, "stop", theme.FAIL, 16))
+            tinted_icon(self.stop_button, "stop",
+                        stop_icon_ink(config=self.config), 16))
         self.stop_button.setIconSize(QSize(16, 16))
         self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_button.setToolTip("停止这一轮")
         self.stop_button.setAccessibleName("停止")
         self.stop_button.setAutoDefault(False)
         self.stop_button.hide()
-        layout.addWidget(self.input, 1)
+        column.addWidget(self.input, 1)
+        column.addLayout(layout)
+        self.composer_actions = layout
+        from . import model_switcher as model_switcher_mod
+
+        self.status_label = QPushButton("", composer)
+        self.status_label.setObjectName("assistant-status")
+        self.status_label.setFont(theme.sans_font(theme.AUX_PX))
+        self.status_label.setFixedHeight(theme.BADGE_HEIGHT)
+        self.status_label.setFlat(True)
+        self.status_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.status_label.setAccessibleName("当前模型（点击切换）")
+        self.model_menu = model_switcher_mod.build(self, composer)
+        self.status_label.setMenu(self.model_menu)
+        layout.addWidget(self.status_label)
+        layout.addStretch(1)
         # 权限菜单仍复用同一实现，但唯一可见入口是顶栏权限钮。
         self._build_mode_chip(composer).hide()
         layout.addWidget(self.stop_button, 0, Qt.AlignmentFlag.AlignBottom)
@@ -1723,8 +1686,67 @@ class AssistantPanel(
     def _style(self) -> None:
         self.setStyleSheet(load_stylesheet(self.config))
         theme.attach_hot_reload(self)   # 用户覆盖层：改 theme.json 即重套（幂等）
+        self._shadow_cache = None
+        self._apply_theme_icons()
         # 拖动区：细头（侧栏自己也接住了空白处按住 = 拖窗，见 `sidebar.AssistantSidebar`）。
         self._install_move_zone(self.header)
+
+    def _apply_theme_icons(self) -> None:
+        """把自绘矢量图标与外壳阴影同步到当前主题令牌（用户主题热替换后立即跟上）。"""
+        tokens = theme_tokens(self.config)
+        surface = token_colour("SURFACE", tokens)
+        window_ink = readable_hex(
+            "INK_MUTED", surface, tokens=tokens, minimum=4.5,
+            fallbacks=MUTED_FALLBACKS)
+        self.minimize_button.setIcon(tinted_icon(
+            self.minimize_button, "minimize", window_ink, 14))
+        self.close_button.setIcon(tinted_icon(
+            self.close_button, "exit", window_ink, 14))
+        field = token_colour("FIELD", tokens)
+        attach_ink = readable_hex(
+            "INK_MUTED", field, tokens=tokens, minimum=4.5,
+            fallbacks=MUTED_FALLBACKS)
+        self.attach_button.setIcon(tinted_icon(
+            self.attach_button, "attach", attach_ink, 16))
+        primary = token_colour("PRIMARY", tokens)
+        send_ink = readable_hex(
+            "SURFACE", primary, tokens=tokens, minimum=4.5,
+            fallbacks=("FIELD", "INK"))
+        disabled_ink = readable_hex(
+            "INK_MUTED", field, tokens=tokens, minimum=4.5,
+            fallbacks=MUTED_FALLBACKS)
+        self.send_button.setIcon(tinted_icon(
+            self.send_button, "send", send_ink, 16, disabled_color=disabled_ink))
+        self.stop_button.setIcon(tinted_icon(
+            self.stop_button, "stop", stop_icon_ink(tokens=tokens), 16))
+        self._refresh_trust_badge_icon(tokens)
+        sidebar = getattr(self, "sidebar", None)
+        if sidebar is not None:
+            sidebar.refresh_theme()
+        self.status_dot.update()
+        self.resize_grip.update()
+
+    def _refresh_trust_badge_icon(self, tokens: dict[str, str] | None = None) -> None:
+        badge = getattr(self, "exec_trust_badge", None)
+        if badge is None:
+            return
+        values = tokens if tokens is not None else theme_tokens(self.config)
+        wide = badge.property("wide")
+        if wide is None or bool(wide):
+            background = token_colour("WARN_BG", values)
+            ink = readable_hex(
+                "WARN_TEXT", background, tokens=values, minimum=4.5,
+                fallbacks=("WARN", "INK"))
+        else:
+            background = token_colour("SURFACE", values)
+            ink = readable_hex(
+                "INK_MUTED", background, tokens=values, minimum=4.5,
+                fallbacks=MUTED_FALLBACKS)
+        badge.setIcon(tinted_icon(badge, "shield", ink, theme.BADGE_ICON))
+
+    def refresh_mode_chip(self) -> None:
+        super().refresh_mode_chip()
+        self._refresh_trust_badge_icon()
 
     def _shell_shadow(self) -> QPixmap | None:
         """当前可用的阴影图；尺寸/缩放比刚变过时返回拉伸后的旧图（见 `_ensure_shadow`）。"""
@@ -1734,7 +1756,8 @@ class AssistantPanel(
     def _refresh_shadow(self) -> QPixmap:
         size = self.shell.size()
         ratio = max(1.0, float(self.devicePixelRatioF()))
-        pixmap = _shell_shadow_pixmap(size, ratio)
+        pixmap = _shell_shadow_pixmap(
+            size, ratio, token_hex("SURFACE", config=self.config))
         self._shadow_cache = (QSize(size), ratio, pixmap)
         return pixmap
 
@@ -1758,6 +1781,12 @@ class AssistantPanel(
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         """窗口是透明的：这里只贴一层卡片阴影，卡片本身由 `assistant-shell` 画。"""
         super().paintEvent(event)
+        if not self._first_paint_done:
+            # 预热的分片会按住 GUI 线程几百毫秒，所以它排在**第一次 paint 之后**
+            # （见 `_kick_heavy_warmup`）。`singleShot(0)` 把控制权先还给这一帧。
+            self._first_paint_done = True
+            if self._warm_kicked:
+                QTimer.singleShot(0, self, self._start_heavy_warmup)
         shell = getattr(self, "shell", None)
         if shell is None:
             return
@@ -1801,12 +1830,12 @@ class AssistantPanel(
 
     def _connect(self) -> None:
         self.send_button.clicked.connect(self.send_message)
-        # W9-UX §4：`Ctrl+Enter` = **与 Enter 相反**的那一档（出厂 = 显式插话，Enter 排队）；
+        # `Ctrl+Enter` = 立即插话（Enter 恒排队；2026-11-30 A5 之后这两个键不再翻面）。
         # 快捷键与队列同住一处。
-        self.install_flip_send_shortcut(self)
+        self.install_steer_send_shortcut(self)
         self.stop_button.clicked.connect(self.stop_message)
         self.attach_button.clicked.connect(self.choose_attachments)
-        # 侧栏三个入口：新对话 / 设置 / 任务记录。侧栏自己不认识"页"，只发动作。
+        # 导航入口：新对话 / 设置 / 任务记录。侧栏自己不认识"页"，只发动作。
         self.sidebar.new_session_requested.connect(self.new_session)
         self.sidebar.settings_requested.connect(lambda *_a: self.open_settings())
         self.sidebar.task_log_requested.connect(lambda *_a: self.open_task_log())
@@ -1814,7 +1843,7 @@ class AssistantPanel(
         # 会话列表的悬停/点按/双击自己接：行内按钮的命中框由 `rail_row_actions`
         # 算，和委托画出来的那一份是同一处几何。
         self.session_list.viewport().installEventFilter(self)
-        self.session_search.textChanged.connect(self._on_session_query_changed)
+        self.wire_search()
         self._spin_timer.timeout.connect(self._advance_spin)
         self.minimize_button.clicked.connect(self.showMinimized)
         self.close_button.clicked.connect(self.close)
@@ -1921,7 +1950,7 @@ class AssistantPanel(
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
-        # 启动第二刀：第一次显示之后起后台预热（见 `_kick_heavy_warmup` 的说明）。
+        # 启动第二刀：第一次显示之后排预热（见 `_kick_heavy_warmup` 的说明）。
         self._kick_heavy_warmup()
         # K6B2：重开 = 撤销"隐藏待释放"。真正的保护在 lifecycle 的 guard 上，
         # 这里把标记清掉，保证之后还能按正常路径关窗。
@@ -1931,13 +1960,14 @@ class AssistantPanel(
             # 重开时停在哪一页就在哪一页：辅助页上的首次焦点归「返回对话」，不是输入区。
             if self.current_page() == PAGE_CONVERSATION:
                 QTimer.singleShot(
-                    0, lambda: self.input.setFocus(Qt.FocusReason.OtherFocusReason))
+                    0, self.input, lambda: self.input.setFocus(Qt.FocusReason.OtherFocusReason))
             else:
-                QTimer.singleShot(0, self._focus_page)
+                QTimer.singleShot(0, self, self._focus_page)
         # 打开助手窗也是"打开助手页"（藏在对话页上重开时走不到 `_show_page`）：后台服务
         # 那一栏要按此刻的真值上屏。仍然是事件驱动、不是定时器；连接在面板构造时就已按
         # `session.list` 建过（`refresh_sessions` → `lane.session_metas`），所以这里不多开一条。
         self._refresh_background_services()
+        self.goal_conversation_card.refresh()
 
     def eventFilter(self, obj, event):  # noqa: N802 (Qt 命名)
         # 输入卡的**悬停**一态（上游 Antigravity / Kimi 的"会呼吸的线"同一形态）：
@@ -1992,7 +2022,8 @@ class AssistantPanel(
         elif obj is self.composer and event.type() in (QEvent.Type.Move, QEvent.Type.Resize):
             # C2：输入框挪了/变了尺寸 → 候选面板重新贴一次（它不在布局里，没人替它挪）。
             self._refit_slash_palette()
-        elif obj is self.main_frame and event.type() == QEvent.Type.Resize:
+        elif (obj in {self.main_frame, getattr(self, "_conversation_primary", None)}
+              and event.type() == QEvent.Type.Resize):
             self._apply_axis()
         elif obj is self.title_label and event.type() == QEvent.Type.Resize:
             self._elide_header_title()
@@ -2013,12 +2044,21 @@ class AssistantPanel(
 
     def refresh_status(self) -> None:
         self.settings = self.config.chat_settings()
+        self._model_name = str(self.settings.active_config.model or "")
+        try:
+            from . import model_caps
+            from .harness_session import reasoning_effort_level
+            level = reasoning_effort_level(self.config)
+            self._reasoning_effort_label = model_caps.effort_label(level) if level else ""
+        except Exception:  # noqa: BLE001 - 没有声明就不把档位写进顶栏
+            self._reasoning_effort_label = ""
         # B2：三个根只算一次，状态行与 tooltip 共用同一份事实（顶栏重画不重复解析）。
         facts = self.workspace_facts_now()
         # 这一行该说什么（模型前缀 / 能力回顾 / 悬停依据 / 执行提示）由 `status_facts`
         # 决定：工作区**不重复**（它在细头那颗按钮的浮层里），这里只把取值挂上控件。
         line = status_facts_mod.status_line(
             self.config, settings=self.settings, facts=facts)
+        self._model_status_text = line.text
         self.status_label.setText(line.text)
         self.status_label.setToolTip(line.tooltip)
         self.header.layout().activate()
@@ -2042,7 +2082,7 @@ class AssistantPanel(
     # ------------------------------------------------------------ K7 计量与压缩读数
     def usage_text(self) -> str:
         """状态行右端的用量读数（``本轮 … · 累计 …``；没有读数时是空串）。"""
-        return self.usage_label.text()
+        return self.usage_label.accessibleName()
 
     def refresh_usage(self) -> None:
         """按**当前会话**重读用量（派发新回合 / 面板打开 / 换会话 / 回合结束都走这里）。
@@ -2054,6 +2094,11 @@ class AssistantPanel(
         旧引擎那本侧车账在 Harness 会话里没有生产者，读它只会显示"看着有、其实是 0"。
         聚合与措辞都在 `conversation_usage`（本方法只留一行钩子）。
         """
+        # 阻塞 RPC 的嵌套等待期间，后台用量回执的排队刷新不能插进当前切换/首开序列；
+        # 缓存已经写好，下一次正常刷新会读到它。
+        lane = getattr(self, "_harness_lane", None)
+        if getattr(lane, "_nested_rpc_depth", 0) > 0:
+            return
         if conversation_usage_mod.engine_is_harness(self):
             conversation_usage_mod.apply_label(
                 self.usage_label, *conversation_usage_mod.refresh(self))
@@ -2279,11 +2324,16 @@ class AssistantPanel(
             return "这一轮还在跑，等它结束再切计划模式"
         state = self.plan_state()
         try:
-            if state == plan_mode_mod.STATE_OFF:
+            if state in (plan_mode_mod.STATE_OFF, plan_mode_mod.STATE_UNREADABLE):
+                # 读不懂的产物也走"进入"：写侧是它唯一的修复路径
+                # （`plan_mode._machine_state` 把坏产物当 off），而 `leave` 在那份坏文件上
+                # 只会说"退出计划模式"却什么都没变——用户会以为已经退出，闸门却还拦着。
                 plan_mode_mod.enter(self.config, session_id)
                 said = (
                     "进入计划模式：助手先只调研（读文件、列目录、搜索），写好计划交上来"
                     "等你批准；批准之前不会写文件、不会执行命令。")
+                if state == plan_mode_mod.STATE_UNREADABLE:
+                    said = ("上一份计划产物读不懂（版本或会话对不上），已按新计划重开。" + said)
             else:
                 plan_mode_mod.leave(self.config, session_id)
                 said = "退出计划模式：工具回到你自己的开关（这一轮的计划不再管着动手）。"
@@ -2297,139 +2347,6 @@ class AssistantPanel(
     def _on_plan_badge_clicked(self) -> None:
         """态标被点：与 `/plan` 走**同一条**路径（不复制第二份判断）。"""
         self._set_state(self.toggle_plan_mode())
-
-    def approve_plan(self) -> str:
-        """计划卡上的「开始执行」：批准 **并且真的开一个执行回合**（4.5.0 P0-3）。
-
-        原文是「走 `plan_mode.approve` + 上行说一句『现在按计划执行』」——闸门确实开了，
-        但**没有任何回合被派发**：模型从来没有收到"开始执行"这件事，用户看到的是
-        "按计划执行"而盘上什么都没发生（P0-3）。现在批准之后立刻派发一个后续回合，
-        它的用户消息就是一条看得见的指令（`APPROVED_PLAN_INSTRUCTION`）。
-
-        **批准本身从不被推迟**（计划卡可能出现在这一轮还在跑的时候：模型刚 `submit_plan`
-        完就继续说话）。忙时不能去抢正在跑的那一轮（那会把它的正文扔掉），所以回合的
-        派发被排到"这一轮收口之后"（一个槽位的待办，见 `_start_pending_plan`）。
-
-        幂等靠三层：状态机（`executing` 再批准是非法转换，`approve` 直接抛）、
-        `(会话, 计划版本)` 记忆（同一份计划只开一次回合）、以及那个只有一个槽位的待办。
-        批准失败 / 计划被改回规划态 / 已作废都不会派发任何东西。
-        """
-        session_id = self._current_session_id()
-        try:
-            snapshot = plan_mode_mod.approve(self.config, session_id)
-        except plan_mode_mod.PlanModeError as exc:
-            self._refresh_plan_ui()
-            self._set_state(str(exc), kind=STATE_FAILED)
-            return str(exc)
-        self._refresh_plan_ui()
-        started, reason = self._start_approved_plan(snapshot)
-        if started:
-            return "计划已批准：现在按计划执行，写文件 / 执行命令都会真的落地。"
-        if reason == PENDING_PLAN_START:
-            said = "计划已批准：这一轮还在跑，等它收口就自动按计划开始执行。"
-            self._set_state(
-                said, kind="busy",
-                tooltip="批准已经落盘（工具闸门已放行）。这一轮收口之后会立刻派发执行回合，"
-                        "不用再点一次。")
-            return said
-        said = (f"计划已批准，但这一轮没有启动：{reason}。"
-                "计划仍在「执行中」——直接发一句「继续」就会按计划开始。")
-        self._set_state(
-            said, kind=STATE_FAILED,
-            tooltip="批准已经落盘（工具闸门已放行），只是新回合没派出去；"
-                    "再发一句话就会按这份已批准的计划执行。")
-        return said
-
-    def _start_approved_plan(self, snapshot) -> tuple[bool, str]:
-        """批准之后**真的开一个后续回合**去执行。→ (开出去了没有, 没开的原因)
-
-        新回合的输入是一条**用户看得见的指令**（`APPROVED_PLAN_INSTRUCTION`，落成一条
-        用户消息），**不伪造助手回答**：助手气泡照旧挂在流式态，正文由真正的模型回复
-        填。计划的正文不必塞进这句话——`plan_mode` 的 `executing` 注入段已经把它带进
-        system 提示了（同一条事实只有一个出处）。
-
-        三条闸门按顺序：
-
-        1. 这份计划**真的已被批准**（`can_execute_plan` = `executing` + `approved`）：
-           批准被拒、被改回规划态、已作废时一个回合都不许派发；
-        2. **同一份计划只开一次**（`(会话 id, 计划版本)` 记忆）；状态机本身是第二道闸
-           （`executing` 再点「开始执行」是非法转换）；
-        3. 这一轮不忙。忙时**不抢**（返回 `PENDING_PLAN_START`），把这件事记进只有一个
-           槽位的待办，由 `_set_busy(False)` 在收口后兑现——见 `_start_pending_plan`。
-        """
-        if snapshot is None or not plan_mode_mod.can_execute_plan(snapshot):
-            return False, "这份计划没有被批准"
-        key = (str(self._current_session_id() or ""),
-               int(getattr(snapshot, "revision", 0) or 0))
-        if key == self._approved_plan_turn:
-            return False, "这一份计划已经在执行了"
-        if self._busy:
-            self._pending_plan_start = key
-            return False, PENDING_PLAN_START
-        # 与 `_send_text` 同一条接线：`ask_user` 的呈现器每回合新建一个（工具在别的线程上问，
-        # 只能把问题投递回这里）。装配成功才登记，失败不留一个指向死回合的桥。
-        ask_bridge = self._make_ask_bridge()
-        write_bridge = self._make_write_bridge()
-        try:
-            plan = turn_mod.prepare_turn(
-                self.config, user_text=APPROVED_PLAN_INSTRUCTION,
-                session=self.session, memory_extract_text=APPROVED_PLAN_INSTRUCTION,
-                ask_user=ask_bridge,
-                # 写授权：批准后真的会动手，需要确认的那一步必须能问出来。
-                write_confirmer=write_bridge,
-            )
-        except Exception as exc:  # noqa: BLE001 - 装配失败要如实显示，不静默
-            log.exception("批准后执行回合装配失败")
-            return False, f"装配失败（{exc}）"
-        self._ask_bridge = ask_bridge
-        self._write_bridge = write_bridge
-        self._set_busy(True)
-        self._set_state("正在处理… · 按已批准计划执行", kind="busy")
-        # 与 `_send_text` 同一条接线：真派发之前发一条"桌宠在干活"。
-        self._mirror_publish(_MIRROR_WORKING)
-        try:
-            self._dispatch_turn(plan)
-        except Exception as exc:  # noqa: BLE001 - 派发炸了：如实说，不假装在跑
-            log.exception("批准后执行回合派发失败")
-            self._set_busy(False)
-            self._mirror_publish(_MIRROR_FAILED)
-            return False, f"派发失败（{exc}）"
-        self._approved_plan_turn = key
-        self._stash_draft()
-        return True, ""
-
-    def _start_pending_plan(self) -> None:
-        """这一轮收口了：把"等空下来再开始执行"的那份计划真的开出去（**只做一次**）。
-
-        调用点只有一个（`_set_busy(False)` 排的 `singleShot(0)`），所以它总在回合收口的
-        尾巴上跑——迟到的补充已经决定完、落盘也做完了。四条复核按顺序，任何一条不成立
-        就**什么都不做**：
-
-        * 没有待办 → 返回；
-        * 换了会话 → 这一份计划不属于现在这个会话；
-        * 这份计划已经不可执行（被「改一改」收回 / 已作废）→ 不执行；
-        * 计划版本变了 → 不拿旧批准去执行新计划。
-        """
-        key = self._pending_plan_start
-        if key is None:
-            return
-        self._pending_plan_start = None
-        session_id, revision = key
-        if session_id != str(self._current_session_id() or ""):
-            return
-        snapshot = self._plan_snapshot()
-        if snapshot is None or not plan_mode_mod.can_execute_plan(snapshot):
-            return
-        if (session_id, int(getattr(snapshot, "revision", 0) or 0)) != (session_id, revision):
-            return
-        started, reason = self._start_approved_plan(snapshot)
-        if started or reason == PENDING_PLAN_START:
-            # 又被另一轮占住了（迟到补充刚开了后续回合）：这一个槽位会等下一次收口。
-            return
-        self._set_state(
-            f"计划已批准，但这一轮没有启动：{reason}。发一句「继续」就会按计划执行。",
-            kind=STATE_FAILED,
-            tooltip="批准已经落盘（工具闸门已放行），只是新回合没派出去。")
 
     def revise_plan(self) -> str:
         """计划卡上的「改一改」：回到规划态（批准一起收回），计划正文放回输入框。
@@ -2449,6 +2366,8 @@ class AssistantPanel(
         if body and not kept:
             self.set_input_text(body)
         self._refresh_plan_ui()
+        # 批准已经收回：那条「已批准的计划这次没有自动开始」不再成立。
+        self._clear_problem(PROBLEM_PLAN_START)
         said = ("回到规划：批准状态已收回，改完发一句就行。"
                 if not kept else
                 "回到规划：批准状态已收回；输入框里已有你的字，没有覆盖（计划仍列在上面）。")
@@ -2465,6 +2384,8 @@ class AssistantPanel(
             self._set_state(str(exc), kind=STATE_FAILED)
             return str(exc)
         self._refresh_plan_ui()
+        # 放弃之后那份批准不存在了：同一句说明也不再成立。
+        self._clear_problem(PROBLEM_PLAN_START)
         said = "计划已放弃：这份计划不会再被执行；要重新规划就打 /plan。"
         self._set_state(said)
         return said
@@ -2499,6 +2420,10 @@ class AssistantPanel(
           （`HarnessLane.plan_items` → `HarnessProjection.plan_snapshot`）；
         * 旧引擎：`todo_write` 写下的磁盘账本。
 
+        清单对应的**计划版本**（Astra §4）另读一格结构化事实（`receipt.planRevision`）：
+        它是引擎报的，产品不数 `plan.update` 次数、也不比文本；老引擎没有这一格时是 0
+        （旧行为）。版本与「完成 N/M」是两件事——计数只能来自计划条目本身。
+
         幂等且失败安静：`PlanTodoView.apply()` 先比签名，没变就一次控件操作都不做；
         读不到 / 损坏 / 没有会话一律当"空账本"（整个控件收起）——待办是旁路，
         读失败只许让清单消失，不许挡住对话，也不许在界面上编一个"暂无待办"。
@@ -2507,6 +2432,7 @@ class AssistantPanel(
         if view is None:
             return
         items: list = []
+        revision = 0
         session_id = self._current_session_id()
         lane = getattr(self, "_harness_lane", None)
         if lane is not None and session_id:
@@ -2515,13 +2441,21 @@ class AssistantPanel(
             except Exception:  # noqa: BLE001 - 计划是旁路：任何异常都只让清单收起
                 log.warning("分支日志里的计划读不出来（清单按空处理）", exc_info=True)
                 items = []
+            # 计划版本只读回执上那格结构化字段（`planRevision`；老引擎没有 → 0）。
+            # 它不说"完成到第几项"——那个数只能来自计划条目本身。
+            report = getattr(lane, "plan_revision", None)
+            if callable(report):
+                try:
+                    revision = int(getattr(report(), "revision", 0) or 0)
+                except Exception:  # noqa: BLE001 - 版本是旁路，读不到就当没报过
+                    revision = 0
         elif session_id:
             try:
                 items = plan_mod.load_items(self.config, session_id)
             except Exception:  # noqa: BLE001 - 账本是旁路：任何异常都只让清单收起
                 log.warning("任务账本读取失败（清单按空处理）", exc_info=True)
                 items = []
-        view.apply(items)
+        view.apply(items, revision=revision)
 
     def _mirror_plan_state_changed(self, state: str) -> None:
         """计划态**变了**才发布一次（`awaiting_approval` → 桌宠的 `awaiting_plan`）。
@@ -2619,9 +2553,6 @@ class AssistantPanel(
         card.setParent(None)
         card.deleteLater()
         self._sync_empty_state()
-
-    def _on_plan_approve_clicked(self) -> None:
-        self.approve_plan()
 
     def _on_plan_revise_clicked(self) -> None:
         self.revise_plan()
@@ -2891,7 +2822,21 @@ class AssistantPanel(
     def state_text(self) -> str:
         return self.state_label.text()
 
+    def show_side_question_result(self, result) -> None:
+        """Display a controller-supplied /btw result without starting backend work."""
+        from .side_question_wiring import PENDING_STATE_TEXT
+
+        status = str(result.get("status") if isinstance(result, dict)
+                     else getattr(result, "status", "") or "")
+        if (status not in {"running", "pending", "waiting", "streaming", "cancelling"}
+                and self.state_text() == PENDING_STATE_TEXT):
+            self._set_state("")
+        self.side_question_ui.show_result(result)
+
     def _set_state(self, text: str, *, kind: str = "", tooltip: str = "") -> None:
+        if isinstance(text, harness_lane_mod.PendingStatus) and not text.unresolved(self):
+            text, kind = '', ''
+        self._pending_status = text if isinstance(text, harness_lane_mod.PendingStatus) else None
         self.state_label.setToolTip(str(tooltip or ""))
         self.state_label.setText(str(text))
         # 换字之后重算"贴身还是铺满整行"：上限跟着这段文字自己的单行宽度走。
@@ -2903,6 +2848,7 @@ class AssistantPanel(
         # 把高度还给内容；有事实就照旧出现（失败/停止/正在处理…）。
         visible = bool(str(text))
         self.state_label.setVisible(visible)
+        self.status_flow.setVisible(visible and kind != STATE_FAILED)
         self.status_dot.setVisible(visible)
         style = self.state_label.style()
         if style is not None:
@@ -2910,7 +2856,9 @@ class AssistantPanel(
             style.polish(self.state_label)
         dot_kind = {"failed": "failed", "stopped": "stopped", "busy": "busy",
                     "inconclusive": "inconclusive"}.get(str(kind), "idle")
-        self.status_dot.set_kind(dot_kind, accent=self._accent)
+        self.status_dot.set_kind(dot_kind)
+        self.thought_clock.note_status(
+            str(text), str(kind), activity=self.activity_dock.thought_activity())
         # 状态行动作位见 `state_row.StateAction.sync`；输入区提示同一刻跟着重算（等回答那一档在这里进出）
         self.state_action.sync(kind)
         cards_mod.sync_composer_hint(self, self._busy)
@@ -2923,14 +2871,13 @@ class AssistantPanel(
         return _PAGE_ORDER.index(key)
 
     def current_page(self) -> str:
-        """主区现在显示的是哪一页：``conversation`` / ``history`` / ``settings`` / ``task_log``。"""
+        """主区当前页：``conversation`` / ``settings`` / ``task_log`` / ``migration``。"""
         return self._current_page
 
     def rail_visible(self) -> bool:
-        """会话列表现在看得见吗——对**控件本身**的真实查询，不是一个常量。
+        """品牌栏是否可见；旧探针同时检查会话列表没有被单独隐藏。
 
-        侧栏常驻，但**设置页例外**：进页收起它、离页放回（`settings_host._set_rail_hidden`）；
-        探针名沿用"会话列表 / 侧轨"这一处的既有名字。
+        会话库按需展开，其父级隐藏不代表品牌栏或列表被拆除。
         """
         rail = getattr(self, "sidebar", None)
         if rail is None:
@@ -2973,15 +2920,11 @@ class AssistantPanel(
 
     # ---- 导航 ------------------------------------------------------------
     def open_history(self) -> None:
-        """会话搜索这一条**活路径**：刷新列表并把焦点放进侧栏的搜索框。
-
-        2026-11-01 结构回接之后**没有历史页**——会话列表常驻在左边那一列里，切一整页
-        去看一个输入框才是多余的那一步。方法名与语义保留，是因为它一直是"去搜会话"
-        这个动作的公开入口（`/history`、测试、探针都按它调）。
-        """
+        """会话搜索这一条**活路径**：刷新列表、展开会话库并聚焦搜索框。"""
         self.refresh_sessions()
         if self.current_page() != PAGE_CONVERSATION:
             self.back_to_conversation()
+        self.sidebar.show_library()
         self.session_search.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self.session_search.selectAll()
 
@@ -3269,6 +3212,7 @@ class AssistantPanel(
         self._close_slash_palette()
         self._current_page = key
         self.page_stack.setCurrentIndex(self._page_index(key))
+        motion_mod.fade_in(self.page_stack.currentWidget())
         # 底部入口按当前页点亮（ops5.5 终审 P1 顺带）：路由入口不标出"你在哪"就只是两颗灰按钮
         self.sidebar.sync_active_page(key)
         self._sync_aux_busy()
@@ -3285,7 +3229,7 @@ class AssistantPanel(
         """回到对话页（「返回对话」/ Esc / 选中会话 / 新建会话共用这一条路径）。
 
         ``restore=True``（用户手动返回）时把现场还原：对话滚动值、输入区文字与光标，
-        焦点回输入区。``restore=False`` 是"刚换了会话/新建了会话"那两条路径——那时现场
+        焦点回原控件，原控件已退场时回输入区。``restore=False`` 是"刚换了会话/新建了会话"那两条路径——那时现场
         是**新会话自己的**（`_load_session` 刚把草稿与滚动摆好），拿旧现场回去就是覆盖它。
 
         收起**不是放弃**：设置草稿留在控件里，这里只按当前值重算"还有没有未保存"，
@@ -3296,6 +3240,7 @@ class AssistantPanel(
             self.settings_drawer.sync_pending()
         self._current_page = PAGE_CONVERSATION
         self.page_stack.setCurrentIndex(self._page_index(PAGE_CONVERSATION))
+        motion_mod.fade_in(self.page_stack.currentWidget())
         # 回到对话页：两条入口都不亮（对话页没有入口，亮着任何一条都是假消息）
         self.sidebar.sync_active_page(PAGE_CONVERSATION)
         self._sync_aux_busy()
@@ -3308,11 +3253,15 @@ class AssistantPanel(
         # 回到对话页也是"打开助手页"的一种：回合进行中新起的后台服务要在这里上屏
         # （终态那次刷新已经太晚——内核会先停掉 turn-owned 的进程）。
         self._refresh_background_services()
+        self.goal_conversation_card.refresh()
+        # 自动续作开关可能在设置页被改过：回到对话页时按引擎当前事实重读等着的目标
+        # （开关仍关着时这一拍自己挡回，不发起回合）。
+        self.goal_autocontinue.reconsider()
 
     def _refresh_background_services(self) -> None:
         """读一次后台服务那一栏（只在既有事件上：翻开/回到助手页、窗口显示）。
 
-        零轮询的实现住在 `harness_lane`（一次在飞就够、失败只记日志）；面板这一层只决定
+        零轮询的实现住在 `harness_lane`（一次在飞就够、失败会标记旧状态）；面板这一层只决定
         "哪个既有事件算一次"，并且刷新失败绝不拦住翻页。
         """
         lane = getattr(self, "_harness_lane", None)
@@ -3330,7 +3279,7 @@ class AssistantPanel(
             back.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _remember_page_state(self) -> None:
-        """记下离开对话页之前的现场（触发控件 / 滚动值 / 输入文字与光标）。"""
+        """记下离开对话页之前的现场（触发控件 / 滚动值 / 编辑归属）。"""
         trigger = QApplication.focusWidget()
         if trigger is not None and not self.isAncestorOf(trigger):
             trigger = None
@@ -3338,21 +3287,16 @@ class AssistantPanel(
             "trigger": trigger,
             "scroll": self.conversation.verticalScrollBar().value(),
             "stick": self._stick_to_bottom,
-            "text": self.input_text(),
-            "cursor": self.input.textCursor().position(),
+            "context": self._composer_context(),
         }
 
     def _restore_page_state(self) -> None:
-        """还原现场：先文字与光标，再滚动值，最后把焦点给回输入区。"""
-        state = self._page_return or {}
-        text = state.get("text")
-        if isinstance(text, str) and text != self.input_text():
-            self.set_input_text(text)
-        cursor = state.get("cursor")
-        if isinstance(cursor, int):
-            editor = self.input.textCursor()
-            editor.setPosition(max(0, min(cursor, len(self.input_text()))))
-            self.input.setTextCursor(editor)
+        """栈页保留编辑器和选区。切走期间来的新草稿也以编辑器为准。"""
+        state = self._page_return
+        self._page_return = {}
+        if state.get("context") != self._composer_context():
+            self.input.setFocus(Qt.FocusReason.OtherFocusReason)
+            return
         # 只有用户当时是往上翻的（没在贴底）才还原滚动：贴底那一份仍由
         # `_stick_to_bottom` 负责，一次进页返回不许改写它。
         scroll = state.get("scroll")
@@ -3365,11 +3309,12 @@ class AssistantPanel(
             finally:
                 self._auto_scrolling = False
             self._stick_to_bottom = bar.value() >= bar.maximum() - 4
-        self.input.setFocus(Qt.FocusReason.OtherFocusReason)
+        if not restore_focus(self, state.get("trigger")):
+            self.input.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _sync_aux_busy(self) -> None:
         """忙时那一行（「仍在运行 · 返回对话」+ 停止）只在真的忙时出现。"""
-        busy = bool(self._busy)
+        busy = self._runtime_busy()
         for chrome in self._aux_chrome.values():
             chrome["busy"].setVisible(busy)
             chrome["stop"].setEnabled(busy)
@@ -3377,6 +3322,10 @@ class AssistantPanel(
     # ---- 内容轴（内容列 760 / 窄端 24）-----------------------------------
     def _available_width(self) -> int:
         """内容列的可用宽度：主区（页栈）的宽度。"""
+        if self._current_page == PAGE_CONVERSATION:
+            primary = getattr(self, "_conversation_primary", None)
+            if primary is not None and primary.width() > 0:
+                return primary.width()
         stack = getattr(self, "page_stack", None)
         if stack is not None and stack.width() > 0:
             return stack.width()
@@ -3384,9 +3333,9 @@ class AssistantPanel(
         return 0 if frame is None else frame.width()
 
     def content_axis(self) -> int:
-        """内容轴：``列 = min(760, 可用 − 48)`` 之后两侧各留多少。
+        """内容轴：``列 = min(960, 可用 − 48)`` 之后两侧各留多少。
 
-        宽窗时列封顶 760、剩下的宽度对半分给两侧（列居中在轴里，不是整窗推公式）；
+        宽窗时列封顶 960、剩下的宽度对半分给两侧（列居中在轴里，不是整窗推公式）；
         窄端列就是"可用 − 48"，两侧各 24。奇数宽度时左右差 1px（见 `_axis_margins`）。
         """
         return self._axis_margins()[0]
@@ -3405,16 +3354,14 @@ class AssistantPanel(
     def _apply_axis(self) -> None:
         """把内容轴写进每一处"共用同一条边缘"的布局（只在宽度/页变化时调一次）。"""
         left, right = self._axis_margins()
-        if getattr(self, "_axis_value", None) == (left, right):
-            return
         self._axis_value = (left, right)
         header_row = getattr(self, "_header_row", None)
         if header_row is not None:
-            # 细头右端固定留出浮层窗口按钮（−/×）的位置（**不跟内容轴走**）：那两枚是
-            # 外壳层的浮层，任何一页都压在同一个角落，标题只吃剩下的宽度——长标题要
-            # 省略的只是标题自己。
-            header_row.setContentsMargins(
-                left, 0, max(right, self._header_controls_gutter), 0)
+            # 窗口按钮在外壳层，行内按它们的实际宽度留位。
+            controls = self.window_controls
+            gutter = controls.width() + header_row.spacing()
+            header_row.setContentsMargins(left, 0, right + gutter, 0)
+            self._align_header_controls(right)
         self.conversation_layout.setContentsMargins(left, 18, right, 12)
         self._bottom_layout.setContentsMargins(left, 4, right, 16)
         empty_layout = self.empty_state.layout()
@@ -3446,6 +3393,7 @@ class AssistantPanel(
     def _pause_visual_timers(self) -> None:
         """辅助页接管主区：装饰性动画没有观众，一枚都不许继续走。"""
         self._visual_paused = True
+        self.thought_clock.set_paused(True)
         for timer in self._visual_timers():
             if timer.isActive():
                 timer.stop()
@@ -3453,6 +3401,7 @@ class AssistantPanel(
     def _resume_visual_timers(self) -> None:
         """回到对话页：按**真状态**重算（该转的接着转，结束的不许再起来）。"""
         self._visual_paused = False
+        self.thought_clock.set_paused(False)
         self._sync_spin_timer()
         for bubble in self._bubbles:
             steps = getattr(bubble, "steps", None)
@@ -3553,6 +3502,12 @@ class AssistantPanel(
         return dirty
 
     # ------------------------------------------------------------ 浮层与窗口
+    def _align_header_controls(self, right: int) -> None:
+        """侧栏换宽后主区会再结算一次，只需校正外壳上的窗口按钮。"""
+        controls = self.window_controls
+        controls.move(self.shell.contentsRect().right() + 1 - right - controls.width(),
+                      max(4, (HEADER_HEIGHT - controls.height()) // 2))
+
     def _layout_floating(self) -> None:
         """摆一次**窗口浮层**（最小化/关闭、resize 提示）。
 
@@ -3562,14 +3517,13 @@ class AssistantPanel(
         shell = getattr(self, "shell", None)
         if shell is None:
             return
-        controls = getattr(self, "window_controls", None)
-        if controls is not None:
-            controls.move(shell.width() - controls.width() - 14,
-                          max(4, (HEADER_HEIGHT - controls.height()) // 2))
+        if getattr(self, "window_controls", None) is not None:
+            self._align_header_controls(self._axis_margins()[1])
         grip = getattr(self, "resize_grip", None)
         if grip is not None:
             grip.move(shell.width() - grip.width() - 8,
                       shell.height() - grip.height() - 8)
+        self.sidebar.layout_library()
         self._raise_floating()
 
     def _raise_floating(self) -> None:
@@ -3581,10 +3535,11 @@ class AssistantPanel(
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().resizeEvent(event)
-        # 侧栏宽度按窗口宽度取 208 / 200；它一变主区可用宽度就变，所以先收侧栏再算轴。
+        # 品牌栏宽度由 sidebar 按窗口档位给出；再计算正文轴与浮层。
         self._sync_sidebar_width()
         # 宽度变了：内容轴与窗口浮层各算一次（不挂在滚动/重绘路径上）
         self._apply_axis()
+        self.side_question_ui.fit()
         # `_apply_axis` 只在轴变了才干活；输入区的位置还依赖这一档的实际可用宽度，
         # 所以尺寸一变就再对一次（幂等：值没变不发布局请求）。
         self._layout_floating()
@@ -3592,7 +3547,28 @@ class AssistantPanel(
         self._refit_slash_palette()
         # 决策区（审批/提问/ask/写确认）的可用高度按**这一档**的实际几何重算：
         # 三张卡同时在场且窗口矮时由它自己内部滚动，不压卡、不挤消息区、不改窗口。
+        self._sync_activity_dock_budget()
         self._sync_decision_dock_budget()
+
+    def _activity_dock_budget(self) -> int:
+        """活动坞这一帧最多占多高：对话页减去消息最小区与底栏里坞以外的部分。"""
+        from .decision_dock import MIN_MESSAGE_AREA
+
+        page = getattr(self, "conversation_page", None)
+        dock = getattr(self, "activity_dock", None)
+        if page is None or dock is None or page.height() <= 0:
+            return 0
+        bottom = dock.parentWidget()
+        if bottom is None or bottom.height() <= 0:
+            return 0
+        layout = bottom.layout()
+        others = max(0, layout.sizeHint().height() - layout.itemAt(layout.indexOf(dock)).sizeHint().height())
+        return max(0, page.height() - MIN_MESSAGE_AREA - others)
+
+    def _sync_activity_dock_budget(self) -> None:
+        dock = getattr(self, "activity_dock", None)
+        if dock is not None:
+            dock.refresh_slot_budgets()
 
     def _sync_decision_dock_budget(self) -> None:
         """窗口/输入区换高后按当前预算重排决策区（超出部分由它内部滚动，不压卡）。"""
@@ -3602,25 +3578,67 @@ class AssistantPanel(
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API
         # Esc 先关菜单（QMenu 自己吃掉），再把当前辅助页退回对话；对话页保持原语义。
-        if event.key() == Qt.Key.Key_Escape and self.current_page() != PAGE_CONVERSATION:
-            self.back_to_conversation()
-            event.accept()
-            return
+        if event.key() == Qt.Key.Key_Escape:
+            if self.current_page() != PAGE_CONVERSATION:
+                self.back_to_conversation()
+                event.accept()
+                return
+            if self._deny_visible_approval_on_escape():
+                event.accept()
+                return
+            if getattr(self, "_ime_composing", False):
+                # 组合态里 Esc 属于输入法（取消候选）：吃掉它，别让它落到 QDialog 的默认
+                # reject（那会把整只助手收起来）。此刻"是否拒绝审批"不成立，也不该关窗。
+                event.accept()
+                return
         super().keyPressEvent(event)
 
+    def _deny_visible_approval_on_escape(self) -> bool:
+        """对话页按 Esc：只有**可见的活审批卡**才被当成"不允许"（终审 F3）。
+
+        这条兜底只处理"焦点不在审批卡上"的场景（输入区、决策坞滚动区、面板本身）：焦点
+        在卡上时由卡自己的 `keyPressEvent` 或卡作用域的 Esc 先处理。判定要求这张卡是决策
+        坞里**当前展开且可见**的那一张——折叠卡（另一张决策卡占位）、辅助页里被整页藏起
+        来的卡、已答完的收口卡都不吃 Esc；输入法组合态（`_ime_composing`）里 Esc 属于输入
+        法（取消候选），也不抢。弹层（QMenu）是独立窗口，Esc 归它，走不到这里。
+        """
+        if getattr(self, "_ime_composing", False):
+            return False
+        dock = getattr(self, "decision_dock", None)
+        if dock is None or dock.expanded_key() != "approval":
+            return False
+        for card in dock.cards("approval"):
+            if getattr(card, "isVisible", lambda: False)() and not card.is_resolved():
+                card._clicked("deny")
+                return True
+        return False
+
     # ------------------------------------------------------------ 细头标题与入口
+    def _runtime_busy(self) -> bool:
+        """命令与会话控制共用的运行态真源：真回合在跑，或后台撤回在进行。"""
+        return bool(self._busy or self._undo_job is not None)
+
+    def _sync_runtime_state(self) -> None:
+        """运行态变化后同步依赖它的入口（停止键、新对话、候选灰显、辅助页忙条）。"""
+        self.stop_button.setVisible(self._runtime_busy())
+        self._sync_header_actions()
+        self._sync_aux_busy()
+        if getattr(self, "_palette_open", False):
+            self._sync_slash_palette(force=True)
+
     def _sync_header_actions(self) -> None:
         """侧栏的「新对话」忙时禁用并**说明原因**；设置/任务记录忙时保持可用。"""
         rail = getattr(self, "sidebar", None)
         if rail is None:
             return
+        busy = self._runtime_busy()
         rail.sync_new_session(
-            busy=bool(self._busy),
-            reason=BUSY_NEW_SESSION_REASON if self._busy else "",
+            busy=busy,
+            reason=BUSY_NEW_SESSION_REASON if busy else "",
             tip=NEW_SESSION_TIP)
 
     def _sync_sidebar_width(self) -> None:
-        """侧栏宽度跟着窗口走（208 / 窄端 200），并让主区重新量一次内容轴。"""
+        """侧栏宽度跟着窗口档位走，并让主区重新量一次内容轴。"""
         rail = getattr(self, "sidebar", None)
         if rail is None:
             return
@@ -3633,7 +3651,7 @@ class AssistantPanel(
 
     def new_session_disabled_reason(self) -> str:
         """「新对话」为什么点不动（空串 = 现在点得动）。"""
-        if not self._busy:
+        if not self._runtime_busy():
             return ""
         return BUSY_NEW_SESSION_REASON
 
@@ -3660,22 +3678,6 @@ class AssistantPanel(
         dialog.show()
         return dialog
 
-    def open_agent_timeline(self) -> None:
-        """「任务记录」的独立窗口版（与抽屉同源：只要 assistant 的条目）。"""
-        from ..chat.agent_timeline_dialog import AgentTimelineDialog
-
-        dialog = AgentTimelineDialog(
-            self.config.dir,
-            getattr(self.config, "instance_id", "") or "",
-            session_view.character_id(),
-            parent=self,
-            # 严格归属：助手不继承角色的匿名老审计行（见 `agent_timeline.load_day`）。
-            strict_ownership=True,
-        )
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        dialog.show()
-        return dialog
-
     # ------------------------------------------------------------ 输入
     def set_input_text(self, text: str) -> None:
         self.input.setPlainText(str(text or ""))
@@ -3684,39 +3686,30 @@ class AssistantPanel(
         return self.input.toPlainText()
 
     def _set_composer_cursor(self, position) -> None:
-        """把光标放到指定位置（夹进当前文字的范围内）。
+        """把光标放到完整正文的 UTF-16 位置（折叠对象按文档位置映射，不拆代理对）。
 
         `setPlainText` 会把光标打回行首，所以"把字还回输入区"之后要单独补这一步，
         否则用户接着打字的落点就跑到开头去了（B1b：草稿连光标一起存/一起还）。
+        坐标口径与 `_composer_state()` 一致，统一由 `ComposerDraftMixin` 映射。
         """
-        try:
-            target = int(position)
-        except (TypeError, ValueError):
-            target = 0
-        cursor = self.input.textCursor()
-        cursor.setPosition(max(0, min(target, len(self.input_text()))))
-        self.input.setTextCursor(cursor)
+        self._set_composer_cursor_utf16(position)
+
+    def _composer_budget_height(self) -> int:
+        """决策坞预算按输入区的应有高度扣，而不是按布局当前压出来的高度扣。"""
+        composer = getattr(self, "composer", None)
+        input_widget = getattr(self, "input", None)
+        if composer is None or input_widget is None:
+            return theme.COMPOSER_HEIGHT
+        return composer_sizing.desired_height(composer, input_widget)
 
     def _sync_composer_height(self) -> None:
-        """输入框随内容自然增高到上限；超过上限后在框内滚动。
-
-        用 `QFontMetrics.boundingRect` 按**当前视口宽度**量自动换行后的高度，
-        所以长段文字即使没有手打换行也会撑高。量的是**屏幕上那份**（折叠粘贴只算它那
-        一行，见 `chat/paste_fold.py`），且只量前 4000 字符：超过上限就是上限。
-        """
+        """输入区尺寸归 `composer_sizing`：真实换行高度、到顶内部滚动、不遮消息。"""
         composer = getattr(self, "composer", None)
         if composer is None:
             return
-        text = self.input.display_text()[:_COMPOSER_MEASURE_CHARS] or " "
-        width = max(80, self.input.viewport().width() - 6)
-        rect = self.input.fontMetrics().boundingRect(
-            QRect(0, 0, width, 10000),
-            int(Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextExpandTabs),
-            text)
-        height = max(1, rect.height()) + 20
-        height = max(theme.COMPOSER_HEIGHT, min(theme.COMPOSER_MAX_HEIGHT, height))
-        if composer.height() != height:
-            composer.setFixedHeight(height)
+        self._sync_decision_dock_budget()
+        composer_sizing.sync_composer_height(composer, self.input)
+        self._sync_activity_dock_budget()
 
     # ------------------------------------------------------------ 附件
     @property
@@ -3818,29 +3811,40 @@ class AssistantPanel(
             and (bool(self.input_text().strip()) or bool(self.attachment_paths)))
         cards_mod.sync_composer_hint(self, self._busy)
 
-    def _set_busy(self, busy: bool) -> None:
+    def _set_busy(self, busy: bool, *, rail_async: bool = False) -> None:
         # 写盘屏障独立于生成 busy：界面不被慢写卡住；has_live_work 与自动释放
         # 仍会等屏障完成，失败时保留窗口。新回合/新会话由各自的 turn_id 隔离。
         changed = self._busy != bool(busy)
+        if changed:
+            # 活动标记每帧只读这次回合的归属，不反复查分支登记表。
+            self._busy_owner = self._composer_owner() if busy else None
         self._busy = bool(busy)
+        if changed and getattr(self, "_palette_open", False):
+            # 忙闲变了：候选行的可用性（/new 灰显）同步刷新，不用等下一次按键。
+            self._sync_slash_palette(force=True)
         # K6A：运行态**同时**留着发送键——它是"插一句话进这一轮"的入口；停止键另占一格。
-        self.stop_button.setVisible(self._busy)
+        self.stop_button.setVisible(self._busy or self._undo_job is not None)
         self.send_button.setVisible(True)
-        # W9-UX §4：忙时 Enter 走用户选的那一档（出厂 = **排队**），Ctrl+Enter 走另一档；
-        # 两档的措辞与输入区占位符同一个出处，两句由 `_sync_send_enabled` 那一拍成对写
-        # （`cards.sync_composer_hint`）——这里不再单独写一次悬停说明，否则又变成两个写口。
+        # 忙时 Enter 恒**排队**，`Ctrl+Enter` 恒插话（`queue_strip` 接线；2026-11-30 A5
+        # 之后不再是可调档位）。两句话的措辞与输入区占位符同一个出处，由
+        # `_sync_send_enabled` 那一拍成对写（`cards.sync_composer_hint`）——这里不再单独
+        # 写一次悬停说明，否则又变成两个写口。
         self.send_button.setAccessibleName("发送")
-        # K6B2：关闭键的文案必须说清"关掉之后这一轮会怎样"（忙时是继续跑完，不是结束）。
-        self.close_button.setToolTip(
-            "关闭窗口（这一轮会继续跑完，重开还在）" if self._busy
-            else "关闭并释放窗口")
+        sync_close_tooltip(self)
         self._sync_send_enabled()
+        # 回合真正收口（busy → False）这一刻刷一次目标条：终态那一拍 `_busy` 还是 True，
+        # 任何"忙时不刷"的判据都会把它跳过；不在这里补一次，预算/进度就会一直停在终态前
+        # 的旧数字，直到用户切页回来（实测：库里 usage=2，条上仍是 0）。
+        # 同一转换里下面那块 `if changed and not self._busy:` 处理的是队列/计划刷新，不是这条。
+        card = getattr(self, "goal_conversation_card", None)
+        if changed and not self._busy and card is not None:
+            card.refresh()
         # 顶栏「新对话」忙时禁用并说明原因；辅助页那一行（仍在运行 · 返回对话）跟着出现
         self._sync_header_actions()
         self._sync_aux_busy()
         # 在跑的那一行要立刻出现/收掉活动标记（删除键同时消失/回来）
         if changed:
-            self.refresh_sessions()
+            session_rail_refresh.refresh_for_busy(self, async_online=rail_async)
         if changed and not self._busy:
             # W9-UX：这一轮收口了 → 把队列里的第一条推出去（**先于**下面那次"终态后释放"：
             # 队列里还有话要发时，窗口不能被当成空闲关掉）。
@@ -3906,6 +3910,7 @@ class AssistantPanel(
         has_content = (bool(self._bubbles) or self.recovery_card is not None
                        or self._plan_card is not None or self._ask_card is not None
                        or self.has_write_confirm()
+                       or self.goal_action_history.widgets
                        or harness_lane_mod.has_history_pager(self))
         self.conversation_stack.setCurrentWidget(
             self.conversation if has_content else self.empty_page)
@@ -3927,13 +3932,9 @@ class AssistantPanel(
         return str(getattr(self.session, "session_id", "") or "")
 
     def current_session_id(self) -> str:
-        """当前打开的会话 id（对外只读）。
-
-        B4 的回跳路径要**核对**这件事：`select_session` 在面板忙时直接早退、会话
-        读不到时也早退，两种都不报错——调用方（`entry.reveal_session`）必须能问
-        "现在到底是哪条会话"，才不至于把"没有切换"当成切过去了。
-        """
+        """当前打开的本地会话 id（非 Harness 线上 id）。"""
         return self._current_session_id()
+
 
     def header_title(self) -> str:
         """细头那一行：只写**用户给这条会话起的名字**（没起过就整行留空）。
@@ -3953,6 +3954,9 @@ class AssistantPanel(
         """
         if self._current_page != PAGE_CONVERSATION:
             return ""
+        if session_presence.visible_row_id(self) != self._current_session_id():
+            meta = session_presence.visible_online_meta(self)
+            return str(getattr(meta, "custom_title", "") or "").strip() if meta else ""
         if self._bubbles:
             return str(getattr(self.session, "custom_title", "") or "").strip()
         return ""
@@ -3969,6 +3973,9 @@ class AssistantPanel(
         2026-11-11 D3.3 起**细头不再用它**（细头只写自定义标题，见 `header_title`）：
         这里的"首条用户消息"回退只服务会话列表与 tooltip；列表另有 `TITLE_CHARS` 上限。
         """
+        if session_presence.visible_row_id(self) != self._current_session_id():
+            meta = session_presence.visible_online_meta(self)
+            return self._session_title(meta) if meta is not None else "新对话"
         custom = str(getattr(self.session, "custom_title", "") or "").strip()
         if custom:
             return custom
@@ -4007,26 +4014,32 @@ class AssistantPanel(
         return [meta for meta in self._session_metas if key in self._session_haystack(meta).casefold()]
 
     def refresh_sessions(self) -> None:
-        """重新读盘并重建列表（改名/删除/落盘之后都走这里）。"""
+        """重新读盘并重建列表（改名/删除/落盘之后都走这里）。
+
+        刷新可能是搜索/删除/改名触发的：有多条候选时不猜、不自动打开最近一条
+        （同名近似会话不许顶上来）。启动时的完整恢复在 `_load_session` 与侧栏
+        异步发布里；这里只在列表恰好只有一条时把它选中（空列表后首次出现）。
+        """
+        session_rail_refresh.invalidate(self)
         self._close_session_rename()
         self._session_metas = list(session_view.list_meta(self.config))
         lane = harness_lane_mod.lane_for(self)   # R2：Harness 会话进同一个列表（只读索引）
         if lane is not None:
             self._session_metas.extend(lane.session_metas())
         self._rebuild_session_rows()
+        if len(self._session_metas) == 1:
+            session_navigation.maybe_restore_recent(self)
 
     def _rebuild_session_rows(self) -> None:
         """只用内存里的元信息快照重建行（搜索输入走这条，不重复读盘）。
 
-        分组（§3 侧轨）：按「今天 / 更早」插入组头行——**只有两组都在时**才插，
-        只有一组时那两个字只是多一层壳。搜索时改为在 `recent_label` 说「找到 N 条」，
-        此时不摆组头（结果不是按时间读的）。
+        按工作区插入组头，单工作区也保留归属标签；搜索结果不摆分组标题。
         """
         metas = self._visible_session_metas()
-        current = self._current_session_id()
+        current = session_presence.visible_row_id(self)
         running = self._running_session_id()
         groups = self._group_sessions(metas) if not self._query_key() else []
-        show_headers = len(groups) > 1
+        show_headers = bool(groups)
         self.session_list.blockSignals(True)
         try:
             # 整表清空不用 clear()：QListModel::clear() 是「beginResetModel + C++ 侧
@@ -4061,7 +4074,7 @@ class AssistantPanel(
         # 同一页里，空的那一半白占半屏、还把结果挤到页面下沿（真实截图自审发现）。
         # 没有查询时列表恒在场——空态的「还没有会话」仍由它自己说。
         self.session_list.setVisible(bool(metas) or not self._query_key())
-        self._sync_list_height(len(metas))
+        self._sync_list_height(self.session_list.count())
         self._sync_rail_empty(bool(metas))
         self._sync_search_count(len(metas))
         self._sync_spin_timer()
@@ -4099,7 +4112,7 @@ class AssistantPanel(
 
     def _group_sessions(self, metas) -> list[tuple[str, list]]:
         """有工作区信息时按工作区分区，否则退回「今天 → 更早」。"""
-        return group_sessions_for_rail(metas, current_workspace=self._current_workspace_path())
+        return group_sessions_for_rail(metas, current_workspace=self._current_workspace_path)
 
     def _sync_search_count(self, count: int) -> None:
         """搜索非空时把命中条数写在列表上方；清空搜索就把这一行收掉。
@@ -4128,7 +4141,14 @@ class AssistantPanel(
 
     def _running_session_id(self) -> str:
         """正在跑的那条会话（只有当前会话会跑回合；空闲时为空的）。"""
-        return self._current_session_id() if self._busy else ""
+        if not self._busy:
+            return ""
+        return (self._busy_owner or self._composer_owner()).session_id
+
+    def _deletes_running_session(self, session_id: str) -> bool:
+        running = self._running_session_id()
+        return bool(running and running in self._session_owners(
+            session_id, getattr(self, "_harness_lane", None)))
 
     def _row_of_session(self, session_id: str) -> int:
         for row in range(self.session_list.count()):
@@ -4150,40 +4170,63 @@ class AssistantPanel(
         if item is None:
             return
         session_id = str(item.data(Qt.ItemDataRole.UserRole) or "")
-        if not session_id or session_id == self._current_session_id():
+        if not session_id or session_id == session_presence.visible_row_id(self):
             return
-        self.select_session(session_id)
+        lane = getattr(self, "_harness_lane", None)
+        before = int(getattr(lane, "_navigation_serial", 0)) if lane is not None else 0
+        if self.select_session(session_id):
+            return
+        after = int(getattr(lane, "_navigation_serial", 0)) if lane is not None else 0
+        if after > before + 1:
+            return
+        session_presence.restore_row_selection(self)
 
-    def select_session(self, session_id: str) -> None:
-        if self._busy:
-            return
-        lane = getattr(self, "_harness_lane", None)   # R2：Harness 会话只读打开（同一投影）
-        if lane is not None and lane.open_if_owned(session_id):
-            return
+    def select_session(self, session_id: str) -> bool:
+        if self._runtime_busy():
+            return False
+        # 显式选择会先进入嵌套 RPC 等待；启动阶段的延迟自动恢复不得趁机抢先切走
+        # 另一条会话（那会让本次导航票据失效并返回 False）。
+        self._session_restore_pending = False
+        restore = getattr(self, "_session_auto_restore", None)
+        if isinstance(restore, dict) and not restore.get("restoring"):
+            restore["blocked"] = True
+        lane = getattr(self, "_harness_lane", None)
+        if lane is not None:
+            opened = lane.open_if_owned(session_id)
+            if opened is not None:
+                return opened
         session = self.store.load(session_id, session_view.character_id())
         if session is None:
-            return
-        # Astra P1：附件还在后台准备时切走 = 那一句的**收件人已经没了**。取消在途的
-        # 准备（等待方立刻收手、结果按 stale 丢掉），位置在 `_stash_draft` 之前：
-        # 这一句的正文与附件要先按**原会话**存成草稿，再换 `self.session`。
+            return False
+        # Astra P1 / 终审 F2：切走前先把**当前会话**的输入区存成草稿；存不下来就**不切走**。
+        # 换过 `self.session` 之后这份草稿会写到错的归属上（丢稿或串到新会话），所以判定
+        # 必须在换之前，且失败时保留原 owner、正文与附件（与 `_finalize_release` 同一条）。
+        if not self._stash_draft() and (self.input_text() or self.attachment_paths):
+            return False
+        # Astra P1：附件还在后台准备时切走 = 那一句的**收件人已经没了**。取消在途准备放在
+        # **存草稿成功之后**：被上面的存稿失败挡下时不必顺手把在途取材作废。
         self._cancel_attachment_prepare(PREPARE_CONTEXT_SWITCHED)
-        # B1b 时机 1：**切走之前**先存当前会话的输入区。位置在 `self.session = session`
-        # 之前——`_stash_draft` 认的是 `self.session`，换过之后就写到下一条会话去了。
-        self._stash_draft()
+        session_presence.leave_online_view(self)
         self.session = session
         self._load_session()
         self.refresh_sessions()
         # 侧栏里选中一条就回到对话看它（侧栏不切页，但主区可能停在辅助页上）。
         # 不还原旧现场——滚动与草稿已经是**这条会话**自己的了。
         self.back_to_conversation(restore=False)
+        return True
 
-    def new_session(self) -> None:
-        if self._busy:
-            return
-        # Astra P1：与 `select_session` 同一条纪律（新建会话也是切走）。
+    def new_session(self) -> bool:
+        if self._runtime_busy():
+            return False
+        # 终审 F2：新建会话也是"切走"。当前草稿存不下来就不新建，保留原 owner、正文与
+        # 附件（否则 `_load_session` 之后旧输入会留在新会话或直接丢）。
+        if not self._stash_draft() and (self.input_text() or self.attachment_paths):
+            return False
+        # Astra P1：与 `select_session` 同一条纪律（新建会话也是切走），取消在途准备放在
+        # **存草稿成功之后**，被存稿失败挡下时不作废在途取材。
         self._cancel_attachment_prepare(PREPARE_CONTEXT_SWITCHED)
-        # B1b 时机 2：新建会话也是"切走"——同样在换 `self.session` 之前存。
-        self._stash_draft()
+        session_presence.leave_online_view(self)
+        session_navigation.note_explicit_new(self)
         self.session = self._unwritten_session()
         self._load_session()
         self.refresh_sessions()
@@ -4192,112 +4235,9 @@ class AssistantPanel(
         # 按钮上时用户接着打字一个字都进不了输入框，而按钮又正顶着 `:focus` 的描边，
         # 看着像"选中了一个东西"。新建会话的落点永远是输入框。
         self.input.setFocus(Qt.FocusReason.OtherFocusReason)
-
-    # ---- 搜索 ------------------------------------------------------------
-    def _on_session_query_changed(self, _text: str) -> None:
-        """搜索：**先**过滤列表（同步、零成本），**再**把全文查询交给 worker。
-
-        两件事是分开的，理由写在 `_build_history_page` 那一段：标题/首条消息命中是
-        免费的，正文命中要等一次可取消的后台查询。旧行为（只用标题过滤）一个字没改
-        ——`_rebuild_session_rows()` 照旧在同一个位置被调。
-        """
-        self._rebuild_session_rows()
-        self._start_session_search(self.session_query())
-
-    def search_results(self):
-        """全文检索结果区（只读：测试、探针与截图脚本读它）。"""
-        return getattr(self, "fulltext_results", None)
-
-    def search_report(self):
-        """最近一次**完整**的检索报告（None = 还没有过；取消/失败都不留半张表）。"""
-        return self._search_report
-
-    def search_controller(self):
-        """检索控制器（懒建；还没搜过就是 None——"没有查询 = 没有 worker"）。"""
-        return self._search_controller
-
-    def set_session_searcher(self, searcher) -> None:
-        """注入一个检索器（测试与探针的接缝：生产路径由 `_session_searcher_for_use` 建）。"""
-        self._session_searcher = searcher
-
-    def _session_searcher_for_use(self):
-        """本面板**唯一**的检索器（懒建；每次重建 = 每次付一遍冷态解析）。
-
-        角色档（排序第 5 级）在这里注入：`cards.py` 那两个角色常量是唯一来源，
-        内核不写字符串（它必须 import 零 Qt）。
-        """
-        if self._session_searcher is None:
-            self._session_searcher = session_search_mod.SessionSearcher.for_config(
-                self.config,
-                role_priority={ROLE_USER: 3, ROLE_ASSISTANT: 2},
-            )
-        return self._session_searcher
-
-    def _ensure_search_controller(self):
-        if self._search_controller is None:
-            self._search_controller = search_ui_mod.SessionSearchController(
-                self._session_searcher_for_use, self)
-            self._search_controller.ready.connect(self._on_search_ready)
-            self._search_controller.failed.connect(self._on_search_failed)
-            # 冷态成本（解析会话正文）先付在 worker 上：第一次查询就只剩热态开销。
-            self._search_controller.warm()
-        return self._search_controller
-
-    def _start_session_search(self, text) -> None:
-        """查询非空 → 起一次（去抖 + 可取消）；空 → 取消在途查询并收起结果区。"""
-        results = self.search_results()
-        if results is None:
-            return
-        if not str(text or "").strip():
-            controller = self._search_controller
-            if controller is not None:
-                controller.cancel()      # 取消不发布任何结果
-            self._search_report = None
-            results.clear_results()
-            return
-        self._ensure_search_controller().query(str(text))
-        results.show_searching()
-
-    def _on_search_ready(self, report) -> None:
-        """一份**完整**报告到了（GUI 线程；迟到结果已经被控制器按令牌丢掉）。"""
-        self._search_report = report
-        results = self.search_results()
-        if results is None:
-            return
-        results.apply_report(
-            report, titles_matched=bool(self._visible_session_metas()))
-        # 结果区换了内容，那行「找到 N 条」也要按同一份事实重算一次
-        self._sync_search_count(len(self._visible_session_metas()))
-
-    def _on_search_failed(self, text: str) -> None:
-        """失败：一句人话（带异常类型名）。面板照常可用，列表照旧按标题过滤。"""
-        self._search_report = None
-        results = self.search_results()
-        if results is None:
-            return
-        results.show_error(text)
-        self._sync_search_count(len(self._visible_session_metas()))
-
-    def _on_search_hit_activated(self, session_id: str, message_index: int) -> None:
-        self.open_search_hit(session_id, message_index)
-
-    def open_search_hit(self, session_id: str, message_index: int = 0) -> bool:
-        """打开一条命中所在的会话（并尽量把那条消息滚进视野）。
-
-        返回**是否真的切过去了**：`select_session` 在忙时/会话不在时静默早退，所以这里
-        必须自己核对 `current_session_id()`——不许把"没有切换"报成"打开了"。
-        """
-        target = str(session_id or "")
-        if not target:
-            return False
-        if target != self._current_session_id():
-            self.select_session(target)
-        if self._current_session_id() != target:
-            return False
-        self._reveal_message(int(message_index or 0))
         return True
 
-    def _reveal_message(self, index: int) -> None:
+    def _reveal_message(self, index: int | str) -> None:
         """把第 N 条消息滚到视野里（实现在 `pet/assistant/reveal.py`）。
 
         会话格与落盘消息**一一对应**（`_load_session` 每条消息建一格），所以序号直接
@@ -4310,6 +4250,7 @@ class AssistantPanel(
         停在 y=-1176，视口停在最底）。这一行的语义是"这一屏的滚动位置归定位所有"——
         定位算完，`_on_scroll_value_changed` 会按真实位置把贴底状态重新算一遍。
         """
+        self._scroll_pin_timer.cancel()
         self._stick_to_bottom = False
         self.reveal.reveal(getattr(self, "_bubbles", ()), index)
 
@@ -4521,7 +4462,7 @@ class AssistantPanel(
         返回值 = "这一次调用真的删掉了吗"：摆出页内确认条那一次返回 `False`（此刻一个
         字节都没删），用户在条上点「删除」之后才由 `_delete_session_now` 真删。
         """
-        if self._deletable_session(session_id) is None:
+        if self._delete_target(session_id) is None:
             return False
         # 确认条只管问，不认得任何业务对象：删哪一条记在这里，等条上那一下回来取。
         self._pending_delete_session = session_id
@@ -4529,32 +4470,80 @@ class AssistantPanel(
             return False
         return self._delete_session_now(session_id)
 
-    def _has_running_background_services(self) -> bool:
-        """这一会话现在有没有**在跑的**后台服务（读页面已经拿到的那份事实）。
-
-        为什么读缓存而不是现打一次 RPC：删会话这条路径不许同步等一个 20 秒的 RPC。
-        缓存可能是旧的，所以读不准时**宁可拒绝也不放行**——放行的代价是留下没有入口的进程。
-        """
-        lane = getattr(self, "_harness_lane", None)
-        panel = getattr(lane, "_background_panel", None) if lane is not None else None
-        if panel is None:
-            return False
+    def _has_running_background_services(self, lane, target: str) -> bool:
+        """页面缓存可直接拦截。切会话后缓存可能属于别人，放行前在 worker 上核对目标。"""
+        panel = getattr(lane, "_background_panel", None)
         try:
-            return any(service.is_running for service in panel.services())
+            if panel is not None and any(
+                    service.is_running and getattr(service, "owner_session_id", target) == target
+                    for service in panel.services()):
+                return True
+            from . import gui_identity
+
+            assistant = lane.assistant()
+            if assistant is None:
+                return True
+            client = assistant.client()
+            identity = gui_identity.local_identity(
+                assistant, target, lane=lane, client=client,
+                config=getattr(self, "config", None))
+            if identity is None or client is None:
+                return True
+            expected = identity.session_id
+            result = self._run_on_worker(lambda: client.background_list(identity)).payload
+            if (result is None or isinstance(result, Exception)
+                    or result.owner_session_id != expected):
+                return True
+            return bool(result.running_count or any(row.is_running for row in result.processes))
         except Exception:  # noqa: BLE001 - 判不出来按"有"处理（fail-closed）
+            log.warning("删除前无法核对后台服务", exc_info=True)
             return True
 
-    def _deletable_session(self, session_id: str):
-        """这条会话现在能不能删；能删就把它读出来（正在跑 / 不存在都返回 None）。
-
-        不存在的 id 不该先摆一条确认再报失败：这种情况把清单刷回真值就结束。
-        """
-        if not session_id or session_id == self._running_session_id():
+    def _delete_target(self, session_id: str):
+        """摆确认条和真正删除共用预检。只有线上已认领的目标才允许缺本地记录。"""
+        if not session_id:
+            return None
+        if self._deletes_running_session(session_id):
+            self._set_state(_RUNNING_DELETE_REASON)
+            return None
+        lane, refusal = harness_lane_mod.send_lane(self)
+        if refusal:
+            self._set_state(refusal, kind=STATE_FAILED)
             return None
         session = self.store.load(session_id, session_view.character_id())
-        if session is None:
+        if session is None and (lane is None or not lane.owns_session(session_id)):
             self.refresh_sessions()
-        return session
+            return None
+        return session, lane
+
+    @staticmethod
+    def _session_owners(session_id: str, lane) -> tuple[str, ...]:
+        """本地会话删除也覆盖它的线上映射。线上 id 永远不反推本地 P。"""
+        if lane is not None:
+            from .harness_session import session_token
+
+            online = session_token(session_id)
+            if online != session_id:
+                return session_id, online
+        return (session_id,)
+
+    def _clear_owned_drafts(self, owner_session_id: str) -> None:
+        # 关窗会把外来队列重新登记进草稿索引。删除提交后同步摘掉该会话所有分支。
+        removed = False
+        for item in self._turn_queue.items():
+            if item.session_id == owner_session_id and self._turn_queue.remove(item.message_id):
+                self._queue_discard_paths(item.message_id)
+                removed = True
+        if removed:
+            self._sync_queue_strip()
+        try:
+            result = draft_store_mod.clear_session_drafts(self.config, owner_session_id)
+        except Exception:  # noqa: BLE001 - 辅助目录清理失败不影响"会话已删除"
+            log.warning("草稿清理失败（会话已删除）", exc_info=True)
+            return
+        if not result.ok:
+            log.warning("草稿归属索引清理未完成（会话已删除）：%s",
+                        result.reason or result.index_state)
 
     def _delete_session_now(self, session_id: str) -> bool:
         """用户已经在页内条上点了「删除」（或测试注入了"问过"）：从这里开始才是真删。
@@ -4562,19 +4551,37 @@ class AssistantPanel(
         重新判一次能不能删：摆条与点确认之间隔着用户的一次思考，那期间这条会话可能
         被别的入口删掉、或者自己跑了起来——判不出来就什么都不做。
         """
-        session = self._deletable_session(session_id)
-        if session is None:
+        target = self._delete_target(session_id)
+        if target is None:
             return False
-        # L1：这一条会话还有**在跑的**后台服务时先不删。服务是按会话归属的（服务端只让
-        # 页面停自己会话的服务），删掉会话之后那些进程既没有入口可看、也没有人能停，
-        # 要一直活到退出产品——那不是"删干净了"。所以这里**拒绝**并说清下一步，
-        # 不替用户顺手杀进程（那会把"删会话"变成"顺手停掉别人的服务"）。
-        if session_id == self._current_session_id() and self._has_running_background_services():
+        session, lane = target
+        owners = self._session_owners(session_id, lane)
+        if any(item.session_id in owners for item in self._queue_dispatching.values()):
+            self._set_state("排队消息正在发送，请等发送结束后再删除会话。", kind=STATE_FAILED)
+            return False
+        if lane is not None and self._has_running_background_services(lane, owners[-1]):
             self._set_state(
-                "这一条会话还有后台服务在跑：先在上面「后台服务」那一栏把它们停掉，再删会话。"
-                "（现在删掉的话，那些进程会一直留到你退出产品）",
+                "后台服务仍在运行或状态未确认。请打开这条会话，确认服务已停止后再删除。",
                 kind=STATE_FAILED)
             return False
+        if self._deletes_running_session(session_id):
+            self._set_state(_RUNNING_DELETE_REASON)
+            return False
+        if lane is not None and not lane.invalidate_history(session_id, "delete"):
+            self._set_state("执行引擎未确认删除，请刷新会话列表后再试。", kind=STATE_FAILED)
+            return False
+        # 用户明确删掉了一条会话：之后侧栏刷新不再自动打开"最近一条"（同名近似尤其
+        # 不能擅自顶上来）；启动时没有活动会话恢复最近会话的路径不受影响。
+        session_navigation.note_explicit_new(self)
+        if session is None:
+            self._clear_owned_drafts(session_id)
+            if self._composer_owner().session_id == session_id:
+                self._detach_composer()
+                self.new_session()
+            else:
+                self.refresh_sessions()
+            self._discard_session_attachments(session_id)
+            return True
         was_current = session_id == self._current_session_id()
         row = self._row_of_session(session_id)
         if not self.store.delete(session):
@@ -4582,6 +4589,7 @@ class AssistantPanel(
         # 会话删了，它的工作记录也必须一起走；失败只记日志（会话删除已经发生，
         # 不让一个辅助文件把成功路径变成半失败）。删除目标严格按该会话 id。
         work_record_mod.delete_records(self.config, session_id)
+        self.goal_action_history.discard(session_id)
         # K3：任务账本同理——它属于这条会话，会话没了就没有"继续做"这回事。
         plan_mod.delete_plan(self.config, session_id)
         # K6B1：事件流水同理（不跟着走的话，重建同名会话会捡到别人那一轮的恢复卡）。
@@ -4589,27 +4597,36 @@ class AssistantPanel(
         # K7：计量侧车也只删当前会话那一份，其他会话的累计保持不动。
         usage_mod.delete_session_usage(self.config, session_id)
         # B1b：草稿属于这条会话，会话没了草稿也不该留——否则下次出现同名会话
-        # （id 复用/手工拷贝）时会把别人的字填回输入区。清不掉只记日志，不让一个
-        # 辅助文件把"会话已删除"变成半失败。
+        # （id 复用/手工拷贝）时会把别人的字填回输入区。旧引擎按本地键清；Harness
+        # 分支草稿按归属索引清（只清这条线上会话，其他分支/其他会话/旧 P 草稿不动）。
+        # 清不掉只记日志，不让一个辅助文件把"会话已删除"变成半失败。
         try:
             draft_store_mod.DraftStore(self.config, session_id).clear()
         except Exception:  # noqa: BLE001 - 辅助目录清理失败不影响"会话已删除"
             log.warning("草稿清理失败（会话已删除）", exc_info=True)
+        for owner_id in owners:
+            self._clear_owned_drafts(owner_id)
         # 9A2a：本会话的溢出记录同理——只清这一条会话的 context，其他会话/实例不动。
         try:
             context_spill_mod.delete_session_context(self.config, session_id)
         except Exception:  # noqa: BLE001 - 辅助目录清理失败不影响"会话已删除"
             log.warning("溢出记录清理失败（会话已删除）", exc_info=True)
-        # D4.5-A11：工作区里这一轮的 staged 副本 + 附件账本 + 剪贴板快照一起走
-        # （不跟的话删掉的会话仍占着工作区字节，同名会话还可能捡到别人的残骸）。
-        discarded = self._discard_session_attachments(session_id)
-        if was_current:
+        if was_current and self._composer_owner().session_id not in owners:
+            # 线上会话只借用了这条本地记录。原地换承载，保留编辑区、历史和在途回合。
+            self.session = self._unwritten_session()
+            self._composer_epoch += 1
+            self._session_generation += 1
+            lane._bound_panel_session_id = self._current_session_id()
+            self.refresh_sessions()
+        elif was_current:
             # 删掉的就是眼前这条会话：它已经不存在了，输入区里那份草稿也必须走
             # （先清场再切——切会话的保存时机不许给一条已删会话重建草稿文件）。
             self._detach_composer()
             self._select_after_delete(row, session_id)
         else:
             self.refresh_sessions()
+        # 清理 staged 副本、账本与剪贴板快照前先切走，避免嵌套事件循环回存旧输入。
+        discarded = harness_lane_mod.discard_session_aliases(self, session_id, lane)
         notice = attachment_lifecycle.session_discard_notice(discarded)
         if notice:
             self._set_state(notice, tooltip=attachment_lifecycle.DISCARD_TOOLTIP)
@@ -4653,25 +4670,33 @@ class AssistantPanel(
         menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         if platform_facts.is_windows():
             menu.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+        tokens = theme_tokens(self.config)
+        surface = token_colour("SURFACE", tokens)
+        menu_ink = readable_hex(
+            "INK_MUTED", surface, tokens=tokens, minimum=4.5,
+            fallbacks=MUTED_FALLBACKS)
+        remove_ink = readable_hex(
+            "FAIL", surface, tokens=tokens, minimum=4.5,
+            fallbacks=DANGER_FALLBACKS)
         if session_view.has_session_file(self.config, session_id):
             copy_action = menu.addAction(
-                tinted_icon(menu, "copy", theme.INK_MUTED, 15), "复制路径")
+                tinted_icon(menu, "copy", menu_ink, 15), "复制路径")
             copy_action.triggered.connect(
                 lambda _checked=False, sid=session_id: self.copy_session_path(sid))
         rename_action = menu.addAction(
-            tinted_icon(menu, "rename", theme.INK_MUTED, 15), "重命名")
+            tinted_icon(menu, "rename", menu_ink, 15), "重命名")
         rename_action.setEnabled(self._row_of_session(session_id) >= 0)
         rename_action.triggered.connect(
             lambda _checked=False, sid=session_id: self.begin_session_rename(sid))
         menu.addSeparator()
         delete_action = menu.addAction(
-            tinted_icon(menu, "remove", theme.FAIL, 15, disabled_color=theme.INK_MUTED),
+            tinted_icon(menu, "remove", remove_ink, 15, disabled_color=menu_ink),
             "删除会话")
         delete_action.triggered.connect(
             lambda _checked=False, sid=session_id: self.delete_session(sid))
-        if session_id == self._running_session_id():
+        if self._deletes_running_session(session_id):
             delete_action.setEnabled(False)
-            delete_action.setToolTip("这一轮还在跑，等它停下才能删除。")
+            delete_action.setToolTip(_RUNNING_DELETE_REASON)
         return menu
 
     def _open_session_menu(self, session_id: str, global_pos: QPoint) -> None:
@@ -4699,334 +4724,44 @@ class AssistantPanel(
 
     # ------------------------------------------------------------ 恢复（K6B1）
     def _drop_recovery_card(self) -> None:
-        """把恢复卡摘掉（幂等）。"""
-        card = self.recovery_card
-        self.recovery_card = None
-        self._recovery_view = None
-        self._recovery_context = {}
-        if card is not None:
-            self.conversation_layout.removeWidget(card)
-            card.setParent(None)
-            card.deleteLater()
-            self._sync_empty_state()
-
-    def _recovery_store(self, session_id: str):
-        try:
-            return journal_mod.SupplementStore(self.config, session_id)
-        except Exception:  # noqa: BLE001 - 补充存储是旁路
-            log.exception("补充存储打开失败")
-            return None
+        recovery_card.drop_card(self)
 
     def _refresh_recovery_card(self) -> None:
-        """会话加载/切换时按磁盘流水决定要不要弹恢复卡（只读，零请求零执行）。
-
-        A6 补两条落点：
-        * 忙时扫不了 → 记下"欠一次"，本轮收口后由 `_maybe_refresh_recovery()` 补扫，
-          否则"这一轮没做完"的入口要一直等到换会话/重开才出现；
-        * 扫不动（恢复记录读不出来 / 目录读不了）→ 在持久问题行上说一句"这一次判断
-          不了"。旧版只 `log.exception` 就返回，窗口看起来完全正常。
-        """
-        self._drop_recovery_card()
-        if self._busy:
-            self._recovery_deferred = True
-            return
-        self._recovery_deferred = False
-        session_id = self._current_session_id()
-        if not session_id:
-            return
-        try:
-            scan = journal_mod.load_recovery(
-                self.config, session_id,
-                workspace_id=turn_mod.workspace_id_now(self.config))
-        except Exception as exc:  # noqa: BLE001 - 恢复是旁路：读不到不拦面板，但**不许沉默**
-            log.exception("读取待恢复回合失败（本次不弹恢复卡）")
-            self._set_problem(
-                PROBLEM_RECOVERY, terminal_report.RECOVERY_CHECK_FAILED_STATE,
-                detail=terminal_report.RECOVERY_CHECK_FAILED_DETAIL
-                       + f"\n（{type(exc).__name__}）")
-            return
-        # 这一次真的读到了（有没有待恢复回合都不影响）：上一条"判断不了"不再成立。
-        self._clear_problem(PROBLEM_RECOVERY)
-        if not scan.views:
-            return
-        view = scan.views[-1]
-        title, detail, can_continue = journal_mod.recovery_card_text(view)
-        store = self._recovery_store(session_id)
-        saved = ()
-        if store is not None:
-            try:
-                saved = store.items(view.turn_id)
-            except Exception:  # noqa: BLE001
-                log.exception("读取待取补充失败")
-                saved = ()
-        if saved:
-            detail += f" · {len(saved)} 条补充原话已保存（可点「取回补充」放回输入区）"
-        retry_text = self._original_user_text(view)
-        if not retry_text:
-            detail += " · 找不到这一轮的原始输入，重试不可用"
-            can_retry = False
-        else:
-            can_retry = True
-        if scan.truncated or scan.unresolved_total > len(scan.views):
-            detail += f" · 另有至少 {max(scan.truncated, scan.unresolved_total - len(scan.views))} 条未完成记录未显示"
-        card = _RecoveryCard(
-            self.conversation_body, title=title, detail=detail,
-            can_continue=can_continue, can_retry=can_retry,
-            on_continue=self.continue_recovery,
-            on_retry=self.retry_recovery,
-            on_abandon=self.abandon_recovery,
-            on_retrieve=self.retrieve_recovery_supplements,
-            has_supplements=bool(saved))
-        self.conversation_layout.insertWidget(
-            self.conversation_layout.count() - 1, card)
-        self.recovery_card = card
-        self._recovery_view = view
-        self._recovery_context = {
-            "view": view, "store": store, "saved": tuple(saved),
-            "retry_text": retry_text,
-        }
-        self._sync_empty_state()
-        self._scroll_to_bottom()
+        recovery_card.refresh_card(self)
 
     def _maybe_refresh_recovery(self) -> None:
-        """忙时欠下的那一次恢复扫描，等真的能扫了再补上（不打断在跑的回合）。
-
-        三个条件缺一不可：面板不忙、写盘屏障已经清空（否则会把"还没交付确认"的当前
-        回合当成"没做完的回合"弹一张卡）、以及确实欠过一次。
-        """
-        if not self._recovery_deferred:
-            return
-        if self._busy or self._delivery_barriers:
-            return
-        self._refresh_recovery_card()
+        recovery_card.maybe_refresh(self)
 
     def retrieve_recovery_supplements(self) -> int:
-        """把保存的补充原话/附件放回输入区；**不发送**，也不自动重放。"""
-        from pathlib import Path
-
-        context = dict(self._recovery_context or {})
-        saved = list(context.get("saved") or ())
-        if not saved:
-            return 0
-        parts = []
-        attachments = []
-        for item in saved:
-            text = str(item.get("display_text") or item.get("request_text") or "").strip()
-            if text:
-                parts.append(text)
-            for ref in item.get("attachments") or ():
-                path = str(ref.get("path") or "")
-                if path and Path(path).is_file():
-                    attachments.append(path)
-        current = self.input_text().strip()
-        body = "\n\n".join(parts)
-        self.set_input_text(f"{current}\n\n{body}".strip() if current else body)
-        if attachments:
-            try:
-                # 恢复用户挂过的附件（不是"用户又选了一遍"）：这一刻不走能力判定。
-                self.attachments.add_attachments(attachments, user_initiated=False)
-            except Exception:  # noqa: BLE001 - 附件回填失败也要把正文还回去
-                log.exception("取回补充附件失败")
-                self._flash_attachment_notice("补充正文已放回；部分附件已不在，未放回")
-        self._set_state(
-            f"已取回 {len(saved)} 条补充（还没有发送）", kind="",
-            tooltip="这些是上一轮已经保存下来的补充原话；是否发送由你决定。")
-        return len(saved)
-
-    def _begin_recovery(self, view, action: str, *, new_turn_id: str = ""):
-        """prepared 阶段：返回 recovery_id；失败返回空串（卡保留）。"""
-        journal = self._recovery_journal_for(view)
-        if journal is None:
-            return ""
-        # 崩溃留下的同一动作 prepared 要复用它的 recovery_id（不能另造一个把
-        # 另一个已加载 writer 的 prepared 覆盖掉）；new_turn_id 会随本次派发更新。
-        recovery_id = uuid.uuid4().hex
-        if (getattr(view, "recovery_prepared", "") == action
-                and getattr(view, "recovery_id", "")):
-            recovery_id = str(view.recovery_id)
-        try:
-            ok = journal.begin_recovery(
-                action, recovery_id, new_turn_id=new_turn_id)
-        except Exception:  # noqa: BLE001 - 恢复旁路
-            log.exception("恢复动作 prepared 写入失败")
-            return ""
-        return recovery_id if ok else ""
-
-    def _recovery_journal_for(self, view):
-        try:
-            return journal_mod.TurnJournal(
-                self.config, session_id=view.session_id, turn_id=view.turn_id,
-                workspace_id=getattr(view, "workspace_id", "") or "")
-        except Exception:  # noqa: BLE001
-            log.exception("恢复动作的流水打开失败")
-            return None
-
-    def _settle_old_recovery_supplements(self, view, disposition: str) -> int:
-        store = self._recovery_store(view.session_id)
-        if store is None:
-            return 0
-        try:
-            return store.settle_turn(view.turn_id, disposition=disposition)
-        except Exception:  # noqa: BLE001 - 旁路
-            log.exception("旧回合补充结算失败")
-            return 0
+        return recovery_card.retrieve_supplements(self)
 
     def continue_recovery(self) -> bool:
-        """「继续」：开**一个**新回合，把折叠事实与未知调用清单交进去。
-
-        顺序：装配 → prepared → 持久 dispatch intent → 启动新回合 → 提交旧卡。
-        任何一步失败都保留旧卡，不把"没发生"写成已处理；旧回合保持未完成的历史。
-        """
-        if self._busy or self._recovery_view is None:
-            return False
-        view = self._recovery_view
-        if not getattr(view, "can_continue", True):
-            self._set_state(
-                "这一轮的记录不完整，不能继续", kind=STATE_FAILED,
-                tooltip="恢复记录损坏/超限或事实不完整；只能重试或放弃。")
-            return False
-        block = journal_mod.recovery_text(view)
-        text = "继续上次没做完的那一轮"
-        # 写授权：恢复/重试/后续这三条同样是**真的派发一个回合**，也要能问（不然用户
-        # 在 `confirm` 档下会遇到"重发会问、重试不问就拒"这种自相矛盾）。
-        write_bridge = self._make_write_bridge()
-        try:
-            plan = turn_mod.prepare_turn(
-                self.config, user_text=text, session=self.session,
-                display_text="（继续上一轮：先核对真实产物，不重放旧动作）",
-                # P0-1：提炼只认用户看得见的那句（恢复段是本地渲染的工具事实，不进记忆）。
-                memory_extract_text=text,
-                recovery_text=block,
-                write_confirmer=write_bridge,
-            )
-        except Exception as exc:  # noqa: BLE001 - 装配失败要如实显示
-            log.exception("继续回合装配失败")
-            self._set_state("失败", kind=STATE_FAILED, tooltip=f"继续失败：{exc}")
-            return False
-        self._write_bridge = write_bridge
-        recovery_id = self._begin_recovery(
-            view, journal_mod.ACTION_CONTINUE,
-            new_turn_id=str(plan.user_message.message_id or ""))
-        if not recovery_id:
-            self._set_state(
-                "继续没能记下", kind=STATE_FAILED,
-                tooltip="还没消费上一张恢复卡；可以再试一次。")
-            return False
-
-        def _busy():
-            self._set_state("正在处理… · 继续上一轮", kind="busy")
-            self._set_busy(True)
-
-        try:
-            self._dispatch_turn(
-                plan, before_send=_busy,
-                recovery=(self._recovery_journal_for(view), recovery_id, view))
-        except Exception:  # noqa: BLE001 - 派发炸了：卡还回去，如实说没启动
-            log.exception("继续回合派发失败")
-            self._set_busy(False)
-            self._refresh_recovery_card()
-            self._set_state("失败", kind=STATE_FAILED, tooltip="继续没能启动，卡已放回")
-            return False
-        return True
+        return recovery_card.continue_recovery(self)
 
     def retry_recovery(self) -> bool:
-        """「重试」：严格取**绑定 ID** 的原始用户输入开新回合。
-
-        找不到原文就禁用重试（不退回 last_user_text，不拿另一句话冒充）；
-        旧回合只有在新回合真的派发之后才变成 abandoned。返回是否真的发出去了。
-        """
-        if self._busy or self._recovery_view is None:
-            return False
-        view = self._recovery_view
-        text = self._original_user_text(view)
-        if not text:
-            self._set_state(
-                "找不到上一轮的原话", kind=STATE_FAILED,
-                tooltip="这条会话里已经没有绑定 ID 的那条用户消息；不能拿另一句话冒充重试，"
-                        "只能放弃或重开会话。")
-            self._refresh_recovery_card()
-            return False
-        write_bridge = self._make_write_bridge()
-        try:
-            plan = turn_mod.prepare_turn(
-                self.config, user_text=text, session=self.session, memory_extract_text=text,
-                write_confirmer=write_bridge)
-        except Exception as exc:  # noqa: BLE001
-            log.exception("重试回合装配失败")
-            self._set_state("失败", kind=STATE_FAILED, tooltip=f"重试失败：{exc}")
-            return False
-        self._write_bridge = write_bridge
-        recovery_id = self._begin_recovery(
-            view, journal_mod.ACTION_RETRY,
-            new_turn_id=str(plan.user_message.message_id or ""))
-        if not recovery_id:
-            self._set_state(
-                "重试没能记下", kind=STATE_FAILED,
-                tooltip="还没消费上一张恢复卡；可以再试一次。")
-            return False
-
-        def _busy():
-            self._set_busy(True)
-
-        try:
-            self._dispatch_turn(
-                plan, before_send=_busy,
-                recovery=(self._recovery_journal_for(view), recovery_id, view))
-        except Exception:  # noqa: BLE001
-            log.exception("重试回合派发失败")
-            self._set_busy(False)
-            self._refresh_recovery_card()
-            self._set_state("失败", kind=STATE_FAILED, tooltip="重试没有派发，卡已放回")
-            return False
-        return True
+        return recovery_card.retry_recovery(self)
 
     def abandon_recovery(self) -> bool:
-        """「放弃」：只标终态——不发请求、不动工作区、不改会话正文。"""
-        if self._busy or self._recovery_view is None:
-            return False
-        view = self._recovery_view
-        recovery_id = self._begin_recovery(view, journal_mod.ACTION_ABANDON)
-        if not recovery_id:
-            self._set_state(
-                "放弃没能记下", kind=STATE_FAILED,
-                tooltip="恢复记录写不进去，卡片保留；可以再试一次。")
-            return False
-        journal = self._recovery_journal_for(view)
-        try:
-            committed = journal is not None and journal.commit_recovery(recovery_id)
-        except Exception:  # noqa: BLE001
-            log.exception("放弃动作 committed 写入失败")
-            committed = False
-        if not committed:
-            self._set_state(
-                "放弃没能记下", kind=STATE_FAILED,
-                tooltip="恢复记录写不进去，卡片保留；可以再试一次。")
-            return False
-        self._drop_recovery_card()
-        self._settle_old_recovery_supplements(view, "recovery_abandon")
-        self._set_state(
-            "已放弃上一轮", kind="",
-            tooltip="只在本机把那一轮标成放弃：没有发请求，也没有动任何文件。")
-        return True
+        return recovery_card.abandon_recovery(self)
 
-    def _original_user_text(self, view) -> str:
-        """被中断那一轮的用户原话：**严格按绑定 ID** 查，找不到就返回空串。"""
-        target = str(getattr(view, "turn_id", "") or "")
-        if not target:
-            return ""
-        for message in reversed(session_view.visible_messages(self.config, self.session)):
-            if message.role == ROLE_USER and str(message.message_id or "") == target:
-                return str(message.content or "").strip()
-        return ""
+    def _settle_old_recovery_supplements(self, view, disposition: str) -> int:
+        return recovery_card.settle_old_supplements(self, view, disposition)
 
     # ------------------------------------------------------------ 消息格
     def _active_bubble(self):
         return self._bubbles[-1] if self._bubbles else None
 
     def _clear_bubbles(self) -> None:
+        self.goal_action_history.clear()
         lane = getattr(self, "_harness_lane", None)
         if lane is not None:
             lane.clear_history_pager()
+            clear_receipts = getattr(lane, "clear_steer_receipts", None)
+            if callable(clear_receipts):
+                clear_receipts()
+            clear_turn_context = getattr(lane, "clear_turn_context", None)
+            if callable(clear_turn_context):
+                clear_turn_context()
         # 恢复卡是上一轮的证据：换会话/重读时连同它一起摘掉（稍后按新的会话重算）。
         self._drop_recovery_card()
         # P1-2 的计划卡同理：它属于**上一个会话**的那份计划（`_load_session` 会按新
@@ -5041,6 +4776,8 @@ class AssistantPanel(
             bubble.setParent(None)
             bubble.deleteLater()
         self._bubbles = []
+        # 气泡已经销毁：欠下的回合收口（持有旧气泡）没有机会再补跑。
+        self._rewind_owed.clear()
         # 屏上那几格没了，补充的落盘账本也就无处安放：换会话/重读时一起清空
         # （忙时不允许换会话，所以正常路径到这里时它本来就是空的）。
         self._steering_pending.clear()
@@ -5048,18 +4785,30 @@ class AssistantPanel(
         self._sync_empty_state()
 
     def _add_bubble(self, role: str, text: str = "", *, before=None, follow=True,
-                    enter: bool = False) -> AssistantBubble:
+                    enter: bool = False, origin: str = "") -> AssistantBubble:
         """加一格消息。`before` 给出时插在那一格**之前**（忙时补充用：它必须排在
         正在生成的回答之前——回答确实会看到它，而且 `_active_bubble()` 仍指向回答）。
 
         ``enter=True`` 只给"用户刚发出"的那一条：一次 120ms 的 opacity 入场（实现在
         `motion.py`）。历史加载、助手气泡、流式增量一律不传——它们每帧都在重排，
-        入场动画会被下一次增量覆盖（见该模块 docstring）。"""
+        入场动画会被下一次增量覆盖（见该模块 docstring）。
+
+        ``origin`` 是消息的真实来源（本地命令 = `ORIGIN_COMMAND`）：同时落到气泡与
+        其 surface 上供 QSS 消费，并让命令用户格不参与消息撤回的 canonical 序号。
+        """
         bubble = AssistantBubble(
             role, text, self.conversation_body,
             pet_window=self.pet_window, config=self.config,
             # 卡头 `⋯` 里的「打开记录」= 同一张任务记录抽屉（没有第二套历史面）
             on_open_log=self.open_task_log)
+        origin = str(origin or "")
+        bubble.setProperty("origin", origin)
+        bubble.surface.setProperty("origin", origin)
+        if role == ROLE_USER and origin == session_view.ORIGIN_COMMAND:
+            from . import recall_action as recall_action_mod
+
+            recall_action_mod.mark_non_canonical(
+                bubble, "本地命令消息不是可撤回的模型回合")
         bubble.retry_requested.connect(self.retry_last_turn)
         # 卡上的「撤回这一轮」与 `/undo` 走**同一条**确认与恢复路径（只是把"哪一轮"
         # 一起带过来：点的是旧卡就不许撤最近那一轮）。
@@ -5127,12 +4876,15 @@ class AssistantPanel(
         # Astra P1：输入代次在这里 +1（新建 / 侧栏选中 / 重开 / 删除后重建都经过这里）。
         # 在途的发送准备任务带着旧代次，回来时对不上就一律不派发。
         self._composer_epoch += 1
+        self._session_generation += 1
         self._clear_bubbles()
         # 附件提示说的是**上一个会话**的事实（哪个文件变了、哪条记录没落盘）：
         # 换会话就撤掉，别让它在别人家的屏上继续挂着。
         self._reset_attachment_notice()
         for message in session_view.visible_messages(self.config, self.session):
-            bubble = self._add_bubble(message.role, message.content)
+            bubble = self._add_bubble(
+                message.role, message.content,
+                origin=str(getattr(message, "origin", "") or ""))
             if message.role != ROLE_ASSISTANT:
                 continue
             steps, activity = activity_lines.split(message.activity)
@@ -5148,6 +4900,7 @@ class AssistantPanel(
             state = terminal_report.terminal_state_of(message.content) or STATE_DONE
             bubble.set_state(state)
             self._restore_turn_records(bubble, message.content, steps)
+        self.goal_action_history.restore_local()
         # K6B1：重置之后按**磁盘上的事件流水**判断要不要弹恢复卡（只读，零请求零执行）。
         self._refresh_recovery_card()
         # P1-2：计划卡也按磁盘事实回来（换会话/重开面板都要看见"这一份在等批准"）。
@@ -5163,6 +4916,11 @@ class AssistantPanel(
         # `_reset_attachment_notice()` 之后（恢复附件失败的提示不能被它撤掉），也排在
         # 一切按会话重读的读数之后（草稿恢复只是输入区的事，不参与只读刷新）。
         self._restore_draft()
+        if self.queue_count():
+            self._sync_queue_strip()
+        lane = getattr(self, "_harness_lane", None)
+        if lane is None or not lane.restore_recent_on_startup():
+            session_navigation.maybe_restore_recent(self)
 
     def _restore_turn_records(self, bubble, content: str, steps: list) -> None:
         """重开的那一轮要有**真实记录**：步骤摘要，失败时连原因行一起回来。"""
@@ -5243,14 +5001,24 @@ class AssistantPanel(
 
     # ------------------------------------------------------------ 发送
     def last_user_text(self) -> str:
-        """上一条用户消息的原文（「重试」据此重发同一句话）。"""
+        """上一条用户消息的原文（「重试」据此重发同一句话）。
+
+        本地命令消息（真实 `origin="command"`，如 `/remember` `/help`）不是模型回合：
+        重试跳过它们，继续找上一条真正的用户消息。
+        """
         for bubble in reversed(self._bubbles):
             if bubble.role == ROLE_USER:
+                if str(bubble.property("origin") or "") == session_view.ORIGIN_COMMAND:
+                    continue
                 text = bubble.text().strip()
                 if text:
                     return text
+        if session_presence.borrowed_source_mismatch(self):
+            return ""
         for message in reversed(session_view.visible_messages(self.config, self.session)):
-            if message.role == ROLE_USER and str(message.content or "").strip():
+            if (message.role == ROLE_USER
+                    and not session_view.is_command_message(message)
+                    and str(message.content or "").strip()):
                 return str(message.content).strip()
         return ""
 
@@ -5263,24 +5031,29 @@ class AssistantPanel(
           同一件事，并明说「沿用原附件」；
         - 任一 `CHANGED` / `MISSING` / `UNVERIFIABLE` → **一个请求都不发**，持续可见
           地说清是哪个附件、为什么。用户重试是想**重做同一件事**，不是想换输入；
-        - 没有附件记录（纯文字轮，或本功能之前留下的旧轮次）→ 与今天逐字节一致。
+        - 纯文字轮按原文重试；上屏点名了附件却找不到记录时，提示重新附上原件。
+        - 换过引擎（Harness ↔ 进程内）也照同一个会话的两本账读：Harness 记在
+          `session:<token>`、旧引擎记在产品会话 id；只读一本会让重试静默丢附件。
 
         不新增网络层、不改确认闸：与用户手打同一句话再按发送完全同一条路径；
         忙的时候直接拒绝（避免两条回合交叉）。返回是否真的发出去了。
         """
-        if self._busy:
+        if self._runtime_busy():
             return False
         text = self.last_user_text()
         if not text:
+            return False
+        lane = harness_lane_mod.send_lane(self)[0]
+        if lane is not None and (result := lane.retry_from_history()) is not None:
+            return result
+        if session_presence.borrowed_source_mismatch(self):
             return False
         turn, refusal = self._retry_attachment_turn(text)
         if refusal:
             self._show_attachment_problem(refusal)
             return False
         if turn is None:
-            # 纯文字轮：老路径，一个字节都不改（包括不写账本）。
-            # `parse_commands=False`：重试是"把上一句再发一次"，不是"再执行一次命令"。
-            return self._send_text(text, parse_commands=False)
+            return self._send_text(text, parse_commands=False, attachment_paths=())
         return self._retry_with_original_attachments(turn)
 
     # ------------------------------------------------------------ 回合回退（收口 + 入口）
@@ -5314,7 +5087,12 @@ class AssistantPanel(
         if sink is None:
             return 0
         sink.close()
+        owner = delivery_context.capture_owner(self, getattr(self, "_harness_lane", None))
         changes = sink.changes()
+        if (not delivery_context.owner_matches(owner, self, getattr(self, "_harness_lane", None))
+                or (bubble is not None
+                    and (bubble not in self._bubbles or not delivery_context.panel_alive(bubble)))):
+            return 0
         blocked = [change for change in changes
                    if not change.restorable and change.reason]
         if blocked:
@@ -5355,9 +5133,15 @@ class AssistantPanel(
         self._handle_command_text("/undo")
 
     # ------------------------------------------------------------ B1a 附件账本
-    def _attachment_ledger(self):
-        """本会话的附件账本（**每会话一份**，别的会话读不到）。没有可用目录 → None。"""
-        session_id = self._current_session_id()
+    def _attachment_ledger(self, session_id=None):
+        """本会话的附件账本（**每会话一份**，别的会话读不到）。没有可用目录 → None。
+
+        不传身份时用的是**这一轮记账用的那个**（判据在 lane）：写与读各算一套的话，
+        Harness 回合会记在 `session:<token>` 名下、读的时候却按产品会话 id 去另一本账里找。
+        """
+        lane = getattr(self, "_harness_lane", None)
+        decide = getattr(lane, "attachment_ledger_session", None)
+        session_id = session_id or (decide() if callable(decide) else self._current_session_id())
         if not session_id:
             return None
         # 启动第二刀：账本只在**真的有附件/真的要记账**时才需要，函数级 import。
@@ -5368,32 +5152,43 @@ class AssistantPanel(
             character_id=str(getattr(self.session, "character_id", "")
                              or session_view.character_id()))
 
-    def _retry_attachment_turn(self, text: str):
+    def _attachment_ledgers(self) -> tuple:
+        """这一**会话**可能记在哪几本账上：当前引擎写的那本在前，另一种写法在后。
+
+        不能因为"这一刻没有 lane"就只读产品会话 id 那本：Harness 回合记在
+        `session:<token>` 名下，切回旧引擎（`engine=off`）之后 lane 不在了，那一轮
+        仍然要能被重试找到——否则重试只重发文字，附件静默消失。
+        """
+        lane = getattr(self, "_harness_lane", None)
+        decide = getattr(lane, "attachment_ledgers", None)
+        if callable(decide):
+            return tuple(decide() or ())
+        keys = harness_lane_mod.attachment_ledger_keys(self)
+        return tuple(ledger for ledger in (self._attachment_ledger(key) for key in keys)
+                     if ledger is not None)
+
+    def _retry_attachment_turn(self, text: str) -> tuple:
         """→ (这一轮的附件记录 | None, 拒绝原因 | "")。
 
-        三种结果必须分开：**没有记录**（纯文字轮 → 老路径）、**读不懂记录**（不能
-        假装没有附件，否则重试会静默丢掉附件）、**有记录**（走附件闸门）。
+        三种结果必须分开：**没有记录**（纯文字轮 → 老路径；上屏点了附件却找不到记录
+        由 `retry_record` 给出拒绝理由）、**读不懂记录**（不能假装没有附件，否则重试
+        会静默丢掉附件）、**有记录**（走附件闸门）。
+
+        找的时候按 [`_attachment_ledgers`] 的顺序：先当前引擎那本，再另一种写法那本
+        （旧账本兼容）；"读不懂"当场收口——那是损坏，不是"这轮没有附件"。
         """
-        ledger = self._attachment_ledger()
-        if ledger is None or not ledger.enabled:
-            return None, ""
-        try:
-            turn, state = ledger.lookup(display_text=text)
-        except Exception:  # noqa: BLE001 - 读账本失败不许猜
-            log.exception("附件账本读取失败")
-            return None, ("附件记录读不出来，没法确认这一轮用的是哪份附件；"
-                          "请重新附上文件后再发一次")
         # 启动第二刀：`attachment_store_mod` 移出模块顶层（只在真记账/重试时才需要）。
         from . import attachment_store as attachment_store_mod
 
-        if state in (attachment_store_mod.READ_CORRUPT,
-                     attachment_store_mod.READ_UNSUPPORTED):
-            return None, ("附件记录读不出来（文件损坏或被改过），没法确认这一轮用的是哪份"
-                          "附件；请重新附上文件后再发一次")
-        return turn, ""
+        return attachment_store_mod.retry_record(self._attachment_ledgers(), text)
 
-    def _retry_with_original_attachments(self, turn) -> bool:
-        """全部引用都还是原来那份 → 把原文件重新挂回输入区，走同一条发送路径。"""
+    def _retry_with_original_attachments(self, turn, *, original_user_text=None) -> bool:
+        """全部引用都还是原来那份 → 把原文件重新挂回输入区，走同一条发送路径。
+
+        `prior_attachment_refs` 把**原来那一轮的引用**一起交给发送链：重试是重做同一
+        件事，粘贴图这类临时物化的附件不能在记账时退化成普通文件（身份、快照语义都要
+        跟着走），否则下一次重试会拿错路径。
+        """
         problems = []
         for ref in turn.refs:
             result = attachment_ref_mod.resolve(ref)
@@ -5428,7 +5223,9 @@ class AssistantPanel(
         self._clear_problem(NOTICE_KIND_PROBLEM)
         self._flash_attachment_notice("沿用原附件：" + "、".join(turn.names()))
         # 同 `retry_last_turn`：重试入口**不解析命令**（重跑 /new 是另一种语义）。
-        return self._send_text(turn.text, parse_commands=False)
+        return self._send_text(original_user_text or turn.text, parse_commands=False,
+                               original_user_text=original_user_text,
+                               prior_attachment_refs=turn.refs)
 
     def _release_sent_attachments(self, snapshot) -> None:
         """收走**这一轮真的发出去的那几份**附件（判据在 `send_prep.release_sent`）。
@@ -5439,25 +5236,29 @@ class AssistantPanel(
         send_prep_mod.release_sent(self.attachments, snapshot)
 
     def _record_turn_attachments(self, turn_id: str, text: str, display_text: str,
-                                 paths=None, staged=None) -> None:
+                                 paths=None, staged=None, ledger_session=None, ledger=None,
+                                 prior_refs=()) -> bool | None:
         """把这一轮的附件落成 `AttachmentRef` 账本（失败只报不拦）。
 
         ``paths`` 是**这一轮的发送快照**（`AttachmentTray.send_snapshot()`）：不传时才
         读此刻的托盘（既有调用方）。两者必须分得开——准备期间托盘是会变的。
+        ``prior_refs`` 只有「重试」会传（见 `_retry_with_original_attachments`）。
         """
         live = list(self.attachment_paths if paths is None else paths)
         if not live:
             return  # 纯文字轮：不建账本文件（老路径逐字节不变）
-        ledger = self._attachment_ledger()
+        ledger = ledger or self._attachment_ledger(ledger_session)
         if ledger is None or not ledger.enabled:
             self._show_attachment_problem(
                 "附件记录没能保存（没有可用的助手目录）：这一轮照常发送，"
                 "但重试时无法沿用原附件")
             return
         try:
-            result = ledger.record(
-                turn_id=turn_id, text=text, display_text=display_text,
-                paths=list(live), staged=staged)
+            result = harness_lane_mod.write_attachment_ledger(
+                self, ledger, ledger_session, turn_id, text, display_text, live, staged,
+                prior_refs)
+            if result is None:
+                return False
         except Exception:  # noqa: BLE001 - 记账是旁路，炸了也不许吞掉这一轮
             log.exception("附件记账失败")
             from . import attachment_store as attachment_store_mod
@@ -5490,8 +5291,7 @@ class AssistantPanel(
             attachment_lifecycle.discard_conversation
             if conversation else attachment_lifecycle.discard_session
         )
-        result = worker(
-            self.config, session_id, on_problem=self._show_attachment_problem)
+        result = harness_lane_mod.discard_attachment_work(self, worker, session_id)
         if result is not None:
             self._last_attachment_discard = result
         return result
@@ -5504,224 +5304,48 @@ class AssistantPanel(
         """本会话的附件 provenance（源 + staged 副本各自的 digest/mime/size/引用）。"""
         return attachment_lifecycle.provenance(self.config, self._current_session_id())
 
-    # ------------------------------------------------------------ B1b 草稿
-    def _draft_store(self):
-        """本会话的草稿存储（**每会话一份**）。没有会话 id / 没有可用目录 → None。
-
-        同一个会话**复用同一个对象**：`DraftStore` 记着"盘上那份就是我刚写的"的
-        stat 签名，复用它才能省掉"写完之后为了判坏文件又重读一次"（Windows 上 64KB
-        要多花 ~14ms）。换会话就换对象，签名不会串到别人的文件上。
-        """
-        session_id = self._current_session_id()
-        if not session_id:
-            return None
-        cached = self._draft_store_cache
-        if cached is not None and cached.session_id == session_id:
-            return cached
-        store = draft_store_mod.DraftStore(
-            self.config, session_id,
-            character_id=str(getattr(self.session, "character_id", "")
-                             or session_view.character_id()))
-        self._draft_store_cache = store
-        return store
-
-    def _composer_state(self) -> tuple:
-        """输入区此刻的样子（文字 / 光标 / 附件路径）：存草稿与去重都用这一份。"""
-        return (self.input_text(), self.input.textCursor().position(),
-                tuple(str(path) for path in self.attachment_paths))
-
-    def _show_draft_problem(self, message: str, *, detail: str = "") -> None:
-        """草稿问题也是**持续可见**的那一类（自动消失的失败提示等于没说）。
-
-        与附件问题共用状态行上那一条提示条：它们说的是同一件事——"你眼前这份输入
-        有问题，得你自己动手"。键 `PROBLEM_DRAFT` 让"草稿存好了"能把自己那一条撤掉，
-        又不会顺手撤掉别人的问题（保存失败、补充未生效都挂在同一行上）。
-        """
-        self._set_problem(PROBLEM_DRAFT, message, detail=detail)
-
-    def _stash_draft(self) -> bool:
-        """把输入区此刻的样子存成本会话草稿。返回"这份草稿确实在盘上"。
-
-        **只在明确时机调用**（切会话之前 / 新建会话 / 关窗 / 隐藏 / 延迟释放 /
-        发送失败），这里既没有定时器也没有 `textChanged` 钩子：用户打字期间一次盘
-        都不碰。同一个签名重复调也只写一次（`_draft_sig`），所以"隐藏 + 关窗"这类
-        连着的时机不会写两遍。
-
-        "发送成功"也走这条：那时输入区已经清空，写一份空草稿就等于把本会话草稿清掉
-        （重试路径不清输入区，那份剩下的字仍然是草稿）——两种结果都由输入区此刻的
-        真值决定，不靠猜。
-        """
-        store = self._draft_store()
-        if store is None:
-            return False
-        try:
-            text, cursor_pos, paths = self._composer_state()
-            sig = (store.session_id, text, cursor_pos, paths)
-            if sig == self._draft_sig:
-                return True
-            refs = [attachment_ref_mod.make_ref(path) for path in paths]
-            result = store.write(text, cursor_pos=cursor_pos, refs=refs)
-        except Exception:  # noqa: BLE001 - 存草稿是旁路：炸了不许影响打字与发送
-            log.exception("草稿保存失败")
-            self._draft_sig = None
-            self._draft_problem = "存草稿时出现意外错误"
-            message, detail = terminal_report.draft_failed_unexpected_text()
-            self._show_draft_problem(message, detail=detail)
-            return False
-        if not result.ok:
-            self._draft_sig = None
-            self._draft_problem = result.reason or terminal_report.DRAFT_FAILED_STATE
-            message, detail = terminal_report.draft_failed_text(result.reason)
-            self._show_draft_problem(message, detail=detail)
-            return False
-        if result.saved:
-            # 首轮只有草稿时也要留下会话身份，否则重开会另起 ID，草稿在盘上却不可达。
-            if not self._ensure_session_created():
-                self._draft_sig = None
-                message, detail = terminal_report.draft_session_failed_text()
-                self._show_draft_problem(message, detail=detail)
-                return False
-        self._draft_sig = sig
-        self._draft_problem = ""
-        if result.notes:
-            self._show_draft_problem("；".join(result.notes))
-        else:
-            # 这次存下来了：上一条"草稿没能保存"的问题不再成立（别人的问题不许跟着走）。
-            self._clear_problem(PROBLEM_DRAFT)
-        return True
-
-    def _restore_draft(self) -> None:
-        """把**这个会话**的草稿填回输入区（文字 + 光标 + 真能用的附件）。
-
-        顺序是硬的：先逐个 `resolve` 确认附件，`OK_ORIGINAL` 才挂回托盘；再有话
-        说话。恢复不了的附件一律**丢弃**并持续可见地说清是哪几个、为什么——绝不
-        把变了的文件静默挂上去（那等于偷偷换掉用户的输入）。文字与附件互不牵连：
-        附件全丢也要把字恢复回来。
-        """
-        store = self._draft_store()
-        if store is None:
-            return
-        try:
-            read = store.read()
-        except Exception:  # noqa: BLE001 - 读草稿不许挡住换会话
-            log.exception("草稿读取失败")
-            self._detach_composer()
-            self._show_draft_problem("草稿读不出来（意外错误）：这次没能恢复输入区")
-            return
-        if read.state == draft_store_mod.READ_DISABLED:
-            # 没有草稿通道：不碰输入区（保存侧会如实报"草稿没能保存"）。
-            return
-        self._detach_composer()
-        if read.state == draft_store_mod.READ_MISSING:
-            self._report_leftover_draft_problem()
-            return
-        if read.draft is None:
-            self._show_draft_problem(
-                f"草稿读不出来：{read.reason}" if read.reason else "草稿读不出来")
-            return
-        draft = read.draft
-        self.set_input_text(draft.text)
-        if draft.text:
-            self._set_composer_cursor(draft.cursor_pos)
-        kept, dropped = [], []
-        for ref in draft.refs:
-            try:
-                result = attachment_ref_mod.resolve(ref)
-            except Exception:  # noqa: BLE001 - 一个附件判定失败不许拖垮整份草稿
-                log.exception("草稿附件判定失败")
-                dropped.append(f"{ref.name or '附件'}：没法确认还是原来那份")
-                continue
-            if result.ok and result.path:
-                kept.append(result.path)
-            else:
-                dropped.append(result.reason or f"{ref.name or '附件'}：没法再用这一份")
-        if kept:
-            added = self.add_attachments(kept)
-            if len(added) != len(kept):
-                dropped.extend(
-                    f"{Path(path).name}：挂不回来（见状态行的原因）"
-                    for path in kept[len(added):])
-        notes = []
-        if dropped:
-            notes.append(
-                "草稿里的这些附件没法恢复，已经去掉：\n"
-                + "\n".join(f"· {reason}" for reason in dropped)
-                + "\n需要的话重新附上它们再发。")
-        if draft.truncated:
-            # 保存那一刻就因为太长被截过：重开的人只看到半份，必须知道为什么。
-            notes.append(
-                f"这份草稿太长，当时只保存了前 {len(draft.text)} 个字（后面的没能留下）。")
-        if notes:
-            self._show_draft_problem("\n".join(notes))
-        if not dropped:
-            # 输入区此刻与盘上那份**一模一样**（没有丢附件）：记下签名，下次到点不必再写。
-            # 有附件被丢时故意不记——下次到点会照实重写，把"这个附件已经不在草稿里"落定，
-            # 用户就不会每次切回来都被同一条提示再说一遍。
-            self._draft_sig = (store.session_id,) + self._composer_state()
-        self._report_leftover_draft_problem()
-
-    def _report_leftover_draft_problem(self) -> None:
-        """上一条会话的草稿**没存下来**：这事换了一条会话仍然成立，必须接着说。
-
-        `_load_session` 会撤掉上一条会话的提示（那是别人的事实），而"这台机器现在
-        存不了草稿"不是哪条会话的事实——撤掉它等于把刚刚丢掉的字彻底咽下去。
-        A6：它现在和别的问题**并排**显示（一行多条事实），不再因为"屏上已经有一条
-        提示"就整句咽掉。
-        """
-        if not self._draft_problem:
-            return
-        message, detail = terminal_report.draft_failed_leftover_text(self._draft_problem)
-        self._show_draft_problem(message, detail=detail)
-
-    def _detach_composer(self) -> None:
-        """换会话/恢复草稿前清场：文字 + 附件芯片都摘掉。
-
-        与 `clear_attachments()` 只差一件事：**不回收**粘贴产生的临时文件。刚存下的
-        那份草稿还引用着它们，用户切回来时 `resolve` 要靠它确认"还是原来那份"；
-        发送成功那条路仍然走 `clear_attachments()`（那份草稿已经作废，该收就收）。
-        残留的临时文件由附件链既有的按年龄懒清扫收走。
-        """
-        if self.input_text():
-            self.set_input_text("")
-        if not self.attachment_paths:
-            return
-        self.attachments.attachment_paths.clear()
-        self.attachments.refresh()
-        self.attachments.changed.emit()
+    def queue_message(self, text: str = '') -> bool:
+        return self._editor_branch_known(self._composer_owner()) and super().queue_message(text)
 
     def send_message(self, *, steer: bool = False, queue: bool = False) -> None:
         """按发送键。`steer=True` 是**显式插话**、`queue=True` 是**显式排队**（两者互斥）。
 
-        W9-UX §4：忙时的出厂动作是入队（插话是打断，默认只由 `Ctrl+Enter` 送来）；用户把
-        那一档改成「立即插话」之后 Enter 就照那一档走、`Ctrl+Enter` 反过来变成排队。
+        忙时的口径是固定的（2026-11-30 A5）：Enter 恒排队（插话是打断，只由
+        `Ctrl+Enter` 送来），`Ctrl+Enter` 恒插话。这里原先是"读用户选的那一档"，现在
+        没有那一档了——两个键各走一条分支，判据只有这两行。
 
         **两条发送路由（Enter 与 Ctrl+Enter）都从这里走**：命令、待答问题、联网确认三条
         前置分流在下面、先于忙时分支，`steer`/`queue` 只决定忙时做哪一件。任何"直接调
         `queue_message()`"的捷径都会绕过那三条——`Ctrl+Enter` 曾经就是那样：忙时输入
         `/stop` 会被当成一句话排进队列，命令不执行、这一轮也停不下来。
         """
-        text = self.input_text().strip()
+        raw_text = self.input_text()
+        text = raw_text.strip()
+        if text or self.attachment_paths:
+            self.goal_autocontinue.user_message()
         # C2：命令先于"忙时插话"判定——`/stop` 恰恰在**忙的时候**最有用，落到插话分支
         # 就会被当成一句话塞进正在跑的那一轮（那是错的行为，不是分支顺序的小事）。
         # 命令本身不产生回合，所以这里清掉输入并直接返回，不走 `_send_text`。
-        if text and self._handle_command_text(text):
+        # 交**原文**（不是 strip 之后的）：缺必填参数时输入区要原样还给用户。
+        if text and self._handle_command_text(raw_text):
             return
         # ask_user：有一问在等回答时，这句话**就是那句回答**（不是新回合，也不是忙时
         # 插话）。排在命令之后：等回答的时候 `/stop` 仍然是命令，不能被当成回答送出去。
         if text and self._answer_ask(text):
             self.set_input_text("")
-            self.attachments.clear_attachments()
             self._stash_draft()
+            return
+        # Harness 提问卡在等回答：这句话就是那句回答，走卡自身的答复路径发
+        # `question.respond`（Enter / Ctrl+Enter 同一条路，不排队也不插话）。
+        if text and self._answer_pending_question(text):
             return
         if self._offer_web_search(text):
             self._stash_draft()
             return
-        # W9-UX：忙时按发送 = 用户选的那一档（出厂是**入队**）；`Ctrl+Enter` 走另一档（K6A）。
+        # 忙时按发送 = 排队；`steer` 是 `Ctrl+Enter` 送来的显式插话（A5：没有第三档）。
         # `queue=True` 优先：同一个键不会同时要两件事，写在这里是让优先级有定义。
         if self._busy:
-            if queue:
-                self.queue_message(text)
-            elif steer or ui_prefs.busy_send_steers(self.config):
+            if steer and not queue:
                 self._offer_steering()
             else:
                 self.queue_message(text)
@@ -5734,13 +5358,61 @@ class AssistantPanel(
         # （`_on_heavy_ready`）就把这句话真的派出去。等待上限就是预热的剩余时间
         # （本机实测整段预热 ≈0.55 s，见报告）。
         if self._service is None and heavy_imports.warm_running():
-            self._send_when_ready = True
+            self._send_when_ready = (
+                self._composer_context(), self.input.document().revision(), tuple(self.attachment_paths))
             self._set_state(
                 "正在准备… · 装好引擎就发出去", kind="busy",
                 tooltip="首次打开要几百毫秒把助手引擎装上；这句话没有丢，"
                         "装好之后会自动发出去（输入框里还是原文）。")
             return
-        self._send_text(text, clear_input=True)
+        self._send_text(raw_text, clear_input=True)
+
+    def _answer_pending_question(self, text) -> bool:
+        """把输入框这句话答给正在等回答的 Harness 提问卡。返回是否有这一问被处理。
+
+        走卡自己的 `_answer` → `QuestionCardHost` 那条既有答复路径：来源与提交时的
+        文档 revision / owner / epoch 一起带走；发不出去时卡显示失败、输入框原样保留，
+        成功受理后只清 submit 现场仍未变的输入（在途改字保留，附件仍由草稿持有）。
+        无论成败都返回 True，防止这句话继续落进忙时排队/插话。
+        """
+        lane = getattr(self, "_harness_lane", None)
+        pending = getattr(lane, "pending_question", None)
+        card = pending() if pending is not None else None
+        if card is None:
+            return False
+        from ..chat import question_card as question_card_mod
+
+        origin = question_card_mod.AnswerOrigin(
+            source="input",
+            revision=self.input.document().revision(),
+            owner=self._composer_owner(),
+            epoch=self._composer_epoch,
+            raw_text=self.input_text(),
+        )
+        try:
+            card._answer(text, origin=origin)
+        except RuntimeError:      # C++ 对象已被销毁：这一问当它不在了
+            return True
+        if card.status == question_card_mod.STATUS_ANSWERED:
+            self._clear_answered_question_input(origin)
+        return True
+
+    def _clear_answered_question_input(self, origin) -> bool:
+        """提问答复成功受理：仅在提交现场未变时清掉已提交内容（附件留给草稿）。"""
+        if origin is None or getattr(origin, "source", "") != "input":
+            return False
+        try:
+            if self._composer_context() != (origin.owner, origin.epoch):
+                return False
+            if self.input.document().revision() != origin.revision:
+                return False
+            if self.input_text() != origin.raw_text:
+                return False
+            self.set_input_text("")
+            self._stash_draft()
+        except RuntimeError:
+            return False
+        return True
 
     # ------------------------------------------------------------ 发送准备（P0-2）
     def preparing_attachments(self) -> bool:
@@ -5759,73 +5431,123 @@ class AssistantPanel(
         真正的读取在一条**短命 worker 线程**上（`prepare_send_payload`），结果经
         `_PrepareHop` 的排队信号回到 GUI 线程。
 
-        **等待也是在事件循环里等**（`QEventLoop.exec()`）：控制权交回 Qt，重绘、输入、
-        既有定时器（桌宠心跳/思考面板节流）照常跑，CPU 也不会占着。这不是"换一种方式
-        卡住"——`tests/test_assistant_p0_attachment_async.py` 用心跳定时器与
-        `process_time` 两把尺量它：慢解析 300 ms 期间心跳照常跳、最长一次不看界面在
-        20 ms 量级、CPU 不随时间线性增长。
+        **没有附件就没有工作**：空快照就地返回，一条线程都不起、一毫秒都不等。这一条
+        曾经不存在——旧签名上的 `operation` 让"装配上下文 / 附件入工作区 / 记账 /
+        清理"这些**与附件无关**的活也排进同一条等待，于是纯文本回合也要先在"附件准备"
+        里等一轮，等不到就整句不发（2026-12-12 修；通用工作见 `_run_on_worker`）。
 
-        三条纪律：
+        等待口径见 `prepare_wait`：完成事件是判据，墙钟只是兜底，上限由**工作量**算出来。
+        到点不吞整句：原因写清等的是什么、怎么再来一次，`retryable=True` 交给调用方说
+        "可以重按发送"，自动续作据此不把它当永久停因。
+
+        三条纪律（与 P0-2 一字不差）：
 
         * **单飞**：同一时刻只允许一个准备任务（第二个请求直接拒绝，不起第二条线程）；
         * **可中断**：关窗/停止/切会话都把 `_prepare_interrupt` 立起来，等待立刻收手，
           迟到的结果按令牌丢掉——绝不投递进一个已经不要它的回合；
-        * **可超时**：超过 `ATTACHMENT_PREPARE_TIMEOUT` 就这一句不发并如实说原因，
-          输入与附件都留着。
-
-        第四条（Astra 2026-11-01 P1）：任务**绑定会话与输入代次**。等待是嵌套事件循环，
-        期间用户可以点侧栏另一条会话或按「新对话」；结果回来时先核对
-        `(会话 id, 输入代次)` 还是不是按下发送那一刻的那一对，不是就返回
-        `stale=True`——调用方据此原样收手（不派发、不清输入、不写草稿）。
+        * **绑定会话与输入代次**（Astra 2026-11-01 P1）：等待是嵌套事件循环，期间用户
+          可以点侧栏另一条会话或按「新对话」；结果回来时先核对 `(会话 id, 输入代次)`
+          还是不是按下发送那一刻的那一对，不是就返回 `stale=True`——调用方原样收手。
         """
-        if self._prepare_job is not None:
-            return _PrepareOutcome(reason="上一句的附件还在读，等它读完再发这一句",
-                                   kind="busy")
+        if self._prepare_job is not None or harness_lane_mod.prepare_worker_active(self):
+            return _PrepareOutcome(reason=PREPARE_BUSY_TEXT,
+                                   kind="busy", retryable=True)
         snapshot = send_snapshot(paths)
         if not snapshot:
-            # 纯文字也过单飞闸口，放行后无需启动取材线程。
             return _PrepareOutcome(payload=AttachmentSendPayload())
+        count = len(snapshot)
+        progress = prepare_wait.Progress()
+        return self._start_worker(
+            lambda: prepare_send_payload(snapshot, on_progress=progress.step),
+            stall=prepare_wait.stall_window(), progress=progress,
+            stall_reason=prepare_wait.timeout_reason(
+                count, prepare_wait.stall_window()),
+            tooltip="正在读附件（大文件 / PDF / Word 要一两秒）；界面照常能用。",
+            on_error=lambda exc: AttachmentSendPayload(
+                error=f"附件没能读完（{type(exc).__name__}）", paths=snapshot))
+
+    def _run_on_worker(self, work) -> _PrepareOutcome:
+        """把一段**与附件取材无关**的活交给 worker 做完再回来。
+
+        谁用它：`harness_lane` 的装配上下文 / 附件入工作区 / 记账 / 清理 / 重试。这些活
+        没有"多久算迟到"的物理依据——一次上下文装配正常在几十毫秒量级，"慢"只可能是
+        机器被占着。给它们套一个墙钟上限，等于把"机器慢"判成"附件准备超时"再把整句话
+        吞掉；2026-12-12 成片失败的直接原因就是这一条（纯文本续作也走了那条等待）。
+
+        所以这里**不设墙钟上限**：只由取消收手（关窗 / 停止 / 切会话），worker 立起完成
+        事件之后立刻回来。等待仍然在事件循环里（界面不卡），口径见 `prepare_wait`。
+        """
+        if self._prepare_job is not None or harness_lane_mod.prepare_worker_active(self):
+            return _PrepareOutcome(reason=PREPARE_BUSY_TEXT,
+                                   kind="busy", retryable=True)
+        return self._start_worker(
+            work, stall=None, tooltip="正在装配这一轮；界面照常能用。")
+
+    def _start_worker(self, work, *, stall: float | None, progress=None,
+                      stall_reason: str = "", tooltip: str = "",
+                      on_error=None) -> _PrepareOutcome:
+        """一条短命 worker + 一次嵌套等待的**唯一实现**（上面两个入口共用）。
+
+        `work` 是零参可调用（在 worker 线程上跑），**先立完成事件再发信号**：信号是同
+        线程 `emit`，Qt 不因此唤醒事件循环，靠它收口会一直坐到墙钟（见 `prepare_wait`
+        的纪律 A）。`on_error` 把 worker 的异常变成这一路自己的形状：附件取材要一句人话
+        载荷，通用工作维持原来的异常透传。
+
+        `stall` 是**空闲阈值**（不是整段墙钟，见 `prepare_wait` 的纪律 B）：`progress`
+        每动一次它就续期，只有连续 `stall` 秒毫无进展才判卡住。`stall=None` = 不设墙钟
+        （通用工作，纪律 C）。
+        """
+        import threading  # 与 `undo_turn` / `_begin_command_confirmation` 同一口径
+
         self._prepare_interrupt = ""
         self._prepare_seq += 1
         token = self._prepare_seq
-        hop = _PrepareHop()
+        hop = _PrepareHop(self)
         hop.finished.connect(
             self._on_attachments_prepared, Qt.ConnectionType.QueuedConnection)
+        post_finished = qt_delivery.channel(hop, "finished")
         job = {"token": token, "payload": None, "hop": hop,
-               "context": self._prepare_context()}
+               "context": self._prepare_context(),
+               "done": threading.Event(), "result": None, "progress": progress}
         self._prepare_job = job
-        previous = (self.state_text(), str(self.state_label.property("state") or ""))
-        self._set_state(
-            PREPARE_STATE_TEXT, kind="busy",
-            tooltip="正在读附件（大文件 / PDF / Word 要一两秒）；界面照常能用。")
+        previous = (getattr(self, '_pending_status', None) or self.state_text(),
+                    str(self.state_label.property("state") or ""))
+        self._set_state(PREPARE_STATE_TEXT, kind="busy", tooltip=tooltip)
 
-        def work() -> None:
+        # 关窗/切会话时的"还有活没跑完"判据（`harness_lane.prepare_worker_active` 读它）。
+        # 先建再起线程：`run` 闭包把它取成局部名，晚一轮的任务换掉属性也不会漏 set。
+        finished = self._prepare_worker_finished = threading.Event()
+
+        def run() -> None:
             try:
-                payload = prepare_send_payload(snapshot)
-            except Exception as exc:  # noqa: BLE001 - worker 里任何异常都变成一句人话
-                payload = AttachmentSendPayload(
-                    error=f"附件没能读完（{type(exc).__name__}）", paths=snapshot)
-            hop.finished.emit(payload, token)
-
-        import threading  # 与 `undo_turn` / `_begin_command_confirmation` 同一口径
-
-        threading.Thread(
-            target=work, name="assistant-attach-prepare", daemon=True).start()
-        payload = self._await_prepared(job)
+                payload = work()
+            except Exception as exc:  # noqa: BLE001 - worker 里任何异常都变成一句话
+                payload = on_error(exc) if on_error is not None else exc
+            job["result"] = payload
+            job["done"].set()          # 判据：先立事件，等待方那一拍就能看见
+            finished.set()             # "还有活在跑"的闸跟着放（与旧实现同一顺序）
+            post_finished(payload, token)   # 快通道：能唤就唤，唤不醒也不影响收口
+        self._prepare_worker = threading.Thread(
+            target=run, name="assistant-attach-prepare", daemon=True)
+        self._prepare_worker.start()
+        done = prepare_wait.await_completion(
+            job, interrupt=lambda: self._prepare_interrupt, stall=stall,
+            owner=self, on_stall=self._on_prepare_deadline)
         self._prepare_job = None
         if not send_prep_mod.context_matches(job.get("context"), self._prepare_context()):
             # 会话已经被切走（新建 / 侧栏选中 / 重开）：这一句不属于眼前这份输入，
             # 结果到没到都一样不派发（材料随 worker 线程结束释放，输入区与草稿不动）。
             return self._stale_outcome(previous)
-        if payload is None:
-            reason = self._prepare_interrupt or PREPARE_TIMEOUT
+        if self._prepare_interrupt and self._prepare_interrupt != PREPARE_TIMEOUT:
             # 关窗之后状态行没人看，但把 kind 交给调用方仍然一致地与它说的那件事相符。
-            return _PrepareOutcome(
-                reason=reason,
-                kind=STATE_FAILED if reason == PREPARE_TIMEOUT else "stopped")
+            return _PrepareOutcome(reason=self._prepare_interrupt, kind="stopped",
+                                   retryable=True)
+        if not done:
+            return _PrepareOutcome(reason=stall_reason or PREPARE_TIMEOUT,
+                                   kind=STATE_FAILED, retryable=True)
         # 取材成功：状态行还原成准备之前那一句（随后派发会写成「正在处理…」）。
         self._set_state(previous[0], kind=previous[1])
-        return _PrepareOutcome(payload=payload)
+        return _PrepareOutcome(payload=job["result"])
 
     def _prepare_context(self) -> tuple:
         """这一份输入的**身份**：哪条会话 + 第几代输入区（见 `_composer_epoch`）。"""
@@ -5843,36 +5565,6 @@ class AssistantPanel(
         return _PrepareOutcome(
             reason=PREPARE_CONTEXT_SWITCHED, kind="stopped", stale=True)
 
-    def _await_prepared(self, job):
-        """在事件循环里等这一个准备任务回来；→ payload 或 None（被中断/超时）。
-
-        等待是**真的在事件循环里睡**，不是空转：`QEventLoop.exec()` 把控制权交给 Qt
-        （重绘 / 输入 / 桌宠心跳照常跑，CPU 不涨），worker 的排队信号一到就 `quit()`。
-        超时由一个**一次性**定时器兜底（每次发送一个、跑完就停，不是常驻定时器）。
-
-        别把它写成 `while ...: processEvents(...)`：队列空的时候 `processEvents` 立刻
-        返回，那个形状是**空转**（实测：300 ms 的等待烧掉 281 ms CPU）。这条注释就是
-        为了不让下一个人把它改回去。
-        """
-        from PySide6.QtCore import QEventLoop, QTimer
-
-        if job["payload"] is not None or self._prepare_interrupt:
-            return job["payload"]
-        loop = QEventLoop()
-        job["loop"] = loop
-        guard = QTimer(self)
-        guard.setSingleShot(True)
-        guard.setInterval(int(ATTACHMENT_PREPARE_TIMEOUT * 1000))
-        guard.timeout.connect(self._on_prepare_deadline)
-        guard.start()
-        try:
-            loop.exec()
-        finally:
-            guard.stop()
-            guard.deleteLater()
-            job.pop("loop", None)
-        return job["payload"]
-
     @staticmethod
     def _release_prepare_loop(job) -> None:
         """把等在这一个任务上的事件循环叫醒（结果到了 / 被取消 / 超时，都走这里）。"""
@@ -5881,7 +5573,9 @@ class AssistantPanel(
             loop.quit()
 
     def _on_prepare_deadline(self) -> None:
-        """等待超时：这一句不发，并让等待立刻收手（原因由调用方如实上屏）。"""
+        """**连续没有进展**到点（空闲阈值，不是整段墙钟）：这一句不发，并让等待立刻
+        收手（原因由调用方如实上屏；`Progress` 一动这个阈值就续期，见 `prepare_wait`）。
+        """
         self._prepare_interrupt = PREPARE_TIMEOUT
         self._release_prepare_loop(self._prepare_job)
 
@@ -5979,7 +5673,7 @@ class AssistantPanel(
             return False
         display_text = text or "请查看附件"
         if attachment_names:
-            display_text += "\n\n附件：" + "、".join(attachment_names)
+            display_text += attachment_ref_mod.display_block(attachment_names)
         request_text = text or "请分析这些附件。"
         if payload.prompt:
             request_text += "\n\n" + payload.prompt
@@ -6307,7 +6001,8 @@ class AssistantPanel(
         return request_id
 
     def _send_text(self, text: str, *, clear_input: bool = False,
-                   parse_commands: bool = True, attachment_paths=None) -> bool:
+                   parse_commands: bool = True, attachment_paths=None, original_user_text=None,
+                   prior_attachment_refs=(), queue_owner=None) -> bool:
         """一条回合的发送主体（手打与「重试」共用）。返回这一轮是否真的派出去了。
 
         附件是**本条消息的一部分**（与 AI 对话同一条口径，`pet/chat/widgets.py::ChatComposer`）：
@@ -6328,7 +6023,13 @@ class AssistantPanel(
         然后把校验 + 文本/ZIP/OOXML/PDF/图片 base64 整段交给 worker
         （`_prepare_attachments`）；等待期间事件循环照常跑。取回来的是纯数据
         （`AttachmentSendPayload`），装配与派发仍在 GUI 线程——不跨线程建 Qt 对象。
+
+        `prior_attachment_refs` 只有「重试」会传：那是被重做那一轮的账本引用，用来
+        保住附件身份（粘贴图的快照语义不因为这次路径是快照文件就丢掉）。
         """
+        composer_revision = self.input.document().revision() if clear_input else None
+        if original_user_text is None and clear_input:
+            original_user_text = text
         text = str(text or "").strip()
         # 快照就是这一轮的附件集合：之后用户往托盘里加/减文件不会改变这一句的内容。
         # `attachment_paths` 给的是**队列派发**那一次带进来的那一份（托盘早已空着）。
@@ -6371,17 +6072,15 @@ class AssistantPanel(
             self._show_attachment_problem(str(payload.error), kind=NOTICE_KIND_ATTACHMENT)
             self._stash_draft()  # B1b 时机 6
             return False
-        self.refresh_status()
-        # 首次发送要用的两条只读查询（provider 配置 / 执行器装配）在这里兜一次：
-        # 预热完成与用户按下发送之间隔着一次 80 ms 轮询，可能正好被抢在缝里。幂等。
-        self._ensure_lookup_warm()
-        if self._handle_remember(text):
+        if not self._status_refreshed:
+            self.refresh_status()
+        if self._handle_remember(text) is not None:
             # 这句话已经变成一条记忆指令（输入区已清空）：这份草稿作废。
             self._stash_draft()
             return False
         display_text = text or "请查看附件"
         if attachment_names:
-            display_text += "\n\n附件：" + "、".join(attachment_names)
+            display_text += attachment_ref_mod.display_block(attachment_names)
         request_text = text or "请分析这些附件。"
         if payload.prompt:
             request_text += "\n\n" + payload.prompt
@@ -6389,13 +6088,29 @@ class AssistantPanel(
         # R2-Wiring：换引擎就换整条发送路径。位置在命令分叉 / `记住：` / 附件取材**之后**：
         # 前两者是本地动词（换引擎也要照旧），后者给出的文本附件正文与图片清单正是 Harness
         # 上下文要映射的东西（图片没法用线缆表达，接线层会当面说，不静默丢）。
-        lane = harness_lane_mod.dispatch_lane_for(self)
+        if queue_owner is not None and queue_owner != self._composer_owner():
+            return False
+        lane, refusal = harness_lane_mod.send_lane(self)
+        if refusal:
+            # 引擎**开着**却拿不到接线（构造异常 / 面板已收口）：这一轮不派发。
+            # 退回旧引擎会把同一句话交给另一个引擎执行（另一份会话、另一套工具授权、
+            # 另一条审计），而界面上看不出换了——那条路就是本批修掉的断链。
+            self._set_state(refusal, kind=STATE_FAILED)
+            self._stash_draft()  # B1b 时机 6：没发出去的这一句，草稿必须还在
+            return False
         if lane is not None:
+            # Harness 跳过旧回合装配，因此首帧前发送要在这里同步注册执行器。
+            self._ensure_exec_runtime()
             # 交原话：附件正文由接线层追加一次（两处都拼会重复注入同一段文件内容）；
             # 快照也一起交过去：附件进工作区、记账、成功后清场认的都是**这一份**。
-            return lane.send_text(text, display_text=display_text,
-                                  attachment=payload, clear_input=clear_input,
-                                  attachment_paths=attachment_paths)
+            with self._submitting_editor(composer_revision, attachment_paths) as submission:
+                submission.accepted = lane.send_text(
+                    text, display_text=display_text, attachment=payload, clear_input=clear_input,
+                    attachment_paths=attachment_paths,
+                    original_user_text=original_user_text if text else None,
+                    composer_revision=composer_revision,
+                    prior_refs=prior_attachment_refs, queue_owner=queue_owner)
+            return submission.accepted
         # 每回合新建一个：票据跟着回合走，旧回合的桥接对象不许把问题送进新回合。
         ask_bridge = self._make_ask_bridge()
         write_bridge = self._make_write_bridge()
@@ -6424,7 +6139,8 @@ class AssistantPanel(
         # 托盘——准备期间用户还能往托盘里再加文件，那些没进这一轮的请求。
         self._record_turn_attachments(
             turn_id=str(plan.user_message.message_id or ""),
-            text=text, display_text=display_text, paths=attachment_paths)
+            text=text, display_text=display_text, paths=attachment_paths,
+            prior_refs=prior_attachment_refs)
 
         def _prepare_composer() -> None:
             # Astra P1：清场也认同一份快照。准备期间用户可能又打了字、又拖了文件；
@@ -6438,7 +6154,7 @@ class AssistantPanel(
 
         attachment_refs = list(self.attachment_paths)
         # B1b：派发失败要把字还回输入区，连光标一起还（`setPlainText` 会把它打回行首）。
-        composer_cursor = self.input.textCursor().position()
+        composer_cursor = self._composer_state()[1]
         # P2 接线（working）：**真派发之前**发一条"桌宠在干活"。放在这里而不是"按下
         # 发送"那一层，是因为本方法是三个入口（手打 / 重试 / 预热就绪补发）共用的唯一
         # 真派发点，而忙时插话根本走不到这里（`send_message` 先分叉给 steering）——
@@ -6472,37 +6188,52 @@ class AssistantPanel(
         self._stash_draft()
         return True
 
-    def _handle_remember(self, text: str, *, shown: str = "") -> bool:
+    def _handle_remember(self, text: str, *, shown: str = "") -> RememberResult | None:
         """「记住：…」是**本地指令**，不发给模型（与 AI 对话同一口径）。
 
-        返回 True 表示这条输入已经被指令吃掉（不再走回合装配）。
+        返回结构化回执表示这条输入已经被指令吃掉（不再走回合装配）；不是记忆指令
+        返回 None。
 
         ``shown`` 只改**显示**：`/remember x` 走同一条内核，但气泡与会话里留的是用户
         打的那一行（`/remember x`），不是合成出来的 `记住：x`。语义、落盘、凭据闸、
-        去重全在下面这一份里，一个字都没复制。
+        去重全在下面这一份里，一个字都没复制；状态行取结构化的 ``state_text``，
+        不按气泡文案子串猜成功。
         """
         from ..chat.memory import parse_remember_command
         # 启动第二刀：记忆指令/钉记忆是**用户动作**才走的路径，两个入口各自函数级 import
         # （`pet.assistant.notes` 会带进 `pet.chat.memory` → `pet.proactive`）。
         from . import notes as notes_mod
 
+        if self._runtime_busy():
+            result = notes_mod.RememberResult(
+                notes_mod.REMEMBER_REJECTED, REMEMBER_BUSY_TEXT)
+            self._set_state(result.reply)
+            return result
         command = parse_remember_command(text)
         if command is None:
-            return False
+            return None
         display = shown or text
-        reply = notes_mod.remember(session_view.memory(self.config), str(command))
-        self._add_bubble(ROLE_USER, display)
-        self._add_bubble(ROLE_ASSISTANT, reply)
-        self._append_turn_to_session(display, reply)
-        self._set_state("已记下" if "记住" in reply else "没记下")
+        origin = session_view.ORIGIN_COMMAND
+        result = notes_mod.remember(session_view.memory(self.config), str(command))
+        self._add_bubble(ROLE_USER, display, origin=origin)
+        self._add_bubble(ROLE_ASSISTANT, result.reply, origin=origin)
+        self._append_turn_to_session(display, result.reply, origin=origin)
+        self._set_state(result.state_text)
         self.set_input_text("")
         # 指令是本地操作、不发给模型：挂着的附件随之清空（与聊天窗同一口径）
         self.attachments.clear_attachments()
-        return True
+        return result
 
-    def _append_turn_to_session(self, user_text: str, reply: str) -> None:
-        """把一问一答写进助手会话（本地指令也要在历史里看得见；不属于某一轮，盖当前活动分支）。"""
-        messages = [ChatMessage(ROLE_USER, user_text), ChatMessage(ROLE_ASSISTANT, reply)]
+    def _append_turn_to_session(self, user_text: str, reply: str, *, origin: str = "") -> None:
+        """把一问一答写进助手会话（本地指令也要在历史里看得见；不属于某一轮，盖当前活动分支）。
+
+        ``origin`` 原样落到消息上：本地命令（`/remember`/`/help`）入历史的是用户打的
+        原始命令，并带真实归属，供重试跳过、提示词过滤与 UI/QSS 消费。
+        """
+        messages = [
+            ChatMessage(ROLE_USER, user_text, origin=origin),
+            ChatMessage(ROLE_ASSISTANT, reply, origin=origin),
+        ]
         if not self._persist_messages(messages, run_id=""):
             self._note_save_failure()
             return
@@ -6542,15 +6273,19 @@ class AssistantPanel(
         P0-2：按停止时如果还在等附件取材，那一句**不发出去**（`_prepare_interrupt`
         立起来，等待方立刻收手），已经派发出去的回合才走下面这套取消。
         """
+        self.goal_autocontinue.user_stop()
         # W9-UX：停止优先于队列——队列保留，但不再自动派发（用户的消息一个字都不丢）。
         self.hold_queue()
+        # P0-3：停止也优先于「等收口再自动开始」的那份批准——先撤槽位并留可见说明，
+        # 否则收口的 `singleShot` 仍会把用户刚叫停的计划派发出去。计划本身不动。
+        self._drop_pending_plan_start()
         if self._undo_job and (stop_undo := getattr(self._undo_job.get("sink"), "cancel", None)):
             stop_undo()
             return
         if self._prepare_job is not None:
             self._cancel_attachment_prepare(PREPARE_STOPPED)
         lane = getattr(self, "_harness_lane", None)   # R2-Wiring：Harness 的停止
-        if lane is not None and lane.turn is not None:
+        if lane is not None and (lane.turn is not None or lane.has_active_dispatch()):
             lane.cancel()
             return
         if not self._busy:
@@ -6831,7 +6566,9 @@ class AssistantPanel(
             self._set_state(state_text, kind=kind, tooltip=tooltip)
         if bubble is not None and terminal_report.is_inconclusive(report.code):
             # 「没人判过」按它自己那一档收口：节点说「未判定」，结论行**只写这一次**
-            # （C3 评审批 B P3；四值仍是 failed，没有第五个终态）。
+            # （C3 评审批 B P3；这一支同时接第四态 `verification_inconclusive`（outcome
+            # 仍是 failed）与第五终态 `delivered_unverified`（不落四值，outcome 是空串），
+            # 两档各取 `terminal_report` 自己那句，措辞不在这里写）。
             bubble.inconclusive(report.headline or report.state_text, report.detail,
                                 state=report.state_text)
         elif bubble is not None and report.headline:
@@ -6920,6 +6657,8 @@ class AssistantPanel(
         # 停止优先：先收口队列（未注入的再也不许生效），再收尾界面。
         # W9-UX：回合队列同样"停止优先"——保留、但不许自动派发下一条。
         self.hold_queue()
+        # 终态自己也可能先到（不是从这里按的停止）：同一处清槽位，收口时不再派发。
+        self._drop_pending_plan_start()
         self._cancel_steering()
         bubble = self._active_bubble()
         reasoning, activity = "", []
@@ -7138,7 +6877,8 @@ class AssistantPanel(
         if publish is not None:
             publish()
         self._notify_delivery(turn_id, state)
-        if self._active_request_id is None and not self._delivery_barriers:
+        if self._active_request_id is None and (
+                not self._delivery_barriers or state.get("verdict") is not None):
             self._set_busy(False)
             if state["session_id"] == self._current_session_id():
                 verdict = state.get("verdict")
@@ -7252,15 +6992,9 @@ class AssistantPanel(
         if self._prepare_job is not None:
             return True
         lane = getattr(self, "_harness_lane", None)   # R2：Harness 回合也算活儿
-        return bool(lane is not None and lane.turn is not None)
-
-        check = getattr(self._service, "has_running_workers", None)
-        if callable(check):
-            try:
-                return bool(check())
-            except RuntimeError:
-                return False
-        return False
+        if lane is not None and (lane.turn is not None or lane.has_active_dispatch()):
+            return True
+        return has_running_workers(self._service)
 
     def _hide_while_busy(self) -> None:
         """忙时关窗：只隐藏。不 stop、不 supersede、不摘线、不排删除。"""
@@ -7284,6 +7018,7 @@ class AssistantPanel(
         P0-2：正在等附件取材的那一句**不再发出去**——窗口已经不见了，往一个没人看的
         窗口里派发回合是"把结果投进一个已经不要它的回合"。
         """
+        self._cancel_warm_send()
         self._cancel_attachment_prepare(PREPARE_CLOSED)
         try:
             self._stash_draft()
@@ -7321,33 +7056,43 @@ class AssistantPanel(
         except RuntimeError:
             pass
 
-    def _finalize_release(self) -> None:
-        """deleteLater 前统一交接草稿、注销并摘链；自动隐藏释放还要清 entry 槽。"""
+    def _finalize_release(self) -> bool:
+        """deleteLater 前统一交接草稿、注销并摘链。自动释放提交后才通知 entry 清槽。
+
+        队列或仍有内容的编辑区未能交接时，保留窗口和服务连接。
+        """
+        if self.queue_count() and not self.flush_queue_to_input().ok:
+            self._cancel_deferred_release()
+            return False
+        self._queue_flush_blocked = False
+        if not self._stash_draft() and (self.input_text() or self.attachment_paths):
+            self._cancel_deferred_release()
+            return False
         live_panels.unregister(self)
         # 启动第二刀：销毁已提交 = 预热轮询定时器跟着死，那句"等引擎装好再发"再没有
         # 第二次机会。它不是用户的输入（输入原文由下面的 `_stash_draft` 交给草稿账本），
-        # 所以这里只把标志清掉，不留一个永远不会兑现的 True。
-        self._send_when_ready = False
+        # 所以这里只丢弃发送意图。
+        self._send_when_ready = None
         self._stash_settings_draft()
-        # B1b 时机 5：销毁已经提交，输入区里的东西再没有第二次机会——这里是
-        # `_release()`（关窗）与延迟释放（隐藏后 end-of-turn）共同经过的那一点。
-        self._stash_draft()
         self._release_service_links()
+        return True
+
+    def _notify_release_committed(self) -> None:
         if self._deferred_release and not self._release_notified:
             self._release_notified = True
             # busy hide 本身不发 finished；现在真正销毁才发，entry 同步清槽。
             self.finished.emit(0)
 
-    def _release(self) -> None:
+    def _release(self) -> bool:
         """关窗收口：先把草稿交出去，再停，最后交给 lifecycle 判"现在删还是等 worker 退"。
 
         幂等（`_release_scheduled` 在 lifecycle 里钉一次），所以 `done()`、
         `closeEvent()` 与自绘的关闭按钮都调它是安全的。
 
-        **草稿不许静默丢**（复审 P1-3）：关窗会连抽屉控件一起销毁，所以先把"还没保存的
-        控件值"交给进程级暂存（`AssistantSettingsDrawer.stash_pending`）——同一个进程里
-        下一次打开助手时，抽屉把它填回控件并继续显示「有未保存的改动」。它不写盘、不带
-        进配置，生命周期就是"本次运行"。
+        **设置页是即时写入**：控件没有「还没保存」的设置草稿要交接；模型文档的排队
+        写入由独立存活的 `ai_settings_writer.ModelWriteController` 在窗口销毁后继续
+        收口。关窗仍调用 `_stash_settings_draft`：它不移交控件草稿，但会把真实配置
+        连接租约交给写盘控制器，最后一笔结算后再释放。
 
         **在途附件取材时不销毁**（W70）：关窗可以从取材的嵌套事件循环里进来（等附件的
         时候用户点了关闭并确认），那一刻当场销毁会把已删除的对象留给还没返回的等待方；
@@ -7355,13 +7100,22 @@ class AssistantPanel(
         """
         self._hidden_while_busy = False
         self._deferred_release = False
-        self._finalize_release()
+        if not self._finalize_release():
+            self._release_scheduled = False
+            self._release_committed = False
+            return False
         # D12 接线：关窗就取消在途查询（worker 是 daemon，迟到的结果按令牌丢掉）。
         if self._search_controller is not None:
             try:
                 self._search_controller.shutdown()
             except Exception:  # noqa: BLE001 - 收口路径不许抛
                 log.warning("关闭会话检索失败（已忽略）", exc_info=True)
+        side_question = getattr(self, "_side_question", None)
+        if side_question is not None:
+            try:
+                side_question.shutdown()
+            except Exception:  # noqa: BLE001 - 旁路收口不许拦住关窗
+                log.warning("关闭旁路问答失败（已忽略）", exc_info=True)
         # D3 接线：关窗把这一会话的活动任务结算成「已取消（关窗）」并放开内存
         # （磁盘上那份仍在——重开的面板读得回）。
         self._shutdown_jobs()
@@ -7383,11 +7137,16 @@ class AssistantPanel(
             # 先藏起来（草稿与 `finished` 照旧），销毁交给既有的「隐藏后延迟释放」：
             # `_settle_prepare_release` 在取材收尾之后再判一次。
             self._hide_while_busy()
-            return
+            return True
         release_window_when_idle(self, self._service)
+        return True
 
     def _stash_settings_draft(self) -> None:
-        """把设置抽屉里还没保存的草稿交给进程级暂存（关窗路径专用，不许抛）。"""
+        """调用设置抽屉的 `stash_pending` 兼容入口（关窗路径专用，不许抛）。
+
+        设置页已即时写入，这里不移交控件草稿；`stash_pending` 会把真实配置连接
+        租约交给 `ai_settings_writer.ModelWriteController`，随最后一笔写盘结算释放。
+        """
         drawer = getattr(self, "settings_drawer", None)
         stash = getattr(drawer, "stash_pending", None)
         if not callable(stash):
@@ -7402,7 +7161,8 @@ class AssistantPanel(
         if self.has_live_work():
             self._hide_while_busy()
             return
-        self._release()
+        if not self._release():
+            return
         super().done(result)
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt 命名)
@@ -7478,6 +7238,17 @@ class AssistantPanel(
             ("plan", self._command_plan),
             ("remember", self._command_remember),
             ("workspace", self._command_workspace),
+            ("effort", self._command_effort),
+            ("mode", self._command_mode),
+            ("resume", self._command_resume),
+            ("fork", self._command_fork),
+            ("rewind", self._command_rewind),
+            ("compact", self._command_compact),
+            ("goal", self._command_goal),
+            ("locale", self._command_locale),
+            ("expert", self._command_expert),
+            ("workflow", self._command_workflow),
+            ("btw", self._command_btw),
             ("help", self._command_help),
         ):
             self._commands.bind(name, handler)
@@ -7496,14 +7267,15 @@ class AssistantPanel(
         每字符调一次（候选面板开着时）：只有一次单字段 dataclass 构造（实测 0.80 µs），
         不读盘、不建控件、不碰配置——`suggest` 的性能预算见报告 §四。
         """
-        return commands_mod.CommandState(busy=bool(self._busy))
+        return commands_mod.CommandState(busy=self._runtime_busy())
 
     # ---- 全部命令的真实绑定 -----------------------------------------------
     def _command_new(self, _call):
         reason = self.new_session_disabled_reason()
         if reason:
             return reason
-        self.new_session()
+        if not self.new_session():
+            return "没开新对话：当前草稿没保存下来（输入与附件还在）"
         return "开了新对话（上一段还在历史里）"
 
     def _command_clear(self, _call):
@@ -7537,6 +7309,12 @@ class AssistantPanel(
         return f"只挂上了 {len(accepted)} 个（其余的不符合附件规则，原因见提示条）"
 
     def _command_stop(self, _call):
+        if self._undo_job is not None:
+            sink = self._undo_job.get("sink")
+            self.stop_message()
+            if callable(getattr(sink, "cancel", None)):
+                return "正在停止撤回…"
+            return "撤回还在后台做完，不能中途停"
         if not self._busy and self._prepare_job is None:
             return "这一轮没在跑，没有可停的"
         self.stop_message()
@@ -7548,6 +7326,8 @@ class AssistantPanel(
     def _command_retry(self, _call):
         if self._busy:
             return "这一轮还在跑，等它结束再重试"
+        if self._undo_job is not None:
+            return "上一次撤回还没做完，等它一下再重试"
         if not self.last_user_text():
             return "还没有可以重发的上一句"
         return "又发了一次" if self.retry_last_turn() else "这次没发出去（原因见提示条）"
@@ -7583,17 +7363,31 @@ class AssistantPanel(
             # 继承过去（它会撤到卡上那一轮，而不是"最近一轮"）。
             self._pending_rewind_turn = ""
             return _UNDO_RUNNING_TEXT
-        return self.rewind_precheck(self._undo_target_turn())
+        context = self._composer_context()
+        said = self.rewind_precheck(self._undo_target_turn())
+        if self._composer_context() != context:
+            self._pending_rewind_turn = ""
+            return "会话已切换，这次没有撤回"
+        if said:
+            # 预检拒绝了：卡上那一轮的待办 id 不能留到下一句手动 `/undo` 上；
+            # 预检通过（空串）时保留它，等确认卡允许之后由 `undo_turn` 消费。
+            self._pending_rewind_turn = ""
+        return said
 
     def _undo_target_turn(self) -> str:
         """卡片指定的回合优先，其次是当前会话的最近一轮。"""
         lane = getattr(self, "_harness_lane", None)
         latest = getattr(lane, "latest_rewind_turn", None)
         harness_turn = latest() if latest else getattr(lane, "rewind_turn", "")
-        return str(self._pending_rewind_turn or "").strip() or harness_turn or self.last_turn_id()
+        pending = str(self._pending_rewind_turn or "").strip()
+        if session_presence.borrowed_source_mismatch(self) and pending and not pending.startswith("turn:"):
+            pending = ""
+        return pending or harness_turn or self.last_turn_id()
 
     def last_turn_id(self) -> str:
         """最近一条用户消息的 id——回合的身份（`/undo`、快照目录、卡上的撤回都用它）。"""
+        if session_presence.borrowed_source_mismatch(self):
+            return ""
         for message in reversed(session_view.visible_messages(self.config, self.session)):
             if message.role == ROLE_USER and str(message.message_id or ""):
                 return str(message.message_id)
@@ -7609,6 +7403,8 @@ class AssistantPanel(
         execution_rewind = getattr(lane, "rewind_for", None)
         if execution_rewind and turn.startswith("turn:"):
             return execution_rewind(turn)
+        if session_presence.borrowed_source_mismatch(self):
+            return None
 
         from . import turn_rewind
 
@@ -7656,34 +7452,196 @@ class AssistantPanel(
         不复制一份 notes 逻辑（`_handle_remember` 里已有凭据闸、去重、上限、会话落盘）：
         这条命令的全部工作就是"把参数交回那条既有路径"。`shown=` 让气泡与会话里留的是
         用户打的那一行，而不是合成出来的「记住：…」——回看历史时两者不该长得不一样。
+        回合运行中（或后台撤回中）一律拒绝：本地指令不能改正在跑的会话对象与附件。
         """
+        if self._runtime_busy():
+            return REMEMBER_BUSY_TEXT
         text = str(call.argument or "").strip()
         if not text:
             return "要记什么？写成 /remember 你的偏好，比如 /remember 我的周报都放桌面"
-        self._handle_remember(f"记住：{text}", shown=f"/remember {text}")
-        return "已记下（本地，没有发给模型）"
+        shown = str(getattr(call, "text", "") or "").strip() or f"/remember {text}"
+        result = self._handle_remember(f"记住：{text}", shown=shown)
+        if result is None:
+            return "这条没法当成记忆指令。"
+        return result.state_text
 
     def _command_workspace(self, call):
         """`/workspace`：只回答"现在这些闸门是什么"，**一个配置键都不写**。
 
-        为什么不给"跳到设置页那一行"：设置页只有 `activate()` 与 `section_titles()`
-        （`pet/assistant/settings.py`），**没有**按行定位的入口；造一个深链是新机制，
-        还会在"抽屉懒建 / 草稿未保存"两个既有语义上开新口子。所以这里降级成一句
-        只读回执：说清写文件落在哪、去哪儿改，**不假装跳转**。
-
-        「能读哪些目录」「免确认档位」两句先不加：它们要读 `exec_trust` + 额外可读目录
-        列表（`agent_write.py` 两千多行），为一句回执把重模块拉进构造期不划算。
+        读的是 `workspace_facts_now()`（与顶栏/保存工作区同一份真源），不直接读旧引擎
+        的 `chat_agent_write_root`；改它的现行入口是顶栏的「工作区」菜单。
         """
-        root = str(self.config.get("chat_agent_write_root", "") or "").strip()
-        shown = root or "（没设过：写文件会先问你要目录）"
-        return f"写文件落在：{shown}。改它去 /settings（位置 › 写入目录）。"
+        facts = self.workspace_facts_now()
+        if facts.writable and facts.write_root:
+            head = f"写文件落在：{facts.write_root}"
+        elif facts.writable:
+            head = "写能力开着，但没解析出写入目录"
+        else:
+            head = "写能力已关闭（只读），没有写入根"
+        parts = [head]
+        if facts.restart_pending and facts.exec_root:
+            parts.append(f"执行仍固定在：{facts.exec_root}（重启后生效）")
+        parts.append("改它点顶栏的「工作区」")
+        return "；".join(parts) + "。"
+
+    def _command_effort(self, call):
+        return command_center_mod.command_effort(self, call.argument)
+
+    def _command_mode(self, call):
+        return command_center_mod.command_mode(self, call.argument)
+
+    def _command_resume(self, call):
+        return command_center_mod.command_resume(self, call.argument)
+
+    def _command_fork(self, call):
+        return command_center_mod.command_fork(self, call.argument)
+
+    def _command_rewind(self, call):
+        return command_center_mod.command_rewind(self, call.argument)
+
+    def _command_goal(self, call):
+        from .goal_conversation import command_goal
+
+        return command_goal(self, call.argument)
+
+    def _command_locale(self, call):
+        return command_center_mod.command_locale(call.argument)
+
+    def _command_expert(self, _call):
+        return commands_mod.RUNTIME_DISABLED_REASON
+
+    def _command_workflow(self, _call):
+        return commands_mod.RUNTIME_DISABLED_REASON
+
+    def _compact_call(self):
+        call = getattr(self, "_compact_call_obj", None)
+        if call is None:
+            from .offthread import OffThreadCall
+
+            call = OffThreadCall(self)
+            call.settled.connect(self._on_compact_settled)
+            self._compact_call_obj = call
+        return call
+
+    def _compact_target(self):
+        from .harness_session import ENGINE_OFF, engine_mode
+
+        if engine_mode(self.config) == ENGINE_OFF:
+            return None, command_center_mod.COMPACT_UNSUPPORTED_TEXT
+        lane = getattr(self, "_harness_lane", None)
+        if lane is None:
+            lane, refusal = harness_lane_mod.send_lane(self)
+            if refusal:
+                return None, refusal
+        if lane is None:
+            return None, command_center_mod.COMPACT_UNSUPPORTED_TEXT
+        try:
+            assistant = lane.assistant()
+        except Exception as exc:  # noqa: BLE001 - 失败如实上屏
+            return None, f"执行引擎连接不可用：{exc}"
+        if assistant is None:
+            return None, "执行引擎连接尚未就绪，请稍后再试"
+        try:
+            owner = self._composer_owner()
+            session_id = str(getattr(owner, "session_id", "") or "")
+            branch_id = str(getattr(owner, "branch_id", "") or "")
+        except Exception:  # noqa: BLE001 - 退回本地会话 id，由助手层解析分支
+            session_id = self._current_session_id()
+            branch_id = ""
+        if not session_id:
+            return None, "没有当前会话，无法压缩"
+        return (assistant, session_id, branch_id), ""
+
+    def _command_compact(self, _call):
+        if self._runtime_busy():
+            return command_center_mod.COMPACT_BUSY_TEXT
+        if getattr(self, "_compact_request", None) is not None:
+            return command_center_mod.COMPACT_RUNNING_TEXT
+        target, refusal = self._compact_target()
+        if refusal:
+            return refusal
+        assistant, session_id, branch_id = target
+        self._compact_request = {"session_id": session_id}
+
+        def work():
+            try:
+                return {"kind": "result",
+                        "result": assistant.compact_session(
+                            session_id, branch_id=branch_id)}
+            except Exception as exc:  # noqa: BLE001 - 结构化回执交给 GUI 线程
+                return command_center_mod.compact_error_payload(exc)
+
+        self._compact_call().start(work)
+        return command_center_mod.COMPACT_PENDING_TEXT
+
+    def _on_compact_settled(self, result, error, _token):
+        if getattr(self, "_compact_request", None) is None:
+            return
+        self._compact_request = None
+        payload = ({"kind": "error", "error": error} if error else result)
+        text, kind = command_center_mod.compact_outcome(payload)
+        self._set_state(text, kind=kind)
+        if not kind:
+            self.refresh_usage()
+
+    def _command_btw(self, call):
+        """`/btw`：空参数优先本地恢复已缓存旁路（零模型调用），无缓存给用法；非空交给旁路后台处理。"""
+        question = str(getattr(call, "argument", "") or "").strip()
+        if not question:
+            if self.side_question_ui.restore():
+                return ""
+            return command_center_mod.USAGE_TEXT
+        from .side_question_wiring import PENDING_STATE_TEXT
+
+        controller = getattr(self, "_side_question", None)
+        accepted = bool(controller is not None and controller.ask(question))
+        return PENDING_STATE_TEXT if accepted else "旁路问答未开始（原因见旁路栏）"
+
+    def _side_question_target(self):
+        """解析 `/btw` 要用的当前 Harness 连接与线上会话（GUI 线程，不新建连接）。"""
+        from .side_question_wiring import SideQuestionTarget
+
+        lane = getattr(self, "_harness_lane", None)
+        if lane is None:
+            lane, refusal = harness_lane_mod.send_lane(self)
+            if refusal:
+                return None, refusal
+        if lane is None:
+            return None, "当前未启用 Harness 引擎，旁路问答需要执行引擎连接"
+        try:
+            assistant = lane.assistant()
+        except Exception as exc:  # noqa: BLE001 - 失败交给旁路栏陈述
+            return None, f"执行引擎连接不可用：{exc}"
+        if assistant is None:
+            return None, "执行引擎连接尚未就绪，请稍后再试"
+        try:
+            owner = self._composer_owner()
+            session_id = str(getattr(owner, "session_id", "") or "")
+            branch_id = str(getattr(owner, "branch_id", "") or "")
+        except Exception:  # noqa: BLE001 - 退回本地会话 id，由助手层解析分支
+            session_id = self._current_session_id()
+            branch_id = ""
+        if not session_id:
+            return None, "没有当前会话，无法回答旁路问题"
+        return SideQuestionTarget(
+            assistant=assistant, session_id=session_id, branch_id=branch_id), ""
+
+    def _cancel_side_question(self) -> None:
+        controller = getattr(self, "_side_question", None)
+        if controller is not None:
+            controller.cancel()
 
     def _command_help(self, call):
-        text = commands_mod.render_help(self._commands, name=call.argument or "")
-        # 帮助是**给眼睛看的内容**（全部命令 + 说明，今天十四行），塞进 12px 状态行会挤成一团：
-        # 上一条助手气泡，用户还能往上翻。只上屏、不写进会话——它不是对话内容，
-        # 写进去会让「重试」把 "/help" 当成一句话发给模型。
-        self._add_bubble(ROLE_ASSISTANT, text)
+        text = commands_mod.render_help(
+            self._commands, name=call.argument or "", state=self._command_state())
+        # 帮助是**本地命令消息**：原始命令 `/help` 与结果一起上屏并写进会话历史
+        # （origin=command），提示词历史与重试都跳过它们，绝不把帮助正文当对话发模型。
+        origin = session_view.ORIGIN_COMMAND
+        command_text = str(getattr(call, "text", "") or "").strip() or "/help"
+        self._add_bubble(ROLE_USER, command_text, origin=origin)
+        reply = self._add_bubble(ROLE_ASSISTANT, text, origin=origin)
+        reply.turn_header.set_activity("/help · 本地命令结果")
+        self._append_turn_to_session(command_text, text, origin=origin)
         return "帮助"
 
     # ---- 派发 -------------------------------------------------------------
@@ -7706,12 +7664,22 @@ class AssistantPanel(
         if owns_input:
             self.set_input_text("")
 
-        outcome = self._commands.invoke(
+        outcome = self._command_center.invoke(
             parsed, confirm_destructive=False, state=self._command_state())
         if outcome.status == commands_mod.STATUS_INCOMPLETE:
             # 只打了斜杠：弹候选、不执行、原文留着（用户还在打字）
             self._sync_slash_palette(force=True)
             self._set_state("挑一条命令：↑↓ 选，回车执行，Tab 补全，Esc 关掉")
+            return True
+        if outcome.status == commands_mod.STATUS_NEEDS_ARGUMENT:
+            # 必填参数没给：未执行，输入区原文保留（用户接着补参数），只把本地用法/提示上屏。
+            if owns_input:
+                original = parsed.text
+                self._palette_muted_for = original
+                self.set_input_text(original)
+                self._set_composer_cursor(draft_store_mod.utf16_length(original))
+            self._set_state(str(outcome.message or outcome.value or "缺少参数"))
+            self._stash_draft()
             return True
         if outcome.status == commands_mod.STATUS_UNKNOWN:
             # 认不出就不猜：不执行、原文逐字留着（好在上面改），给一句能照着改的提示
@@ -7805,11 +7773,13 @@ class AssistantPanel(
         return space if space >= slash_palette_mod.ROW_HEIGHT * 2 else 0
 
     def _palette_max_rows(self) -> int:
-        """这一窗高度下最多放几行（装不下就少放，页脚如实说"还有 N 条"）。"""
+        """这一窗高度下最多放几行（装不下就少放，分组标题也计入高度）。"""
         space = self._palette_space()
         if space <= 0:
             return slash_palette_mod.MAX_ROWS
-        rows = (space - 12 - 22) // (slash_palette_mod.ROW_HEIGHT + 1)
+        if not self._palette_candidates:
+            return slash_palette_mod.MAX_ROWS
+        rows = slash_palette_mod.fit_rows(self._palette_candidates, space)
         return max(1, min(slash_palette_mod.MAX_ROWS, int(rows)))
 
     def _position_slash_palette(self) -> None:
@@ -7855,28 +7825,35 @@ class AssistantPanel(
         return False
 
     def _complete_palette_selection(self) -> None:
-        """Tab：只补全（`/new`、吃参数的命令补成 `/attach `），**不执行**。"""
+        """Tab：只补全（命令声明的 `completion_text`），**不执行**。"""
         candidate = self._slash_palette.current()
         if candidate is None:
             self._close_slash_palette()
             return
-        spec = candidate.spec
-        target = spec.label + (" " if spec.takes_argument else "")
+        target = candidate.spec.completion_text
         self._palette_muted_for = target  # 先压住，再改文本（改文本会立刻触发同步）
         self.set_input_text(target)
-        self._set_composer_cursor(len(target))
+        self._set_composer_cursor(draft_store_mod.utf16_length(target))
         self._close_slash_palette()
 
     def _activate_palette_selection(self) -> None:
-        """回车 / 点击：先补全成命令名，再走**同一条**命令通道（语义只有一份）。"""
+        """回车 / 点击：必填参数只补全不发送；其余先补全成命令名再走同一条命令通道。"""
         candidate = self._slash_palette.current()
         self._close_slash_palette()
         if candidate is None:
             return
-        label = candidate.spec.label
+        spec = candidate.spec
+        if spec.argument_required:
+            # ARG_REQUIRED：Enter 只把 `completion_text` 放进输入区，等用户补参数。
+            target = spec.completion_text
+            self._palette_muted_for = target
+            self.set_input_text(target)
+            self._set_composer_cursor(draft_store_mod.utf16_length(target))
+            return
+        label = spec.completion_text
         self._palette_muted_for = label
         self.set_input_text(label)
-        self._set_composer_cursor(len(label))
+        self._set_composer_cursor(draft_store_mod.utf16_length(label))
         self.send_message()
 
     def _on_palette_activated(self, _name: str) -> None:
@@ -7892,9 +7869,35 @@ class AssistantPanel(
         """
         if self._busy:
             return "这一轮还在跑，先按停止再清空"
+        if self._undo_job is not None:
+            return UNDO_BLOCKS_CLEAR_TEXT
         session = self.session
-        messages = list(getattr(session, "messages", ()) or ())
-        if not messages:
+        lane, refusal = harness_lane_mod.send_lane(self)
+        if refusal:
+            return refusal
+        if lane is not None:
+            target = self._composer_owner().session_id
+            local = self._current_session_id()
+            blocked = lane.check_clear_pending(target)
+            if blocked:
+                return blocked
+            context = self._composer_context()
+            if not lane.invalidate_history(target, "clear"):
+                return "执行引擎未确认清空，这段对话没有清空"
+            # 线上历史借用本地面板。只有明确同源才可清本地消息并重载本地侧车。
+            borrowed = not local or target not in self._session_owners(local, lane) or not session.messages
+            if self._composer_context() != context:
+                return ("已清除这段对话及其跨回合纪要来源" if borrowed
+                        else "清空期间会话已切换，这段对话没有清空")
+            if borrowed:
+                self._composer_epoch += 1
+                self._session_generation += 1
+                self._clear_bubbles()
+                self._sync_header_title()
+                # 附件清理会进入嵌套事件循环，回来时可能已经是另一条会话。
+                self._discard_session_attachments(target, conversation=True)
+                return "已清除这段对话及其跨回合纪要来源"
+        elif not session.messages:
             return "这段对话本来就是空的，没有可清的内容"
         try:
             cleared = self.store.clear(session)
@@ -7904,11 +7907,11 @@ class AssistantPanel(
         if cleared is None:
             return "清空没写成（会话没保存成功），这段对话还在"
         self.session = cleared
-        # D4.5-A11：消息没了 → 那些轮次的附件副本与账本记录也不再有对应内容，一起收。
-        discarded = self._discard_session_attachments(
-            str(getattr(session, "session_id", "") or ""), conversation=True)
         self._load_session()
         self.refresh_sessions()
+        # 附件清理期间可以切会话，始终使用清空前的本地 id。
+        discarded = harness_lane_mod.discard_session_aliases(
+            self, session.session_id, lane, conversation=True)
         return attachment_lifecycle.cleared_sentence(discarded)
 
     def _begin_command_confirmation(self, parsed, question: str) -> None:
@@ -7945,12 +7948,14 @@ class AssistantPanel(
             risk_lines=tuple(part for part in (question, extra) if part),
         )
         broker = QtConfirmBroker(parent_provider=lambda: self)
-        hop = _ConfirmHop()
+        hop = _ConfirmHop(self)
         hop.decided.connect(
             self._on_command_confirmation_decided, Qt.ConnectionType.QueuedConnection)
+        post_decided = qt_delivery.channel(hop, "decided")
         self._confirm_pending = {
             "broker": broker, "hop": hop, "request_id": request_id, "parsed": parsed,
             "name": parsed.name,
+            "context": self._composer_context() if parsed.name == "clear" else None,
         }
         self._set_state(
             f"等你确认要不要{'撤回' if parsed.name == 'undo' else '清空'}…", kind="busy")
@@ -7967,7 +7972,7 @@ class AssistantPanel(
             except Exception:  # noqa: BLE001 - 确认面炸了按"没做"处理，不许穿进 GUI
                 log.exception("命令确认卡没有正常结束：%s", parsed.name)
                 answer = ""
-            hop.decided.emit(answer)
+            post_decided(request_id, answer)
 
         threading.Thread(
             target=wait_for_answer, name=f"assistant-{parsed.name}-confirm",
@@ -7992,11 +7997,13 @@ class AssistantPanel(
         """`/clear` 能不能清（原文案逐字保留：忙时 / 本来就是空的）。"""
         if self._busy:
             return "这一轮还在跑，先按停止再清空"
-        if not list(getattr(self.session, "messages", ()) or ()):
+        if self._undo_job is not None:
+            return UNDO_BLOCKS_CLEAR_TEXT
+        if not list(getattr(self.session, "messages", ()) or ()) and harness_lane_mod.send_lane(self)[0] is None:
             return "这段对话本来就是空的，没有可清的内容"
         return ""
 
-    def _on_command_confirmation_decided(self, decision: str) -> None:
+    def _on_command_confirmation_decided(self, request_id: str, decision: str) -> None:
         """确认卡的结论落到界面上（允许才真的动手，其余一律"没动"）。"""
         from ..agent_exec.confirm import (
             DECISION_ALLOW,
@@ -8006,10 +8013,13 @@ class AssistantPanel(
         )
 
         pending = self._confirm_pending
-        self._confirm_pending = None
-        if pending is None:
+        if pending is None or pending["request_id"] != request_id:
             return
+        self._confirm_pending = None
         parsed = pending["parsed"]
+        if parsed.name == "clear" and pending["context"] != self._composer_context():
+            self._set_state("会话已切换，这次没有清空")
+            return
         _title, _extra, denied = commands_mod.confirm_presentation(parsed.name)
         if decision == DECISION_ALLOW:
             # 二次确认通过之后重跑**同一条**命令（`confirm_destructive=True`）：
@@ -8017,7 +8027,7 @@ class AssistantPanel(
             outcome = self._commands.invoke(
                 parsed, confirm_destructive=True, state=self._command_state())
             said = outcome.value if isinstance(outcome.value, str) else ""
-            self._set_state(str(said or outcome.message or "已执行"))
+            self._set_state(said or outcome.message or "已执行")
         elif decision in (DECISION_DENY, DECISION_CANCELLED, DECISION_EXPIRED):
             self._pending_rewind_turn = ""
             self._set_state(denied)
@@ -8040,7 +8050,7 @@ class AssistantPanel(
         self._pending_rewind_turn = ""
         self._undo_seq += 1
         self._undo_job = None
-        self.stop_button.setVisible(self._busy)
+        self._sync_runtime_state()
         # 窗口已经收了：欠下的收口要碰的卡片也跟着销毁了，这份账单没有下一个现场可以交。
         # 那条快照就留在"未收口"，由下一次 `/undo` 如实说「未收口」（不猜、不假装收过）。
         self._rewind_owed = []

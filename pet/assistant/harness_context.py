@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
 """把现行**发送准备链**的上下文映射进 Harness 的提交载荷（R2-Wiring §5）。
 
-为什么需要这一层：Harness 的 `session.submit` 只认 `payload.text`（加上
-`verification` / `intentKind` / `budget*`）。而助手这一轮的"该看到什么"一直是由
+为什么需要这一层：Harness 优先读取 `payload.context` 的各段，旧提交仍可使用
+`payload.text`。助手这一轮的「该看到什么」一直是由
 `pet/assistant/prompt.py::build_assistant_messages` 决定的：人设 → 任务安全规则 →
 授权档位 → 工作区说明 → 跨回合工作记录 → 任务账本 → 恢复段 → 滚动摘要
 → 历史 → 角色域按需命中 → **时间块（永远最后一段）**。user/workspace 长期事实
 由 `crates/pet-harness/src/memory_inject.rs` 注入；角色命中只读同一服务，不读旧快照。
 
 所以映射只有一种诚实做法：**复用同一个装配函数**，把它产出的 messages 按会话协议
-摊平进 `payload.text`，同时把每一段的结构化副本放进 `payload.context`（供以后 R1
-打开结构化上下文时直接用，不用再改产品侧）。这样：
+摊平进 `payload.text`，同时把各段放进 `payload.context`。应用 C4 另标注其在
+`context.history` 中的 UTF-8 起点；普通历史和用户请求中的引用不会成为应用片段。这样：
 
 * 没有第二套运行时：本模块**不**装配 `AgentRuntime` / exec / journal / usage / spill，
   只做"读配置 + 读会话 + 拼字符串"的纯装配（工具执行在 Harness 的 kernel 里）；
@@ -22,17 +22,16 @@
   工作区相对路径；文本摘录（`attachment.prompt`）跟在它后面，两者不是一回事；
 * 每段字符数进 `sections`，`digest` 是摊平正文的 sha256 —— 报告与测试都按它对齐。
 
-一条边界（必须与结论同读）：Harness 的 journal 把提交内容存成 blob 引用，没有回读
-接口，所以"模型真的读到了这段上下文"只能用提交载荷的摘要间接证明
-（`user_intent.payload.payloadDigest == payload_digest(payload)`，客户端本地算）。
-本模块据此把"映射了什么"变成可断言的字节，而不是一句自述。
+Harness journal 的 `contentRef` 是请求内容；独立的 `userTextRef` 才是有出处的
+原话字节。C4 通过已发布的可见历史引用校验入选摘录，在摊平和结构化上下文中同批发送。
+过留存的派生摘录带独立来源状态。
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from .namespace import ASSISTANT_NAMESPACE, ROLE_ASSISTANT, ROLE_USER
@@ -159,18 +158,37 @@ def image_transport_notice(count: int, declared, *, submitted=None,
     修前这句话只说"没有发给模型"，读不出"转成文字了"与"这个版本没有转文字的路"的
     区别（`image_degrade` 的模块说明写了为什么两者必须分开）。空串 = 没有降级要说
     （措辞与修前**逐字相同**，旧断言的前提一个字都没动）。
+
+    `planned` 这一档也不追加降级说明：图片还没提交，降级结果未定，提前说"没有作为
+    图片送出"会与受理后的"已随本次请求提交"自相矛盾。
     """
     state = image_transport_state(
         count=count, declared=declared, submitted=submitted,
         refused=refused, over_budget=over_budget)
     text = image_transport_text(count, state)
-    if state == IMAGE_SEND_SENT:
-        # 已经作为图片送出：这一轮没有降级事实可说（说了就是假的）。
+    if state in (IMAGE_SEND_SENT, IMAGE_SEND_PLANNED):
+        # 已经作为图片送出没有降级可说；计划档尚未提交，降级结论未定。
         return text
     from . import image_degrade as degrade_mod
 
     note = degrade_mod.degradation_note(degraded, count, engine_note=engine_note)
     return f"{text} {note}".strip() if note else text
+
+
+def image_facts(images, candidates=(), *, total=None) -> tuple[int, int]:
+    """这一轮图片的 ``(总数, 没能变成可发送引用的张数)``——面板与 headless 的唯一算法。
+
+    `images` 是 `structured["attachmentImages"]`（已经能上线路的那些），`candidates` 是
+    附件里看上去是图片的副本（含**没能**变成引用的）。总数取两者较大：用户附了 3 张、
+    只有 2 张拿得出引用时，真相是"3 张里 1 张没送出"，不是"2 张全部送出"。面板把发送
+    那一刻数好的总数用 `total=` 传进来（那时手里还有候选），headless 直接传候选。
+    """
+    refs = list(images or ())
+    if total is None:
+        total = max(len(refs), len(list(candidates or ())))
+    total = max(int(total), len(refs))
+    usable = sum(1 for item in refs if str((item or {}).get("sha256") or "").strip())
+    return total, max(0, total - usable)
 
 
 @dataclass(frozen=True)
@@ -186,6 +204,9 @@ class HarnessContext:
     digest: str = ""
     #: 结构化上下文（`payload.context`）：同一批内容的机器可读副本，**不替代** text。
     structured: dict = field(default_factory=dict)
+    #: 仅供提交前核对，随历史装配的 replace 保留，不进线上载荷。
+    plan_owner: object | None = None
+    explicit_approval: bool = False
 
     def as_payload_context(self) -> dict:
         return {
@@ -193,7 +214,8 @@ class HarnessContext:
             "digest": self.digest,
             "sections": [{"name": name, "chars": chars} for name, chars in self.sections],
             "unmapped": [dict(item) for item in self.unmapped],
-            "structured": dict(self.structured),
+            "structured": {key: value for key, value in self.structured.items()
+                           if key != "_applicationSourceBuild"},
             "system": self.system,
             "history": self.history,
             "user": self.user,
@@ -378,26 +400,21 @@ def _related_memory(config, query: str, moment) -> str:
     return wrap_untrusted("\n".join(lines))
 
 
-def _role_catalog_text(config) -> str:
-    """主脑看到的角色目录（鱼群**开着**才有；关着/没配 ⇒ 空串）。
+def _delegation_text(config) -> str:
+    """鱼群**开着**时注入的自动委派策略；关着/没文档 ⇒ 空串（一个字都不加）。
 
-    事实来自两处、都是只读：已提交的 `harness.connections`（角色、模型、硬能力、价目、
-    实测）与系统钥匙串（这条连接有没有 key）。所以"设置页说的"与"这一轮提示词说的"
-    不可能各说一套，而且**不按名字猜**：目录里没写的能力就是「未知」。
-
-    关着时返回空串 ⇒ 提示词与 F0/F1 逐字节相同（`build_assistant_messages` 里那段
-    `if role_catalog_block` 把空串整段跳过）。
+    策略只依赖开关状态：不读手工角色目录，也不按名字猜能力。关着时返回空串 ⇒ 提示词与
+    单 Agent 请求体逐字节不变（`build_assistant_messages` 里那段 `if delegation_block`
+    把空串整段跳过）。
     """
     from . import fish_catalog
     from . import harness_session as session_mod
-    from .prompt import role_catalog
+    from .prompt import auto_delegation
 
     document = session_mod.committed_connections_document(config)
     if not document or not fish_catalog.school_enabled(document):
         return ""
-    states = session_mod.connection_credential_states(document)
-    available, unavailable = fish_catalog.catalog_entries(document, states)
-    return role_catalog(available, unavailable)
+    return auto_delegation()
 
 
 def build(
@@ -405,16 +422,19 @@ def build(
     *,
     session=None,
     user_text: str,
+    original_user_text: str | None = None,
     display_text: str = "",
     attachment=None,
     files_text: str = "",
     files=(),
     images=(),
+    image_text: str = "",
     now=None,
     history=None,
     recovery_text: str = "",
     plan=None,
     plan_mode_text: str = "",
+    plan_owner=None,
 ) -> HarnessContext:
     """按现行发送准备链装配本轮上下文（**不建运行时、不发模型请求**）。
 
@@ -434,6 +454,10 @@ def build(
       它们进提交载荷的 `attachments`，由 Harness 按模型声明的图片能力决定发不发
       （D4.5-A9）。这里不判断能力、不读图片字节：产品只交"哪一份副本、多大、什么摘要"，
       格式与是否发送都由 Rust 侧按真实字节与真实声明决定；
+    - `image_text`：图片**没有**以原生视觉送出时，本机从图里识别出来的那一段文字
+      （`image_degrade.render_ocr_block` 的产物，见 `image_ocr`）。它进本轮请求正文，
+      与图片引用不是一回事：模型读的是文字，不是图。原生视觉那一轮传空串，正文逐字节
+      不变；
     - `recovery_text`：用户点「继续」时的上一轮事实（调用方渲染好的纯文本）。
     """
     moment = (now or datetime.now().astimezone()).astimezone()
@@ -452,7 +476,7 @@ def build(
 
     # user/workspace 长期事实只由 Harness 注入（N06-3）。角色域的查询命中由
     # `_related_memory` 读同一服务补上，排除与共享域同文的条目，不恢复产品快照。
-    # session 不从产品会话 id 推测，温层有损纪要不自动重放。
+    # C4 纪要在派发取得 Harness 身份后另行装配，不读取产品会话快照。
     # Harness 的来源：
     # `crates/pet-harness/src/memory_inject.rs:70-105` 读同一份 store（user 恒查、
     # workspace/persona 按 id 查、session 不查），`:183-208` 每一行带 scope/kind、
@@ -486,7 +510,6 @@ def build(
             write_enabled=facts.write,
             exec_enabled=facts.exec,
             verify=session_mod.verification_default(config, write_root),
-            timeout=session_mod.terminal_timeout(config),
         )
         instructions = read_workspace_instructions(write_root) if write_root else ""
         if instructions:
@@ -499,12 +522,12 @@ def build(
 
     record_text = ""
     plan_text = ""
-    # 鱼群角色目录（F2 Task 4）：只读已提交文档 + 凭据状态；关着/没配 ⇒ 空串（一个字都不加）。
-    role_catalog_text = ""
+    # 鱼群自动委派策略：只看已提交文档里的开关；关着 ⇒ 空串（一个字都不加）。
+    delegation_text = ""
     try:
-        role_catalog_text = _role_catalog_text(config)
-    except Exception:  # noqa: BLE001 - 目录是旁路，任何畸形都不得阻断回合
-        role_catalog_text = ""
+        delegation_text = _delegation_text(config)
+    except Exception:  # noqa: BLE001 - 旁路，任何畸形都不得阻断回合
+        delegation_text = ""
     if session is not None:
         session_id = str(getattr(session, "session_id", "") or "")
         character_id = str(getattr(session, "character_id", "") or "")
@@ -536,8 +559,16 @@ def build(
             plan_text = ""
 
     # 计划说明（引擎相关）与计划正文同一段：`off` 时为空串，段序与长度都不变。
+    # 执行说明必须和当前批准版本/分支投影对得上；未获对应批准的投影不得带执行说明。
+    instruction = ""
     if str(plan_mode_text or "").strip():
-        plan_text = (str(plan_mode_text).strip() + "\n\n" + plan_text).strip()
+        from . import plan_mode as plan_mode_mod
+
+        session_id = str(getattr(session, "session_id", "") or "")
+        instruction = plan_mode_mod.context_instruction(
+            config, session_id, plan_mode_text, plan=plan, owner=plan_owner)
+        if instruction:
+            plan_text = (instruction + "\n\n" + plan_text).strip() if plan_text else instruction
 
     recovery_block = ""
     if str(recovery_text or "").strip():
@@ -549,6 +580,7 @@ def build(
             recovery_block = str(recovery_text).strip()
 
     request_text = str(user_text or "")
+    original_request = request_text
     files_block = str(files_text or "").strip()
     if files_block:
         # 工作区里那几份原始文件先出现：模型要先知道"文件在哪"，再读摘录才有意义。
@@ -556,6 +588,11 @@ def build(
     prompt_text = str(getattr(attachment, "prompt", "") or "")
     if prompt_text:
         request_text = (request_text + "\n\n" + prompt_text).strip()
+    image_block = str(image_text or "").strip()
+    if image_block:
+        # 图片没以原生视觉送出时，模型拿到的是这一段**文字**（`image_degrade` 的话）：
+        # 它必须与图片引用分开读，所以放在最后一段、自带标签，不混进文件清单。
+        request_text = (request_text + "\n\n" + image_block).strip()
     legacy_images = list(getattr(attachment, "images", ()) or ())
     image_refs = [staged for staged in (images or ()) if staged is not None]
     if legacy_images and not image_refs:
@@ -579,6 +616,7 @@ def build(
         user_text=request_text,
         history=history_messages,
         persona_raw=persona,
+        include_custom_persona=True,
         # user/workspace 快照不从产品侧生成；角色命中是同服务的独立查询段。
         memory_payload=None,
         related_memory_text=_related_memory(config, str(user_text or ""), moment),
@@ -591,7 +629,7 @@ def build(
         cover_trimmed=bool(_get(config, "chat_auto_compact", True)),
         security_text=security_text or None,
         workspace_text=workspace_text or None,
-        role_catalog_text=role_catalog_text or None,
+        delegation_text=delegation_text or None,
         model_name=getattr(provider_facts, "model", ""),
         model_base_url=getattr(provider_facts, "base_url", ""),
         model_protocol=getattr(provider_facts, "protocol", ""),
@@ -603,6 +641,10 @@ def build(
         )
     )
     structured = {
+        "_applicationSourceBuild": {"requestText": original_request, "applicationRanges": [],
+                                    "attachmentSuffix": files_block,
+                                    "skillSuffix": prompt_text,
+                                    "userText": user},
         "personaChars": len(persona),
         # 产品记忆快照恒为 0；角色查询段计入 system section 的字符数。
         "memoryChars": 0,
@@ -612,8 +654,8 @@ def build(
         "recoveryChars": len(recovery_block),
         "securityChars": len(security_text),
         "workspaceChars": len(workspace_text),
-        # 角色目录那一段的字符数（0 = 鱼群关着 / 没配角色，与改动前逐字节相同）
-        "roleCatalogChars": len(role_catalog_text),
+        # 自动委派策略那一段的字符数（键名沿用 `roleCatalogChars`，保持关闭时请求体逐字节不变）
+        "roleCatalogChars": len(delegation_text),
         "attachmentPromptChars": len(prompt_text),
         "attachmentFiles": [str(item) for item in (files or ())],
         "attachmentFilesChars": len(files_block),
@@ -636,6 +678,12 @@ def build(
         "displayText": str(display_text or ""),
         "userText": str(user_text or ""),
     }
+    if original_user_text is not None:
+        if not isinstance(original_user_text, str) or not original_user_text.strip():
+            raise ValueError("original_user_text must be nonblank text")
+        if original_user_text.strip() != str(user_text or "").strip():
+            raise ValueError("original_user_text does not match the submitted user text")
+        structured["originalUserText"] = {"version": 1, "text": original_user_text}
     context = HarnessContext(
         text=text,
         system=system,
@@ -645,21 +693,125 @@ def build(
         unmapped=tuple(unmapped),
         digest=digest_of(text),
         structured=structured,
+        plan_owner=plan_owner if plan_text else None,
+        explicit_approval=bool(getattr(plan_mode_text, 'explicit_approved', False)
+                               and instruction and instruction in system),
     )
+    context = replace(context, structured={**structured, "applicationSource": application_source(context)})
     return context
+
+
+
+SOURCE_VERSION = 1
+SOURCE_BASIS = "context.text:utf-8"
+
+
+def _utf8_range(text: str, start: int, end: int) -> list[int]:
+    return [len(text[:start].encode("utf-8")), len(text[:end].encode("utf-8"))]
+
+
+def _known_range(text: str, start: int, end: int) -> dict:
+    value = text[start:end]
+    return {"status": "known", "range": _utf8_range(text, start, end),
+            "sha256": digest_of(value)}
+
+
+def _unknown_range() -> dict:
+    return {"status": "unknown", "range": None, "sha256": None}
+
+
+def application_source(context: HarnessContext) -> dict:
+    """Describe construction-proven boundaries relative to final flattened UTF-8 bytes."""
+    text = context.text or ""
+    structured = context.structured or {}
+    build = structured.get("_applicationSourceBuild") or {}
+    request = _unknown_range()
+    original = structured.get("originalUserText")
+    request_text = build.get("requestText")
+    user_value = build.get("userText")
+    body_start = (len(text) - len(user_value)
+                  if isinstance(user_value, str) and user_value else -1)
+    # 请求范围必须逐字等于 `originalUserText`（提交期就是 `userTextRef`）：Harness 只拿
+    # 这一条比对当证据（`application_source_slices_for_user`），差一个字节就整份不可信，
+    # C4 块连同历史一起被丢弃。摊平只 strip 整段 user，句中（前缀之后、后缀之前）的空白
+    # 仍在正文里，所以这里声明原话本身，而不是 trim 过的那一句；原话没被正文逐字带上的
+    # （开头的空白被 strip 掉了）只报 unknown，由 Harness 按结尾锚点保守处理。
+    declared = (original.get("text")
+                if isinstance(original, dict) and original.get("version") == 1
+                and isinstance(request_text, str) and original.get("text") == request_text
+                else "")
+    wanted = request_text.strip() if isinstance(request_text, str) else ""
+    leading = (len(request_text) - len(request_text.lstrip())
+               if isinstance(request_text, str) else 0)
+    if (isinstance(declared, str) and declared
+            and body_start >= 0 and text[body_start:body_start + len(user_value)] == user_value
+            and text[body_start:body_start + len(declared)] == declared):
+        request = _known_range(text, body_start, body_start + len(declared))
+    applications = []
+    history_start = len(HEAD_CONTEXT) + 2 + len(context.system.strip()) + 2 + len(HEAD_HISTORY) + 2
+    for item in build.get("applicationRanges", ()):
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            start, end = item
+            if 0 <= start < end <= len(context.history):
+                applications.append(_known_range(text, history_start + start, history_start + end))
+    suffixes = {"attachments": _unknown_range(), "skills": _unknown_range()}
+    if body_start >= 0:
+        for key, field_name in (("attachments", "attachmentSuffix"), ("skills", "skillSuffix")):
+            value = build.get(field_name)
+            if isinstance(value, str) and value:
+                position = len(request_text) - leading + 2 if wanted else 0
+                if key == "skills" and isinstance(build.get("attachmentSuffix"), str) and build["attachmentSuffix"]:
+                    position += len(build["attachmentSuffix"]) + 2
+                if user_value[position:position + len(value)] == value:
+                    start_char = body_start + position
+                    suffixes[key] = _known_range(text, start_char, start_char + len(value))
+    return {"version": SOURCE_VERSION, "basis": SOURCE_BASIS,
+            "request": request, "applications": applications, "suffixes": suffixes}
+
+
+def history_memory_enabled(config) -> bool:
+    return bool(_get(config, "chat_memory_enabled", True))
+
+
+def with_history_memory(context: HarnessContext, config, assistant, session_id) -> HarnessContext:
+    if not history_memory_enabled(config):
+        return context
+    from . import harness_digest
+
+    try:
+        block = harness_digest.render(assistant.client(), assistant.identity(session_id),
+                                      background=context.history)
+    except Exception as error:  # noqa: BLE001 - unavailable history never becomes a fallback source
+        log.warning("C4 identity unavailable: %s", type(error).__name__)
+        return context
+    if not block:
+        return context
+    history = "\n\n".join(part for part in (context.history, block) if part)
+    text = "\n\n".join(part for part in (
+        HEAD_CONTEXT, context.system.strip(), HEAD_HISTORY,
+        history, HEAD_REQUEST, context.user.strip()) if part)
+    sections = tuple((name, len(history) if name == SECTION_HISTORY else size)
+                     for name, size in context.sections)
+    build = dict(context.structured.get("_applicationSourceBuild") or {})
+    application_start = len(context.history)
+    if application_start:
+        application_start += 2
+    build["applicationRanges"] = [[application_start, application_start + len(block)]]
+    updated = replace(context, text=text, history=history, sections=sections,
+                      digest=digest_of(text),
+                      structured={**context.structured, "_applicationSourceBuild": build})
+    return replace(updated, structured={**updated.structured, "applicationSource": application_source(updated)})
 
 
 def payload_for(context: HarnessContext, *, verification=None, intent_kind=None,
                 extra=None) -> dict:
     """上下文 → Harness 提交载荷（唯一出口）。
 
-    `text` 是**生效的那一份**（kernel 只读它）；`context` 是同一批内容的结构化副本
-    （R1 打开结构化上下文时可以直接用，产品侧不必再改）。未知键由 kernel 忽略，所以
-    这里绝不把"只有结构、没有正文"的东西当成已注入。
+    `text` 保留提交正文。Harness 也读取 `context` 中的原话及应用区间描述，
+    据此保留用户原文并在发送前复核派生摘录。
     """
     payload: dict = {"text": context.text if context is not None else ""}
     if context is not None:
-        # 结构化副本：同一批内容的机器可读版本（kernel 现在只读 text，不假装它已被消费）。
         payload["context"] = json.loads(
             json.dumps(context.as_payload_context(), ensure_ascii=False))
     # 图片引用与正文**同一批**内容：正文里那些路径就是它们（D4.5-A9）。空列表不落键，
@@ -673,6 +825,8 @@ def payload_for(context: HarnessContext, *, verification=None, intent_kind=None,
         payload["intentKind"] = str(intent_kind)
     for key, value in (extra or {}).items():
         payload[str(key)] = value
+    if context is not None and "originalUserText" in context.structured:
+        payload.setdefault("sourceKind", "ui")
     return payload
 
 

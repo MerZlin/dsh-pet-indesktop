@@ -105,6 +105,11 @@ AUDIT_LIMIT = 64
 #: 同一个 `(session, branch)` 上留多少条"上一回合"的摘要。**不参与投影**：视图只由
 #: 本回合的事件算出来，这里只留给诊断与证据（"第 2 回合的终态不是第 1 回合的"）。
 TURN_HISTORY_LIMIT = 8
+EARLY_FRAME_LIMIT = 64
+EARLY_FRAME_CHARS = 256 * 1024
+EARLY_TURN_LIMIT = 4
+EARLY_LOSSY_LIMIT = EARLY_FRAME_LIMIT // 2
+EARLY_LOSSY_CHARS = EARLY_FRAME_CHARS // 2
 
 
 @dataclass(frozen=True)
@@ -187,6 +192,10 @@ class DisplayUpdate:
     @property
     def droppable(self) -> bool:
         return True
+
+
+# 界面状态行的短预览长度上限（不是完整事实的存储上限）。
+DIAGNOSTIC_PREVIEW_CHARS = 160
 
 
 @dataclass(frozen=True)
@@ -433,6 +442,7 @@ class SessionProjection:
         self.identity = identity
         self.max_events = int(max_events)
         self._lock = threading.RLock()
+        self._fact_revision = 0
         self.reset()
 
     # ---------------------------------------------------------------- 状态
@@ -445,6 +455,12 @@ class SessionProjection:
             generation = int(getattr(self, "turn_generation", 0) or 0)
             previous_turns = list(getattr(self, "previous_turns", []) or [])
             self.applied_sequence = 0
+            self._history_floor = getattr(self, "_history_floor", -1)
+            self._history_version = getattr(self, "_history_version", 0)
+            self._turn_start_sequence = None
+            self._receipt_turn = None
+            self._resync_generation = getattr(self, "_resync_generation", 0) + 1
+            self._early_frames: dict[str, list[tuple[Any, int]]] = {}
             self.events: list[DurableEvent] = []
             self._pending_events: dict[int, DurableEvent] = {}
             self.model_text: str | None = None
@@ -484,6 +500,7 @@ class SessionProjection:
             self.receipts: dict[str, Mapping[str, Any]] = {}
             self.percent: int | None = None
             self.diagnostic_note: str = ""
+            self.diagnostic_full_note: str = ""
             self.resync_required = False
             self.issues: list[str] = []
             self.audit: list[dict] = []
@@ -527,6 +544,10 @@ class SessionProjection:
         with self._lock:
             return tuple(self.stream_state(name) for name in KNOWN_STREAMS)
 
+    def read_lock(self):
+        """Keep a compound projection read on one applied frame."""
+        return self._lock
+
     def snapshot(self) -> dict:
         with self._lock:
             return {
@@ -551,6 +572,7 @@ class SessionProjection:
                 "approvals": sorted(self.approvals),
                 "percent": self.percent,
                 "diagnosticNote": self.diagnostic_note,
+                "diagnosticFullNote": self.diagnostic_full_note,
                 "resyncRequired": self.resync_required,
                 "needsResync": self.needs_resync,
                 "streams": [state.as_dict() for state in self.streams()],
@@ -581,7 +603,7 @@ class SessionProjection:
             return False
         if wanted == str(self.turn_id):
             return False
-        if any(str(row.get("turnId") or "") == wanted for row in self.previous_turns):
+        if self._known_previous_turn(wanted):
             return False
         if sequence is not None and self.terminal_sequence is not None:
             return int(sequence) > int(self.terminal_sequence)
@@ -590,7 +612,7 @@ class SessionProjection:
     def _note_turn(self, turn_id: Any, sequence: int | None = None) -> None:
         """这条流量要不要开/换一个回合作用域（要换就清掉上一个回合的状态）。
 
-        第一条带 turnId 的流量就是本回合的开始（代次 +1），此后 turnId 变了才是换回合。
+        调用方负责历史边界准入；这里仅处理已获准的流量和回合作用域。
         没有 turnId 的流量（老封套/不携带回合的事件）一律算当前回合，绝不自己猜一个。
         """
         if not turn_id:
@@ -621,6 +643,8 @@ class SessionProjection:
             })
             del self.previous_turns[:-TURN_HISTORY_LIMIT]
         self.turn_id = turn_id
+        self._receipt_turn = None
+        self._turn_start_sequence = None
         self.turn_generation += 1
         if not previous:
             return
@@ -636,13 +660,14 @@ class SessionProjection:
         self.display_matches_durable = None
         self.percent = None
         self.diagnostic_note = ""
+        self.diagnostic_full_note = ""
         # 待批按**回合归属**清：审批帧（control 通道）可能比本回合的第一条 durable 事件
         # 先到，`clear()` 会把刚到的这张卡一起抹掉，用户看到的是一个填不完的审批。
         # 只留本回合的请求；属性不明（没有 turnId 的老封套）的也留——丢掉等于放弃应答。
         self.approvals = {
             request_id: request
             for request_id, request in self.approvals.items()
-            if str(getattr(request.identity, "turn_id", "") or "") in ("", turn_id)
+            if str(request.route_identity.turn_id or "") in ("", turn_id)
         }
         # 事件表是**视图**的原料（`harness_projection` 用它算工具行）：本回合的视图
         # 只许由本回合的事件算出来，所以旧回合的行不再留在这里（历史在 store 里）。
@@ -709,31 +734,192 @@ class SessionProjection:
         with self._lock:
             return tuple(self.events[-limit:])
 
-    def apply_recent(self, events: tuple[DurableEvent, ...]) -> None:
-        """Seed a deliberate history window without dropping live events already buffered."""
-        if not events:
+    @property
+    def history_floor(self) -> int:
+        with self._lock:
+            return self._history_floor
+
+    @property
+    def history_revision(self) -> tuple[int, int]:
+        with self._lock:
+            return self._history_version, self._history_floor
+
+    def apply_fact_revision(self, revision: int) -> bool:
+        with self._lock:
+            if revision <= self._fact_revision:
+                return False
+            self._fact_revision = revision
+            return True
+
+    def apply_history_boundary(self, through: int, *, version: int | None = None,
+                               notices: list[Any] | None = None) -> bool:
+        with self._lock:
+            if version is not None:
+                if version <= self._history_version or through < self._history_floor:
+                    return False
+                self._history_version = version
+            elif through <= self._history_floor:
+                return False
+            self._history_floor = through
+            self.events[:] = [event for event in self.events if event.sequence > through]
+            self._receipt_turn = None
+            # Unknown lossy frames cannot provide proof across a cut. Keep reliable
+            # candidates until ordered durable evidence can settle their route.
+            self._early_frames = {
+                turn: reliable for turn, bucket in self._early_frames.items()
+                if (reliable := [(frame, size) for frame, size in bucket
+                                 if isinstance(frame, ApprovalRequest)])
+            }
+            self.approvals = {key: value for key, value in self.approvals.items()
+                              if self.permits_ephemeral(value.route_identity.turn_id)}
+            if not self._durable_turn_is_visible():
+                self.display.clear()
+                self.display_gap = False
+                self.model_text = None
+                self.model_reasoning = ''
+            released = self._advance_history_cursor(through)
+            if notices is not None:
+                notices.extend(released)
+            return True
+
+    def _advance_history_cursor(self, through: int) -> list[Any]:
+        if through > self.applied_sequence:
+            for seq in sorted(self._pending_events):
+                if seq > through:
+                    break
+                self._apply_hidden_fact(self._pending_events.pop(seq))
+            self.applied_sequence = max(through, self.applied_sequence)
+        next_event = self._pending_events.pop(self.applied_sequence + 1, None)
+        if next_event is not None:
+            return self.apply_durable(next_event)
+        elif self._pending_events:
+            self.pending_gap = (self.applied_sequence + 1, min(self._pending_events) - 1)
+        else:
+            self.pending_gap = None
+        return []
+
+    def _apply_hidden_fact(self, event: DurableEvent) -> None:
+        if event.category == CANCEL_RESOLUTION_CATEGORY:
+            self._absorb_cancel_resolution(event)
+        elif event.category == TERMINAL_CATEGORY:
+            self._early_frames.pop(event.identity.turn_id, None)
+            if event.identity.turn_id == self.turn_id:
+                self._record_terminal(event)
+
+    def _record_terminal(self, event: DurableEvent) -> None:
+        if self.terminal_state is not None:
             return
+        self.terminal_state = str(event.payload.get('terminalState') or '')
+        self.terminal_payload = event.payload
+        self.terminal_turn_id = str(event.identity.turn_id or '') or self.turn_id
+        self.terminal_sequence = int(event.sequence)
+        self._finalize_display()
+
+    def _durable_turn_is_visible(self) -> bool:
+        return (self._turn_start_sequence is not None
+                and self._turn_start_sequence > self._history_floor)
+
+    def permits_ephemeral(self, turn_id) -> bool:
+        with self._lock:
+            return self._history_floor < 0 or bool(
+                turn_id and turn_id == self.turn_id
+                and (self._durable_turn_is_visible() or self._receipt_turn == turn_id))
+
+    def _known_previous_turn(self, turn_id: str) -> bool:
+        return any(row.get('turnId') == turn_id for row in self.previous_turns)
+
+    def _hold_ephemeral(self, frame) -> None:
+        reliable = isinstance(frame, ApprovalRequest)
+        turn_id = (frame.route_identity if reliable else frame.identity).turn_id
+        if not turn_id or turn_id == self.turn_id or self._known_previous_turn(turn_id):
+            return
+        bucket = self._early_frames.get(turn_id)
+        if bucket is None and len(self._early_frames) >= EARLY_TURN_LIMIT:
+            victim = next((turn for turn, items in self._early_frames.items()
+                           if not any(isinstance(item, ApprovalRequest) for item, _ in items)), None)
+            if victim is not None:
+                del self._early_frames[victim]
+            else:
+                if reliable:
+                    self.require_resync('early_approval_overflow')
+                return
+        if bucket is None:
+            bucket = []
+        if reliable and any(isinstance(item, ApprovalRequest) and item.request_id == frame.request_id
+                            for item, _ in bucket):
+            return
+        size = len(repr(frame.raw or frame))
+        count_limit = EARLY_FRAME_LIMIT if reliable else EARLY_LOSSY_LIMIT
+        char_limit = EARLY_FRAME_CHARS if reliable else EARLY_LOSSY_CHARS
+        if len(bucket) >= count_limit or sum(n for _, n in bucket) + size > char_limit:
+            if reliable:
+                self.require_resync('early_approval_overflow')
+            return
+        bucket.append((frame, size))
+        self._early_frames[turn_id] = bucket
+
+    def _release_ephemeral(self) -> list[Any]:
+        released = []
+        bucket = self._early_frames.pop(self.turn_id, ())
+        for frame, _ in bucket:
+            if isinstance(frame, ApprovalRequest):
+                if self.note_approval(frame):
+                    released.append(frame)
+            elif isinstance(frame, DisplayUpdate):
+                released.append(frame)
+                released.extend(self.apply_display(frame))
+            else:
+                self.apply_diagnostic(frame)
+                released.append(frame)
+        return released
+
+    def seed_history_cursor(self, through: int) -> list[Any]:
+        with self._lock:
+            return self._advance_history_cursor(through)
+
+    def apply_recent(self, events: tuple[DurableEvent, ...]) -> list[Any]:
+        """Seed a deliberate history window without dropping live events already buffered."""
+        notices = []
+        if not events:
+            return notices
         with self._lock:
             cursor = events[0].sequence - 1
             if self.applied_sequence < cursor or self.resync_required:
                 pending = self._pending_events
                 approvals, live_turn, live_display = self.approvals, self.turn_id, self.display
+                last_turn = next((event.identity.turn_id for event in reversed(events)
+                                  if event.identity.turn_id), None)
+                historical = {event.identity.turn_id for event in events} - {last_turn}
+                early = {
+                    turn: retained for turn, bucket in self._early_frames.items()
+                    if turn not in historical and (retained := [
+                        (frame, size) for frame, size in bucket
+                        if turn == last_turn or isinstance(frame, ApprovalRequest)
+                    ])
+                }
+                old_proof = self.permits_ephemeral(live_turn)
+                if self.resync_required:
+                    early = {}
                 self.reset()
+                self._early_frames = early
+                if not old_proof:
+                    approvals, live_display = {}, {}
                 self.applied_sequence = cursor
                 self._pending_events = {seq: event for seq, event in pending.items() if seq > cursor}
             else:
                 approvals, live_turn, live_display = {}, None, {}
             for event in events:
                 if event.sequence > self.applied_sequence:
-                    self.apply_durable(event)
-            if not self.terminal:
+                    notices.extend(self.apply_durable(event))
+            if not self.terminal and self.permits_ephemeral(self.turn_id):
                 self.approvals.update({request_id: request for request_id, request in approvals.items()
-                                       if request.identity.turn_id in (None, "", self.turn_id)})
+                                       if request.route_identity.turn_id in (None, "", self.turn_id)})
             if live_turn == self.turn_id and live_display:
                 self.display = live_display
                 self._refresh_gap()
                 if self.terminal:
                     self._finalize_display()
+        return notices
 
     def apply_durable(self, event: DurableEvent) -> list[Any]:
         """应用一条 durable 事件，返回需要调用方处置的通知（洞 / 重复）。"""
@@ -742,6 +928,9 @@ class SessionProjection:
             if not self._accept_wire(event.identity):
                 return notices
             sequence = int(event.sequence)
+            if sequence <= self._history_floor:
+                self._apply_hidden_fact(event)
+                return notices
             if sequence <= self.applied_sequence:
                 self.duplicates += 1
                 self.note_issue(AUDIT_DUPLICATE)
@@ -780,20 +969,26 @@ class SessionProjection:
         self.accepted_frames += 1
         # 换回合作用域必须发生在**本事件入表之前**：`_begin_turn` 会清空上一个回合的
         # 事件行，先追加再切就把"本回合的第一条事件"（正是换回合的信号）一起删掉了。
+        was_turn = self.turn_id
         self._note_turn(event.identity.turn_id, event.sequence)
+        released = []
+        if event.identity.turn_id and event.identity.turn_id == self.turn_id:
+            if self.turn_id != was_turn or self._turn_start_sequence is None:
+                self._turn_start_sequence = event.sequence
+                released = self._release_ephemeral() if self._early_frames else []
         self.events.append(event)
         if len(self.events) > self.max_events:
             del self.events[: len(self.events) - self.max_events]
         if event.category == CANCEL_RESOLUTION_CATEGORY:
             self._absorb_cancel_resolution(event)
-            return []
+            return released
         if self.terminal_state is not None:
             # 终态之后到达的一切只做对账材料：不改正文、不改终态（迟到不翻案）。
             self.late_events += 1
             self.record_issue(
                 AUDIT_LATE, {"sequence": int(event.sequence), "category": event.category}
             )
-            return []
+            return released
         if event.category == MODEL_MESSAGE_CATEGORY:
             self.model_text = _text_from_blocks(event.payload)
             reasoning = _reasoning_from_blocks(event.payload)
@@ -803,12 +998,11 @@ class SessionProjection:
         elif event.category == PERMISSION_DECISION_CATEGORY:
             self._absorb_permission_decision(event.payload)
         if event.category == TERMINAL_CATEGORY:
-            self.terminal_state = str(event.payload.get("terminalState") or "")
-            self.terminal_payload = event.payload
-            self.terminal_turn_id = str(event.identity.turn_id or "") or self.turn_id
-            self.terminal_sequence = int(event.sequence)
-            self._finalize_display()
-        return []
+            self._record_terminal(event)
+            if self._history_floor >= 0:
+                self.approvals.clear()
+                released = [frame for frame in released if not isinstance(frame, ApprovalRequest)]
+        return released
 
     def _absorb_cancel_resolution(self, event: DurableEvent) -> None:
         """收下一条取消裁决记录；缺字段就是坏帧，进审计而不是被当成"没有问题"。"""
@@ -873,6 +1067,9 @@ class SessionProjection:
     def apply_display(self, update: DisplayUpdate) -> list[Any]:
         with self._lock:
             if not self._accept_wire(update.identity):
+                return []
+            if not self.permits_ephemeral(update.identity.turn_id):
+                self._hold_ephemeral(update)
                 return []
             if update.stream not in KNOWN_STREAMS:
                 # schema 的 stream 是封闭枚举：不认识的名字不是"新流"，是坏帧。
@@ -962,12 +1159,19 @@ class SessionProjection:
         with self._lock:
             if not self._accept_wire(update.identity):
                 return []
+            if not self.permits_ephemeral(update.identity.turn_id):
+                self._hold_ephemeral(update)
+                return []
             self._note_turn(update.identity.turn_id)
             if update.percent is not None:
                 self.percent = min(100, max(0, int(round(update.percent))))
             note = update.note
             if isinstance(note, str) and note.strip():
-                self.diagnostic_note = note.strip()[:160]
+                full_note = note.strip()
+                self.diagnostic_full_note = full_note
+                # 160 只作界面状态行短预览的宽度；完整原文保留在 diagnostic_full_note，
+                # 不在这里丢失关键 stop checkpoint 结论。
+                self.diagnostic_note = full_note[:DIAGNOSTIC_PREVIEW_CHARS]
             self.accepted_frames += 1
             return []
 
@@ -979,7 +1183,7 @@ class SessionProjection:
             if resync == "full_required":
                 # 游标过期 / 换了 epoch：投影整体作废（跨 epoch 的 sequence 无意义），
                 # 草稿直接丢掉（C8/U6），正文由 durable 重建。
-                self.resync_required = True
+                self.require_resync(kind, detail=params.get("detail"))
                 for state in self.display.values():
                     state.text = ""
                     state.revision = 0
@@ -987,9 +1191,6 @@ class SessionProjection:
                     state.stale = False
                     state.holes.clear()
                 self.display_gap = False
-                self.record_issue(
-                    AUDIT_RESYNC, {"kind": kind, "detail": params.get("detail")}
-                )
                 return []
             if kind == "display_gap_detected":
                 for state in self.display.values():
@@ -1001,11 +1202,25 @@ class SessionProjection:
             self.record_issue("server_notice", {"kind": kind})
             return []
 
+    def require_resync(self, kind: str, *, detail=None) -> None:
+        with self._lock:
+            self._resync_generation += 1
+            self.resync_required = True
+            self._early_frames.clear()
+            self._receipt_turn = None
+            self.record_issue(AUDIT_RESYNC, {"kind": kind, "detail": detail})
+
     # ------------------------------------------------------------ 审批 / 收据
     def note_approval(self, request: ApprovalRequest) -> bool:
         """记下一条待批。重投同一条（至少一次投递）不改变集合。"""
         with self._lock:
-            if not request.request_id:
+            route = request.route_identity
+            if not request.request_id or not self._accept_wire(route):
+                return False
+            if not self.permits_ephemeral(route.turn_id):
+                self._hold_ephemeral(request)
+                return False
+            if self._history_floor >= 0 and self.terminal:
                 return False
             existing = self.approvals.get(request.request_id)
             if existing is not None:
@@ -1022,9 +1237,24 @@ class SessionProjection:
         with self._lock:
             return tuple(self.approvals.values())
 
-    def note_receipt(self, submission_id: str, receipt: Mapping[str, Any]) -> None:
+    def submission_scope(self):
+        with self._lock:
+            return self.history_revision, self.turn_generation, self._resync_generation
+
+    def note_receipt(self, submission_id: str, receipt: Mapping[str, Any], *, scope=None) -> list[Any]:
         with self._lock:
             self.receipts[submission_id] = receipt
+            turn_id = receipt.get('turnId')
+            # The acceptance counter is not a branch event sequence. Only a
+            # fresh receipt on the unchanged submission scope can claim a turn.
+            if (self._history_floor < 0 or scope != self.submission_scope()
+                    or receipt.get('status') != 'accepted' or not isinstance(turn_id, str)
+                    or not turn_id or turn_id == self.turn_id or self._known_previous_turn(turn_id)
+                    or self.resync_required):
+                return []
+            self._begin_turn(turn_id)
+            self._receipt_turn = turn_id
+            return self._release_ephemeral()
 
     # ------------------------------------------------------------ 小工具
     def _session_id(self) -> str:

@@ -50,24 +50,76 @@ from . import theme
 #: 一行候选的高度（两行文字：13px 名称行 + 12px 说明行 + 上下各 5px）。
 ROW_HEIGHT = 46
 
-#: 面板默认显示几条：**按声明表全量**（今天 14 条）。窗口装不下时由面板侧的
-#: `_palette_max_rows` 按实际可用高度收，页脚如实说"还有 N 条"——静默截断会造出
-#: "命令明明存在却搜不到"，那是比"面板高一点"更难查的故障。
-#: 2026-10-31 上调 10 → 11：`/undo` 进场后声明表是 11 条，还按 10 收就等于把最后
-#: 一条（`/help`）从"打个斜杠就能看见"的清单里挤掉。同日再上调 11 → 12：`/plan`
-#: 进场后同理（`/help` 又会掉出清单）。这一条只是**上限**，窗口矮的时候仍由
-#: `_palette_max_rows` 收行，所以"面板不许比窗口高"那条约束一个字都没松。
-#: 2026-10-31（SLASH-3）上调 12 → 14：`/remember` `/workspace` 进场后声明表 14 条，
-#: 还按 12 收就会把最后两条（`/workspace` 与 `/help`）挤出去。这次那条"承诺"有了机器
-#: 判据：`tests/test_assistant_slash_ui.py::test_the_palette_cap_covers_every_declared_command`
-#: 断言 `MAX_ROWS == len(BUILTIN_SPECS)`——加命令忘了改这里，那条用例就红。
-MAX_ROWS = 14
+#: 全量声明是唯一来源；窗口高度不足时由 `_palette_max_rows` 缩减并显示剩余数量。
+#: 新命令加入声明表后候选自动纳入，不在 UI 再维护一份命令数量。
+MAX_ROWS = len(commands_mod.BUILTIN_SPECS)
+
+#: 分组标题行高（只读、不可选中）；候选按 `CommandSpec.group` 与 `GROUPS` 稳定顺序展示。
+GROUP_HEADER_HEIGHT = 22
 
 #: 面板与输入框之间的留白（浮起感靠这段空白 + 1px 描边，不靠投影）。
 PANEL_GAP = 6
+CHROME_HEIGHT = 58
 
 #: 面板最窄宽度：再窄连 `/settings 助手设置` 都要省略成看不懂的样子。
 MIN_WIDTH = 320
+
+
+def _row_signature(candidate) -> tuple:
+    """候选行的**完整展示签名**：任何会让这一行长得不一样的字段都必须在里面。
+
+    只带 `(name, disabled)` 时，`/mo` → `/mod` 候选集合没变、但 `spans` 变了，行会停在
+    上一份高亮上（旧缺陷）；`alias` / `alias_spans` 与分组同理。`score` 不参与展示，
+    故意不纳入（排序变化本来就换候选顺序，不需要因此重画同一行）。
+    """
+    spec = candidate.spec
+    return (
+        spec.name,
+        spec.title,
+        spec.summary,
+        spec.argument_mode,
+        spec.argument_hint,
+        spec.danger,
+        spec.group,
+        candidate.spans,
+        candidate.alias,
+        candidate.alias_spans,
+        candidate.disabled,
+    )
+
+
+def _group_rank(group: str) -> int:
+    try:
+        return commands_mod.GROUPS.index(group)
+    except ValueError:
+        return len(commands_mod.GROUPS)
+
+
+def grouped_candidates(candidates) -> tuple:
+    """按 `CommandSpec.group` 的稳定顺序重排候选，同组内保持匹配顺序。"""
+    entries = list(enumerate(candidates or ()))
+    entries.sort(key=lambda pair: (_group_rank(pair[1].spec.group), pair[0]))
+    return tuple(candidate for _, candidate in entries)
+
+
+def _height_for(rows: int, groups: int) -> int:
+    return (CHROME_HEIGHT + groups * GROUP_HEADER_HEIGHT + rows * ROW_HEIGHT
+            + max(0, rows + groups - 1))
+
+
+def fit_rows(candidates, available_height: int) -> int:
+    """给定可用高度，最多显示几行（分组标题计入高度，绝不把面板顶出窗口）。"""
+    picks = grouped_candidates(candidates)
+    total = len(picks)
+    if total <= 0:
+        return 0
+    space = int(available_height)
+    for rows in range(total, 0, -1):
+        shown = picks[:rows]
+        groups = len({candidate.spec.group for candidate in shown})
+        if _height_for(rows, groups) <= space:
+            return rows
+    return 1
 
 
 def _highlight(text: str, spans, *, color: str) -> str:
@@ -78,7 +130,7 @@ def _highlight(text: str, spans, *, color: str) -> str:
     ``spans`` 是半开字符区间，`Candidate` 保证落在 BMP 内（字符下标 == UTF-16 下标）。
 
     字重 700 与 QSS 里名称行的 500 成对：截图自审发现"只换色"时命中的那几个字几乎看不
-    出来（`#495F99` 与 `#2E3458` 都是深蓝），所以高亮靠**字重 + 字色**两档，不靠色块。
+    出来（`#495F99` 与 `#2E3458` 都偏灰蓝，已随 v4 退场），所以高亮靠**字重 + 字色**两档，不靠色块。
     """
     source = str(text or "")
     if not spans:
@@ -130,6 +182,7 @@ class SlashRow(QFrame):
         # 会发生好几次，所以行是复用的。
         self.name_label = QLabel(self)
         self.name_label.setObjectName("assistant-slash-name")
+        self.name_label.setFont(theme.mono_font())
         self.name_label.setTextFormat(Qt.TextFormat.RichText)
         top.addWidget(self.name_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -256,7 +309,9 @@ class SlashPalette(QFrame):
 
     面板自己**不决定**什么时候出现（那是面板的事），它只回答"现在长什么样"与
     "选中的是哪一条"。激活（回车/点击）通过 :attr:`activated` 交回面板——补全还是执行
-    由面板决定，候选面板不该知道发送语义。
+    由面板决定，候选面板不该知道发送语义。`ARG_REQUIRED` 候选的回车只补全成
+    `spec.completion_text` 不发送、以及 `STATUS_NEEDS_ARGUMENT` 保留输入区原文，
+    由 `panel.py` 的接线职责完成。
     """
 
     activated = Signal(str)
@@ -269,6 +324,8 @@ class SlashPalette(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._candidates: tuple = ()
         self._rows: list[SlashRow] = []
+        self._group_labels: dict[str, QLabel] = {}
+        self._visible_groups: tuple[str, ...] = ()
         self._selected = 0
         self._truncated = 0
         self._signature: tuple | None = None
@@ -284,25 +341,29 @@ class SlashPalette(QFrame):
         self._rows_layout.setSpacing(1)
         self._layout.addWidget(self._rows_host)
 
+        self.header_label = QLabel("命令", self)
+        self.header_label.setObjectName("assistant-slash-header")
+        self._layout.insertWidget(0, self.header_label)
         self.more_label = QLabel("", self)
         self.more_label.setObjectName("assistant-slash-more")
-        self.more_label.hide()
+        self.more_label.setWordWrap(False)
         self._layout.addWidget(self.more_label)
 
     # ---- 数据 -------------------------------------------------------------
     def set_candidates(self, candidates, *, max_rows: int = MAX_ROWS) -> None:
-        """换一份候选：**复用行控件**，只改文字与显隐（同一个集合里连这个都不做）。
+        """换一份候选：按 `CommandSpec.group` 分组展示，**复用行控件**。
 
         为什么复用而不是重建：一次 10 行整组重建实测 ≈4.6 ms（自带 QSS polish），而
         打字过程中"候选集合变了"会发生好几次；复用之后同一件事是几百微秒的 `setText`。
         """
-        picks = tuple(candidates or ())
+        picks = grouped_candidates(candidates)
         shown = picks[:max(1, int(max_rows))]
         self._truncated = max(0, len(picks) - len(shown))
-        # 签名带上 `disabled`：候选集合没变、但**可用性**变了（这一轮跑完了、忙起来了）
-        # 时行必须重画，否则灰显会停在上一态（`_sync_slash_palette` 由 textChanged 驱动，
-        # 输入没变时只有 force 那一路会再来一次，签名是唯一的判据）。
-        signature = tuple((candidate.spec.name, candidate.disabled) for candidate in shown)
+        # 签名带完整展示字段：候选集合没变、但**可用性**变了（这一轮跑完了、忙起来了）
+        # 或高亮区间变了（`/mo` → `/mod`）时行必须重画，否则会停在上一态
+        # （`_sync_slash_palette` 由 textChanged 驱动，输入没变时只有 force 那一路会
+        # 再来一次，签名是唯一的判据）。
+        signature = tuple(_row_signature(candidate) for candidate in shown)
         self._candidates = shown
         if signature != self._signature:
             self._signature = signature
@@ -311,25 +372,52 @@ class SlashPalette(QFrame):
         else:
             self._selected = min(self._selected, max(0, len(shown) - 1))
         self._sync_selection()
-        self.more_label.setVisible(self._truncated > 0)
-        if self._truncated:
-            self.more_label.setText(f"还有 {self._truncated} 条 · 继续输入可以收窄")
+        self.more_label.setText(f"还有 {self._truncated} 条" if self._truncated else "")
+        self.more_label.setVisible(bool(self._truncated))
+        self.setToolTip("↑↓ 选择，Tab 补全，Enter 执行，Esc 关闭")
         self.setFixedHeight(self.preferred_height())
+
+    def _group_label(self, group: str) -> QLabel:
+        label = self._group_labels.get(group)
+        if label is None:
+            label = QLabel(group, self._rows_host)
+            label.setObjectName("assistant-slash-group")
+            label.setFixedHeight(GROUP_HEADER_HEIGHT)
+            label.setAccessibleName(f"分组：{group}")
+            self._group_labels[group] = label
+        return label
 
     def _resync_rows(self, shown) -> None:
         """把已有的行按新候选改一遍，缺的行补建，多的行隐藏（**不销毁**，留着复用）。
 
-        隐藏的行不会被 `QVBoxLayout` 计入（`QWidgetItem::isEmpty` 认 hidden），所以面板
-        高度只由"当前显示的行数"决定；下次候选变多时它们原样回来，一个控件都不用建。
+        分组标题跟着候选顺序插入；标题不是候选行，不参与选中与回车。
         """
+        while self._rows_layout.count():
+            self._rows_layout.takeAt(0)
         for index, candidate in enumerate(shown):
             row = self._row_pool(index, candidate)
             row.set_candidate(candidate, index)
-            if row.isHidden():
-                row.show()
         for row in self._rows[len(shown):]:
             if not row.isHidden():
                 row.hide()
+        groups: list[str] = []
+        for candidate in shown:
+            if candidate.spec.group not in groups:
+                groups.append(candidate.spec.group)
+        self._visible_groups = tuple(groups)
+        for group, label in self._group_labels.items():
+            if group not in groups and not label.isHidden():
+                label.hide()
+        cursor = 0
+        for group in groups:
+            self._rows_layout.addWidget(self._group_label(group))
+            self._group_labels[group].show()
+            while cursor < len(shown) and shown[cursor].spec.group == group:
+                row = self._rows[cursor]
+                if row.isHidden():
+                    row.show()
+                self._rows_layout.addWidget(row)
+                cursor += 1
 
     def _row_pool(self, index: int, candidate) -> SlashRow:
         """取第 index 行，没有就建一条（池子上限就是 MAX_ROWS，不会无限长）。"""
@@ -370,6 +458,10 @@ class SlashPalette(QFrame):
     def truncated_count(self) -> int:
         return self._truncated
 
+    def group_headers(self) -> tuple[str, ...]:
+        """当前展示的分组标题（按 `GROUPS` 稳定顺序）。"""
+        return self._visible_groups
+
     # ---- 选中态 -----------------------------------------------------------
     def select(self, index: int) -> int:
         count = len(self._candidates)
@@ -393,10 +485,10 @@ class SlashPalette(QFrame):
 
     # ---- 尺寸 -------------------------------------------------------------
     def preferred_height(self) -> int:
-        """内容高度：行数 × 行高 + 页脚（有截断才占位）+ 上下内边距。"""
+        """内容高度：行数 × 行高 + 分组标题 + 页脚与内边距。"""
         rows = len(self._candidates)
-        footer = 22 if self._truncated else 0
-        return 12 + rows * ROW_HEIGHT + max(0, rows - 1) + footer
+        groups = len(self._visible_groups)
+        return _height_for(rows, groups)
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
         return QSize(MIN_WIDTH, self.preferred_height())

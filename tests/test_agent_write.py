@@ -24,6 +24,7 @@ import pytest
 
 from pet.chat import agent_write
 from pet.chat.agent_tools import (
+    AUDIT_ARG_CHARS,
     UNTRUSTED_END,
     UNTRUSTED_HEAD,
     AgentAuditLog,
@@ -1222,13 +1223,20 @@ def test_fs_undo_does_not_delete_a_target_that_changed_during_the_restore(
 
 
 def test_fs_move_audit_records_source_and_target(tmp_path):
-    """审计要能看出「搬的是哪个文件、搬到哪」——两条路径都记。"""
+    """审计要能看出「搬的是哪个文件、搬到哪」，长路径按产品上限截断。
+
+    审计记的是**模型提交**的原文，但 ``summarize_args`` 对超过
+    ``AUDIT_ARG_CHARS`` 的字符串保留前 120 字符并以省略号收尾——这是产品策略，
+    用例验证它而不是要求取消它；解析后的绝对目标路径仍在工具结果里。
+    """
     workspace = tmp_path / "workspace"
-    readonly = tmp_path / "Downloads"
+    # 目录嵌套把源路径稳定顶过 120 字符：Windows 临时根的长度因机器而异。
+    readonly = tmp_path / "Downloads" / ("d" * 40) / ("e" * 40)
     workspace.mkdir()
-    readonly.mkdir()
+    readonly.mkdir(parents=True)
     source = readonly / "a.txt"
     source.write_text("甲", encoding="utf-8")
+    assert len(str(source)) > AUDIT_ARG_CHARS
     audit_path = tmp_path / "audit.jsonl"
     registry = _move_registry(workspace, (readonly,), audit=AgentAuditLog(audit_path))
 
@@ -1240,8 +1248,9 @@ def test_fs_move_audit_records_source_and_target(tmp_path):
     record = json.loads(audit_path.read_text(encoding="utf-8").splitlines()[-1])
     assert record["tool"] == "fs_move"
     assert record["ok"] is True
-    # 审计记的是**模型提交**的原文（两条路径都在），解析后的绝对路径在工具结果里
-    assert record["args"]["source"] == str(source)
+    # 长 source 按 120 字符截断；短 target 原样保留。两者都是模型提交的原文。
+    assert record["args"]["source"] == str(source)[:AUDIT_ARG_CHARS] + "…"
+    assert len(record["args"]["source"]) == AUDIT_ARG_CHARS + 1
     assert record["args"]["target"] == "归档/a.txt"
     assert str(workspace / "归档" / "a.txt") in outcome.text
 

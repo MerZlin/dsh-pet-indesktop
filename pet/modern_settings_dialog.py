@@ -573,16 +573,6 @@ class ModernSettingsDialog(QDialog):
             )
             # 跨屏尺寸策略（4.5 小项）：父开关下的缩进二级行，实现在 settings_domains
             cross_screen_size_mode.install(self, window_rows)
-            # 混合缩放跨屏（试验、默认关）：紧跟在父开关之后——它只解释
-            # "缩放不一致时跨屏还能不能用"，放到别处就成了孤立开关。
-            window_rows.append(
-                SettingRow(
-                    "mixed_cross_screen",
-                    "混合缩放跨屏（试验）",
-                    settings_pet_controls.MIXED_CROSS_SCREEN_HINT,
-                    self.mixed_cross_screen_check,
-                )
-            )
         general_layout.addWidget(SettingsSection("窗口与系统", window_rows, general_content))
         # 拓扑收口：「单进程多开」实验开关已从设置页移除，4.4b 起配置键
         # `experimental_single_process_spawn` 本身也随多进程多宠退役层删除
@@ -1103,6 +1093,9 @@ class ModernSettingsDialog(QDialog):
             install_standalone_hooks(self)
         # 全部行（含域导航重建时才造出来的文件识别行）就位后再装「已修改」标记
         settings_default_marks.install(self)
+        # 行全部就位、值全部填好之后记下表单基线：这是「有没有未保存改动」的唯一判据
+        # （右上角 X 不保存，只在这份基线被改动过时提醒一次）。
+        settings_close_flow.note_form_baseline(self)
 
     def _sync_menu_action_states(self, *_args) -> None:
         enabled = set(self.menu_available_actions)
@@ -1872,7 +1865,7 @@ class ModernSettingsDialog(QDialog):
                 ("应用启动", claim("autostart")),
                 # 「光标隐藏时自动穿透」回主组：它也是窗口旗标类偏好（与置顶/全屏隐藏同族），
                 # 用户找它会先看这一组；原先跟「直播捕获」一起塞进"Windows 兼容"是埋掉了它。
-                ("窗口与系统", claim("dock_icon", "on_top", "auto_hide_fullscreen", "cursor_hidden_passthrough", "cross_screen", "cross_screen_size_mode", "mixed_cross_screen")),
+                ("窗口与系统", claim("dock_icon", "on_top", "auto_hide_fullscreen", "cursor_hidden_passthrough", "cross_screen", "cross_screen_size_mode")),
                 # 「回收内存」两行（阈值 / 跳过前台）：行与控件由 settings_memory 自建
                 # （行数预算）。系统工具模块未激活时整组不出现——行未构造 ⇒ 不写回。
                 *([("回收内存", settings_memory.build_memory_rows(self))]
@@ -2234,7 +2227,8 @@ class ModernSettingsDialog(QDialog):
     def _apply_autostart(self) -> None:
         """应用「开机自启」开关：仅在实际改动时写入系统登录项。
 
-        保存按钮与直接关闭（X / Esc）共用，保证三条路径行为一致。
+        「保存并退出」与落盘成功后的关闭共用一处，保证两条保存路径行为一致；右上角 X
+        不保存，因此也不会走到这里（X 的语义是"离开、不落盘"）。
         """
         if self.autostart_check.isChecked() != self._autostart_initial:
             # set_enabled 返回 bool（enable()/disable()）；仅在明确失败时提示。
@@ -2256,7 +2250,7 @@ class ModernSettingsDialog(QDialog):
         self.accept()
 
     def _write_config(self) -> bool:
-        """把当前控件值写入 config 并落盘（按钮与直接关闭共用）。
+        """把当前控件值写入 config 并落盘（「保存并退出」与落盘型关闭共用）。
 
         保存前从磁盘重读：吸收外部对本对话框未暴露字段的改动。
         standalone 下这条尤其关键——主进程在设置开着期间会自己写 config
@@ -2287,6 +2281,7 @@ class ModernSettingsDialog(QDialog):
         if self.dock_icon_check is not None:
             self.config.set("show_dock_icon", self.dock_icon_check.isChecked())
         self.config.set("no_move", self.no_move_check.isChecked())
+        settings_pet_controls.write_floor_line(self)
         self.config.set("mouse_through", self.mouse_through_check.isChecked())
         self.config.set("drag_physics", self.drag_physics_check.isChecked())
         self.config.set("drop_gravity", self.drop_gravity_check.isChecked())
@@ -2388,10 +2383,6 @@ class ModernSettingsDialog(QDialog):
             self.config.set("auto_hide_fullscreen", self.auto_hide_fullscreen_check.isChecked())
         if getattr(self, "cross_screen_check", None) is not None and _fa.is_active("cross_screen"):
             self.config.set("allow_cross_screen", self.cross_screen_check.isChecked())
-        if (getattr(self, "mixed_cross_screen_check", None) is not None
-                and _fa.is_active("cross_screen")):
-            self.config.set("allow_cross_screen_mixed_dpr",
-                            self.mixed_cross_screen_check.isChecked())
         # 跨屏尺寸策略：唯一写点（父开关隐藏时也原样写回，"关闭再打开记住选择"）。
         if _fa.is_active("cross_screen"):
             cross_screen_size_mode.write_size_mode(self)
@@ -2600,7 +2591,7 @@ class ModernSettingsDialog(QDialog):
         self.accept()
 
     def _save_before_close(self) -> bool:
-        """关闭前落盘（X / Esc / 关闭按钮 /「保存并退出」共用）；False = 要留在窗口里继续改。
+        """关闭前落盘（Esc / 程序化关闭 /「保存并退出」共用）；False = 要留在窗口里继续改。
 
         落盘、失败文案与出口全在 ``pet/settings_close_flow``：保存成功或用户明确选择
         「放弃未保存的改动并关闭」→ True（调用方照常 accept/reject），用户选「继续编辑」
@@ -2610,12 +2601,30 @@ class ModernSettingsDialog(QDialog):
         return outcome != settings_close_flow.CLOSE_KEEP_EDITING
 
     def reject(self) -> None:  # noqa: N802 - Qt API
-        """Esc / 关闭按钮与 X 同契约：保存失败不关窗，除非用户明确选择放弃改动。"""
+        """Esc：照旧**落盘**再关（保存失败不关窗，除非用户明确选择放弃改动）。
+
+        与右上角 X 分道：X 不保存（见 ``closeEvent``），Esc 保存。
+        """
         if self._save_before_close():
             super().reject()
 
+    def _discard_before_close(self) -> bool:
+        """右上角 X 的闸门（``pet/settings_close_flow``）：False = 留在窗口里继续改。"""
+        outcome = settings_close_flow.discard_before_close(self)
+        return outcome != settings_close_flow.CLOSE_KEEP_EDITING
+
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
-        if not self._save_before_close():
+        """右上角 X：**不保存**，有未保存改动时先提醒一次（2026-11-30 用户口径）。
+
+        只有用户真的按了 X（窗口系统的 ``spontaneous`` 关闭事件）才走这条；程序化关闭
+        （退出收尾的 ``closeAllWindows``、产品自己的 ``close()``）与 Esc /「保存并退出」
+        一字不改，照旧落盘。
+        """
+        if settings_close_flow.is_user_close(event):
+            if not self._discard_before_close():
+                event.ignore()
+                return
+        elif not self._save_before_close():
             event.ignore()
             return
         super().closeEvent(event)

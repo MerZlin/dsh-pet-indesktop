@@ -24,6 +24,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
+from ..harness_client import USAGE_QUERY_MAX_ROWS
 from ..token_scale import compact_pair, compact_tokens, thousands  # noqa: F401 - 再导出
 
 log = logging.getLogger(__name__)
@@ -44,6 +45,16 @@ KIND_LABELS = {
     "answer": "回答",
     "compaction": "压缩",
     "finalization": "收尾",
+}
+
+#: `cache.missKind` → the word the panel uses for why cached input was missed.
+MISS_KIND_LABELS = {
+    "cache_unreported": "缓存未知",
+    "cold_start": "首请求",
+    "epoch_break": "前缀代换",
+    "shape_change": "请求形态变化",
+    "normal_append": "正常追加",
+    "server_miss_or_unknown": "服务端/未知 miss",
 }
 
 
@@ -111,6 +122,42 @@ def summary_line(usage: Mapping[str, Any] | None) -> str:
     return " · ".join(parts)
 
 
+def _request_shape_text(row: Mapping[str, Any]) -> str:
+    """Request-shape hints; empty for rows written before `requestShape` existed."""
+    shape = row.get("requestShape")
+    if not isinstance(shape, Mapping):
+        return ""
+    hints: list[str] = []
+    if shape.get("toolsOffered") is False:
+        hints.append("[无工具收尾]")
+    if shape.get("reasoningEnabled") is False:
+        hints.append("[关思考]")
+    changes = shape.get("shapeChanges")
+    if isinstance(changes, (list, tuple)):
+        names = [name for name in changes if isinstance(name, str) and name]
+        if names:
+            hints.append(f"[形态变化: {', '.join(names)}]")
+    return "".join(hints)
+
+
+def _cache_miss_text(cache: Mapping[str, Any]) -> str:
+    """Miss category/amount suffix; empty when the row predates those fields."""
+    miss_kind = cache.get("missKind")
+    label = (
+        MISS_KIND_LABELS.get(miss_kind, miss_kind)
+        if isinstance(miss_kind, str) and miss_kind
+        else ""
+    )
+    miss_tokens = _int(cache.get("cacheMissTokens"))
+    if label and miss_tokens is not None:
+        return f" · {label}（未缓存 {compact_tokens(miss_tokens)}）"
+    if label:
+        return f" · {label}"
+    if miss_tokens is not None:
+        return f" · 未缓存 {compact_tokens(miss_tokens)}"
+    return ""
+
+
 def detail_lines(usage: Mapping[str, Any] | None) -> list[str]:
     """Per-request lines, one per booked request (bounded by `DETAIL_LIMIT`)."""
     rows = _rows(usage)
@@ -132,7 +179,7 @@ def detail_lines(usage: Mapping[str, Any] | None) -> list[str]:
                     f" 估算 输入 {compact_tokens(_int(estimate.get('inputTokens')) or 0)}"
                     f" / 输出 {compact_tokens(_int(estimate.get('outputTokens')) or 0)}"
                 )
-            lines.append(f"{head}{reason}{charge}")
+            lines.append(f"{head}{reason}{_request_shape_text(row)}{charge}")
             continue
         cached = row.get("cachedInputTokens")
         cached_text = compact_tokens(cached) if isinstance(cached, int) else "未知"
@@ -140,10 +187,12 @@ def detail_lines(usage: Mapping[str, Any] | None) -> list[str]:
         hit = cache.get("hitRate")
         hit_text = f" 命中 {hit:.0%}" if isinstance(hit, (int, float)) else ""
         epoch = " 前缀未变" if cache.get("prefixEpochUnchanged") is True else ""
+        miss_text = _cache_miss_text(cache)
+        shape_text = _request_shape_text(row)
         lines.append(
             f"{head} 输入 {compact_tokens(_int(row.get('inputTokens')) or 0)}"
             f"（缓存 {cached_text}{hit_text}）"
-            f" 输出 {compact_tokens(_int(row.get('outputTokens')) or 0)}{epoch}"
+            f" 输出 {compact_tokens(_int(row.get('outputTokens')) or 0)}{epoch}{miss_text}{shape_text}"
         )
     if len(rows) > DETAIL_LIMIT:
         lines.append(f"…另有 {len(rows) - DETAIL_LIMIT} 次请求未列出")
@@ -159,8 +208,14 @@ def tooltip(usage: Mapping[str, Any] | None) -> str:
     return "\n".join([summary, *lines]) if summary else "\n".join(lines)
 
 
-def read_usage(client: Any, identity: Any, turn_id: str, *, limit_rows: int = 64) -> dict | None:
+def read_usage(
+    client: Any, identity: Any, turn_id: str, *, limit_rows: int = USAGE_QUERY_MAX_ROWS
+) -> dict | None:
     """Fetch one turn's ledger as a plain mapping, or ``None`` when there is none.
+
+    Defaults to the server's request-row ceiling (`USAGE_QUERY_MAX_ROWS`, 4096) so a
+    real long turn is not falsely marked "明细已截断"; `summary_line` only reports
+    truncation when the reply's own `truncated` flag says the ceiling was hit.
 
     The server refuses (rather than returning an empty list) for a turn that has not
     ended and for one whose record was pruned. Both are legitimate: a running turn has
@@ -226,6 +281,8 @@ class TurnTotals:
     missing: int = 0
     complete: bool = False
     truncated: bool = False
+    # 子任务汇总只有 token 数，不能从它推断请求数和逐次缓存覆盖率。
+    includes_summary: bool = False
 
     @property
     def estimated(self) -> bool:
@@ -261,8 +318,12 @@ def turn_totals(usage: Mapping[str, Any] | None) -> TurnTotals | None:
     measured = 0
     missing = 0
     for row in rows:
-        total_input += _int(row.get("inputTokens")) or 0
-        total_output += _int(row.get("outputTokens")) or 0
+        incoming = _int(row.get("inputTokens"))
+        outgoing = _int(row.get("outputTokens"))
+        if incoming is None or outgoing is None or min(incoming, outgoing) < 0:
+            return None
+        total_input += incoming
+        total_output += outgoing
         if row.get("usageSource") == "provider_missing":
             missing += 1
         else:
@@ -288,6 +349,25 @@ def turn_totals(usage: Mapping[str, Any] | None) -> TurnTotals | None:
     )
 
 
+def task_usage_line(main: TurnTotals | None, children: TurnTotals | None) -> tuple[str, bool]:
+    """同一父回合的分项与是否可计入全对话合计。"""
+    if children is None:
+        return "子任务合计未提供", False
+    child_tokens = children.input + children.output
+    if main is None or not main.complete or main.truncated or main.estimated:
+        return f"子任务合计 {compact_tokens(child_tokens)} tokens（主任务用量不完整）", False
+    main_tokens = main.input + main.output
+    return (f"主任务 {compact_tokens(main_tokens)} + 子任务 {compact_tokens(child_tokens)}"
+            f" = 合计 {compact_tokens(main_tokens + child_tokens)} tokens"), True
+
+
+def task_totals(usage) -> TurnTotals | None:
+    if usage is None:
+        return None
+    return TurnTotals(input=usage.input_tokens, output=usage.output_tokens,
+                      cached=usage.cached_input_tokens, complete=True, includes_summary=True)
+
+
 def merge_totals(items: Iterable[TurnTotals | None]) -> TurnTotals:
     """把若干回合的合计加成一份（缓存仍然只在**全部**报了的时候才是数）。"""
     requests = total_input = total_output = cached = 0
@@ -295,10 +375,14 @@ def merge_totals(items: Iterable[TurnTotals | None]) -> TurnTotals:
     complete = True
     truncated = False
     any_row = False
+    includes_summary = False
+    unknown_cache = False
     for item in items:
         if item is None:
             continue
         any_row = True
+        includes_summary |= item.includes_summary
+        unknown_cache |= item.cached is None and (item.includes_summary or item.requests > 0)
         requests += item.requests
         total_input += item.input
         total_output += item.output
@@ -314,11 +398,12 @@ def merge_totals(items: Iterable[TurnTotals | None]) -> TurnTotals:
         requests=requests,
         input=total_input,
         output=total_output,
-        cached=cached if (reported and not unreported) else None,
+        cached=cached if (reported or includes_summary) and not unknown_cache else None,
         cache_reported=reported,
         cache_unreported=unreported,
         measured=measured,
         missing=missing,
+        includes_summary=includes_summary,
         complete=bool(complete and any_row),
         truncated=truncated,
     )
@@ -390,6 +475,9 @@ def _cache_phrase(totals: TurnTotals) -> str:
 
     绝不把"没报"打印成 0 —— 那是替供应商声明"缓存一次没命中"。
     """
+    if totals.includes_summary:
+        rate = totals.cache_rate
+        return f"缓存 {rate:.0%}" if rate is not None else "缓存未知"
     if totals.cache_reported <= 0:
         return "缓存未知"
     if totals.cache_unreported:
@@ -419,7 +507,7 @@ def conversation_line(*, totals: TurnTotals | None, turns: int,
         parts.append(f"含 {totals.missing} 次无报文（估算）")
     if roles_unknown:
         # 角色那一路读不到也是一格缺口：说在**这一行**（不展开也能看见），但不说是 0。
-        parts.append(f"{roles_unknown} 个角色读不到")
+        parts.append(f"{roles_unknown} 个角色读不到（未提供）")
     return " · ".join(parts)
 
 
@@ -437,14 +525,15 @@ def conversation_detail(*, totals: TurnTotals | None,
     lines: list[str] = []
     if totals is not None and totals.requests > 0:
         cache = _cache_phrase(totals)
-        measured = f"实测 {totals.measured}/{totals.requests} 次"
+        measured = ("" if totals.includes_summary else
+                    f" · 实测 {totals.measured}/{totals.requests} 次")
         total = int(totals.input) + int(totals.output)
         # 2026-11-23 用户二次纠正：**所有上屏数字都用紧凑尺**，详情里也不再附完整整数。
         # 真实整数只活在内部账/原始证据（`usage.query` 的返回值、审计文件）里。
         lines.append(
             f"本对话：合计 {compact_tokens(total)} · "
             f"输入 {compact_tokens(totals.input)} · 输出 {compact_tokens(totals.output)} · "
-            f"{cache} · {measured}"
+            f"{cache}{measured}"
         )
         if totals.missing:
             lines.append(f"其中 {totals.missing} 次供应商没报文（估算，已标「约」）")
@@ -456,7 +545,7 @@ def conversation_detail(*, totals: TurnTotals | None,
             lines.append("明细被读取上界截断：上面是已返回的那部分")
     role_lines = []
     for name, item in roles:
-        if item is None or item.requests <= 0:
+        if item is None or (not item.includes_summary and item.requests <= 0):
             role_lines.append(f"· {name}：没有可用的用量账")
             continue
         role_lines.append(
@@ -469,7 +558,7 @@ def conversation_detail(*, totals: TurnTotals | None,
         lines.append("角色：")
         lines.extend(role_lines)
     if roles_unknown:
-        lines.append(f"另有 {roles_unknown} 个角色的用量读不到（不是 0）")
+        lines.append(f"另有 {roles_unknown} 个角色的用量读不到（未提供，不是 0）")
     recent = [(label, item) for label, item in turn_rows if item is not None]
     if recent:
         lines.append("最近几轮：")

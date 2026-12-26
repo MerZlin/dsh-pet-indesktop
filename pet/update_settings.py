@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, updater
+from . import __version__, qt_delivery, updater
 from .settings_about import build_author_section
 
 
@@ -120,6 +120,10 @@ class UpdatePage(QWidget):
             return
         self._busy = True
         self._set_state("正在检查更新…", checking=True)
+        # worker 只拿这个投递口（weakref，不持有本页）：页面先被销毁时这一次结局记一句
+        # 丢弃，线程里不会出现 "Signal source has been deleted"（`threading.excepthook`
+        # 保持空白），也不会把一次正常结局变成未处理线程异常。
+        post = qt_delivery.live_signal(self, "check_finished", what="设置页更新检查结局")
 
         def worker() -> None:
             try:
@@ -127,7 +131,7 @@ class UpdatePage(QWidget):
             except Exception as exc:  # noqa: BLE001
                 logging.exception("设置页检查更新失败")
                 result = exc
-            self.check_finished.emit(result)
+            post(result)
 
         threading.Thread(target=worker, daemon=True, name="pet-settings-update-check").start()
 
@@ -174,18 +178,25 @@ class UpdatePage(QWidget):
         self.progress.setValue(0)
         self.progress.show()
         self._set_state("正在下载更新…", checking=False)
+        # 缓存目录只在 GUI 线程取一次：worker 帧里因此没有 `self`（连 `self.config` 都
+        # 不出现），页面被销毁时它的最后一次释放也不会落在那根线程上。
+        cache_dir = updater.update_cache_dir(self.config.dir)
+        post_progress = qt_delivery.live_signal(
+            self, "download_progress", what="设置页更新下载进度")
+        post_finished = qt_delivery.live_signal(
+            self, "download_finished", what="设置页更新下载结局")
 
         def worker() -> None:
             try:
                 path = updater.download_asset(
                     asset,
-                    updater.update_cache_dir(self.config.dir),
-                    progress=lambda current, total: self.download_progress.emit(current, total or 0),
+                    cache_dir,
+                    progress=lambda current, total: post_progress(current, total or 0),
                 )
-                self.download_finished.emit(path)
+                post_finished(path)
             except Exception as exc:  # noqa: BLE001
                 logging.exception("下载更新失败")
-                self.download_finished.emit(exc)
+                post_finished(exc)
 
         threading.Thread(target=worker, daemon=True, name="pet-settings-update-download").start()
 

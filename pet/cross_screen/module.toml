@@ -21,7 +21,10 @@ search_aliases = ["跨屏", "多屏", "副屏", "显示器", "多显示器", "cr
 requires = []
 optional_deps = []
 menu_action_ids = []
-config_keys = ["allow_cross_screen", "allow_cross_screen_mixed_dpr"]
+config_keys = ["allow_cross_screen"]
+# 混合缩放跨屏的试验开关已删（4.5 收口，2026-11-30）：能力恒开，键与默认值保留
+# 只为不丢旧用户的值（旧配置里可能写着 false，它已无读点）。
+legacy_config_keys = ["allow_cross_screen_mixed_dpr"]
 needs_network = false
 needs_paid = false
 needs_external_process = false

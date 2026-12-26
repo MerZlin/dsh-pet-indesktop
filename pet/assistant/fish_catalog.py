@@ -1,46 +1,15 @@
 # -*- coding: utf-8 -*-
-"""鱼群目录的**只读视图**：从一份已提交的连接文档读出角色、模型事实、价格与实测摘要。
+"""鱼群的**只读视图**与开关读取（全自动模式后保留 legacy 兼容读取）。
 
-设计权威：`D:/dsh-pet-4.5/docs/design/FISH-SCHOOL-MULTI-MODEL-DESIGN-2026-11-22.md`
-§4.1（角色目录）、§4.2（模型事实 / 价格 / 评测）、§13.1（历史行必须显示执行时快照）。
-计划：`docs/plans/FISH-SCHOOL-F1-ROLE-CONFIG-2026-11-22.md` Task 2。
+新配置只写 `fishSchool: {"enabled": bool}`；旧文档里带 `roles[]` 仍可读（历史兼容与
+活动坞/快照展示），但不再驱动新调度。这里保留：
 
-## 为什么是纯函数
+* :func:`school_enabled` —— 开关的唯一判定（只有明确的 `true` 才算开）；
+* 模型事实 / 价格 / 实测 / 旧角色行的只读视图（零 Qt、零磁盘、零网络、零时间）；
+* 历史快照行（`role_rows(..., task_snapshot=...)`）只读执行时快照，绝不回头读今天的目录；
+* 凭据状态词常量（给 `harness_session.connection_credential_states` 用）。
 
-设置页（Task 3）与将来的活动坞（F3）都要"看一眼现在配了什么、这个模型到底行不行"。如果
-每一处都自己翻 JSON，就会出现两种读法：一处把 `unknown` 当不支持、另一处当支持。所以这一层
-只做一件事——**文档 → 不可变视图**，零 Qt、零磁盘、零网络、零时间：
-
-* 能力只走 `model_caps`（那三态与"不按名字猜"的规矩已经在那里定了）；
-* 证据引用只是**字符串**：本模块不打开任何文件，也不扫 evidence 目录（一次运行只显示
-  "小样本观察"，而不是去现场重跑）；
-* 未知就是未知：没写价格不是 0 元，没有实测不是 0% 通过，`facts: {}` 不是"不支持"；
-* 不暗中换模型：角色没选模型就是"还没有选"。唯一的例外是设计明写的那一条——主脑的模型
-  **就是** `assistantModelRef`（不存第二份主模型真值），视图用 `model_from_main_model`
-  把它标出来，让界面能说清"这一格跟着主模型走"。
-
-## 历史行（§13.1）
-
-给了 `task_snapshot` 就**只看快照**：当前目录改名、换模型、停用角色都不影响那一行。快照里
-没有的字段显示"未知"，绝不从今天的配置反推（那等于把历史改写成现在）。价格、实测与能力
-不在任务快照里，所以历史行这三项一律未知——即使今天的文档里有值。
-
-## 谁来兜住"写坏的身份字段"
-
-`role_rows` 的两条读法各有各的兜底来源：
-
-* **当前目录**（`role_rows(document)`）的身份字段（`roleId`/`name`/`kind`）由**写入侧**的
-  校验器保证——`config_service.rs::validate_fish_school` 拒绝空 id、空名与非枚举的职责。
-  读这一层再校验一遍只会多出一份可能过期的判断；
-* **历史行**（`task_snapshot`）没有写入侧今天的校验可用，所以它自己逐个点名缺口写进
-  `missing`，状态落 `STATE_UNKNOWN`。
-
-## 状态是枚举，不是形容词
-
-一行角色永远落在 :data:`STATE_READY` / :data:`STATE_DISABLED` / :data:`STATE_UNCONFIGURED` /
-:data:`STATE_MISSING_MODEL` / :data:`STATE_UNKNOWN` 之一，`missing` 同时给出机器可读的缺口
-（``"model"`` / ``"connection"`` / ``"roleId"`` …）。文案由 :meth:`FishRoleView.status_text`
-统一给，界面不再各写一套"未配置/不可用/待补"的同义词。
+未知就是未知：没写价格不是 0 元，没有实测不是 0% 通过，`facts: {}` 不是"不支持"。
 """
 from __future__ import annotations
 
@@ -61,16 +30,6 @@ KIND_CUSTOM = "custom"
 BUILTIN_KINDS = (KIND_COORDINATOR, KIND_EXECUTOR, KIND_PLANNER, KIND_REVIEWER)
 ALL_KINDS = (*BUILTIN_KINDS, KIND_CUSTOM)
 
-#: 四张内置角色的骨架（`roleId` 与 `kind` 同名是有意的：内置角色的 id 就是它的职责，
-#: 用户不必再起名字）。**只是骨架**：写进文档之前不产生任何角色，所以这条常量是私有元组、
-#: 只经 :func:`default_roles` 交出**新的**字典——调用方改不到模块里的那一份。
-_DEFAULT_ROLES: tuple[tuple[str, str, str], ...] = (
-    (KIND_COORDINATOR, "主脑肥鱼", KIND_COORDINATOR),
-    (KIND_EXECUTOR, "力工肥鱼", KIND_EXECUTOR),
-    (KIND_PLANNER, "策划肥鱼", KIND_PLANNER),
-    (KIND_REVIEWER, "审核肥鱼", KIND_REVIEWER),
-)
-
 # ---------------------------------------------------------------- 行状态
 STATE_READY = "ready"
 STATE_DISABLED = "disabled"
@@ -88,27 +47,18 @@ CREDENTIAL_MISSING_REF = "missing_ref"
 #: 有凭据条目，钥匙串里读不出值。
 CREDENTIAL_MISSING_KEY = "missing_key"
 #: 这条连接**不认证**（`connections[].authMode` 是 `none`）：它没有、也不需要密钥。
-#: 与「缺密钥」是两件事——前者是用户写下的一句话，后者是拿不到；把前者报成后者，就会
-#: 把一个跑得起来的角色说成坏的（`merged_state` 因此按"可用"处理，不新增任何文案）。
+#: 与「缺密钥」是两件事——前者是用户写下的一句话，后者是拿不到。
 CREDENTIAL_NOT_REQUIRED = "not_required"
 #: 还没读过 / 读失败：**未知**——既不是可用，也不是缺。
 CREDENTIAL_UNKNOWN = "unknown"
-
-#: 合并之后**只给屏上/提示词**用的几个状态（不落文档：凭据与额度都不是配置）。
-#: 目录不是 ready 时整个合并退回目录状态（"还没选模型"不该被说成"缺密钥"）。
-STATE_MISSING_KEY = "missing_key"
-STATE_KEY_UNKNOWN = "key_unknown"
-#: 目录 ready、有 key，但模型**没有声明**上下文窗口/最大输出——Harness 的 provider 工厂
-#: 要求成对声明（`UndeclaredLimits`），所以这样的角色派出去一定失败。
-STATE_MISSING_LIMITS = "missing_limits"
 
 #: 少于这么多次尝试只算"小样本观察"（设计 §4.2 / §11.2：一次运行不能变永久标签）。
 #: 它只影响**说法**，不影响任何调度决定；调这个数不会改通过率本身。
 MAX_RELIABLE_ATTEMPTS = 20
 
 #: 「没有价格」「没有实测」这两句界面文案（唯一出处；界面不许自己拼第三句）。
-PRICING_UNKNOWN_TEXT = "未设置价格（不知道这个模型多少钱）"
-EVALUATION_UNKNOWN_TEXT = "还没有实测（没有可核对的记录）"
+PRICING_UNKNOWN_TEXT = "价格未设置"
+EVALUATION_UNKNOWN_TEXT = "还没有实测"
 
 _MISSING_LABELS = {
     "model": "模型",
@@ -129,8 +79,7 @@ class ModelRefView:
     protocol: str = ""
 
     def text(self) -> str:
-        model = self.model_id or "未选模型"
-        return f"{self.connection_id}/{model}" if self.connection_id else model
+        return self.model_id or "未选模型"
 
 
 @dataclass(frozen=True)
@@ -156,7 +105,7 @@ class ModelFactsView:
             ("思考", self.thinking),
         ):
             parts.append(f"{label} {_state_word(value)}")
-        return " · ".join(parts)
+        return " · ".join(parts) if parts else "未声明"
 
 
 @dataclass(frozen=True)
@@ -343,9 +292,8 @@ def _amount(value: Any) -> float | None:
 
 
 def _state_word(value: bool | None) -> str:
-    """三态 → 一个词。`None` 说「未知」而不是「未声明」：这一句会出现在设置页的行说明里，
-    而那一面有自己的用词纪律（"未声明"是能力编辑器里的长句用词，不是行内摘要的词）。
-    三态本身没变——`False` 仍读作"不支持"，两者不合并。"""
+    """三态 → 一个词。`None` 说「未知」而不是「未声明」：false 仍读作"不支持"，
+    两者不合并。"""
     if value is True:
         return "支持"
     if value is False:
@@ -415,101 +363,11 @@ def _model_for(document: Any, model_ref: Any) -> Mapping[str, Any] | None:
 
 
 # ---------------------------------------------------------------- 读：凭据 × 目录
-def limits_declared(facts: "ModelFactsView | None") -> bool:
-    """这个模型**成对**声明了上下文窗口与最大输出吗（Harness 工厂的唯一判据）。
-
-    工厂那边缺任意一项就是 `UndeclaredLimits`（`crates/pet-harness/src/provider_factory.rs`），
-    所以"派得出去"必须要求两项都在。产品侧不替它补一个数——那是 Task 2 定下的口径。
-    """
-    if facts is None:
-        return False
-    window = getattr(facts, "context_window", None)
-    output = getattr(facts, "max_output_tokens", None)
-    return bool(window and output and int(window) > 0 and int(output) > 0)
-
-
-def merged_state(state: str, credential: str, *, limits: bool = True) -> str:
-    """目录状态 + 凭据状态（+ 模型额度是否声明）→ **屏上**那一格状态（不改任何数据）。
-
-    五条规矩：
-
-    * 目录不是 ready ⇒ 原样返回目录状态。"还没选模型""已停用"与钥匙无关，把它们说成
-      "缺密钥"只是换了个地方说错话；
-    * ready + 没有 key（没凭据条目 / 读不出值）⇒ :data:`STATE_MISSING_KEY`；
-    * ready + ``not_required``（这条连接不认证）⇒ 与"有 key"同一条路：没有钥匙不是它的
-      缺口，报成"缺密钥"就是把一条健康的角色说成坏的；
-    * ready + 读不出来 ⇒ :data:`STATE_KEY_UNKNOWN`。**未知不冒充可用**——这是复审那条
-      缺陷的正面：先显示"校验过再说"的那一档，而不是先给一句乐观的话；
-    * ready + 有 key，但模型没成对声明窗口/输出 ⇒ :data:`STATE_MISSING_LIMITS`
-      （`limits=False`）。这一档不属于"目录状态"也不属于"凭据状态"，但它是**派不出去**
-      的第三种原因，混进「可用」就是把跑不起来的角色推荐给主脑。
-    """
-    if state != STATE_READY:
-        return state
-    if credential in (CREDENTIAL_MISSING_REF, CREDENTIAL_MISSING_KEY):
-        return STATE_MISSING_KEY
-    if credential not in (CREDENTIAL_PRESENT, CREDENTIAL_NOT_REQUIRED):
-        return STATE_KEY_UNKNOWN
-    return STATE_READY if limits else STATE_MISSING_LIMITS
-
-
-# ---------------------------------------------------------------- 读：给主脑的角色目录
-def catalog_entries(
-    document: Any, credential_states: Mapping[str, str] | None = None
-) -> tuple[tuple[FishRoleView, ...], tuple[tuple[FishRoleView, str], ...]]:
-    """主脑看到的角色目录：``(可派单的角色, ((角色, 为什么不能派), …))``。
-
-    只读**已提交文档** + 凭据状态，不按名字猜、不看历史任务、不含任何密钥：
-
-    * 鱼群关着 ⇒ 两个都空（这一段一个字都不注入，F0/F1 的旧行为因此逐字节不变）；
-    * **可派单** = 目录 ready（`role_rows` 的判定：角色启用 + 模型真在目录里）**且**这条
-      连接有可用的 key（`not_required` = 这条连接不认证，同样算可用）**且**那个模型成对
-      声明了窗口/输出——三者缺一，Factory 就会拒（`MissingCredential` / `UndeclaredLimits`），
-      推荐它等于让主脑白派一次；
-    * 其余已配置角色进第二个元组，带上"为什么不能派"的那个状态词——停用、还没有选模型、
-      模型不在目录里、缺密钥、密钥状态未知，五种原因分开说，不合并成一句"不可用"。
-
-    第二个元组里的原因也是状态词（`STATE_*`），不是句子：措辞归 `prompt.role_catalog`，
-    这里只说事实（同一套话既给设置页也给提示词，判据只有一份）。
-    """
-    if not school_enabled(document):
-        return (), ()
-    states = credential_states if isinstance(credential_states, Mapping) else {}
-    available: list[FishRoleView] = []
-    unavailable: list[tuple[FishRoleView, str]] = []
-    for view in role_rows(document):
-        credential = str(states.get(view.connection_id, CREDENTIAL_UNKNOWN))
-        state = merged_state(view.state, credential, limits=limits_declared(view.facts))
-        if state == STATE_READY:
-            available.append(view)
-        else:
-            unavailable.append((view, state))
-    return tuple(available), tuple(unavailable)
-
-
-# ---------------------------------------------------------------- 读：开关与默认角色
+# ---------------------------------------------------------------- 读：开关
 def school_enabled(document: Any) -> bool:
     """鱼群开关：只有**明确的 `true`** 才算开（`"yes"`/`1`/缺字段一律关）。"""
     school = _mapping(_mapping(document).get("fishSchool"))
     return school.get("enabled") is True
-
-
-def default_roles() -> tuple[dict[str, Any], ...]:
-    """四张内置角色的**骨架**（写进文档之前不产生任何角色，见 :func:`role_rows`）。
-
-    每次调用都返回新的字典：调用方把它们写进草稿时改字段，不该回头改到这一层。
-    """
-    return tuple(
-        {
-            "roleId": role_id,
-            "name": name,
-            "kind": kind,
-            "modelRef": None,
-            "enabled": True,
-            "instructions": "",
-        }
-        for role_id, name, kind in _DEFAULT_ROLES
-    )
 
 
 # ---------------------------------------------------------------- 读：模型事实 / 价格 / 实测
@@ -780,19 +638,6 @@ def _document_rows(document: Any) -> tuple[FishRoleView, ...]:
     )
 
 
-def role_view(document: Any, role: Any) -> FishRoleView:
-    """**一条**角色的视图（文档里还没有它也行——设置页在保存前就要画这一行）。
-
-    与 :func:`role_rows` 用同一套判定：主脑跟着 `assistantModelRef`、悬空引用照实标、
-    价格/实测/能力只读当前文档。区别只在"角色从哪来"：这里由调用方给（草稿里的那一行）。
-    """
-    if not isinstance(role, Mapping):
-        return FishRoleView(state=STATE_UNKNOWN, missing=("roleId",))
-    models, protocols = _index(document)
-    main_ref = _main_ref(document, protocols)
-    return _document_row(role, models=models, protocols=protocols, main_ref=main_ref)
-
-
 def role_rows(
     document: Any, *, task_snapshot: Any = None
 ) -> tuple[FishRoleView, ...]:
@@ -800,7 +645,7 @@ def role_rows(
 
     - `task_snapshot` 不是映射（`None` 之外）时返回空元组：一份读不懂的历史不该变成一行
       看起来正常的角色；
-    - 没有角色时返回空元组（四张内置卡的骨架在 :func:`default_roles`，不在这里凭空出现）；
+    - 没有角色时返回空元组（自动模式下没有手工角色目录）；
     - 任何形状的垃圾输入都不抛异常（界面刷新时拿到的文档可能正被另一个写者改着）。
     """
     if task_snapshot is not None:
@@ -833,21 +678,13 @@ __all__ = [
     "PRICING_UNKNOWN_TEXT",
     "PricingView",
     "STATE_DISABLED",
-    "STATE_KEY_UNKNOWN",
-    "STATE_MISSING_KEY",
-    "STATE_MISSING_LIMITS",
     "STATE_MISSING_MODEL",
     "STATE_READY",
     "STATE_UNCONFIGURED",
     "STATE_UNKNOWN",
-    "default_roles",
     "evaluation_summary",
     "model_facts",
-    "limits_declared",
-    "merged_state",
     "model_pricing",
-    "catalog_entries",
     "role_rows",
-    "role_view",
     "school_enabled",
 ]

@@ -62,6 +62,18 @@ pytestmark = pytest.mark.skipif(
     reason="pet-harness is not built on this machine")
 
 
+def _settled_snapshot(panel, timeout: float = 8.0):
+    """snapshot 现在把冷子任务查询放到后台：等它收口后再读已提交的视图。"""
+    conv.snapshot(panel)
+    deadline = time.monotonic() + timeout
+    while not conv._background_idle():
+        if time.monotonic() > deadline:
+            raise AssertionError("子任务用量后台刷新没有收口")
+        app.processEvents()
+        time.sleep(0.01)
+    return conv.snapshot(panel, schedule=False)
+
+
 # ---------------------------------------------------------------- 真进程夹具
 def _png(path: Path, size: int = 48) -> Path:
     def chunk(tag: bytes, data: bytes) -> bytes:
@@ -452,7 +464,7 @@ def test_a_real_child_role_reaches_the_ring_with_its_own_composition(tmp_path):
         listing = turn.client.list_tasks(turn.identity, turn_id=turn_id)
         assert listing.children, "内核没有登记子任务"
         conv.reset_cache()
-        view = conv.snapshot(turn.panel())
+        view = _settled_snapshot(turn.panel())
         assert view.role_assemblies, "产品的角色表没有子任务"
         label, composition = view.role_assemblies[0]
         assert composition is not None, f"{label} 没有被读到组成"
@@ -494,7 +506,7 @@ def test_two_branches_never_mix_and_the_selection_returns_to_main(tmp_path):
         main_turn = harness.run(session="session:ring-real-branch", branch="branch:main",
                                 settle_children=2.0)
         conv.reset_cache()
-        view = conv.snapshot(main_turn.panel())
+        view = _settled_snapshot(main_turn.panel())
         ring = ring_mod.ContextRingButton()
         ring.set_view(view, key="session:x|branch:main", certain=True)
         if view.role_assemblies:
@@ -503,7 +515,7 @@ def test_two_branches_never_mix_and_the_selection_returns_to_main(tmp_path):
         # 另一条分支：新身份（同 session 名、不同 branch）
         alt_turn = harness.run(session="session:ring-real-branch", branch="branch:alt")
         conv.reset_cache()
-        view_alt = conv.snapshot(alt_turn.panel())
+        view_alt = _settled_snapshot(alt_turn.panel())
         assert view_alt.latest_assembly.measured == 2100
         ring.set_view(view_alt, key="session:x|branch:alt", certain=True)
         assert ring.role_key() == "main", "换分支没回主脑（会把旧分支的选择带过去）"
@@ -572,6 +584,19 @@ def _real_panel(turn, config, *, branch):
     return panel, holder
 
 
+def _wait_ring_roles(panel, minimum: int = 2, timeout: float = 8.0):
+    """等后台子任务刷新收口并经产品 sync 落到圆环（不靠固定拍数赌时序）。"""
+    ring = panel.context_ring
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if conv._background_idle() and len(ring.role_rows()) >= minimum:
+            return ring
+        time.sleep(0.01)
+    app.processEvents()
+    return ring
+
+
 def test_a_real_branch_switch_resets_the_role_through_the_product_sync(tmp_path, monkeypatch):
     """同一条会话换分支：经 `conversation_usage.refresh` → `sync` → `session_key` 自动回主脑。
 
@@ -601,9 +626,7 @@ def test_a_real_branch_switch_resets_the_role_through_the_product_sync(tmp_path,
         try:
             conv.reset_cache()
             panel.refresh_usage()
-            for _ in range(8):
-                app.processEvents()
-            ring = panel.context_ring
+            ring = _wait_ring_roles(panel)
             assert ring.state() == "measured", ring.state()
             rows = ring.role_rows()
             assert len(rows) >= 2, f"主轴这一轮没有真子任务角色：{rows}"
@@ -652,9 +675,7 @@ def test_an_unknown_branch_resets_the_role_too(tmp_path, monkeypatch):
         try:
             conv.reset_cache()
             panel.refresh_usage()
-            for _ in range(8):
-                app.processEvents()
-            ring = panel.context_ring
+            ring = _wait_ring_roles(panel)
             rows = ring.role_rows()
             assert len(rows) >= 2, rows
             ring.select_role(rows[1][0])
@@ -668,6 +689,8 @@ def test_an_unknown_branch_resets_the_role_too(tmp_path, monkeypatch):
             for _ in range(4):
                 app.processEvents()
             assert ring.role_key() == "main", "分支读不到时不能把旧选择当成延续"
+            assert len(ring.role_rows()) >= 2, (
+                f"分支读不到时角色信息仍应呈现：{ring.role_rows()}")
         finally:
             panel.deleteLater()
             from tests.test_assistant_panel import _pump_deferred
@@ -677,52 +700,59 @@ def test_an_unknown_branch_resets_the_role_too(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- 3. 压缩 Summary 与"组装自爆"
 def test_a_compaction_request_states_its_own_standalone_composition(tmp_path):
-    """压缩请求：组成是**它自己**那份（系统 0、工具 0、材料进动态尾），口径与实测照实显示。"""
+    """压缩请求：组成是**它自己**那份（复用系统提示、工具 0、材料进动态尾），口径与实测照实显示。"""
     big = "这是一段用来撑满上下文的历史材料。" * 40
     turns = [{"text": f"收到{index}。", "finishReason": "stop",
               "inputTokens": 900 + index * 100, "outputTokens": 5} for index in range(4)]
     with Harness(tmp_path, turns=turns, limits={"contextWindow": 4096,
-                                                "maxOutputTokens": 256}) as harness:
-        # 压缩是**长会话**里的事：四轮正文之后，最后那一轮才在账上出现 compaction 行。
+                                                "maxOutputTokens": 120}) as harness:
+        # 压缩是**长会话**里的事：引擎有主动阈值折叠（`DEFAULT_THRESHOLD_PERMILLE=800`），
+        # 固定开销越早越过 0.8×窗口，压缩就越早出现。
         #
-        # 正文长度（400 字）是量出来的，不是随手取的：4096 窗口下这棵树有**固定开销**
-        # ——系统提示 1342 + 工具表 1402 = 2744 token（占窗口 67%），再扣掉 256 的输出预留，
-        # 只剩约 1100 token 给历史与材料。原夹具每轮塞 4000 字，第二轮就越过窗口，压缩
-        # 一次也压不回来，于是整轮以 `failed` 收口（pendingItems 说 prompt 没有装下）——
-        # 那不是在测"压缩行能不能被圆环消费"，是在测"4096 窗口装不装得下一万字"。
-        # 400 字/轮 × 4 轮恰好让历史越过阈值、触发一次压缩、收口仍 delivered。
+        # 每轮字数（160/80/80/80）是量出来的，不是随手取的。4096 窗口下这棵树有**固定开销**
+        # ——系统提示约 1319 + 工具目录 1890 ≈ 3209 token，再扣掉 120 的输出预留。
+        # 工具目录比旧夹具更大，固定开销已经超过主动阈值 0.8×4096=3276，所以压缩在第 2 个回合
+        # （index=1）就出现，而不是等到最后一轮。
+        #
+        # 材料不能四轮等长：产品默认 `keep_recent_turns=4`，四轮会话里只有**第一轮**折得进摘要，
+        # 后三轮原样留在尾部。把体量放在第一轮（160 字，由那唯一一次压缩折进摘要），后三轮
+        # 保持小（80 字），给新工具目录和不同临时路径留下余量。实测：四轮全部 delivered，全四轮合计
+        # 恰好一条 compaction（turn index=1，inputTokens=1000）。
         # 这条固定开销本身记在台账（小窗口模型的能力边界），不是这里的缺陷。
-        for index in range(4):
-            turn = harness.run(session="session:ring-real-compact", text=big[:400])
+        runs = []
+        for index, chars in enumerate((160, 80, 80, 80)):
+            turn = harness.run(session="session:ring-real-compact", text=big[:chars])
             assert turn.terminal.terminal_state.startswith("delivered"), (
                 index, turn.terminal.terminal_state)
-        compactions = [row for row in turn.query_rows
+            runs.append(turn)
+        all_rows = [row for run in runs for row in run.query_rows]
+        compactions = [row for row in all_rows
                        if row.get("requestKind") == "compaction"]
-        assert compactions, [row.get("requestKind") for row in turn.query_rows]
+        assert len(compactions) == 1, [row.get("requestKind") for row in all_rows]
         block = compactions[0]["contextComposition"]
-        # standalone：没有系统提示、没有工具表，材料进动态尾
-        assert block["systemPromptTokens"] == 0, block
+        # standalone：复用系统提示但不附工具表，材料进动态尾
+        assert block["systemPromptTokens"] > 0, block
         assert block["toolSchemaTokens"] == 0, block
         assert int(block["dynamicTailTokens"]) > 0, block
         assert block["windowTokens"] == 4096
         assert block["measured"] == {"inputTokens": compactions[0]["inputTokens"]}
         # 产品把它归一化成一个**普通组成**：request_kind 带出去、实测/估算口径对
         conv.reset_cache()
-        view = conv.snapshot(turn.panel())
+        view = conv.snapshot(runs[-1].panel())
         composition = ring_mod.composition_in(
             {"requests": [{"requestKind": "compaction", "contextComposition": block}]})
         assert composition is not None
         assert composition.request_kind == "compaction"
-        assert (composition.system, composition.tools) == (0, 0)
+        assert (composition.system, composition.tools) == (block["systemPromptTokens"], 0)
         assert ring_mod.ring_state(composition) == "measured"
         lines = ring_mod.tooltip_lines(composition)
         # 2026-11-26：明细改吃 `sheet_text`（事实 ≤6 + 脚注 ≤1），上界因此是 7。
         assert len(lines) <= 7, lines
         assert lines[0].endswith("· 总量实测"), lines
-        assert "系统 0 · 工具 0" in lines[2], lines
+        assert "工具 0" in lines[2] and "系统 0" not in lines[2], lines
         # 脚注可能排在事实之后（`sheet_text` 与浮层同源），所以找这一句而不是只看末行。
         assert any(line.startswith("分项估算") for line in lines), lines
-        # 产品取"最近一次装配"取的是这一轮**最后**那条（answer），压缩那条在它前面：
+        # 产品取"最近一次装配"取最后一轮那条（answer），压缩那条在更早的回合同：
         # 这条用例只证明压缩行本身可被产品消费，不假装它是最新一条。
         assert view.latest_assembly.request_kind in ("answer", "compaction"), (
             view.latest_assembly.request_kind)

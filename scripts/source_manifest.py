@@ -14,8 +14,9 @@ sha256 的清单 + 一棵树的摘要；任何人拿源码树重算一遍就能�
 **不读取秘密。** 凭据与用户配置在**打开之前**按文件名排除（``SECRET_BASENAMES``、
 ``SECRET_SUFFIXES``、``SECRET_DIRS``），清单里连哈希都不出现。``EXCLUDED_DIRS`` /
 ``EXCLUDED_EXTENSIONS`` 把 ``target/``、``.git/``、缓存、运行历史（``.sqlite3`` /
-``.lease`` / ``.log`` 等）与二进制资产挡在外面。排除规则是**闭集**（写在模块里、被
-``tests/test_source_manifest.py`` 钉住），不是各调用点各写一份。
+``.lease`` / ``.log`` 等）与二进制资产挡在外面。Cargo 目标目录（默认 ``target/``
+或 ``CARGO_TARGET_DIR`` 指定的任意名字）按 Cargo 留下的标记识别，不按目录名前缀排除。
+排除规则是**闭集**（写在模块里、被 ``tests/test_source_manifest.py`` 钉住），不是各调用点各写一份。
 
 清单形状（``schemaVersion`` 1）::
 
@@ -69,6 +70,15 @@ EXCLUDED_DIRS = frozenset({
     ".cache", ".serde", ".idea", ".vscode",
 })
 
+#: Cargo 构建目录的标记（默认 ``target/`` 或 ``CARGO_TARGET_DIR`` 指定的任意目录）。
+#: ``.rustc_info.json`` 在目标目录根部；``CACHEDIR.TAG`` 的签名由 Cargo 写入；
+#: ``.cargo-lock`` 家族在各 profile 目录。只认这些标记，不按 ``target*`` 前缀猜，
+#: 这样 ``target-src``/``targets`` 这类真实源码目录不会被误伤。
+CARGO_CACHEDIR_TAG_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55"
+CARGO_TARGET_MARKER_FILES = frozenset({
+    ".rustc_info.json", ".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock",
+})
+
 #: 凭据目录：即使里面混着源码也不读。
 SECRET_DIRS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
 
@@ -114,6 +124,12 @@ USER_STATE_PATTERNS = (re.compile(r"^config-slot-\d+\.json$"),)
 #: 树根的 ``config.json`` 是用户全局配置；同名夹具几乎都躺在子目录里，所以只排根这一份。
 ROOT_ONLY_USER_STATE = frozenset({"config.json"})
 
+#: 构建期生成的文件（按变体重写），不是源码：``build_onedir.ps1`` 每次构建前把
+#: ``packaging/build_variant.py`` 改写成当次变体的标记。留在清单里，四份产物必然有三份
+#: 与源码树差这一处——那不是漂移，是清单把一个"这次构建选了哪个变体"的产物当成了源码。
+#: 按相对路径排除而不是按文件名，避免误伤同名的真正源文件。
+GENERATED_FILES = frozenset({"packaging/build_variant.py"})
+
 
 class SourceManifestError(RuntimeError):
     """源清单生成/校验失败：调用方必须中止，不许产出"看起来有清单"的包。"""
@@ -139,14 +155,31 @@ def _is_user_state(name: str, rel_dir: str) -> bool:
     return rel_dir in ("", ".") and lowered in ROOT_ONLY_USER_STATE
 
 
-def _dir_excluded(name: str) -> bool:
-    return name in EXCLUDED_DIRS or name in SECRET_DIRS
+def _is_cargo_target_dir(path: Path) -> bool:
+    """Cargo 的构建输出目录（目标根或 profile/构建子目录）——单一判据。"""
+    for marker in CARGO_TARGET_MARKER_FILES:
+        if (path / marker).is_file():
+            return True
+    tag = path / "CACHEDIR.TAG"
+    if not tag.is_file():
+        return False
+    with tag.open("r", encoding="utf-8", errors="replace") as handle:
+        return handle.readline().strip() == CARGO_CACHEDIR_TAG_SIGNATURE
+
+
+def _dir_excluded(name: str, path: Path) -> bool:
+    if name in EXCLUDED_DIRS or name in SECRET_DIRS:
+        return True
+    return _is_cargo_target_dir(path)
 
 
 def _file_excluded(name: str, rel_dir: str) -> bool:
     if _is_secret(name):
         return True
     if _is_user_state(name, rel_dir):
+        return True
+    rel_path = f"{rel_dir}/{name}" if rel_dir not in ("", ".") else name
+    if rel_path in GENERATED_FILES:
         return True
     return Path(name).suffix.lower() in EXCLUDED_EXTENSIONS
 
@@ -235,7 +268,9 @@ def _walk(root: Path) -> list[tuple[str, Path]]:
     for dirpath, dirnames, filenames in os.walk(root, onerror=on_error):
         base = Path(dirpath)
         rel_dir = base.relative_to(root).as_posix()
-        dirnames[:] = sorted(name for name in dirnames if not _dir_excluded(name))
+        dirnames[:] = sorted(
+            name for name in dirnames if not _dir_excluded(name, base / name)
+        )
         for name in sorted(filenames):
             if _file_excluded(name, rel_dir):
                 continue

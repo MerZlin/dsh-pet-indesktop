@@ -114,8 +114,8 @@ def test_each_connection_is_a_group_and_every_row_carries_its_source():
     try:
         sections = [action.text() for action in menu.actions()
                     if action.isSeparator() and action.text()]
-        # 前两段是连接分组；第三段是模型行之后的「思考档位」（顶栏选档位，2026-11-24）。
-        assert sections == ["主连接", "力工连接", model_switcher.REASONING_EFFORT_SECTION], [
+        # 这份目录的模型没有任何思考声明，所以只有两段连接分组（不猜、不摆假档位）。
+        assert sections == ["主连接", "力工连接"], [
             (a.text(), a.isEnabled()) for a in menu.actions()]
         labels = [action.text() for action in menu.actions()
                   if action.isEnabled() and action.text() not in ("管理模型…",)]

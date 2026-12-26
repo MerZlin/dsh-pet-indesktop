@@ -2,9 +2,9 @@
 """传输层：Windows named pipe（生产）与 stdio（开发/测试）（Qt-free）。
 
 两个形态共用同一份 NDJSON 协议与同一份 `HarnessClient`；差别只在"谁拥有这个
-进程"。命名管道名由 profileId 派生（`sha256(profileId)` 前 16 hex），与
-`crates/pet-rpc/src/transport.rs::pipe_name_for` 逐字节同构——用别的方式拼名字
-就连不到自己刚起的服务，只能靠"试试看"，那是猜不是接口。
+进程"。命名管道名由 (profileId, 规范化的 store 根) 派生（`sha256(profileId + "\n"
++ canonical_root)` 前 16 hex），与 `crates/pet-rpc/src/transport.rs::pipe_name_for`
+逐字节同构——用别的方式拼名字就连不到自己刚起的服务，只能靠"试试看"，那是猜不是接口。
 
 这里**不**启动任何 provider：`serve` 只接受 `--script` 或 `--provider` 声明的模型
 （参数由调用方给，凭据只走环境变量）。真实模型调用属于 Harness 侧，Python 侧不另跑一份。
@@ -13,32 +13,120 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager, suppress
+from functools import partial
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from .. import platform_facts
 from .argv import serve_argv
-from .errors import HarnessConnectError, HarnessTransportClosed
+from .errors import HarnessConnectError, HarnessTimeout, HarnessTransportClosed
 from .protocol import read_available
+from .stdio_reap import close_stdio_stream, reap_stdio_child
 
 PIPE_PREFIX = r"\\.\pipe\pet-harness-"
 
 
-def pipe_name_for(profile_id: str) -> str:
-    """`\\\\.\\pipe\\pet-harness-<16 hex of sha256(profileId)>`。"""
+def canonical_store_root(store_root) -> str:
+    """store 根的规范拼写（与 Rust `pet_rpc::transport::normalized_store_root` 同口径）。
+
+    规则：存在则 `os.path.realpath`，不存在则 `os.path.abspath`（绝对化 + 词法
+    normpath，不解析符号链接）；随后 `\\`→`/`、去掉 Windows extended 前缀
+    (`//?/`，覆盖 `\\\\?\\`) → `.lower()`。同一个目录的两种写法必须得到同一个值；
+    不存在的相对 root 也按当前目录绝对化，避免依赖调用时的 cwd 相对拼写差异。
+    """
+    raw = os.fspath(store_root)
+    try:
+        exists = os.path.exists(raw)
+    except (OSError, ValueError):
+        exists = False
+    text = os.path.realpath(raw) if exists else os.path.abspath(raw)
+    text = str(text).replace("\\", "/")
+    if text.startswith("//?/"):
+        text = text[4:]
+    return text.lower()
+
+
+def pipe_name_for(profile_id: str, store_root=None) -> str:
+    """`\\\\.\\pipe\\pet-harness-<16 hex of sha256(profileId + "\\n" + canonical_root)>`。
+
+    生产调用**必须**传 `store_root`（与 `--root` 同一个根）：并行隔离实例共用同一
+    profile 时，端点名必须由 (profile, root) 共同决定。`store_root=None` 保留旧的
+    `sha256(profileId)` 口径，仅供诊断/兼容测试。
+
+    本版 Python/Rust **同步升级，不提供旧 pipe 名的 legacy alias**：旧客户端连新服务
+    会得到"端点不存在"的明确失败，而不是不同 root 抢占同一个旧端点名。
+    """
     if not profile_id:
         raise ValueError("profile_id must not be empty")
-    digest = hashlib.sha256(profile_id.encode("utf-8")).hexdigest()
+    material = profile_id
+    if store_root is not None:
+        material = f"{profile_id}\n{canonical_store_root(store_root)}"
+    digest = hashlib.sha256(material.encode("utf-8")).hexdigest()
     return f"{PIPE_PREFIX}{digest[:16]}"
 
 
 def endpoint_id_for(profile_id: str) -> str:
     digest = hashlib.sha256(profile_id.encode("utf-8")).hexdigest()
     return f"endpoint:{digest[:16]}"
+
+
+_STDERR_SECRET_RE = re.compile(
+    r"(?i)(sk-[A-Za-z0-9_-]+|bearer\s+\S+|"
+    r"(?:api[_-]?key|token|password|secret)\s*[\"']?\s*[=:]\s*[\"']?[^\s,}\]]+|"
+    r"://[^/\s:@]+:[^/\s@]+@|AKIA[0-9A-Z]{16})"
+)
+
+
+def redact_stderr_text(text: str) -> str:
+    return _STDERR_SECRET_RE.sub("[redacted]", str(text))
+
+
+def format_backend_exit_summary(
+    *,
+    returncode: int | None,
+    pid: int | None,
+    stderr_tail: str,
+    stderr_log: Path | None = None,
+    max_tail_chars: int = 600,
+) -> str:
+    """Bounded, single-paragraph summary with exit facts before the tail.
+
+    Head facts stay first so callers that cap message length still keep the exit
+    code and the path of the persisted stderr log.
+    """
+    tail = str(stderr_tail or "").strip()
+    if len(tail) > max_tail_chars:
+        tail = tail[-max_tail_chars:]
+        if "\n" in tail:
+            tail = tail.split("\n", 1)[1]
+    if returncode is not None:
+        head = f"returncode={returncode} pid={pid}"
+    else:
+        head = f"pid={pid} process_alive=true (pipe closed while process still running)"
+    if stderr_log is not None:
+        head += f" stderr_log={stderr_log}"
+    return f"{head} stderr_tail={tail}" if tail else head
+
+
+def _schedule_deadline_miss(message: str, written: int) -> HarnessTimeout:
+    """限时写在**发起之前**就没时间了，并报出这一帧有多少字节真的交给了内核。
+
+    `written == 0` 表示流还停在帧边界上（这一帧一字节都没出去），调用方可以只结算
+    这一条回包；大于零表示前面几段帧已经写出去了，那条流不许再写下一帧。
+
+    只在**确知**字节数时用它。`WriteFile` 已经交给内核之后才超时的那种，字节数不可知
+    （取消也不证明完成了多少），那种 `HarnessTimeout` **不带** `written`——调用方据此
+    按"可能写了半帧"保守收口，而不是声称 0。
+    """
+    error = HarnessTimeout(message)
+    error.written = written
+    return error
 
 
 class Transport:
@@ -56,6 +144,21 @@ class Transport:
 
     def write(self, data: bytes) -> None:
         raise NotImplementedError
+
+    def write_schedule(self, data: bytes, deadline: float, stop: threading.Event) -> None:
+        """限时写一帧回包（回执/GUI 线程之外的短命线程用）。
+
+        截止是**同一个**单调时刻。写不完时怎么报，按"这一帧有没有交出去"分两种：
+
+        - **发起之前**就过期：`HarnessTimeout.written` 如实报出前面几段写出的字节数
+          （零 = 流仍在帧边界，调用方只结算这一条）；
+        - **已经发起**之后才失败：字节数不可知（取消/超时都不证明完成了多少），
+          这条 `HarnessTimeout` **不带** `written`，调用方按"可能半帧"收口。
+        """
+        raise HarnessTransportClosed("transport has no bounded schedule writer")
+
+    def abort_schedule_io(self) -> None:
+        """Interrupt I/O without waiting for transport teardown."""
 
     def close(self) -> None:
         raise NotImplementedError
@@ -117,7 +220,37 @@ class StdioTransport(Transport):
         self._proc: subprocess.Popen | None = None
         self._stderr: deque[str] = deque(maxlen=200)
         self._stderr_thread: threading.Thread | None = None
+        self._starting = False
         self._closed = False
+        self._io_lock = threading.Lock()
+        self._stream_users: dict[str, int] = {}
+
+    @contextmanager
+    def _use_stream(self, name: str):
+        with self._io_lock:
+            proc = self._proc
+            stream = getattr(proc, name, None)
+            if self._closed or stream is None:
+                raise HarnessTransportClosed("stdio transport is not running")
+            users = self._stream_users.get(name, 0)
+            if name == "stdin" and users:
+                raise HarnessTransportClosed("stdio transport already has a writer")
+            self._stream_users[name] = users + 1
+        try:
+            yield proc, stream
+        finally:
+            with self._io_lock:
+                self._stream_users[name] -= 1
+                if self._closed:
+                    self._close_idle_stream_locked(name)
+
+    def _close_idle_stream_locked(self, name: str) -> None:
+        if not self._stream_users.get(name):
+            close_stdio_stream(self._proc, name)
+
+    def _close_idle_stream(self, name: str) -> None:
+        with self._io_lock:
+            self._close_idle_stream_locked(name)
 
     def argv(self) -> list[str]:
         """这条连接要执行的命令（`serve --stdio ...`）。
@@ -138,16 +271,56 @@ class StdioTransport(Transport):
 
     @property
     def started(self) -> bool:
-        return self._proc is not None
+        with self._io_lock:
+            return self._proc is not None and not self._closed
 
     def start(self) -> "StdioTransport":
-        if self._proc is not None:
+        with self._io_lock:
+            if self._closed:
+                raise HarnessTransportClosed("stdio transport is closed")
+            if self._starting:
+                raise HarnessConnectError("stdio transport startup is already in progress")
+            if self._proc is not None:
+                return self
+            self._starting = True
+        proc = None
+        published = False
+        try:
+            proc = self._spawn()
+            stderr = threading.Thread(
+                target=self._drain_stderr, name="pet-harness-stderr", daemon=True
+            )
+            with self._io_lock:
+                if self._closed:
+                    raise HarnessTransportClosed("stdio transport is closed")
+                stderr.start()
+                self._stderr_thread = stderr
+                self._proc = proc
+                published = True
+            if proc.poll() is not None:
+                detail = self.close_reason()
+                raise HarnessConnectError(
+                    "pet-harness exited during startup" + (f": {detail}" if detail else "")
+                )
             return self
+        except BaseException:
+            if published:
+                self.close()
+            elif proc is not None:
+                reap_stdio_child(
+                    proc, close_stream=partial(close_stdio_stream, proc), terminate_first=True,
+                )
+            raise
+        finally:
+            with self._io_lock:
+                self._starting = False
+
+    def _spawn(self) -> subprocess.Popen:
         env = dict(self.env if self.env is not None else os.environ)
         env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
         try:
             self.root.mkdir(parents=True, exist_ok=True)
-            self._proc = subprocess.Popen(
+            return subprocess.Popen(
                 self.argv(),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -160,26 +333,15 @@ class StdioTransport(Transport):
             raise HarnessConnectError(
                 f"cannot start {self.binary}: {error}"
             ) from error
-        self._stderr_thread = threading.Thread(
-            target=self._drain_stderr, name="pet-harness-stderr", daemon=True
-        )
-        self._stderr_thread.start()
-        if self._proc.poll() is not None:
-            detail = self.close_reason()
-            raise HarnessConnectError(
-                "pet-harness exited during startup" + (f": {detail}" if detail else "")
-            )
-        return self
 
     def _drain_stderr(self) -> None:
-        proc = self._proc
-        if proc is None or proc.stderr is None:
+        try:
+            with self._use_stream("stderr") as (_, stream):
+                for raw in iter(stream.readline, b""):
+                    line = redact_stderr_text(raw.decode("utf-8", "replace").rstrip())
+                    self._stderr.append(line)
+        except (HarnessTransportClosed, OSError):
             return
-        for raw in iter(proc.stderr.readline, b""):
-            try:
-                self._stderr.append(raw.decode("utf-8", "replace").rstrip())
-            except Exception:  # noqa: BLE001 - stderr draining must never kill the reader
-                continue
 
     @property
     def pid(self) -> int | None:
@@ -204,11 +366,9 @@ class StdioTransport(Transport):
         return "\n".join(self._stderr).strip()
 
     def read_available(self, size: int) -> bytes:
-        proc = self._proc
-        if proc is None or proc.stdout is None:
-            raise HarnessTransportClosed("stdio transport is not running")
         try:
-            chunk = read_available(proc.stdout, size)
+            with self._use_stream("stdout") as (proc, stream):
+                chunk = read_available(stream, size)
         except (OSError, ValueError) as error:
             raise HarnessTransportClosed(f"stdio read failed: {error}") from error
         if not chunk and proc.poll() is not None:
@@ -220,44 +380,65 @@ class StdioTransport(Transport):
         return chunk
 
     def write(self, data: bytes) -> None:
-        proc = self._proc
-        if proc is None or proc.stdin is None:
-            raise HarnessTransportClosed("stdio transport is not running")
         try:
-            proc.stdin.write(data)
-            proc.stdin.flush()
+            with self._use_stream("stdin") as (_, stream):
+                stream.write(data)
+                stream.flush()
         except (OSError, ValueError) as error:
             raise HarnessTransportClosed(f"stdio write failed: {error}") from error
 
-    def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
+    def write_schedule(self, data: bytes, deadline: float, stop: threading.Event) -> None:
+        try:
+            with self._use_stream("stdin") as (_, stream):
+                self._write_schedule_fd(stream.fileno(), data, deadline, stop)
+        except (OSError, ValueError) as error:
+            raise HarnessTransportClosed(f"stdio schedule write failed: {error}") from error
+
+    def _write_schedule_fd(self, fd: int, data: bytes, deadline: float, stop: threading.Event) -> None:
+        os.set_blocking(fd, False)
+        try:
+            remaining = memoryview(data)
+            while remaining:
+                delay = deadline - time.monotonic()
+                if stop.is_set() or self._closed:
+                    raise HarnessTransportClosed("schedule write cancelled")
+                if delay <= 0:
+                    raise _schedule_deadline_miss(
+                        "stdio schedule write timed out", len(data) - len(remaining))
+                try:
+                    written = os.write(fd, remaining)
+                except BlockingIOError:
+                    written = 0
+                if written:
+                    remaining = remaining[written:]
+                else:
+                    stop.wait(min(delay, 0.01))
+        finally:
+            # 收尾时 fd 可能已经随连接一起没了。这一步失败**不许顶掉**正在传播的异常：
+            # `HarnessTimeout.written` 是"这条回包到底写了多少字节"的唯一证据，被
+            # `OSError` 顶掉就只剩连接级失败（0 字节的语义在收尾窗口里失效）。
+            # 恢复阻塞态失败也不可补救：下一次写会自己报错。
+            with suppress(OSError):
+                if not self._closed:
+                    os.set_blocking(fd, True)
+
+    def abort_schedule_io(self) -> None:
         proc = self._proc
-        if proc is None:
-            return
-        try:
-            if proc.stdin is not None:
-                proc.stdin.close()
-        except Exception:  # noqa: BLE001 - closing a dead pipe is not an error
-            pass
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
+        if proc is not None and proc.poll() is None:
             proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
-        for stream in (proc.stdout, proc.stderr):
-            try:
-                if stream is not None:
-                    stream.close()
-            except Exception:  # noqa: BLE001
-                pass
-        if self._stderr_thread is not None:
-            self._stderr_thread.join(timeout=2)
+
+    def close(self) -> None:
+        with self._io_lock:
+            if self._closed:
+                return
+            self._closed = True
+            proc, stderr = self._proc, self._stderr_thread
+            writing = bool(self._stream_users.get("stdin"))
+        if proc is not None:
+            reap_stdio_child(
+                proc, close_stream=self._close_idle_stream, terminate_first=writing,
+                stderr_thread=stderr,
+            )
 
     @property
     def returncode(self) -> int | None:
@@ -274,7 +455,9 @@ if platform_facts.is_windows():  # pragma: no cover - 平台分支
     _FILE_FLAG_OVERLAPPED = 0x40000000
     _INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
     _ERROR_PIPE_BUSY = 231
+    _ERROR_IO_INCOMPLETE = 996
     _ERROR_IO_PENDING = 997
+    _STATUS_PENDING = 0x103
     _ERROR_BROKEN_PIPE = 109
     _ERROR_PIPE_NOT_CONNECTED = 233
     _ERROR_OPERATION_ABORTED = 995
@@ -284,6 +467,7 @@ if platform_facts.is_windows():  # pragma: no cover - 平台分支
     )
     _INFINITE = 0xFFFFFFFF
     _WAIT_OBJECT_0 = 0
+    _WAIT_TIMEOUT = 258
 
     class _OVERLAPPED(ctypes.Structure):
         _fields_ = [
@@ -318,13 +502,25 @@ if platform_facts.is_windows():  # pragma: no cover - 平台分支
         ctypes.POINTER(_OVERLAPPED),
     )
     _ReadFile.restype = wintypes.BOOL
+    _write_submission = threading.local()
+    _overlapped_pointer = ctypes.POINTER(_OVERLAPPED)
+
+    class _WriteOverlappedArgument:
+        @staticmethod
+        def from_param(argument):
+            pointer = _overlapped_pointer.from_param(argument)
+            mark = getattr(_write_submission, "mark", None)
+            if mark is not None:
+                mark()
+            return pointer
+
     _WriteFile = _kernel32.WriteFile
     _WriteFile.argtypes = (
         wintypes.HANDLE,
         wintypes.LPCVOID,
         wintypes.DWORD,
         ctypes.POINTER(wintypes.DWORD),
-        ctypes.POINTER(_OVERLAPPED),
+        _WriteOverlappedArgument,
     )
     _WriteFile.restype = wintypes.BOOL
     _CloseHandle = _kernel32.CloseHandle
@@ -383,13 +579,16 @@ class NamedPipeTransport(Transport):
         self,
         profile_id: str,
         *,
+        store_root=None,
         connect_timeout: float = 10.0,
         poll_interval: float = 0.05,
         wait_for_server: bool = False,
         busy_timeout: float | None = None,
+        close_reason_provider: Callable[[], str] | None = None,
     ):
         self.profile_id = profile_id
-        self.pipe_name = pipe_name_for(profile_id)
+        self.store_root = store_root
+        self.pipe_name = pipe_name_for(profile_id, store_root)
         self.connect_timeout = float(connect_timeout)
         self.poll_interval = float(poll_interval)
         #: `ERROR_PIPE_BUSY` 的**有界**等待窗口（默认与 connect_timeout 同宽，但至少 1s）：
@@ -409,18 +608,21 @@ class NamedPipeTransport(Transport):
         self._handle: int | None = None
         self._read_event: int | None = None
         self._write_event: int | None = None
-        # OVERLAPPED 结构必须比"在飞的那次 I/O"活得久：I/O 完成时内核会写回它。
-        # 每次调用现开一个局部结构，在 close() 取消 I/O 之后就可能留下悬空写，
-        # 所以这里每个方向固定一块，生命周期跟 transport 相同。
-        self._read_ov: Any = None
-        self._write_ov: Any = None
         self._file: Any = None
         self._closed = False
+        self._io_lock = threading.Lock()
+        self._io_users: set[str] = set()
+        self._schedule_write = None
         self.last_error: OSError | None = None
+        self._close_reason_provider = close_reason_provider
 
     @property
     def started(self) -> bool:
         return self._handle is not None or self._file is not None
+
+    @property
+    def sealed(self) -> bool:
+        return self._closed
 
     def start(self) -> "NamedPipeTransport":
         if self.started:
@@ -432,19 +634,16 @@ class NamedPipeTransport(Transport):
         while True:
             try:
                 if platform_facts.is_windows():
-                    self._handle = self._open_handle()
-                    self._read_event = _CreateEventW(None, True, False, None)
-                    self._write_event = _CreateEventW(None, True, False, None)
-                    self._read_ov = _OVERLAPPED()
-                    self._read_ov.hEvent = self._read_event
-                    self._write_ov = _OVERLAPPED()
-                    self._write_ov.hEvent = self._write_event
+                    with self._io_lock:
+                        if self._closed:
+                            raise HarnessTransportClosed("named pipe is closed")
+                        if not self.started:
+                            self._open_windows_pipe()
                 else:  # pragma: no cover - 本切片只有 Windows 管道
                     self._file = open(self.pipe_name, "r+b", buffering=0)
                 return self
             except OSError as error:
                 self.last_error = error
-                self._release_handles()
                 reason = getattr(error, "errno", None)
                 if reason == _ERROR_PIPE_BUSY:
                     # 端点存在、实例都在忙：**有界**退避 + `WaitNamedPipeW` 让内核排队。
@@ -491,45 +690,156 @@ class NamedPipeTransport(Transport):
             raise OSError(error, f"CreateFileW({self.pipe_name}) failed")
         return handle
 
-    def _complete(self, overlapped, event, handle) -> tuple[bool, int, int]:
-        """等一次重叠操作完成；返回 (成功, 字节数, 错误码)。"""
-        wait = _WaitForSingleObject(event, _INFINITE)
-        if wait != _WAIT_OBJECT_0:
-            return False, 0, _ERROR_OPERATION_ABORTED
+    def _open_windows_pipe(self) -> None:
+        handle = self._open_handle()
+        events = []
+        try:
+            for direction in ("read", "write"):
+                event = _CreateEventW(None, True, False, None)
+                if not event:
+                    raise OSError(ctypes.get_last_error(), f"CreateEventW({direction}) failed")
+                events.append(event)
+        except BaseException:
+            for event in events:
+                _CloseHandle(event)
+            _CloseHandle(handle)
+            raise
+        self._read_event, self._write_event = events
+        self._handle = handle
+
+    @contextmanager
+    def _use_direction(self, direction: str):
+        with self._io_lock:
+            if self._closed or not self.started:
+                raise HarnessTransportClosed("named pipe is not connected")
+            if direction in self._io_users:
+                raise HarnessTransportClosed(f"named pipe already has a {direction} operation")
+            self._io_users.add(direction)
+        try:
+            yield
+        finally:
+            with self._io_lock:
+                self._io_users.remove(direction)
+                if self._schedule_write is not None and direction == "read":
+                    self._schedule_write.reader_released()
+                if self._closed and not self._io_users:
+                    self._release_handles()
+
+    def _completion_result(self, overlapped, *, block: bool) -> tuple[bool, int, int]:
         transferred = wintypes.DWORD(0)
-        ok = _GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(transferred), False)
+        ok = _GetOverlappedResult(
+            self._handle, ctypes.byref(overlapped), ctypes.byref(transferred), block,
+        )
         return bool(ok), int(transferred.value), (0 if ok else ctypes.get_last_error())
 
+    def _drain_pending(self, overlapped) -> None:
+        # The issuing thread still owns the buffer and direction lease here. A failed
+        # cancellation can require waiting for the peer. Internal is the status used
+        # by HasOverlappedIoCompleted, including when the wait API itself fails.
+        try:
+            if overlapped.Internal == _STATUS_PENDING:
+                _CancelIoEx(self._handle, ctypes.byref(overlapped))
+        finally:
+            interrupted = None
+            while True:
+                try:
+                    self._completion_result(overlapped, block=True)
+                    if overlapped.Internal != _STATUS_PENDING:
+                        break
+                    # Avoid spinning if the API fails immediately on a pending request.
+                    time.sleep(0.01)
+                except BaseException as error:  # noqa: BLE001 - defer interruption until storage is safe
+                    interrupted = error
+                    if overlapped.Internal != _STATUS_PENDING:
+                        break
+            if interrupted is not None:
+                raise interrupted
+
+    def _complete(self, overlapped, deadline=None) -> tuple[bool, int, int]:
+        """Return only after the kernel has finished accessing native storage."""
+        timeout = _INFINITE if deadline is None else max(0, int((deadline - time.monotonic()) * 1000 + 1))
+        wait = _WaitForSingleObject(overlapped.hEvent, timeout)
+        if wait == _WAIT_TIMEOUT:
+            # I/O **已经交给内核**了：它可能已经吃掉半帧，取消/超时都不证明完成了多少。
+            # 所以这里**不带** `written`——调用方不能把这条当成"一字节没写、流还在帧边界"。
+            raise HarnessTimeout("named pipe schedule write timed out")
+        if wait != _WAIT_OBJECT_0:
+            raise HarnessTransportClosed(f"named pipe wait failed (win32 error {ctypes.get_last_error()})")
+        result = self._completion_result(overlapped, block=False)
+        if overlapped.Internal == _STATUS_PENDING or result[2] in (
+            _ERROR_IO_INCOMPLETE, _ERROR_IO_PENDING, _ERROR_INVALID_HANDLE,
+        ):
+            raise HarnessTransportClosed(f"named pipe completion query failed (win32 error {result[2]})")
+        return result
+
+    def _submit_io(self, issue, buffer, size, event, *, deadline=None, stop=None):
+        # The caller holds the direction lease. Keep the native storage in this frame
+        # through submission and drain, even if ctypes never delivers the return value.
+        overlapped = self._prepare_io(event)
+        transferred = wintypes.DWORD(0)
+        needs_result = False
+        try:
+            with self._io_lock:
+                if self._closed or (stop is not None and stop.is_set()):
+                    return None
+                if deadline is not None and time.monotonic() >= deadline:
+                    # 这一段还没发起：这一帧确知一字节都没写出去，可以如实报 0。
+                    raise _schedule_deadline_miss("named pipe schedule write timed out", 0)
+                ok = issue(self._handle, buffer, size, ctypes.byref(transferred), ctypes.byref(overlapped))
+                error = 0 if ok else ctypes.get_last_error()
+            if error == _ERROR_IO_PENDING:
+                needs_result = True
+                result = self._complete(overlapped, deadline)
+                needs_result = False
+                return result
+            return ok, transferred.value, error
+        finally:
+            if needs_result or overlapped.Internal == _STATUS_PENDING:
+                self._drain_pending(overlapped)
+
+    @staticmethod
+    def _prepare_io(event):
+        if not _ResetEvent(event):
+            raise HarnessTransportClosed(f"named pipe ResetEvent failed (win32 error {ctypes.get_last_error()})")
+        return _OVERLAPPED(hEvent=event)
+
     def read_available(self, size: int) -> bytes:
-        if not self.started:
-            raise HarnessTransportClosed("named pipe is not connected")
+        with self._use_direction("read"):
+            return self._read(size)
+
+    def _read(self, size):
         if not platform_facts.is_windows():  # pragma: no cover - 本切片只有 Windows 管道
             try:
                 return read_available(self._file, size)
             except (OSError, ValueError) as error:
                 raise HarnessTransportClosed(f"named pipe read failed: {error}") from error
         buffer = ctypes.create_string_buffer(int(size))
-        overlapped = self._read_ov
-        ctypes.memset(ctypes.byref(overlapped), 0, ctypes.sizeof(overlapped))
-        overlapped.hEvent = self._read_event
-        _ResetEvent(self._read_event)
-        transferred = wintypes.DWORD(0)
-        ok = _ReadFile(
-            self._handle, buffer, int(size), ctypes.byref(transferred), ctypes.byref(overlapped)
-        )
+        result = self._submit_io(_ReadFile, buffer, int(size), self._read_event)
+        if result is None:
+            return b""
+        ok, transferred, error = result
         if not ok:
-            error = ctypes.get_last_error()
-            if error == _ERROR_IO_PENDING:
-                ok, transferred.value, error = self._complete(overlapped, self._read_event, self._handle)
-            if not ok:
-                if error in _EOF_ERRORS:
-                    return b""
-                raise HarnessTransportClosed(f"named pipe read failed (win32 error {error})")
-        return buffer.raw[: transferred.value]
+            if error in _EOF_ERRORS:
+                return b""
+            raise HarnessTransportClosed(f"named pipe read failed (win32 error {error})")
+        return buffer.raw[:transferred]
 
     def write(self, data: bytes) -> None:
-        if not self.started:
-            raise HarnessTransportClosed("named pipe is not connected")
+        self._write_owned(data)
+
+    def write_schedule(self, data: bytes, deadline: float, stop: threading.Event) -> None:
+        if platform_facts.is_windows():
+            from .pipe_schedule_retirement import write_schedule
+
+            write_schedule(self, data, deadline, stop)
+            return
+        self._write_owned(data, deadline, stop)
+
+    def _write_owned(self, data, deadline=None, stop=None):
+        with self._use_direction("write"):
+            self._write(data, deadline, stop)
+
+    def _write(self, data, deadline, stop):
         payload = bytes(data)
         if not platform_facts.is_windows():  # pragma: no cover - 本切片只有 Windows 管道
             offset = 0
@@ -543,51 +853,63 @@ class NamedPipeTransport(Transport):
                 raise HarnessTransportClosed(f"named pipe write failed: {error}") from error
             return
         offset = 0
-        while offset < len(payload):
-            chunk = payload[offset:]
-            buffer = ctypes.create_string_buffer(chunk, len(chunk))
-            overlapped = self._write_ov
-            ctypes.memset(ctypes.byref(overlapped), 0, ctypes.sizeof(overlapped))
-            overlapped.hEvent = self._write_event
-            _ResetEvent(self._write_event)
-            written = wintypes.DWORD(0)
-            ok = _WriteFile(
-                self._handle, buffer, len(chunk), ctypes.byref(written), ctypes.byref(overlapped)
-            )
-            if not ok:
-                error = ctypes.get_last_error()
-                if error == _ERROR_IO_PENDING:
-                    ok, written.value, error = self._complete(
-                        overlapped, self._write_event, self._handle
-                    )
+        try:
+            while offset < len(payload):
+                chunk = payload[offset:]
+                buffer = ctypes.create_string_buffer(chunk, len(chunk))
+                result = self._submit_io(
+                    _WriteFile, buffer, len(chunk), self._write_event, deadline=deadline, stop=stop,
+                )
+                if result is None:
+                    raise HarnessTransportClosed("named pipe write cancelled")
+                ok, written, error = result
                 if not ok:
                     raise HarnessTransportClosed(f"named pipe write failed (win32 error {error})")
-            if written.value == 0:
-                raise HarnessTransportClosed("named pipe accepted 0 bytes")
-            offset += written.value
+                if written == 0:
+                    raise HarnessTransportClosed("named pipe accepted 0 bytes")
+                offset += written
+        except HarnessTimeout as timeout:
+            # 只有**发起之前**就过期的那条带 `written`（此时这一帧确知一字节没写，补上
+            # 前面几段）。已经交给内核的那条（`_complete` 抛的）字节数不可知，这里
+            # **不**贴 `written`：调用方要按"可能写了半帧"保守收口连接，不能把 0 当成帧边界。
+            if getattr(timeout, "written", None) is not None:
+                timeout.written = offset + timeout.written
+            raise
 
     def _release_handles(self) -> None:
         handle, self._handle = self._handle, None
         read_event, self._read_event = self._read_event, None
         write_event, self._write_event = self._write_event, None
         file_obj, self._file = self._file, None
-        if handle is not None and platform_facts.is_windows():
-            # 取消在飞的读/写；被取消的那次调用会在 reader 线程里自己返回。
-            _CancelIoEx(handle, None)
-            _CloseHandle(handle)
-        for event in (read_event, write_event):
-            if event:
-                _CloseHandle(event)
-        # OVERLAPPED 的引用留在 self 上（由 transport 对象的生命周期保证），
-        # 不在这里显式释放——取消是异步的，提前 free 就是悬空写。
+        if platform_facts.is_windows():
+            for item in (handle, read_event, write_event):
+                if item:
+                    _CloseHandle(item)
         if file_obj is not None:
             try:
                 file_obj.close()
             except OSError:
                 pass
 
+    def abort_schedule_io(self) -> None:
+        self.close()
+
+    def close_reason(self) -> str:
+        if self._closed or self._close_reason_provider is None:
+            return ""
+        try:
+            return str(self._close_reason_provider() or "").strip()
+        except Exception:  # noqa: BLE001 - reading diagnostics must not hide the EOF
+            return ""
+
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        self._release_handles()
+        with self._io_lock:
+            if self._closed:
+                return
+            self._closed = True
+            if self._schedule_write is not None:
+                return
+            if self._handle is not None:
+                _CancelIoEx(self._handle, None)
+            if not self._io_users:
+                self._release_handles()

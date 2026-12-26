@@ -164,7 +164,7 @@ def seed_store(root, frames):
                 if not path.exists():
                     path.write_bytes(text.encode())
             raw = encoded(frame)
-            yield (identity['sessionId'], BRANCH, seq, frame['eventId'], category,
+            yield (identity['sessionId'], identity['branchId'], seq, frame['eventId'], category,
                    identity['turnId'], STAMP, STAMP, STAMP,
                    frame['watermark']['durableCommit']['transactionId'], raw.decode(), sha(raw))
 
@@ -177,8 +177,9 @@ def seed_store(root, frames):
                        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', rows())
         db.executemany('INSERT INTO turns (turn_id,session_id,branch_id,started_at,terminal_state,'
                        'terminal_event_id,terminal_at) VALUES (?,?,?,?,?,?,?)',
-                       ((f['identity']['turnId'], f['identity']['sessionId'], BRANCH, STAMP,
-                         'delivered_unverified', f['eventId'], STAMP) for f in frames[3::4]))
+                       ((f['identity']['turnId'], f['identity']['sessionId'], f['identity']['branchId'], STAMP,
+                         f['payload']['terminalState'], f['eventId'], STAMP) for f in frames
+                        if f['category'] == 'turn_terminal'))
         require(db.execute('SELECT COUNT(*) FROM events').fetchone()[0] == len(frames), 'seed miscount')
 
 

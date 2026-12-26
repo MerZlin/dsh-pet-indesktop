@@ -130,7 +130,7 @@ def test_ambiguous_bare_file_name_is_red(tmp_path):
 
 
 def test_shorthand_continuation_inherits_the_file(tmp_path):
-    """``window.py:458-480 + :740`` 里的 ``:740`` 也按 window.py 判，并计入总数。"""
+    """``window.py:458-480 + :740``（示例形态，citation-exempt）里的 ``:740`` 也按 window.py 判，并计入总数。"""
     root = _tree(tmp_path, {
         "pkg/window.py": """
             def _timer(self):

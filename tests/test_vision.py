@@ -181,6 +181,7 @@ def test_look_worker_receives_snapshot_and_does_not_mutate_shared_config(monkeyp
     from pet.chat.models import ProviderConfig, ChatSettings
     from pet.window import PetWindow
     from pet.config import Config
+    from pet.assistant import offthread
     from types import SimpleNamespace
 
     shared_provider = ProviderConfig.from_dict("test-p", {
@@ -199,6 +200,10 @@ def test_look_worker_receives_snapshot_and_does_not_mutate_shared_config(monkeyp
     )
     win._last_look_ts = 0.0
     win._look_busy = False
+    # 投递口是首次识屏时懒建的（`_look_port_for_use`，无 Chat 的构建里不导入
+    # `pet.assistant`）；本用例绕开构造（`__new__`），就手动钉一个，
+    # 好让 worker 的实参能被完整核对。
+    win._look_port = offthread.ResultPort()
     bubbles = []
     win.show_bubble = lambda msg, *a, **k: bubbles.append(msg)
     threads = []
@@ -208,12 +213,15 @@ def test_look_worker_receives_snapshot_and_does_not_mutate_shared_config(monkeyp
 
     assert len(threads) == 1
     passed_args = threads[0]["args"]
-    passed_provider, passed_system_prompt, passed_pet_name = passed_args
+    passed_provider, passed_system_prompt, passed_pet_name, passed_post = passed_args
     # 传递给 worker 的 provider 是快照，含有已解析的 key
     assert passed_provider.api_key == "sk-resolved-secret"
     assert passed_provider is not shared_provider
     # 自我识别提示用别名解析后的角色名
     assert passed_pet_name == "小鲸鱼"
+    # 第四件是投递口（记号句柄），不是窗口的任何绑定方法：worker 帧里不许有控件
+    assert callable(passed_post)
+    assert getattr(passed_post, "__self__", None) is not win
     # 共享对象未被污染改写
     assert shared_provider.api_key == "unresolved_or_empty"
 

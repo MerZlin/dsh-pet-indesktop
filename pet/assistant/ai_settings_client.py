@@ -406,7 +406,6 @@ class AiSettingsClient:
 LEGACY_KEYS = (
     "assistant_harness_exec_tier",
     "assistant_harness_approval",
-    "assistant_harness_timeout",
     "assistant_harness_root",
     "assistant_harness_verify",
     "chat_agent_exec",

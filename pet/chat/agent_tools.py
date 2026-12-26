@@ -91,29 +91,58 @@ FS_LIST_MAX_ENTRIES = 200
 #: 别让"从包里顺流读"变成一条无限长的重读路径（每次换页都要重新取一次前缀）。
 FS_ARCHIVE_MEMBER_TOTAL_CHARS = FS_READ_PAGE_TOTAL_CHARS
 
-#: K5：各工具自己的墙钟上限（秒）。实际预算是它与"回合剩余"的最小值。
-#: 取值口径：**够真实工作用**，只拦"卡死"——读/列目录 60 秒（200 KB 文件、200 条
-#: 目录项都远用不到），网络工具 60 秒（单次 socket 仍是 5–20 秒，见 `_net_timeout`，
-#: 这里覆盖"最多 3 次尝试 + 退避"的总时长），记忆/账本 30 秒。
+#: K5：各工具自己的墙钟上限（秒）。实际预算是它与"回合剩余"的最小值
+#: （`_tool_deadline`），整轮再受 `TOOL_PHASE_BUDGET_SECONDS` 约束。
+#:
+#: 这些数**不是**工作预算，是"挂死判据"：本地读一次最多 200 KB、一层目录最多 200 条、
+#: 一个压缩包成员单次最多 200 000 字符，真实机器上都在毫秒级——60 秒已是四个数量级的
+#: 余量。它们只在网络盘断连、杀软/索引器长期占着文件这类"永远不返回"的情形里把工具
+#: 停下并如实报 `tool_timeout`。
+#:
+#: 所以只写一个基数，其余按"一次动作要碰多少东西"分档**派生**。同一个数只有一处定义，
+#: 改基数整档跟着动，不会出现两个工具写着同一个语义却差一倍：
+#:
+#: - 1× 单次原子读：`fs_read` / `fs_list` / 读压缩包一页；
+#: - 2× 遍历或解析：`fs_find` / `fs_grep` / `fs_read_many` 要走一棵树、碰成千上万个
+#:   文件；`fs_document` 与 Office/PDF 是 ZIP 解包 + 解析器初始化，同一档；
+#: - 5× 单文件写：原子写 + 备份 + fsync + 读回校验；
+#: - 10× 目录级批量：上限 256 MB / 2000 文件（`fs_directory_ops.FS_COPY_MAX_BYTES` /
+#:   `FS_COPY_MAX_FILES`），按 ≥0.4 MB/s 的慢盘也算得出余量
+#:   （`tests/test_agent_tool_timeout_ladder.py` 钉住这条算术）。
+#:
 #: 受控执行**不在这里设**：命令的预算是协调器自己的事，见 `exec_shell` 的声明。
-FS_READ_TIMEOUT_S = 60.0
-FS_LIST_TIMEOUT_S = 60.0
-#: 读压缩包成员：与读文件同一档（一页最多 800 KB 的成员前缀，zip 解压远用不到 60 秒）。
-FS_ARCHIVE_TIMEOUT_S = 60.0
-FS_DISCOVERY_TIMEOUT_S = 120.0
-FS_WRITE_TIMEOUT_S = 300.0
-FS_DIRECTORY_TIMEOUT_S = 600.0
-FS_DOCUMENT_TIMEOUT_S = 120.0
-FS_OFFICE_TIMEOUT_S = 120.0
+#: 屏幕与定时任务工具也不在这里设：它们的 `ToolSpec` 没声明 `timeout_s`，由整轮预算
+#: 兜底（旧的两个常量没有任何读点，本批删除；要单独限时是新增行为，走各自模块）。
+FS_LOCAL_STALL_TIMEOUT_S = 60.0
+FS_READ_TIMEOUT_S = FS_LOCAL_STALL_TIMEOUT_S
+FS_LIST_TIMEOUT_S = FS_LOCAL_STALL_TIMEOUT_S
+#: 读压缩包成员与读文件同一档（一个成员单次最多读 `FS_ARCHIVE_MEMBER_TOTAL_CHARS` 字符）。
+FS_ARCHIVE_TIMEOUT_S = FS_LOCAL_STALL_TIMEOUT_S
+FS_DISCOVERY_TIMEOUT_S = FS_LOCAL_STALL_TIMEOUT_S * 2
+FS_DOCUMENT_TIMEOUT_S = FS_LOCAL_STALL_TIMEOUT_S * 2
+FS_OFFICE_TIMEOUT_S = FS_LOCAL_STALL_TIMEOUT_S * 2
+FS_WRITE_TIMEOUT_S = FS_LOCAL_STALL_TIMEOUT_S * 5
+FS_DIRECTORY_TIMEOUT_S = FS_LOCAL_STALL_TIMEOUT_S * 10
+#: 记忆工具：本地 JSON 读改写 + 至多三层锁，每层等待上限
+#: `proactive.memory.DEFAULT_LOCK_TIMEOUT_MS`（1 秒）。30 秒 = 最坏锁等待（3 秒）的
+#: 十倍，只拦"记忆文件被别的进程长期占着"；它跟文件大小无关，所以不从上面那档派生。
 MEMORY_TOOL_TIMEOUT_S = 30.0
-SCREEN_TOOL_TIMEOUT_S = 90.0
-SCHEDULE_TOOL_TIMEOUT_S = 30.0
-WEB_TOOL_TIMEOUT_S = 60.0
+#: 单次网络尝试的墙钟上界（秒）：`_net_timeout` 把配置里的单请求超时夹到 5–20 秒，
+#: 上界就是它。超过 20 秒的页面通常已经不可用，重试一次比继续等更有效。
+NET_SOCKET_TIMEOUT_MAX_S = 20.0
 #: 网络读取的唯一重试策略：只对幂等 GET 的传输失败与 429/503 生效（`network_policy`）。
 #: ``max_wait`` 是"愿意等**服务端**要求的 Retry-After 多久"（与退避上限 ``max_delay``
 #: 是两件事）：超过它就放弃自动重试并如实说明，不截短、也不硬等。
 WEB_RETRY = tx.RetryPolicy(max_attempts=3, base_delay=0.5, max_delay=4.0, jitter=0.25,
                            max_wait=10.0)
+#: 网络工具的墙钟上限 = 上面那份重试策略的最坏时长：每次尝试最多
+#: `NET_SOCKET_TIMEOUT_MAX_S`；两次重试之间最多等 `max(max_delay, max_wait)`（本地指数
+#: 退避或服务端 Retry-After，两种等待共用同一个 deadline）。写成算术而不是字面量：
+#: 策略一改预算跟着改。旧的 60 秒装不下 20×3 + 10×2，第三次尝试会在退避时被判
+#: "剩余时间不够"——那不是省时间，是让声明的重试次数落空。
+WEB_TOOL_TIMEOUT_S = (NET_SOCKET_TIMEOUT_MAX_S * WEB_RETRY.max_attempts
+                      + max(WEB_RETRY.max_delay, WEB_RETRY.max_wait)
+                      * (WEB_RETRY.max_attempts - 1))
 
 #: 9A4a M4：**证据型工具**进 planner 的每工具字符预算（`ToolSpec.result_budget`）。
 #: 口径：planner 全局硬预算是 `providers.PLANNER_MAX_CHARS`（48000），一轮最多 4 个
@@ -1260,6 +1289,8 @@ def apply_artifact_check(tool, args, outcome):
 #: 这是**安全网**，不是目标：单工具上限见各 `ToolSpec.timeout_s`，实际预算是两者
 #: 的最小值。取 15 分钟是因为真实的长任务（跑一遍测试、复制一个大目录）本来就要
 #: 几分钟；把它设小会把正常活儿砍掉，设成"没有"就失去了"回合不会无限挂着"的保证。
+#: 它必须**严格大于**最长的一档（目录批量，`FS_DIRECTORY_TIMEOUT_S` = 600 秒），
+#: 否则那一档永远用不上；这条算术由 `tests/test_agent_tool_timeout_ladder.py` 钉住。
 TOOL_PHASE_BUDGET_SECONDS = 900.0
 
 
@@ -1932,7 +1963,6 @@ def _memory_tools(memory_path, character_id: str = '') -> list:
 
         from . import memory_binding
 
-        # 服务在场就按新契约写（作用域由服务端绑定）；不在场就是原来的文件模式。
         return ChatMemory(
             memory_path,
             service=memory_binding.current(),
@@ -1940,7 +1970,9 @@ def _memory_tools(memory_path, character_id: str = '') -> list:
         )
 
     def remember(args: dict) -> ToolOutcome:
-        from .memory import MAX_ENTRY_CHARS, REJECT_CREDENTIAL
+        from .memory import (
+            MAX_ENTRY_CHARS, REJECT_CREDENTIAL, REJECT_SERVICE_UNAVAILABLE, SERVICE_UNAVAILABLE_NOTICE,
+        )
 
         text = str(args.get('text', '') or '').strip()[:MAX_ENTRY_CHARS]
         # v2d B7：进度行**不带记忆正文**——它经 ``StreamEvent('status')`` 变成气泡的
@@ -1959,6 +1991,8 @@ def _memory_tools(memory_path, character_id: str = '') -> list:
                     '这段内容像密码或密钥，我没有写进记忆（凭据不该长期保存）；'
                     '要记就记「有这件事」，别记值本身',
                     code='memory_credential_rejected')
+            if store.last_reject == REJECT_SERVICE_UNAVAILABLE:
+                raise ToolError(SERVICE_UNAVAILABLE_NOTICE, code=REJECT_SERVICE_UNAVAILABLE)
             raise ToolError('记忆没写进去（记忆文件正被占用），稍后再试', code='memory_lock_conflict')
         _entry, created = result
         return ToolOutcome(f'已记住：{text}' if created else f'这条我本来就记得：{text}', True, status,
@@ -2021,12 +2055,12 @@ def _memory_tools(memory_path, character_id: str = '') -> list:
 # ---------------------------------------------------------------- 网络工具
 
 def _net_timeout(config) -> float:
-    """单次网络工具的超时：沿用现有检索阶段口径（5～20 秒之间夹取）。"""
+    """单次网络尝试的超时：沿用现有检索阶段口径（5～`NET_SOCKET_TIMEOUT_MAX_S` 秒之间夹取）。"""
     try:
         value = float(getattr(config, 'timeout', 60.0) or 60.0)
     except (TypeError, ValueError):
         value = 60.0
-    return max(5.0, min(value, 20.0))
+    return max(5.0, min(value, NET_SOCKET_TIMEOUT_MAX_S))
 
 
 def _web_tools(config, settings) -> list:

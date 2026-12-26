@@ -1,11 +1,7 @@
 # -*- coding: utf-8 -*-
-"""输入区那枚**模式位**（常显的 28px chip + 本地弹层）。
+"""顶栏权限选择与本地确认。
 
-依据 `docs/plans/MODE-SELECTOR-AND-ECOSYSTEM-2026-11-16.md` §3.1/§3.2，本模块只做三件事：
-
-1. 把「运行模式」做成输入区**行内**一枚常显 chip：`图标感的名字 + ▾`，点开是本地弹层，
-   `Alt+M` 也能开。不是设置页深处的枚举——五家上游里三家把选择器放在输入框旁边，一家
-   把当前档永远印在状态行；没有一家把它藏进设置页（该文档 §2.6 的四条共识）。
+1. 点击顶栏或按 Alt+M 打开同一个选择器。旧输入区 chip 只保留兼容读数。
 2. 模式位 = **两个既有旋钮的组合**（照 dsh 的 preset bundle）：执行档 × 审批档。旋钮各自
    仍是独立事实、各有各的消费者；chip 只是"给用户的那一张脸"。组合对不上任何一档就显示
    「自定义」，**只显示、不可选**——不替用户四舍五入成最近的档。
@@ -24,6 +20,11 @@
 的**启动**事实，一个进程跨回合活着，文档只对下一次构造策略生效。两处由同一个函数写
 （`harness_config.mirror_launch_keys`），所以不存在"文档说一套、子进程跑另一套"。
 
+Harness 引擎下的 `config.get` / `runtime.describe` / `config.patch` 走后台 worker（令牌/
+代次防迟到回执），慢 RPC 期间 GUI 立刻返回并显示 pending；结局由 `mode_outcome()` 与
+`mode_notice()` 给出。文档提交后本机启动档写入失败属于**部分失败**：如实回执两处已分裂，
+`current_mode()` 仍读本机旧档，用户重试可补存。
+
 拿不到提交回执时，只允许收窄已提交的启动档，并记录未能按工作区记住的原因
 （`mode_write_note()`）。若服务明确返回提交冲突，则不改启动事实。
 """
@@ -32,7 +33,7 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
@@ -97,10 +98,21 @@ MODE_ROW_COPY = {
 #: 也没有任何提示，用户以为这一枚控件失灵了）。`{label}` 是这一档的名字。
 ALREADY_MODE_TEXT = "已经是这一档（{label}），没有改动任何设置。"
 
+#: 异步写模式的进行中提示（慢 RPC 期间屏上必须有 pending）。
+MODE_PENDING_TEXT = "正在保存运行模式…"
+#: 后台写模式出现未预期失败时的回执（不能静默）。
+MODE_FAILURE_TEXT = "没能保存运行模式，请重试。"
+
 
 def already_mode_text(mode) -> str:
     """「已经是这一档」那句话（唯一出处，测试按它断言）。"""
     return ALREADY_MODE_TEXT.format(label=mode_label(mode))
+
+
+def partial_mirror_failure_text(mode) -> str:
+    """文档已提交、本机启动档没保存时的部分失败回执（唯一出处）。"""
+    return (f"已在配置文档里改成「{mode_label(mode)}」，但未能保存本机启动档："
+            "重启或新开进程仍按旧档启动；请重试一次以补存本机启动档。")
 
 
 def mode_of(config) -> str:
@@ -117,24 +129,8 @@ def mode_of(config) -> str:
             return session_mod.EXEC_TIER_READ_ONLY
         return (session_mod.EXEC_TIER_HOST_AUTO if trust_active(config)
                 else session_mod.EXEC_TIER_WORKSPACE)
-    # Harness 引擎：优先从已提交配置读取两个键，避免未保存草稿影响显示
-    getter = getattr(config, "persisted_get", None)
-    if getter is not None:
-        raw_tier = getter("assistant_harness_exec_tier", session_mod.EXEC_TIER_DEFAULT)
-        raw_approval = getter("assistant_harness_approval", session_mod.APPROVAL_DEFAULT)
-    else:
-        raw_tier = config.get("assistant_harness_exec_tier", session_mod.EXEC_TIER_DEFAULT)
-        raw_approval = config.get("assistant_harness_approval", session_mod.APPROVAL_DEFAULT)
-    # 规范化取值
-    tier = str(raw_tier if raw_tier is not None else "").strip().lower()
-    approval = str(raw_approval if raw_approval is not None else "").strip()
-    tier = tier if tier in session_mod.EXEC_TIERS else session_mod.EXEC_TIER_READ_ONLY
-    approval = approval if approval in ("ask", "allow", "deny") else session_mod.APPROVAL_DEFAULT
-    pair = (tier, approval)
-    for t, a in MODE_COMBINATIONS:
-        if pair == (t, a):
-            return t
-    return MODE_CUSTOM
+    pair = (session_mod.exec_tier(config), session_mod.approval_mode(config))
+    return pair[0] if pair in MODE_COMBINATIONS else MODE_CUSTOM
 
 
 #: 三档的名字**只有一张表**（2026-11-23 统一词表）：顶栏 chip、弹层、设置页、诊断行、
@@ -157,6 +153,42 @@ def mode_copy(mode) -> str:
         return ("当前执行档与审批档的组合不属于任何一档，所以这里不替它编一个名字。"
                 "点开可以把两件事一起调回一个整档。")
     return MODE_COPY.get(mode, "")
+
+
+#: 官方 `/mode [plan|build|edit|yolo]` 到本产品三档的**唯一**别名映射。
+#:
+#: 本产品没有单独的 edit 档（文件编辑与命令共用「工作区内」这一档：能改当前工作区，
+#: 命令仍逐条询问），所以 edit 与 build 落在同一档；这里不新造权限表，真正写盘仍走
+#: :meth:`ModeChipMixin.choose_mode`。
+MODE_COMMAND_ALIASES = {
+    "plan": session_mod.EXEC_TIER_READ_ONLY,
+    "build": session_mod.EXEC_TIER_WORKSPACE,
+    "edit": session_mod.EXEC_TIER_WORKSPACE,
+    "yolo": session_mod.EXEC_TIER_HOST_AUTO,
+}
+MODE_COMMAND_TOKENS = tuple(MODE_COMMAND_ALIASES)
+
+
+def command_mode_target(token):
+    """`/mode` 的显式词 → 现有执行档；不认识返回 ``None``（不改任何设置）。"""
+    return MODE_COMMAND_ALIASES.get(str(token or "").strip().casefold())
+
+
+def command_mode_text(host) -> str:
+    """`/mode` 无参：当前模式位 + 可选词（与 chip 同一词表）。"""
+    try:
+        current = host.current_mode()
+    except Exception:  # noqa: BLE001 - 读不到就按自定义显示，不猜
+        current = MODE_CUSTOM
+    options = "、".join(
+        f"{token}（{mode_label(tier)}）" for token, tier in MODE_COMMAND_ALIASES.items())
+    return (f"当前运行模式：{mode_label(current)}；可选：{options}。"
+            "用 /mode 名称切换")
+
+
+def command_mode_unknown_text(token) -> str:
+    return (f"不支持这个运行模式：{token}；可选："
+            f"{'、'.join(MODE_COMMAND_TOKENS)}；运行模式未改动")
 
 
 def mode_is_wide(mode) -> bool:
@@ -315,6 +347,7 @@ class ModeChipMenu(QFrame):
         self.confirm_strip.cancelled.connect(self._on_confirm_cancelled)
         layout.addWidget(self.confirm_strip)
         self._confirming = ""
+        self._anchor = None
         self._mode = MODE_CUSTOM
         self.set_mode(MODE_CUSTOM)
 
@@ -324,16 +357,18 @@ class ModeChipMenu(QFrame):
         current = str(mode or MODE_CUSTOM)
         self._mode = current
         for candidate, button in self._buttons.items():
+            # Qt 的自动互斥会拒绝清掉最后一项，自定义组合需要允许空选。
+            button.setAutoExclusive(False)
             button.setChecked(candidate == current)
+            button.setAutoExclusive(True)
         if current == MODE_CUSTOM:
             self.hint.setText(
-                "现在是「自定义」：执行档与审批档各被单独改过，不属于任何一档。"
-                "选下面任意一档会把两件事一起设定。")
+                "当前为自定义权限。选择一档会同时调整执行范围和确认方式。")
         else:
             self.hint.setText(
                 f"现在是「{mode_label(current)}」。这一档跟着下一条消息生效；"
                 "改回更严格的档立刻生效。")
-        self.hint.setVisible(True)
+        self.hint.setVisible(not self._confirming)
         self.adjustSize()
 
     def mode(self) -> str:
@@ -356,6 +391,26 @@ class ModeChipMenu(QFrame):
             button.setVisible(False)
         self.hint.setVisible(False)
         self.adjustSize()
+        self._align_to_badge()
+        self.confirm_strip.cancel_button.setFocus()
+
+    def open_at(self, badge):
+        self._anchor = badge
+        self._align_to_badge()
+        self.show()
+        self._buttons.get(self._mode, next(iter(self._buttons.values()))).setFocus()
+
+    def _align_to_badge(self):
+        if self._anchor is None:
+            return
+        anchor = self._anchor.mapToGlobal(self._anchor.rect().bottomRight())
+        left = self.parentWidget().mapToGlobal(self.parentWidget().rect().topLeft()).x()
+        self.move(max(left, anchor.x() + 1 - self.width()), anchor.y() + 4)
+
+    def hideEvent(self, event):  # noqa: N802 - Qt API
+        super().hideEvent(event)
+        if self._anchor is not None and self._anchor.isVisible():
+            self._anchor.setFocus(Qt.FocusReason.PopupFocusReason)
 
     def confirming(self) -> str:
         """此刻正在确认哪一档（空串 = 还在第一步）。"""
@@ -447,6 +502,51 @@ class ModeChipMixin:
         """上一次改档时"按工作区记住"那一半的说明（空串 = 没出问题）。"""
         return getattr(self, "_mode_write_note", "")
 
+    def is_mode_pending(self) -> bool:
+        """模式位后台写入是否还在飞（慢 RPC 期间为真）。"""
+        return getattr(self, "_mode_request", None) is not None
+
+    def mode_pending(self) -> bool:
+        """``is_mode_pending`` 的别名（与 pending 读数面同义）。"""
+        return self.is_mode_pending()
+
+    def mode_outcome(self) -> bool | None:
+        """最近一次异步改档的结局：None = 还在飞/未发起，True = 成功，False = 失败。"""
+        return getattr(self, "_mode_outcome", None)
+
+    def wait_for_mode(self, timeout: float = 5.0) -> bool:
+        """推进事件循环直到模式位后台写入落定（测试与收尾用）。"""
+        import time
+
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while time.monotonic() < deadline:
+            if app is not None:
+                app.processEvents()
+            if not self.is_mode_pending():
+                if app is not None:
+                    app.processEvents()
+                if not self.is_mode_pending():
+                    return True
+            time.sleep(0.005)
+        if app is not None:
+            app.processEvents()
+        return not self.is_mode_pending()
+
+    def _mode_call(self):
+        """这条宿主上的模式位后台调用口（迟到结果按令牌丢弃）。"""
+        call = getattr(self, "_mode_call_obj", None)
+        if call is None:
+            from .offthread import OffThreadCall
+
+            parent = self if isinstance(self, QObject) else None
+            call = OffThreadCall(parent)
+            call.settled.connect(self._on_mode_settled)
+            self._mode_call_obj = call
+        return call
+
     def mode_notice(self) -> str:
         """上一条"改档这个动作"给用户的提示（空串 = 没有）。
 
@@ -487,8 +587,6 @@ class ModeChipMixin:
             menu.set_mode(mode)
         badge = getattr(self, "exec_trust_badge", None)
         if badge is not None:
-            from .chrome import tinted_icon
-
             # 第四份拼写表在这里（2026-11-23 合并）：徽标此前自己又写了一遍三档的名字，
             # 于是同一个"完全开放"在 chip 上叫「免确认执行」、在设置页叫「完全开放」。
             labels = dict(MODE_LABELS)
@@ -497,13 +595,29 @@ class ModeChipMixin:
             badge.setText(label)
             badge.setAccessibleName(f"当前权限：{label}（点击更改）")
             badge.setAccessibleDescription(mode_copy(mode))
-            badge.setToolTip(f"{label} · 点击更改权限")
+            badge.setToolTip(f"{label} · 更改权限（Alt+M）")
+            badge.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             badge.setProperty("wide", mode_is_wide(mode))
-            # 更宽的权限档用琥珀（WARN），不是故障红：它说的是"你要更少确认"，
-            # 不是"哪里出错了"。
-            badge.setIcon(tinted_icon(
-                badge, "shield", theme.WARN_TEXT if mode_is_wide(mode) else theme.INK_MUTED,
-                theme.BADGE_ICON))
+            # 权限盾标只写一次：宿主若有自己的图标写口（panel._refresh_trust_badge_icon），
+            # 由它在 super().refresh_mode_chip() 返回后按当前生效令牌落笔；这里不再先用
+            # 亮色常量写一遍再被覆写。独立宿主没有那个写口时，本处按生效令牌写一次。
+            if not callable(getattr(self, "_refresh_trust_badge_icon", None)):
+                from .chrome import (
+                    MUTED_FALLBACKS, readable_hex, theme_tokens, tinted_icon, token_colour,
+                )
+
+                tokens = theme_tokens(getattr(self, "config", None))
+                if mode_is_wide(mode):
+                    # 更宽的权限档用琥珀（WARN），不是故障红：它说的是"你要更少确认"，
+                    # 不是"哪里出错了"。
+                    ink = readable_hex(
+                        "WARN_TEXT", token_colour("WARN_BG", tokens), tokens=tokens,
+                        minimum=4.5, fallbacks=("WARN", "INK"))
+                else:
+                    ink = readable_hex(
+                        "INK_MUTED", token_colour("SURFACE", tokens), tokens=tokens,
+                        minimum=4.5, fallbacks=MUTED_FALLBACKS)
+                badge.setIcon(tinted_icon(badge, "shield", ink, theme.BADGE_ICON))
             badge.setVisible(True)
             badge.style().unpolish(badge)
             badge.style().polish(badge)
@@ -520,11 +634,10 @@ class ModeChipMixin:
         menu.dismiss_confirm()
         menu.adjustSize()
         if badge is not None:
-            anchor = badge.mapToGlobal(badge.rect().bottomLeft())
-            menu.move(anchor.x(), anchor.y() + 4)
-        else:
-            anchor = chip.mapToGlobal(chip.rect().topLeft())
-            menu.move(anchor.x(), anchor.y() - menu.sizeHint().height() - 4)
+            menu.open_at(badge)
+            return
+        anchor = chip.mapToGlobal(chip.rect().topLeft())
+        menu.move(anchor.x(), anchor.y() - menu.sizeHint().height() - 4)
         menu.show()
         menu.setFocus()
 
@@ -547,7 +660,7 @@ class ModeChipMixin:
         （`tests/test_assistant_guards.py` 的守卫），而我这一处要的是**方法名**，不是
         能力域 id。绕过守卫去放宽它是不许的，所以换写法。
         """
-        from .harness_config import HarnessConfigLink
+        from .harness_config import HarnessConfigLink, client_usable
 
         lane = getattr(self, "_harness_lane", None)
         if lane is None:
@@ -567,15 +680,26 @@ class ModeChipMixin:
             assistant = make_assistant()
             if assistant is None:
                 raise RuntimeError("执行引擎无法连接")
-            # 已经开着的那条先用：改一次档位不值得为它起一个 serve（那要一秒上下，
-            # 而且是 GUI 线程）。没有活连接时才让接线按既有路径开一条；二进制缺失等错误
+            # 已经开着的那条先用：改一次档位不值得为它起一个 serve。没有活连接时才让
+            # 接线按既有路径开一条（实际连接在后台 worker 里发生）；二进制缺失等错误
             # 由 `choose_mode` 按无回执处理。
             existing = getattr(assistant, "_client", None)
-            if existing is not None and getattr(existing, "failure", None) is None:
+            if client_usable(existing):
                 return existing
             return assistant.client()
 
-        return HarnessConfigLink(connect)
+        def current_client():
+            # 只读当前真实连接代次，不触发新建；关闭路径摘空助手后返回 None，让仍被租约
+            # 保活的缓存连接继续服务已入队写。
+            try:
+                assistant = make_assistant()
+            except Exception:  # noqa: BLE001 - 读不到当前代次就交给可用性判断
+                return None
+            if assistant is None:
+                return None
+            return getattr(assistant, "_client", None)
+
+        return HarnessConfigLink(connect, current_client=current_client)
 
     def choose_mode(self, mode: str, *, confirmed: bool = False) -> bool:
         """用户点了某一档：先把后果摆到页内，确认之后再写**文档与启动事实**。
@@ -586,29 +710,38 @@ class ModeChipMixin:
 
         `confirmed=True` 只有一条来路：页内第二步那颗「确认改成…」（`confirm_requested`）。
         两步走完之后写的是**同一条路径**，所以"确认过的"与"不需要确认的"不会分叉成两份写盘。
+
+        Harness 引擎下 `config.get` / `runtime.describe` / `config.patch` 全部在后台线程执行：
+        本方法只负责本地校验与派发，慢 RPC 期间立刻返回 `False` 并显示 pending；
+        结局由 `mode_outcome()` / `mode_write_note()` / `mode_notice()` 给出。只有这一步
+        当场就完成（引擎关着走本地保存）时返回值才代表成功。
         """
         from . import harness_config
 
         menu = self.mode_menu()
         if mode not in session_mod.EXEC_TIERS:
+            self._mode_outcome = False
             return False
         pair = None
         for tier, approval in MODE_COMBINATIONS:
             if tier == mode:
                 pair = (tier, approval)
         if pair is None:
+            self._mode_outcome = False
             return False
         tier, approval = pair
         if self.current_mode() == tier:
             if menu is not None:
                 menu.hide()
             self.refresh_mode_chip()
+            self._mode_outcome = False
             # 不写盘（同一个组合不是一次修改），但把"为什么什么都没发生"说出来。
             self._note_mode(already_mode_text(tier))
             return False
         if not confirmed and not confirm_mode_change(self, tier):
             # 后果已经摆在这一页里了（或者没有可摆的位置）：这一轮一个字节都不写。
             # **不** hide 弹层——用户此刻正看着第二步。
+            self._mode_outcome = None
             return False
         if menu is not None:
             menu.hide()
@@ -629,9 +762,11 @@ class ModeChipMixin:
                 values["chat_agent_write_trust_mode"] = "always"
             error = save_local_values(self.config, values)
             if error:
+                self._mode_outcome = False
                 self._note_mode(error)
                 return False
             self._mode_write_note = ""
+            self._mode_outcome = True
             self._note_mode("")
             self.refresh_mode_chip()
             refresh = getattr(self, "refresh_status", None)
@@ -644,46 +779,101 @@ class ModeChipMixin:
             link = self._config_link()
         except Exception:  # noqa: BLE001 - 拿不到接线就是没有这一半
             link = None
-        try:
+        self._mode_outcome = None
+        self._mode_write_note = ""
+        self._mode_request = {"mode": tier, "approval": approval}
+        self._note_mode(MODE_PENDING_TEXT)
+
+        def work(link=link, tier=tier, approval=approval):
             if link is None:
-                raise harness_config.ConfigLinkDown("执行引擎未连接")
-            result = link.set_mode(tier, approval)
-        except harness_config.ConfigLinkDown as error:
-            log.info("模式位未收到配置服务提交回执：%s", error)
-            tiers = session_mod.EXEC_TIERS
-            current = session_mod.exec_tier(self.config)
-            if tiers.index(tier) >= tiers.index(current):
-                note = "未收到提交回执，未改动本机启动档，也无法确认是否已按工作区记住。"
-                self._mode_write_note = note
-                self._note_mode(note)
-                self.refresh_mode_chip()
-                return False
-            if not harness_config.mirror_launch_keys(self.config, tier, approval):
-                note = "未能保存本机启动档，也无法确认是否已按工作区记住。"
-                self._mode_write_note = note
-                self._note_mode(note)
-                self.refresh_mode_chip()
-                return False
-            note = "只改了这台机器的默认档，无法确认是否已按工作区记住。"
-        else:
-            if not result.committed:
-                note = "另一个窗口刚改过设置，这次未改动运行模式或启动授权。"
-                log.warning(
-                    "模式位保存撞上冲突（currentRevision=%s），差异 %s",
-                    result.current_revision,
-                    [row.get("path") for row in result.differences],
-                )
-                self._mode_write_note = note
-                self._note_mode(note)
-                return False
-            note = result.activation_copy
-            # 子进程真的会读的那两个键（同一条连接上换档时会重算 argv）。
-            harness_config.mirror_launch_keys(self.config, tier, approval)
+                return {"kind": "link_down", "error": "执行引擎未连接"}
+            try:
+                result = link.set_mode(tier, approval)
+            except harness_config.ConfigLinkDown as exc:
+                return {"kind": "link_down", "error": str(exc)}
+            except Exception as exc:  # noqa: BLE001 - 失败必须回执，不许静默
+                log.warning("模式位保存失败：%s: %s", type(exc).__name__, exc)
+                return {"kind": "error", "error": f"{type(exc).__name__}: {exc}"}
+            return {"kind": "result", "result": result}
+
+        self._mode_call().start(work)
+        return False
+
+    def _on_mode_settled(self, result, error, _token) -> None:
+        """模式位后台写入落定（GUI 线程）：按结局决定文档/启动档/回执。"""
+        from . import harness_config
+
+        request = getattr(self, "_mode_request", None)
+        if request is None:
+            return
+        self._mode_request = None
+        tier = str(request.get("mode") or "")
+        approval = str(request.get("approval") or "")
+        if error or not isinstance(result, dict):
+            log.warning("模式位后台写入失败：%s", error or result)
+            self._mode_failed(MODE_FAILURE_TEXT)
+            return
+        kind = str(result.get("kind") or "")
+        if kind == "link_down":
+            log.info("模式位未收到配置服务提交回执：%s", result.get("error"))
+            self._apply_link_down_mode(harness_config, tier, approval)
+            return
+        if kind != "result":
+            log.warning("模式位后台写入失败：%s", result.get("error") or kind)
+            self._mode_failed(MODE_FAILURE_TEXT)
+            return
+        write = result.get("result")
+        if write is None or not getattr(write, "committed", False):
+            note = "另一个窗口刚改过设置，这次未改动运行模式或启动授权。"
+            differences = getattr(write, "differences", None) or []
+            log.warning(
+                "模式位保存撞上冲突（currentRevision=%s），差异 %s",
+                getattr(write, "current_revision", 0),
+                [row.get("path") for row in differences],
+            )
+            self._mode_write_note = note
+            self._mode_failed(note)
+            return
+        # 文档已提交：子进程真的会读的那两个键必须一起落盘；写失败不能报成功。
+        if not harness_config.mirror_launch_keys(self.config, tier, approval):
+            note = partial_mirror_failure_text(tier)
+            self._mode_write_note = note
+            self._mode_failed(note, refresh_chip=True)
+            return
+        note = write.activation_copy
         self._mode_write_note = note
+        self._mode_outcome = True
         # 真的改了一档：上一条「已经是这一档」不再成立，撤掉它。
         self._note_mode("")
         self.refresh_mode_chip()
         refresh = getattr(self, "refresh_status", None)
         if callable(refresh):
             refresh()
-        return True
+
+    def _mode_failed(self, note: str, *, refresh_chip: bool = False) -> None:
+        self._mode_outcome = False
+        self._note_mode(note)
+        if refresh_chip:
+            self.refresh_mode_chip()
+
+    def _apply_link_down_mode(self, harness_config, tier: str, approval: str) -> None:
+        """没有提交回执：只允许收窄本机启动档，并如实说明哪一半没做成。"""
+        tiers = session_mod.EXEC_TIERS
+        current = session_mod.exec_tier(self.config)
+        if tiers.index(tier) >= tiers.index(current):
+            note = "未收到提交回执，未改动本机启动档，也无法确认是否已按工作区记住。"
+            self._mode_write_note = note
+            self._mode_failed(note, refresh_chip=True)
+            return
+        if not harness_config.mirror_launch_keys(self.config, tier, approval):
+            note = "未能保存本机启动档，也无法确认是否已按工作区记住。"
+            self._mode_write_note = note
+            self._mode_failed(note, refresh_chip=True)
+            return
+        self._mode_write_note = "只改了这台机器的默认档，无法确认是否已按工作区记住。"
+        self._mode_outcome = True
+        self._note_mode("")
+        self.refresh_mode_chip()
+        refresh = getattr(self, "refresh_status", None)
+        if callable(refresh):
+            refresh()

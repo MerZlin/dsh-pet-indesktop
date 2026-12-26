@@ -219,7 +219,7 @@ class ThinkingPanel(QObject):
             label = self._label("🛠", "工具判断过程")
         else:
             label = self._label("🌐", "联网检索过程")
-        arrow = "▾" if self.toggle.isChecked() else "▸"
+        arrow = "▼" if self.toggle.isChecked() else "›"
         if not self._show_char_count:
             return f"{arrow} {label}"
         # 字数取自**上屏的那一份**：被凭据闸替换后标题不许再报原文长度（那本身就是

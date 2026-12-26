@@ -10,8 +10,8 @@
 - 行最小高 `SETTINGS_ROW_MIN_H = 48`。**不是从 Kimi 的 52 抄错的数**：本窗 940×680 比
   它小，13px 行高 18 + 4 + 12px 行高 17 ≈ 39，加上下各 8 的内距就是 48 —— 这是
   "说明只占一行"时的实际最小可行值；说明换行时行自己长高，绝不裁字。
-- 行内距上下 `SETTINGS_ROW_PAD_Y = 8`；组内距 (20, 16, 20, 16)（沿用
-  `settings_visual.card()`）；组间距 `SETTINGS_GROUP_GAP`；页边距 `SETTINGS_PAGE_PAD`。
+- 常规行内距上下 `SETTINGS_ROW_PAD_Y`；组内距 `GROUP_PAD_X` / `GROUP_PAD_Y`；
+  组间距 `SETTINGS_GROUP_GAP`；页边距 `SETTINGS_PAGE_PAD`。
 - 内容列最大宽沿用 `settings_visual.CONTENT_WIDTH`（720），页面自己居中在这一列里。
 
 组内相邻行之间一条 1px 发丝线（`theme.LINE`，左右各内缩 `ROW_SEPARATOR_INSET`），
@@ -27,7 +27,7 @@
 `settings_visual.qss`，本模块因此**一条样式规则都不留**：字号与颜色只有那一份出处。
 
 为什么要搬：那些规则原本是"绕过宿主泛化规则"的局部补丁，而宿主
-（`settings_visual.qss`）里那条 `QWidget#assistant-settings-host QLabel { font-size: 13px }`
+（`settings_visual.qss`）里那条 `QWidget#assistant-settings-host QLabel { font-size: 14px }`
 在文件内部就压得过裸写 `QLabel#settings-group-title`——组标题因此真的画成 13px、与行
 标题同级，四页的层级一起塌掉（B4 只在模型页补了一条局部规则，另外三页一直是 13px）。
 搬进 qss 后每条都带宿主前缀 + objectName（2 个 ID），才是逐条压得住的写法。
@@ -35,6 +35,10 @@
 
 from __future__ import annotations
 
+import threading
+from contextlib import contextmanager
+
+from shiboken6 import isValid as _widget_valid
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
@@ -53,18 +57,18 @@ from .settings_visual import CONTENT_WIDTH, column, settings_chevron
 
 #: 组内行与行之间的发丝线左右各内缩 16。**唯一一份定义就在这里**（`settings.py`
 #: 用 `from .settings_rows import ROW_SEPARATOR_INSET` 取；本模块不能反向 import 它）。
-ROW_SEPARATOR_INSET = 16
-#: 组面内距（沿用 `settings_visual.card()` 的 (20,16,20,16)）
+ROW_SEPARATOR_INSET = theme.SPACE_16
+#: 常规组面内距
 GROUP_PAD_X = 20
-GROUP_PAD_Y = 16
+GROUP_PAD_Y = theme.SPACE_12
 #: 折叠区与上方那一行之间（展开时才看得见）
-DETAIL_GAP = 8
+DETAIL_GAP = theme.SPACE_8
 #: 组标题 → 本组首行
-GROUP_TITLE_GAP = 8
+GROUP_TITLE_GAP = theme.SPACE_8
 #: 行标题 → 它那一句说明
-ROW_TITLE_GAP = 4
+ROW_TITLE_GAP = theme.SPACE_4
 #: 文案列与控件列之间
-ROW_COLUMN_GAP = 16
+ROW_COLUMN_GAP = theme.SPACE_16
 #: 折叠箭头的按钮边长（20 而不是 24：它躺在标题行里，尺寸直接决定那一行的高度）
 DISCLOSURE_SIZE = 20
 #: 页脚条顶那条发丝线与页脚内容之间（B7b：页脚钉在滚动区外面）
@@ -158,9 +162,7 @@ def sync_height(widget: QWidget) -> None:
     - 引擎行 67 而不是 48；「旧引擎写入目录」行 75 → 97 → 仍是 97；
     - 模型页「协议」整行藏掉后「连接」组停在 287（基准 238，`[287, 287, 238]`）；
     - 标记「已删除 N 条」那一组收起折叠区后停在 136（基准 60，`[136, 136, 60]`）；
-    - 记忆页「本轮记忆」整行藏掉后「记忆」组停在 208（基准 152，`[208, 208, 208, 152]`）；
-    - 模型页钉底页脚条：状态行/未保存标记收起后停在 81（基准 61，`[(40, 81), (40, 81),
-      (40, 81), (20, 61)]`）。
+    - 记忆页「本轮记忆」整行藏掉后「记忆」组停在 208（基准 152，`[208, 208, 208, 152]`）。
 
     括号里那个三/四项的列表就是"要几轮 `processEvents` 才自己收回去"：2~3 轮，也就是
     用户先看到一帧（或几帧）带死白的旧高。快的那些（1 轮内）不算这一型，量过的不在此列。
@@ -179,6 +181,15 @@ def sync_height(widget: QWidget) -> None:
     作用域只有 ``widget`` 子树 + 祖先链：它自己的显隐不可能影响别的分支，而带 receiver 的
     `sendPostedEvents` 就是"只放这个控件的布局请求"，不会把别处的事件提前吃掉。
     """
+    batch = _batch_local()
+    if batch.depth > 0:
+        if _widget_valid(widget) and widget not in batch.widgets:
+            batch.widgets.append(widget)
+        return
+    _sync_height_now(widget)
+
+
+def _sync_height_now(widget: QWidget) -> None:
     widgets = _height_chain(widget)
     _drain_layout_requests(widgets)
     for node in widgets:
@@ -188,6 +199,116 @@ def sync_height(widget: QWidget) -> None:
     for node in widgets:
         node.updateGeometry()
     _drain_layout_requests(widgets)
+
+
+_HEIGHT_BATCH_TLS = threading.local()
+
+
+class _BatchState:
+    __slots__ = ("depth", "widgets")
+
+    def __init__(self):
+        self.depth = 0
+        self.widgets: list = []
+
+
+def _batch_local() -> _BatchState:
+    """线程局部批状态（兼容模块级 `_HEIGHT_BATCH_DEPTH`/`_HEIGHT_BATCH_WIDGETS` 只读查看）。"""
+    st = getattr(_HEIGHT_BATCH_TLS, "state", None)
+    if st is None:
+        st = _BatchState()
+        _HEIGHT_BATCH_TLS.state = st
+    return st
+
+
+def __getattr__(name: str):
+    if name == "_HEIGHT_BATCH_DEPTH":
+        return _batch_local().depth
+    if name == "_HEIGHT_BATCH_WIDGETS":
+        return _batch_local().widgets
+    raise AttributeError(name)
+
+
+def _common_ancestor(widgets: list):
+    """求脏控件的最小公共祖先；没有公共祖先返回 None（绝不退化成 common[0]）。"""
+    common = []
+    for w in widgets:
+        try:
+            if _widget_valid(w):
+                common.append(w)
+        except RuntimeError:
+            continue
+    if not common:
+        return None
+    node = common[0]
+    while node is not None:
+        try:
+            if all(other is node or node.isAncestorOf(other) for other in common):
+                return node
+            node = node.parentWidget()
+        except RuntimeError:
+            return None
+    return None
+
+
+def _batch_target(w):
+    """批内控件当前仍是可见窗口树成员（或自身就是顶层窗口）才纳入结算。"""
+    try:
+        if not _widget_valid(w):
+            return None
+        if w.parentWidget() is None and not w.isWindow():
+            return None
+        win = w.window()
+        return win if _widget_valid(win) else None
+    except RuntimeError:
+        return None
+
+
+def _flush_height_batch(dirty: list) -> None:
+    """按顶层窗口分组分别求最小公共祖先并分别结算；找不到公共祖先时退到该组顶层窗口本身。"""
+    groups: list = []
+    for w in dirty:
+        win = _batch_target(w)
+        if win is None:
+            continue
+        found = next((entry for entry in groups if entry[0] is win), None)
+        if found is None:
+            groups.append([win, [w]])
+        else:
+            found[1].append(w)
+    for win, members in groups:
+        target = _common_ancestor(members)
+        if target is None or not _widget_valid(target):
+            target = win if _widget_valid(win) else None
+        if target is not None and _widget_valid(target):
+            _sync_height_now(target)
+
+
+@contextmanager
+def height_batch():
+    """同步合并一段连续表单重绑里的多次 `sync_height`：批内推迟，退出时按顶层窗口分组结算。
+
+    **批内几何推迟语义**：进入 `height_batch()` 后调用的 `sync_height` 只登记脏控件，不在批内
+    中途收高——因此批内中途读取子控件高度/sizeHint 得到的可能仍是旧缓存，不能依赖它已结算；
+    只有最外层批退出时（包括抛异常走 `finally` 的路径）才统一按**顶层窗口**分组求最小公共祖先
+    分别同步结算一次，退出返回后满足 `sync_height`「返回即收高」的契约。
+
+    Qt 控件只能在所属 GUI 线程操作；本原语用线程局部深度与队列，不同线程的批状态互不串扰，
+    但调用方仍须只在控件所属线程调用 `sync_height` / `height_batch`。
+    """
+    st = _batch_local()
+    outer = st.depth == 0
+    if outer:
+        st.widgets = []
+    st.depth += 1
+    try:
+        yield
+    finally:
+        st.depth -= 1
+        if outer:
+            dirty = st.widgets
+            st.widgets = []
+            _flush_height_batch(dirty)
 
 
 def _height_chain(widget: QWidget) -> list[QWidget]:
@@ -285,15 +406,16 @@ class SettingsRow(QWidget):
         copy_layout = column(self.copy, spacing=ROW_TITLE_GAP)
         self.title_label = QLabel(self.title_text, self.copy)
         self.title_label.setObjectName("settings-row-title")
-        # 13px 是规格 §6.1 的行标题档；theme 里唯一的 13 档就是 RAIL_TITLE_PX
-        self.title_label.setFont(theme.sans_font(theme.RAIL_TITLE_PX, QFont.Weight.Medium))
+        # 统一字阶：行标题 14/500，说明 13/400
+        self.title_label.setFont(theme.sans_font(theme.LIST_TITLE_PX, theme.TITLE_WEIGHT))
         self.desc_label = QLabel(self.description_text, self.copy)
         self.desc_label.setObjectName("settings-row-desc")
         # 说明必须换行：行高最小 48 是"单行说明"的可行值，长文案由它自己长高
         self.desc_label.setWordWrap(True)
-        self.desc_label.setFont(theme.sans_font(theme.AUX_PX))
+        self.desc_label.setFont(theme.sans_font(theme.AUX_PX, theme.BODY_WEIGHT))
         copy_layout.addWidget(self.title_label)
         copy_layout.addWidget(self.desc_label)
+        self.desc_label.setVisible(bool(self.description_text))
         self.line_layout.addWidget(self.copy, 1)
 
         stacked = isinstance(control, QWidget) and control.sizePolicy().horizontalPolicy() in _STACKED_POLICIES
@@ -391,15 +513,22 @@ class SettingsGroup(QFrame):
 
         if self.title_text or detail is not None:
             self.header = QWidget(self)
+            # 标题行是单行语义（标题 QLabel 不折行、heightForWidth 只算一行），纵向
+            # Fixed 让它不吞父布局缓存/过渡期多给的那截高度——否则多出的空白会被
+            # 塞进标题 QLabel，把它拉到两行高（记忆页异步收 pending 时实测 14 → 40）。
+            self.header.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             header_layout = QHBoxLayout(self.header)
             header_layout.setContentsMargins(0, 0, 0, 0)
             header_layout.setSpacing(ROW_COLUMN_GAP)
             if self.title_text:
                 self.title_label = QLabel(self.title_text, self.header)
                 self.title_label.setObjectName("settings-group-title")
-                # 组标题 14/600（规格 §6.1）：走 BRAND_PX，不要动到 15——HEADER_TITLE_PX
-                # 会让整页多出第五档字号
-                self.title_label.setFont(theme.sans_font(theme.BRAND_PX, QFont.Weight.DemiBold))
+                self.title_label.setWordWrap(False)
+                self.title_label.setSizePolicy(
+                    QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+                # 组标题 14：字号取 `GROUP_TITLE_PX`；带宿主样式表时由
+                # `settings_visual.qss` 统一为 500，裸构造回退保留既有 600。
+                self.title_label.setFont(theme.sans_font(theme.GROUP_TITLE_PX, QFont.Weight.DemiBold))
                 header_layout.addWidget(self.title_label)
             header_layout.addStretch(1)
             if detail is not None:
@@ -420,6 +549,25 @@ class SettingsGroup(QFrame):
             self._detail_holder = _detail_holder(detail, self)
             self.column.addWidget(self._detail_holder)
             self.disclosure.toggled.connect(self._sync_detail)
+
+    def compact_first_row(self, compact: bool) -> None:
+        """整宽首行与组标题同义时，短视口把说明并到标题旁，保留控件的自然高度。"""
+        row = self.rows[0]
+        if compact == row.line.isHidden():
+            return
+        if compact:
+            self.header.layout().insertWidget(1, row.desc_label)
+        else:
+            row.copy.layout().addWidget(row.desc_label)
+        row.desc_label.setVisible(bool(row.description_text))
+        row.line.setVisible(not compact)
+        pad = theme.SPACE_4 if compact else GROUP_PAD_Y
+        self.column.setContentsMargins(GROUP_PAD_X, pad, GROUP_PAD_X, pad)
+        row_pad = 0 if compact else theme.SETTINGS_ROW_PAD_Y
+        row.root.setContentsMargins(0, row_pad, 0, row_pad)
+        row.setMinimumHeight(0 if compact else theme.SETTINGS_ROW_MIN_H)
+        row.sync_height()
+        self.sync_height()
 
     def _sync_detail(self, checked: bool) -> None:
         if self._detail_holder is None:
@@ -554,13 +702,14 @@ class SettingsPage(QWidget):
         # 整页的字号兜底：这一层自己只用 12 / 13 / 14 三档（第四档 20 是设置宿主的页
         # 标题，不归本页）。设在页面这一层，子控件没显式设字号时继承这一档 ——
         # "整页不出现第五种字号"因此是机制，不是巧合。
-        self.setFont(theme.sans_font(theme.AUX_PX))
+        self.setFont(theme.sans_font(theme.AUX_PX, theme.BODY_WEIGHT))
 
         self.groups = tuple(groups)
         self.footer = footer
 
         pad = theme.SETTINGS_PAGE_PAD
-        self.outer = column(self, spacing=0, margins=(pad, pad, pad, pad))
+        top = theme.SETTINGS_PAGE_TOP_PAD
+        self.outer = column(self, spacing=0, margins=(pad, top, pad, top))
 
         # 内容列封顶 720：宽出来的部分全部加进左右留白（见 `_apply_axis`）。
         # 不用"两侧 stretch + 列"的写法——实测那样列只拿到自己的 sizeHint（520），
@@ -610,8 +759,8 @@ class SettingsPage(QWidget):
         页面只管自己那两圈页边距。两个函数同一个模块、同一套算术：页面不必、也不许
         再猜一次自己该往右挪多少。
         """
-        pad = theme.SETTINGS_PAGE_PAD
-        self.outer.setContentsMargins(*axis_margins(self.width(), top=pad, bottom=pad))
+        top = theme.SETTINGS_PAGE_TOP_PAD
+        self.outer.setContentsMargins(*axis_margins(self.width(), top=top, bottom=top))
 
 
 class PinnedFooterBar(QWidget):

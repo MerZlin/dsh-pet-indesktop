@@ -127,10 +127,10 @@ def test_the_harness_prompt_says_there_is_no_criterion_when_none_is_declared(tmp
     assert "默认" not in asst_prompt.HARNESS_VERIFY_NONE, (
         asst_prompt.HARNESS_VERIFY_NONE)
     # (2) 交付照旧，界面口径写出来；而且不许把"没有判据"讲成"我没做好"
-    assert "已答复，未独立核验" in system, system
-    assert "答复照常交付" in system, system
-    assert "不要道歉" in asst_prompt.HARNESS_VERIFY_NONE, asst_prompt.HARNESS_VERIFY_NONE
-    assert "不是你的" in asst_prompt.HARNESS_VERIFY_NONE, asst_prompt.HARNESS_VERIFY_NONE
+    assert "已答复，未独立核验" not in system, system
+    assert "界面会写" not in asst_prompt.HARNESS_VERIFY_NONE
+    assert "做了哪些说哪些" in asst_prompt.HARNESS_VERIFY_NONE
+    assert "独立验证通过" in asst_prompt.HARNESS_VERIFY_NONE
 
 
 def test_the_harness_prompt_mentions_a_verification_command_when_one_is_set(tmp_path):
@@ -140,10 +140,11 @@ def test_the_harness_prompt_mentions_a_verification_command_when_one_is_set(tmp_
     assert "echo" in system, system
 
 
-def test_the_harness_prompt_reports_the_turn_budget(tmp_path):
+def test_the_harness_prompt_ignores_legacy_turn_budget(tmp_path):
     cfg, _workspace = _cfg(tmp_path, assistant_harness_timeout=600.0)
     system = _system(cfg)
-    assert "600" in system, system
+    assert asst_prompt.HARNESS_FACTS_HEAD in system
+    assert "单回合上限" not in system, system
 
 
 # ------------------------------------------------------------- 旧引擎不许被一起删
@@ -169,17 +170,20 @@ def test_the_old_engine_messages_still_carry_the_security_block():
     assert system.index(asst_prompt.SAFETY_HEAD) < system.index(asst_prompt.SECURITY_HEAD)
 
 
-def test_the_no_criterion_sentence_does_not_forbid_saying_what_you_checked(tmp_path):
-    """没有独立判据 ≠ 不许说自己核对过：旧句「不要自己声明做完了」与"照实说"自相矛盾。
-
-    改后口径：能做哪些核对就照实做、照实说；没独立判据不等于没做成，但不许把自己跑过
-    的核对冒称成"独立验证通过"。终态仍照实写「已答复，未独立核验」。
+def test_the_no_criterion_sentence_follows_acceptance_scope_and_stays_honest(tmp_path):
+    """按本轮验收范围核对并照实说；终态仍是「已答复，未独立核验」。
     """
     text = asst_prompt.HARNESS_VERIFY_NONE
     assert "不要自己声明做完了" not in text, text
-    assert "照实" in text, text
-    assert "不等于没做成" in text, text
+    assert "做了哪些说哪些" in text, text
+    assert "不冒称独立验证通过" in text, text
     assert "独立验证" in text and "冒称" in text, text
-    assert "已答复，未独立核验" in text, text
+    assert "已答复，未独立核验" not in text, text
+    assert "界面会写" not in text
+    assert "做了哪些说哪些，没做的写明没做" in text
+    cfg, _ = _cfg(tmp_path)
+    system = _system(cfg)
+    assert system.count(text) == 1
+    assert "跑得动就跑一次" not in text
     # 仍是"没有判据"这一档，且不再出现"默认"二字（既有口径保持）
     assert "默认" not in text, text

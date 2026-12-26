@@ -90,8 +90,8 @@ def test_every_known_code_keeps_its_exact_wording():
         journal.REASON_TIME_EXHAUSTED: "已按现有资料回答 · 到时间了",
         journal.REASON_PLANNER_DEGRADED: "直接回答 · 中途没做完规划",
         # W9-UX（Astra 裁决 6）：这一档是「没人判过」，不是「没做成」——
-        # 主状态说交付，徽标说没独立核验。其余码的措辞一条没动。
-        reason.REASON_VERIFICATION_INCONCLUSIVE: "已交付 · 未独立核验",
+        # 主状态说交付，并标出「结果待确认」。其余码的措辞一条没动。
+        reason.REASON_VERIFICATION_INCONCLUSIVE: "已交付 · 结果待确认",
     }
     for code, text in expected.items():
         assert report_mod.state_text_for(code) == text, (code, text)

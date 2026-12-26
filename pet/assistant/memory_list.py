@@ -33,6 +33,7 @@ from typing import Iterable
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -43,7 +44,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import theme
+from . import chrome, theme
 from . import memory_page as memory_page_mod
 from .memory_page import ACTION_LABELS, MemoryRow
 from .settings_copy import (
@@ -56,6 +57,8 @@ from .settings_visual import column
 
 #: 主行字号（§4.1 图里的 14/500）：正文读的是这条记忆本身，比次行大一档
 MAIN_PX = theme.BODY_PX
+#: 折行高度余量：动作按钮的字号在 polish 后才定稿，按旧宽度算会少几像素。
+ROW_WIDTH_SLACK = 8
 #: 主行与次行之间
 ROW_LINE_GAP = 4
 #: 行内距（与 `SettingsRow` / 模型列表同一档，行与行才读得出是同一种行）
@@ -69,31 +72,87 @@ ACTION_PAD_X = 4
 #: 只能按属性匹配；另外这里还给一个**按名字生成**的滚动区（`memory-list` / `trash`）
 #: 钉透明底——那份选择器里有列表名，天然属于建名的那一侧。搬进 `settings_visual.qss`
 #: 等于把同一份颜色写第二处，屏上结果不会变。
-_LIST_QSS = (
-    "QLabel[memoryRole=\"text\"] {"
-    f" color: {theme.INK};"
-    " }"
-    "QLabel[memoryRole=\"meta\"] {"
-    f" color: {theme.INK_3};"
-    " }"
-    "QLabel[memoryRole=\"readonly\"] {"
-    f" color: {theme.INK_4};"
-    " }"
-    # 恢复是正向动作（主色）；移入回收站是**可逆的破坏性动作**：静息用次级灰，
-    # 悬停才抬头到危险色——静息就红会让一整列行看起来都在报警。
-    "QPushButton[memoryAction=\"true\"] {"
-    " background: transparent;"
-    " border: none;"
-    f" color: {theme.PRIMARY};"
-    f" padding: 0 {ACTION_PAD_X}px;"
-    " }"
-    "QPushButton[memoryAction=\"true\"][memoryForget=\"true\"] {"
-    f" color: {theme.INK_MUTED};"
-    " }"
-    "QPushButton[memoryAction=\"true\"][memoryForget=\"true\"]:hover {"
-    f" color: {theme.FAIL_TEXT};"
-    " }"
-)
+#:
+#: 令牌按控件父链上的 config 现取（F6）：暗色覆盖层、热切换与配置根隔离都走同一条
+#: 解析路径，不再固化导入时的亮色常量。
+def _tokens_for(widget) -> dict[str, str]:
+    return chrome.theme_tokens(chrome.widget_config(widget))
+
+
+def _colour(tokens: dict[str, str], name: str) -> str:
+    return chrome.token_hex(name, tokens)
+
+
+def _list_qss(tokens: dict[str, str]) -> str:
+    return (
+        "QLabel[memoryRole=\"text\"] {"
+        f" color: {_colour(tokens, 'INK')};"
+        # 正文优先：宿主页的泛化 QLabel 规则会盖掉 setFont，14/12 的字阶必须在局部表里钉住。
+        f" font-size: {MAIN_PX}px;"
+        f" font-weight: {int(theme.TITLE_WEIGHT)};"
+        " }"
+        "QLabel[memoryRole=\"meta\"] {"
+        f" color: {_colour(tokens, 'INK_3')};"
+        f" font-size: {theme.AUX_PX}px;"
+        " }"
+        "QLabel[memoryRole=\"readonly\"] {"
+        # 只读说明是**要读的一句话**：用 `INK_3`（≥4.5:1 且能随用户主题走）。`INK_4` 只是
+        # 弱装饰、又不进 QSS 占位符白名单，暗色主题下它对背景只有 ~3.5:1。
+        f" color: {_colour(tokens, 'INK_3')};"
+        " }"
+        # 恢复是正向动作（主色）；移入回收站是**可逆的破坏性动作**：静息用次级灰，
+        # 悬停才抬头到危险色——静息就红会让一整列行看起来都在报警。
+        "QPushButton[memoryAction=\"true\"] {"
+        " background: transparent;"
+        " border: 1px solid transparent;"
+        " border-radius: 6px;"
+        f" color: {_colour(tokens, 'PRIMARY')};"
+        f" padding: 0 {ACTION_PAD_X}px;"
+        " }"
+        "QPushButton[memoryAction=\"true\"]:focus {"
+        f" background: {_colour(tokens, 'SURFACE_HOVER')};"
+        f" border-color: {_colour(tokens, 'PRIMARY')};"
+        " }"
+        "QPushButton[memoryAction=\"true\"][memoryForget=\"true\"] {"
+        f" color: {_colour(tokens, 'INK_MUTED')};"
+        " }"
+        "QPushButton[memoryAction=\"true\"][memoryForget=\"true\"]:focus {"
+        f" border-color: {_colour(tokens, 'INK_MUTED')};"
+        " }"
+        "QPushButton[memoryAction=\"true\"][memoryForget=\"true\"]:hover {"
+        f" color: {_colour(tokens, 'FAIL_TEXT')};"
+        " }"
+    )
+
+
+def _selected_qss(tokens: dict[str, str]) -> str:
+    #: 选中行的浅底（挂在行自己的局部表上：列表的 holder 自带透明表，会压住外层选择器）。
+    return (
+        "QWidget[memorySelected=\"true\"] {"
+        f" background: {_colour(tokens, 'SURFACE_SELECTED')};"
+        " border-radius: 8px;"
+        " }"
+    )
+
+
+def _root_qss(name: str, tokens: dict[str, str]) -> str:
+    return _list_qss(tokens) + (
+        f"QScrollArea#{name} {{ background: transparent; border: none; }}"
+        f"QScrollArea#{name} > QWidget {{ background: transparent; }}"
+        f"QScrollArea#{name} > QWidget > QWidget {{ background: transparent; }}"
+    )
+
+
+def _separator_qss(tokens: dict[str, str]) -> str:
+    return _list_qss(tokens) + (
+        "QWidget#memory-row-separator {"
+        f" background: {_colour(tokens, 'LINE')}; border: none; }}"
+    )
+
+
+#: 缺省亮色表（外部测试与默认外观对照用；控件运行时按 config 现算）。
+_LIST_QSS = _list_qss(theme.TOKENS)
+_SELECTED_QSS = _selected_qss(theme.TOKENS)
 
 
 def status_word(row: MemoryRow) -> str:
@@ -138,14 +197,20 @@ class _GrowWithWidth(QObject):
 
     def eventFilter(self, watched, event):  # noqa: N802 - Qt API
         if event.type() == QEvent.Type.Resize:
-            needed = self._row.needed_height()
-            if watched.minimumHeight() != needed:
-                watched.setMinimumHeight(needed)
+            row = self._row
+            if watched in (row.text_label, row.meta_label) and watched.width() > 0:
+                needed = watched.heightForWidth(watched.width())
+                if needed > 0 and watched.minimumHeight() != needed:
+                    watched.setMinimumHeight(needed)
+            needed = max(row.needed_height(), row.layout().minimumSize().height())
+            if row.minimumHeight() != needed:
+                row.setMinimumHeight(needed)
         return False
 
 
-def _separator(parent: QWidget) -> QWidget:
-    """行与行之间的发丝线：1px `theme.LINE`，左右内缩与组内行同一个数。"""
+def _separator(parent: QWidget, tokens: dict[str, str] | None = None) -> QWidget:
+    """行与行之间的发丝线：1px 当前 `LINE` 令牌，左右内缩与组内行同一个数。"""
+    tokens = tokens if tokens is not None else _tokens_for(parent)
     holder = QWidget(parent)
     holder.setObjectName("memory-row-separator-holder")
     holder.setFixedHeight(1)
@@ -155,8 +220,7 @@ def _separator(parent: QWidget) -> QWidget:
     line = QWidget(holder)
     line.setObjectName("memory-row-separator")
     line.setFixedHeight(1)
-    line.setStyleSheet(_LIST_QSS + "QWidget#memory-row-separator {"
-                       f" background: {theme.LINE}; border: none; }}")
+    line.setStyleSheet(_separator_qss(tokens))
     layout.addWidget(line)
     return holder
 
@@ -166,14 +230,21 @@ class MemoryRowWidget(QWidget):
 
     action_requested = Signal(str)
     revise_requested = Signal(str, str)
+    selected = Signal(str)
 
-    def __init__(self, row: MemoryRow, page, *, parent: QWidget | None = None) -> None:
+    def __init__(self, row: MemoryRow, page, *, parent: QWidget | None = None,
+                 tokens: dict[str, str] | None = None) -> None:
         super().__init__(parent)
         self.row = row
         self.page = page
         self.entry_id = row.id
+        self._selected = False
+        self._tokens = tokens if tokens is not None else _tokens_for(self)
+        self._list_qss = _list_qss(self._tokens)
+        self._selected_qss = _selected_qss(self._tokens)
         self.setObjectName(f"memory-row-{row.id}")
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAccessibleName(row.text)
 
         line = QHBoxLayout(self)
@@ -222,17 +293,18 @@ class MemoryRowWidget(QWidget):
             self.action_button.setAutoDefault(False)
             self.action_button.setDefault(False)
             self.action_button.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.action_button.setStyleSheet(_LIST_QSS)
+            self.action_button.setStyleSheet(self._list_qss)
             self.action_button.setAccessibleName(f"{ACTION_LABELS[operation]}：{row.text}")
             self.action_button.clicked.connect(
                 lambda _checked=False: self.action_requested.emit(self.entry_id))
+            self.action_button.installEventFilter(self)
             line.addWidget(self.action_button, 0, Qt.AlignmentFlag.AlignVCenter)
         else:
             # 没有动作不等于什么都不说：两个字 + 悬停里那一句原因（判据层的原话）
             self.readonly_label = QLabel(MEMORY_ROW_READONLY, self)
             self.readonly_label.setObjectName(f"memory-row-readonly-{row.id}")
             self.readonly_label.setProperty("memoryRole", "readonly")
-            self.readonly_label.setStyleSheet(_LIST_QSS)
+            self.readonly_label.setStyleSheet(self._list_qss)
             reason = page.readonly_reason(row) or self._reason
             self.readonly_label.setToolTip(reason)
             self.readonly_label.setAccessibleName(f"{MEMORY_ROW_READONLY}：{reason}")
@@ -244,12 +316,15 @@ class MemoryRowWidget(QWidget):
             tip.append(turn)
         if page.has_draft(row):
             tip.append("这一版你改过、但服务端还没有接受（没有丢）；"
+                       "双击本行后直接按回车可原样确认提交；"
                        "页面底部的说明里写着为什么没写成")
         if self._reason:
             tip.append(self._reason)
         self.setToolTip("\n".join(part for part in tip if part))
         self._grow = _GrowWithWidth(self)
         self.installEventFilter(self._grow)
+        self.text_label.installEventFilter(self._grow)
+        self.meta_label.installEventFilter(self._grow)
 
     def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt API
         """这一行在 `width` 宽的时候要多高：两行文字按这个宽度折行 + 内距（不小于 48）。
@@ -261,7 +336,7 @@ class MemoryRowWidget(QWidget):
         action = self.action_button if self.action_button is not None else self.readonly_label
         reserved = 0 if action is None else action.sizeHint().width()
         spacing = self.layout().spacing() if reserved else 0
-        inside = width - reserved - spacing
+        inside = width - reserved - spacing - ROW_WIDTH_SLACK
         if inside <= 0:
             return theme.SETTINGS_ROW_MIN_H
         shown = [label for label in (self.text_label, self.meta_label)
@@ -298,16 +373,18 @@ class MemoryRowWidget(QWidget):
         self.editor.show()
         self.editor.setFocus()
         self.editor.selectAll()
+        self.selected.emit(self.entry_id)
         return True
 
     def commit_edit(self) -> None:
-        """提交这一次就地改：内容真的变了才交给判据层（走 `revise`）。"""
+        """提交这一次就地改：内容变了，或本行有未接受草稿时原样确认，都走 `revise`。"""
         editor = self.editor
         if editor is None:
             return
         typed = editor.text()
         self.end_edit()
-        if typed != self._shown_text and typed.strip():
+        if typed.strip() and (typed != self._shown_text
+                              or self.page.has_draft(self.row)):
             self.revise_requested.emit(self.entry_id, typed)
 
     def cancel_edit(self) -> None:
@@ -325,6 +402,11 @@ class MemoryRowWidget(QWidget):
         self.text_label.show()
 
     def eventFilter(self, watched, event):  # noqa: N802 - Qt API
+        if (watched in (self, self.text_label, self.action_button)
+                and event.type() == QEvent.Type.MouseButtonPress):
+            self.selected.emit(self.entry_id)
+        if watched is self.action_button and event.type() == QEvent.Type.FocusIn:
+            self.selected.emit(self.entry_id)
         if watched is self.text_label and event.type() == QEvent.Type.MouseButtonDblClick:
             if self.begin_edit():
                 return True
@@ -333,7 +415,78 @@ class MemoryRowWidget(QWidget):
             if event.key() == Qt.Key.Key_Escape:
                 self.cancel_edit()
                 return True
+        if watched is self.editor and event.type() == QEvent.Type.FocusIn:
+            self.selected.emit(self.entry_id)
         return False
+
+    def refresh_theme(self, tokens: dict[str, str] | None = None) -> None:
+        """按当前生效令牌重套本行的局部样式（正文/次行继承列表根表）。"""
+        self._tokens = tokens if tokens is not None else _tokens_for(self)
+        self._list_qss = _list_qss(self._tokens)
+        self._selected_qss = _selected_qss(self._tokens)
+        if self.action_button is not None:
+            self.action_button.setStyleSheet(self._list_qss)
+        if self.readonly_label is not None:
+            self.readonly_label.setStyleSheet(self._list_qss)
+        self.setStyleSheet(self._selected_qss if self._selected else "")
+        self.update()
+
+    def set_selected(self, selected: bool) -> None:
+        """画出选中态（选中跟着 entry id 走，列表重建后由外层按 id 还原）。"""
+        selected = bool(selected)
+        if self._selected == selected and self.property("memorySelected") == selected:
+            return
+        self._selected = selected
+        self.setProperty("memorySelected", selected)
+        self.setStyleSheet(self._selected_qss if selected else "")
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def is_selected(self) -> bool:
+        return self._selected
+
+    def focus_snapshot(self, focused) -> dict | None:
+        """焦点若在本行里，返回按 entry id 还原所需的角色与编辑态。"""
+        if focused is None:
+            return None
+        if self.editor is not None and focused is self.editor:
+            return {
+                "role": "editor",
+                "editor": {
+                    "text": self.editor.text(),
+                    "cursor": self.editor.cursorPosition(),
+                    "selection_start": self.editor.selectionStart(),
+                    "selection_length": self.editor.selectionLength(),
+                },
+            }
+        if self.action_button is not None and focused is self.action_button:
+            return {"role": "action"}
+        if focused is self or self.isAncestorOf(focused):
+            return {"role": "row"}
+        return None
+
+    def focus_target(self, role: str = "action") -> QWidget | None:
+        if role == "editor" and self.editor is not None:
+            return self.editor
+        if self.action_button is not None:
+            return self.action_button
+        return None
+
+    def restore_editor(self, state: dict) -> bool:
+        """列表重建后把同一行的就地编辑态接回去（正文、光标与选区都不丢）。"""
+        if not self.begin_edit():
+            return False
+        editor = self.editor
+        if editor is None:
+            return False
+        editor.setText(str(state.get("text") or ""))
+        selection_length = int(state.get("selection_length") or 0)
+        if selection_length > 0:
+            editor.setSelection(int(state.get("selection_start") or 0), selection_length)
+        else:
+            editor.setCursorPosition(int(state.get("cursor") or 0))
+        editor.setFocus()
+        return True
 
     def mouseDoubleClickEvent(self, event):  # noqa: N802 - Qt API
         if self.begin_edit():
@@ -350,10 +503,15 @@ class MemoryList(QScrollArea):
 
     action_requested = Signal(str)
     revise_requested = Signal(str, str)
+    selection_changed = Signal(str)
 
     def __init__(self, page, *, name: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.page = page
+        self.selected_entry_id = ""
+        self._render_key = None
+        self._name = name
+        self._tokens = _tokens_for(self)
         self.setObjectName(name)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setWidgetResizable(True)
@@ -365,14 +523,10 @@ class MemoryList(QScrollArea):
         # 这一页本来就活在一个滚动区内，让列表跟着视口长高只会在组面底部留一大片空白
         # （真渲染里量到 209 高、内容 107）。
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        # 列表坐在组面（白）上，viewport 与内容控件都必须是透明的：不钉住它们会按
+        # 列表坐在组面上，viewport 与内容控件都必须是透明的：不钉住它们会按
         # `QPalette.Window` 画一块灰，看起来又变回"表格那一块"。选择器写法与
         # `assistant_styles.qss` 里那几个滚动区同一条（`> QWidget` 是 viewport）。
-        self.setStyleSheet(_LIST_QSS + (
-            f"QScrollArea#{name} {{ background: transparent; border: none; }}"
-            f"QScrollArea#{name} > QWidget {{ background: transparent; }}"
-            f"QScrollArea#{name} > QWidget > QWidget {{ background: transparent; }}"
-        ))
+        self.setStyleSheet(_root_qss(name, self._tokens))
         holder = QWidget()
         holder.setObjectName(f"{name}-rows")
         holder.setStyleSheet("background: transparent;")
@@ -394,7 +548,8 @@ class MemoryList(QScrollArea):
         width = self.width() - frames
         if not self.rows or width <= 0:
             return frames
-        rows = sum(row.heightForWidth(width) for row in self.rows)
+        rows = sum(max(row.heightForWidth(width), row.minimumHeight())
+                   for row in self.rows)
         gaps = sum(separator.minimumHeight() for separator in self.separators)
         return rows + gaps + frames
 
@@ -407,6 +562,20 @@ class MemoryList(QScrollArea):
         （= 按宽度算的内容高，成员是纵向 `Fixed`），本函数只负责让父布局重算一次。
         """
         self.updateGeometry()
+
+    def refresh_theme(self, tokens: dict[str, str] | None = None) -> None:
+        """按当前 config 根的生效令牌重套列表与所有行的局部 QSS。"""
+        tokens = tokens if tokens is not None else _tokens_for(self)
+        self._tokens = tokens
+        self.setStyleSheet(_root_qss(self._name, tokens))
+        for row in self.rows:
+            row.refresh_theme(tokens)
+        separator_qss = _separator_qss(tokens)
+        for holder in self.separators:
+            line = holder.findChild(QWidget, "memory-row-separator")
+            if line is not None:
+                line.setStyleSheet(separator_qss)
+        self.update()
 
     def resizeEvent(self, event):  # noqa: N802 - Qt API
         super().resizeEvent(event)
@@ -437,8 +606,65 @@ class MemoryList(QScrollArea):
         return row.action_button if row is not None else None
 
     # ------------------------------------------------------------------ 画
+    def _row_key(self, row: MemoryRow):
+        """一行会显示出来的全部事实；不变就不重建行控件，焦点与选区才能原地不动。"""
+        return (
+            row.id, row.text, self.page.draft_text(row), self.page.has_draft(row),
+            row.scope, row.scope_id, row.kind, row.origin, row.status, row.review,
+            row.revision, row.observed_at, row.pinned, row.conflict_group_id,
+            row.retain_until, row.source_path, row.source_digest, row.review_reason,
+            repr(row.source_refs), self.page.action_for(row),
+            self.page.editable_reason(row), self.page.readonly_reason(row),
+            self.page.turn_note(row),
+        )
+
+    def _apply_selection(self) -> None:
+        for row in self.rows:
+            row.set_selected(row.entry_id == self.selected_entry_id)
+
+    def _on_row_selected(self, entry_id: str) -> None:
+        if entry_id == self.selected_entry_id:
+            self._apply_selection()
+            return
+        self.selected_entry_id = entry_id
+        self._apply_selection()
+        self.selection_changed.emit(entry_id)
+
+    def set_selected_entry(self, entry_id: str) -> None:
+        """按 entry id 恢复选中（不向页面回发信号，避免两个列表来回清）。"""
+        self.selected_entry_id = str(entry_id or "")
+        self._apply_selection()
+
+    def focus_snapshot(self) -> dict | None:
+        """当前焦点若落在本列表某一行里，交出可跨重建还原的凭据。"""
+        focused = QApplication.focusWidget()
+        if focused is None or not (focused is self or self.isAncestorOf(focused)):
+            return None
+        for row in self.rows:
+            snapshot = row.focus_snapshot(focused)
+            if snapshot is not None:
+                snapshot["entry_id"] = row.entry_id
+                return snapshot
+        return None
+
+    def focus_target(self, entry_id: str, role: str = "action") -> QWidget | None:
+        row = self.row_for(entry_id)
+        if row is None:
+            return None
+        target = row.focus_target(role)
+        if target is not None and target.isVisible() and target.isEnabled():
+            return target
+        return None
+
     def set_rows(self, rows: Iterable[MemoryRow]) -> None:
         """按判据层给的那一批重画（这一层不筛、不截断）。"""
+        rows = list(rows)
+        key = tuple(self._row_key(entry) for entry in rows)
+        if key == self._render_key:
+            self._apply_selection()
+            self.setVisible(bool(self.rows))
+            return
+        self._render_key = key
         while self._layout.count():
             item = self._layout.takeAt(0)
             widget = item.widget()
@@ -447,22 +673,30 @@ class MemoryList(QScrollArea):
                 widget.deleteLater()
         self.rows = []
         self.separators = []
+        tokens = _tokens_for(self)
+        if tokens != self._tokens:
+            self._tokens = tokens
+            self.setStyleSheet(_root_qss(self._name, tokens))
         for entry in rows:
-            row = MemoryRowWidget(entry, self.page, parent=self.widget())
+            row = MemoryRowWidget(entry, self.page, parent=self.widget(), tokens=tokens)
             row.action_requested.connect(self.action_requested)
             row.revise_requested.connect(self.revise_requested)
+            row.selected.connect(self._on_row_selected)
             if self.rows:
                 # 行与行之间一条 1px 发丝线（与组内行同一种笔）：两行紧挨着又没有线，
                 # 读起来像同一条记忆折了行。
-                separator = _separator(self.widget())
+                separator = _separator(self.widget(), tokens)
                 self._layout.addWidget(separator)
+                separator.show()
                 self.separators.append(separator)
             self._layout.addWidget(row)
+            row.show()
             self.rows.append(row)
         # 余量全部留在**底部**（`addStretch`）。不留的话 `QBoxLayout` 会把多出来的高度
         # 均摊成行与行之间的空隙——两行 53 的行会被拉开到相距 100 多像素，读起来像两条
         # 不相干的记录（真渲染里量到的就是这个：row0 y=25 / 行距 51）。
         self._layout.addStretch(1)
+        self._apply_selection()
         self._sync_height()
         # 一行都没有时整块不占位（组里只留搜索与说明；空态那句由页面自己的 `empty_label` 说）
         self.setVisible(bool(self.rows))

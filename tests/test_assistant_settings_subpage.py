@@ -5,15 +5,15 @@
 
 `pet/assistant/panel.py::AssistantPanel._build_header` 把高级页那颗「管理…」接到 `settings_host.open_category("skills")`；原来
 `skills` 是一个并列分类，`select()` 把 `_current` 写成 `skills`，而 `_sync_nav` 只认 4 个
-按钮 ⇒ **左列一个都不高亮**，页头却写着「工具管理」。用户没法回答"我现在在哪"。
+按钮 ⇒ **顶部分类一个都不高亮**，页头却写着「工具管理」。用户没法回答"我现在在哪"。
 
-规格 §1.6 的裁决：`skills` 变成「高级」的二级页。本文件钉住四件事：
+规格 §1.6 的裁决：`skills` 变成「高级」的二级页。本文件钉住五件事：
 
-1. 从高级页点「管理…」进来：左列高亮**「高级」**（且只有它）、页标题含「工具管理」、
+1. 从高级页点「管理…」进来：顶部高亮**「高级」**（且只有它）、页标题含「工具管理」、
    页头有一枚「返回高级」，点它回到高级页；
-2. `open_category("skills")` 从外部进来等价（"左列无高亮"那个缺陷不许回来）；
-3. 导航宽 == `theme.SETTINGS_NAV_WIDTH`（176）、宿主边距 == `theme.SETTINGS_PAGE_PAD`（24）；
-4. 1440 / 940 / 860 三档设置区**都没有横向滚动条**，1440 档内容列真的拿到 720；
+2. `open_category("skills")` 从外部进来等价；
+3. 顶部导航高 48、不占正文侧列，页边距 == `theme.SETTINGS_PAGE_PAD`（24）；
+4. 1440 / 940 / 860 三档设置区**都没有横向滚动条**，内容列封顶 720 且居中；
 5. 能力与工具页**不再有 `QTableWidget`**（全页扫类型），技能 / 外部工具两张仍在。
 """
 from __future__ import annotations
@@ -125,22 +125,11 @@ def test_switching_to_another_category_clears_the_subpage(panel):
 # ---------------------------------------------------------------------------
 
 
-def test_the_nav_width_and_the_host_padding_come_from_the_theme_tokens(panel):
-    """导航定宽 176、页边距只由**页面自己**给一次（B7：宿主不再叠第二圈 24）。
-
-    改前宿主与每一页各加一圈 `SETTINGS_PAGE_PAD`，940 窗口下横向白丢 48px；现在宿主的横向
-    内距是 0，那一圈留白只有 `SettingsPage` 一个出处。判据因此从"宿主边距等于令牌"改成
-    "宿主横向 0 + 页面外距等于令牌"——令牌仍是唯一来源，只是不再算两遍。
-    """
+def test_horizontal_nav_and_host_padding_keep_one_page_margin(panel):
+    """横向分类高 48、不占侧列；页边距只由页面自己给一次。"""
     host = panel.settings_host
-    assert theme.SETTINGS_NAV_WIDTH == 176
-    # 2026-11-21 设置批：左列宽 = **常驻侧栏实宽**（设置页站在侧栏那条带子上，
-    # 所以正文左缘才与对话正文对齐）；主题里的 176 是下限，不再是绝对值。
-    assert host.nav.width() == theme.SETTINGS_NAV_WIDTH, (
-        host.nav.width(), host._rail.width())
-    assert (host.nav.minimumWidth() == host.nav.maximumWidth()
-            == theme.SETTINGS_NAV_WIDTH), (
-        "导航是定宽的：只设 width 会被布局拉伸，那 220 → 176 就白改了")
+    assert host.nav.height() == 48
+    assert host._nav_width() == 0
     margins = host._body.widget().layout().contentsMargins()
     assert theme.SETTINGS_PAGE_PAD == 24
     assert (margins.left(), margins.right()) == (0, 0), margins
@@ -155,9 +144,7 @@ def test_the_nav_width_and_the_host_padding_come_from_the_theme_tokens(panel):
 def test_the_settings_area_never_scrolls_sideways(panel, width):
     """三档窗口下设置区都没有横向滚动条；内容列跟着可用宽度走、绝不超过 720。
 
-    B6 之前 940 档内容列被挤到约 656（会话栏还占着 200）；B7 让设置页整页占满主区之后，
-    940 档正好拿到 720 的上限、860 档才真的比上限窄——所以判据是"≤ 720 且窄端真的收缩"，
-    横轴那条 `maximum() == 0` 一个字没松。
+    内容列封顶 720，同时不超过宿主可用宽；横轴 `maximum() == 0` 不放宽。
     """
     panel.resize(width, 900)
     app.processEvents()
@@ -169,9 +156,7 @@ def test_the_settings_area_never_scrolls_sideways(panel, width):
         assert bar.maximum() == 0, (width, category, bar.maximum())
         # 同一个横轴也要量一眼：内容列真的跟着窗口收缩，而不是被撑在 720 上硬顶出去
         column = host._content.parentWidget()
-        assert column.width() <= 720, (width, category, column.width())
-        if width == 860:
-            assert column.width() < 720, (width, category, column.width())
+        assert column.width() == min(720, host.width()), (width, category, column.width())
 
 
 def test_the_content_column_reaches_the_full_width_at_1440(panel):

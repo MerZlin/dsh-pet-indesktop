@@ -593,7 +593,7 @@ def test_send_still_works_when_the_warmup_never_runs():
 import pet.assistant.panel as panelext
 from pet.assistant import heavy_imports
 
-heavy_imports.warm = lambda: None          # 预热永远不起
+heavy_imports.warm = lambda *_a, **_k: None   # 预热永远不起
 heavy_imports.chat_service = lambda: FakeService
 
 panel = panelext.AssistantPanel(cfg)
@@ -748,6 +748,129 @@ print("JSON" + json.dumps({
         "第二个 SecretStore 的 available 花了 %.1f ms —— 后端探测**不是**进程级缓存的，"
         "这时才需要给 models.py 加进程级缓存（当前实测 %.2f ms，凭据路径不必动）"
         % (payload["reprobe_ms"], payload["reprobe_ms"])
+    )
+
+
+def test_warm_imports_run_on_the_calling_thread_and_never_on_a_background_one():
+    """预热**不许再起 import 线程**：每一片 import 都发生在调用线程（GUI 线程）上。
+
+    为什么这条是判据而不是风格：四文件组合 × 20 轮压测里 2/20 轮吃 `0xC0000005`，
+    栈是「进程里有 `Garbage-collecting`」+「另一根线程在 `_compile_bytecode`」，
+    崩点落在 `heavy_imports` 的 import 线程上；同一组合只关掉那条线程 → 0/20。
+    所以「import 不在后台线程」就是这条崩溃源的机器化判据：它一红，说明有人又起了一条
+    线程去 import。同时钉住分片（第一次 `warm()` 不跑完整段），否则一次做完就是一段
+    上秒的 GUI 冻结。
+    """
+    payload = _run(_PANEL_ENV + r'''
+import threading
+from pet.assistant import heavy_imports
+
+seen = []
+real = heavy_imports._run_import
+
+
+def spy(name):
+    seen.append((name, threading.current_thread().name))
+    return real(name)
+
+
+heavy_imports._run_import = spy
+before = {t.name for t in threading.enumerate()}
+first_slice_ready = heavy_imports.warm(app.font())     # 只推一片
+started = sorted({t.name for t in threading.enumerate()} - before)
+finished = heavy_imports.wait_ready(300.0)
+print("JSON" + json.dumps({
+    "first_slice_ready": first_slice_ready,
+    "finished": finished,
+    "imports": len(seen),
+    "offthread": [row for row in seen if row[1] != "MainThread"],
+    "import_thread": [n for n in started if "heavy" in n],
+    "missing": [n for n in %r if n not in sys.modules],
+}))
+''' % (WARM_REQUIRED,), timeout=300.0)
+    assert payload["finished"] is True, "预热在预算内没有完成：%r" % (payload,)
+    assert payload["imports"] >= len(WARM_REQUIRED), (
+        "预热只 import 了 %d 个模块（应覆盖 %d 个）：%r"
+        % (payload["imports"], len(WARM_REQUIRED), payload)
+    )
+    assert payload["offthread"] == [], (
+        "预热的 import 又跑到后台线程上了（这就是 0xC0000005 那条崩溃源）：%r"
+        % (payload["offthread"],)
+    )
+    assert payload["import_thread"] == [], (
+        "预热又起了一条 import 线程：%r" % (payload["import_thread"],)
+    )
+    assert payload["first_slice_ready"] is False, (
+        "第一次 `warm()` 就把整段跑完了（分片失效，GUI 线程会被按住整段）：%r" % (payload,)
+    )
+
+
+def test_closing_the_panel_mid_warm_does_not_crash_or_import_offthread():
+    """预热还没跑完就关窗/销毁面板：不崩，而且后半段也没有 import 落到别的线程上。
+
+    这条对应压测里另一种触发面：预热在飞时控件被销毁。改前那条 import 线程会继续在
+    后台编译字节码（与 GC 抢状态），面板已经没了也拦不住；改后预热只在 GUI 线程推进，
+    面板一销毁定时器就没了，剩下的步骤由调用方（或 `wait_ready`）接手。
+    """
+    payload = _run(_PANEL_ENV + r'''
+import threading
+
+import shiboken6
+from PySide6.QtCore import QEvent
+
+import pet.assistant.panel as panelext
+from pet.assistant import heavy_imports
+
+offthread = []
+real = heavy_imports._run_import
+
+
+def spy(name):
+    if threading.current_thread().name != "MainThread":
+        offthread.append((name, threading.current_thread().name))
+    return real(name)
+
+
+heavy_imports._run_import = spy
+panel = panelext.AssistantPanel(cfg, service=FakeService())
+panel.show()
+deadline = time.time() + 20.0
+while time.time() < deadline and not heavy_imports.warm_running():
+    app.processEvents()
+    time.sleep(0.002)
+pending_at_close = heavy_imports.warm_running()
+panel.close()
+panel.deleteLater()
+app.sendPostedEvents(None, QEvent.Type.DeferredDelete)   # 真的析构，不只是隐藏
+rows_at_close = len(heavy_imports.warm_report())
+for _ in range(100):                      # 面板没了之后再多跑一会儿事件循环
+    app.processEvents()
+    time.sleep(0.005)
+rows_after_close = len(heavy_imports.warm_report())
+finished = heavy_imports.wait_ready(180.0)
+print("JSON" + json.dumps({
+    "pending_at_close": pending_at_close,
+    "deleted": not shiboken6.isValid(panel),
+    "rows_at_close": rows_at_close,
+    "rows_after_close": rows_after_close,
+    "finished": finished,
+    "offthread": offthread,
+    "missing": [n for n in %r if n not in sys.modules],
+}))
+''' % (WARM_REQUIRED,), timeout=300.0)
+    assert payload["pending_at_close"] is True, (
+        "关窗时预热已经跑完了，这条用例没测到「预热在飞时销毁」：%r" % (payload,)
+    )
+    assert payload["deleted"] is True, "面板没有被真的析构，这条用例没测到销毁：%r" % (payload,)
+    assert payload["rows_after_close"] == payload["rows_at_close"], (
+        "面板已经析构，预热却还在被别人推着走（还剩一个拥有者）：%r" % (payload,)
+    )
+    assert payload["offthread"] == [], (
+        "关窗之后有 import 落到后台线程上：%r" % (payload["offthread"],)
+    )
+    assert payload["finished"] is True, "面板销毁后预热没能跑完：%r" % (payload,)
+    assert payload["missing"] == [], (
+        "面板销毁后的预热漏了这些模块：%s" % (payload["missing"],)
     )
 
 

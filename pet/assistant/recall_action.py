@@ -36,7 +36,7 @@
 
 ## 正文证据到什么程度（`pet-store/blob.rs` 的既有契约）
 
-`user_intent.contentRef.preview` 只在内容 ≤ 512 字节时存在，而且被 `chars().take(200)`
+`user_intent.userTextRef.preview` 只在内容 ≤ 512 字节时存在，而且被 `chars().take(200)`
 截断；更大的消息**没有 preview**。所以：
 
 | 投影里的正文 | 怎么用 |
@@ -71,6 +71,8 @@ MODE_COMPLETED = "completed"
 
 LABEL_RUNNING = "停止并编辑"
 LABEL_COMPLETED = "编辑后重发"
+#: 点击之后、worker 还没回来的那一小段：卡片先进入 pending，按钮暂时不可再点。
+LABEL_PENDING = "正在撤回…"
 
 #: 同一 `(引擎, turn)` 正在撤回时第二次点击的结论（单飞）。
 STATUS_BUSY = recall.STATUS_BUSY
@@ -134,6 +136,8 @@ class Target:
     text: str = ""
     #: 没有入口时**为什么**（诊断与界面 tooltip 用；空串 = 绑上了）。
     reason: str = ""
+    intent: recall.Intent | None = None
+    expected_branch: str = ''
 
     def ok(self) -> bool:
         return bool(self.engine and self.turn_id and not self.reason)
@@ -176,6 +180,20 @@ def text_evidence(preview, text) -> bool:
     if len(preview) < PREVIEW_FULL_CHARS:
         return preview == text
     return text.startswith(preview)
+
+
+def _bound_evidence(intent, text) -> bool:
+    if text_evidence(intent.text, text):
+        return True
+    if not intent.original_digest:
+        return False
+    from .attachment_ref import DISPLAY_ATTACHMENT_PREFIX
+
+    # 只有按 turn 绑定过的气泡可以扣除展示层附加的文件名。
+    words = intent.text.strip()
+    if len(intent.text) >= PREVIEW_FULL_CHARS:
+        return text.startswith(words)
+    return text == words or text.startswith(words + DISPLAY_ATTACHMENT_PREFIX)
 
 
 def _canonical_user_bubbles(panel) -> list:
@@ -233,11 +251,11 @@ def _harness_target(panel, bubble) -> Target:
         intent = next((item for item in intents if item.turn_id == recorded), None)
         if intent is None:
             return Target(reason="投影里还没有这一轮的记录（等它的 user_intent 到齐）")
-        if intent.text and text and not text_evidence(intent.text, text):
+        if intent.text and text and not _bound_evidence(intent, text):
             return Target(reason="正文对不上（提交记录说的一轮与这一格的正文不符）")
         return Target(engine=ENGINE_HARNESS, turn_id=recorded,
                       anchor_event_id=intent.event_id, session_id=session_id,
-                      text=intent.text or text)
+                      text=intent.text or text, expected_branch=record[1])
 
     # ② 没有提交记录：只能靠"从末尾对齐 + 正文证据"
     if not intents:
@@ -342,7 +360,7 @@ class HistoryRecall:
         intent = self.anchors.get(turn_id)
         if intent is None:
             bubble.recall_action_bound = Target(reason="这一轮在投影里没有 user_intent 锚点")
-        elif intent.text and text and not text_evidence(intent.text, text):
+        elif intent.text and text and not _bound_evidence(intent, text):
             # 身份是显式的（turn id 来自这一页），正文只是**附加证据**：对不上就不绑。
             # 长消息的 preview 是截断的，按前缀核（`text_evidence`），否则会误伤长历史轮。
             bubble.recall_action_bound = Target(reason="正文对不上（这一页的锚点不属于它）")
@@ -351,7 +369,7 @@ class HistoryRecall:
                 engine=ENGINE_HARNESS, turn_id=turn_id, anchor_event_id=intent.event_id,
                 session_id=str(getattr(self.identity, "session_id", "") or ""),
                 branch_id=str(getattr(self.identity, "branch_id", "") or ""),
-                text=text)
+                text=text, intent=intent)
         action.sync()
 
 
@@ -387,6 +405,8 @@ class RecallAction(QObject):
         self._tick = QTimer(self)
         self._tick.setInterval(TICK_MS)
         self._tick.timeout.connect(self._on_tick)
+        #: 点击之后、worker 还没回来的那一小段：卡片处于 pending（按钮不可再点）。
+        self._pending = False
 
     def _on_tick(self) -> None:
         """可见期间每秒重算一次：这一轮开始/结束会把标签从「编辑后重发」换成「停止并编辑」。
@@ -457,19 +477,34 @@ class RecallAction(QObject):
                 self.bubble._focus_inside())
         except (AttributeError, RuntimeError):
             return
+        if self._pending:
+            # 撤回请求已经发出、worker 还没回来：卡片保持 pending，按钮不可再点。
+            try:
+                if self.button.text() != LABEL_PENDING:
+                    self.button.setText(LABEL_PENDING)
+                self.button.setEnabled(False)
+                self.button.show()
+            except RuntimeError:
+                return
+            return
+        try:
+            self.button.setEnabled(True)
+        except RuntimeError:
+            pass
         if not visible_here:
             self.button.hide()
             self._tick.stop()
             return
-        reason = self.hidden_reason()
-        self.bubble.setToolTip(reason) if reason and self.button.isVisible() else None
         try:
-            mode = self.mode()
-            if mode == MODE_HIDDEN:
+            panel = _panel_for(self.bubble)
+            resolved = target(panel, self.bubble)
+            if not resolved.ok():
+                if resolved.reason and self.button.isVisible():
+                    self.bubble.setToolTip(resolved.reason)
                 self.button.hide()
                 self._tick.stop()
                 return
-            label = LABEL_RUNNING if mode == MODE_RUNNING else LABEL_COMPLETED
+            label = LABEL_RUNNING if _is_running(panel, self.bubble, resolved) else LABEL_COMPLETED
             if self.button.text() != label:
                 self.button.setText(label)
                 self.button.setAccessibleName(label + "（撤回这一条消息）")
@@ -496,17 +531,20 @@ class RecallAction(QObject):
             return recall.RecallOutcome(recall.STATUS_BUSY, turn_id=turn,
                                         reason="这一条正在撤回，等它出结果")
         _IN_FLIGHT.add(key)
+        self._set_pending(True)
         try:
             if engine == ENGINE_HARNESS:
                 outcome = recall.recall_message(
                     panel, turn_id=turn, anchor_event_id=resolved.anchor_event_id,
-                    session_id=resolved.session_id, branch_id=resolved.branch_id)
+                    session_id=resolved.session_id, branch_id=resolved.branch_id,
+                    bound_intent=resolved.intent, expected_branch=resolved.expected_branch)
             else:
                 outcome = recall.recall_old_engine(panel, turn_id=turn)
         except Exception as exc:  # noqa: BLE001 - 撤回失败必须如实说，不许吞
             outcome = recall.RecallOutcome(recall.STATUS_FAILED, turn_id=turn,
                                            reason=f"撤回没有完成：{exc}；输入区没有改动")
         finally:
+            self._set_pending(False)
             _IN_FLIGHT.discard(key)
         self.requested.emit()
         self._report(outcome)
@@ -515,6 +553,21 @@ class RecallAction(QObject):
         except RuntimeError:          # 撤回成功后气泡可能已经被重建（旧控件已删）
             pass
         return outcome
+
+    def _set_pending(self, flag: bool) -> None:
+        """点击后的 pending 态：按钮改成「正在撤回…」并暂时不可再点（收口时恢复）。
+
+        worker 在后台做网络（身份/撤回/原话），GUI 线程用嵌套事件循环等它——这一小段里
+        卡片先显示 pending，用户看得见"点了、正在做"，而不是以为没反应又点一次。
+        """
+        self._pending = bool(flag)
+        try:
+            self.button.setEnabled(not flag)
+            if flag:
+                self.button.setText(LABEL_PENDING)
+                self.button.show()
+        except RuntimeError:          # 控件已随面板销毁
+            pass
 
     def _report(self, outcome) -> None:
         """把结论摆到屏上。成功/未落盘那两句由 `message_recall._announce` 说过，这里不重复。"""

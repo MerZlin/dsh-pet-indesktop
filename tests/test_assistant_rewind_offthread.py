@@ -39,6 +39,7 @@ from pet.assistant import turn as turn_mod  # noqa: E402
 from pet.assistant import turn_rewind as rewind_mod  # noqa: E402
 from pet.chat.agent_tools import agent_registry  # noqa: E402
 from pet.chat.models import ChatMessage  # noqa: E402
+from tests.assistant_qt_support import wait_for_command_card, wait_for_command_decision  # noqa: E402
 from tests.test_assistant_panel import _panel, _pump_deferred  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -66,11 +67,6 @@ def _pump_for(seconds: float) -> None:
         time.sleep(0.002)
 
 
-def _dialog(panel):
-    assert _wait_until(lambda: panel.pending_confirmation_dialog() is not None), (
-        "等了 8 秒也没弹出确认卡")
-    app.processEvents()
-    return panel.pending_confirmation_dialog()
 
 
 def _workspace(tmp_path: Path) -> Path:
@@ -194,12 +190,12 @@ def test_the_gui_thread_keeps_pumping_while_a_slow_undo_runs(tmp_path, monkeypat
         plan = _turn_with_three_files(cfg, panel, workspace)
         panel._finish_turn_rewind(None, turn_id=str(plan.user_message.message_id))
         _undo(panel)
-        _dialog(panel)
+        wait_for_command_card(panel)
 
         with _GuiLiveness() as probe:
             # 这一下在旧实现里会**同步**跑完整个 restore（≈0.6 s）：点击的调用栈里冻住，
             # 定时器一跳都发不出来。
-            QTest.mouseClick(_dialog(panel).allow_button, Qt.MouseButton.LeftButton)
+            QTest.mouseClick(wait_for_command_card(panel).allow_button, Qt.MouseButton.LeftButton)
             # 撤回中的界面状态要说清"在撤回"，不是"在干活"（收成变量而不是当场断言：
             # 这一条的失败原因与"冻没冻"是两件事，红轮要能同时看见两个数字）。
             saw_running = _wait_until(lambda: "正在撤回" in panel.state_text())
@@ -234,9 +230,10 @@ def test_a_second_undo_while_the_first_is_running_does_not_open_a_card(
         plan = _turn_with_three_files(cfg, panel, workspace)
         panel._finish_turn_rewind(None, turn_id=str(plan.user_message.message_id))
         _undo(panel)
-        _dialog(panel)
-        QTest.mouseClick(_dialog(panel).allow_button, Qt.MouseButton.LeftButton)
-        assert _wait_until(lambda: panel.pending_confirmation_dialog() is None)
+        dialog = wait_for_command_card(panel)
+        QTest.mouseClick(dialog.allow_button, Qt.MouseButton.LeftButton)
+        wait_for_command_decision(panel)
+        assert panel.pending_confirmation_dialog() is None
         assert _wait_until(lambda: stub.entered), "前置条件：第一次撤回已经开跑"
 
         with _GuiLiveness() as probe:
@@ -290,7 +287,7 @@ def test_a_directory_undo_counts_places_not_files(tmp_path):
         panel._finish_turn_rewind(None, turn_id=str(plan.user_message.message_id))
 
         _undo(panel)
-        dialog = _dialog(panel)
+        dialog = wait_for_command_card(panel)
         QTest.mouseClick(dialog.allow_button, Qt.MouseButton.LeftButton)
         assert _wait_until(lambda: "撤回了" in panel.state_text()), panel.state_text()
         state = panel.state_text()
@@ -339,10 +336,10 @@ def test_a_five_hundred_file_directory_undo_does_not_block_the_gui(tmp_path):
         panel._finish_turn_rewind(None, turn_id=str(plan.user_message.message_id))
 
         _undo(panel)
-        _dialog(panel)
+        wait_for_command_card(panel)
         with _GuiLiveness() as probe:
             spent_before = time.perf_counter()
-            QTest.mouseClick(_dialog(panel).allow_button, Qt.MouseButton.LeftButton)
+            QTest.mouseClick(wait_for_command_card(panel).allow_button, Qt.MouseButton.LeftButton)
             spent = time.perf_counter() - spent_before
             assert _wait_until(lambda: "撤回了" in panel.state_text(), budget=30.0), (
                 panel.state_text())
@@ -380,9 +377,10 @@ def test_hiding_the_panel_drops_a_late_undo_report(tmp_path, monkeypatch):
         panel.show()
         app.processEvents()
         _undo(panel)
-        _dialog(panel)
-        QTest.mouseClick(_dialog(panel).allow_button, Qt.MouseButton.LeftButton)
-        assert _wait_until(lambda: panel.pending_confirmation_dialog() is None)
+        dialog = wait_for_command_card(panel)
+        QTest.mouseClick(dialog.allow_button, Qt.MouseButton.LeftButton)
+        wait_for_command_decision(panel)
+        assert panel.pending_confirmation_dialog() is None
         assert _wait_until(lambda: stub.entered), "前置条件：撤回已经开跑"
         assert panel._undo_job is not None
 
@@ -425,9 +423,10 @@ def test_a_turn_finishing_during_an_undo_is_owed_and_is_settled_afterwards(
             "path": "第二份.txt", "content": "第二轮的改后\n"}).ok
 
         _undo(panel)
-        _dialog(panel)
-        QTest.mouseClick(_dialog(panel).allow_button, Qt.MouseButton.LeftButton)
-        assert _wait_until(lambda: panel.pending_confirmation_dialog() is None)
+        dialog = wait_for_command_card(panel)
+        QTest.mouseClick(dialog.allow_button, Qt.MouseButton.LeftButton)
+        wait_for_command_decision(panel)
+        assert panel.pending_confirmation_dialog() is None
         assert _wait_until(lambda: stub.entered), "前置条件：撤回已经开跑"
 
         bubble = panel._add_bubble(cards_mod.ROLE_ASSISTANT)
@@ -467,8 +466,8 @@ def test_stopping_while_an_undo_runs_does_not_abandon_it(tmp_path, monkeypatch):
         plan = _turn_with_three_files(cfg, panel, workspace)
         panel._finish_turn_rewind(None, turn_id=str(plan.user_message.message_id))
         _undo(panel)
-        _dialog(panel)
-        QTest.mouseClick(_dialog(panel).allow_button, Qt.MouseButton.LeftButton)
+        dialog = wait_for_command_card(panel)
+        QTest.mouseClick(dialog.allow_button, Qt.MouseButton.LeftButton)
         assert _wait_until(lambda: stub.entered), "前置条件：撤回已经开跑"
 
         panel.set_input_text("/stop")

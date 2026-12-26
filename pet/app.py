@@ -1894,6 +1894,9 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, SchedulerAss
 
     # ------------------------------------------------------------ 退出收口
     def _on_about_to_quit(self) -> None:
+        host = getattr(self, "_schedule_host_bridge", None) or getattr(self, "_schedule_host_operations", None)
+        if host is not None:
+            app_exit.run_step("关闭定时宿主请求", host.shutdown)
         app_exit.close_application(self)
 
     def _flush_chat_memory_hits(self) -> None:

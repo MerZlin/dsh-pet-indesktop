@@ -5,9 +5,8 @@
 
 判据种类 `manual`（"用户自己核对"）在引擎里早就落地了：`crates/pet-harness/src/goals/`
 的 `CriterionKind::Manual`、`GoalPort::attest_manual` 与它的 RPC 用例，参数表在
-`crates/pet-types/src/contracts/ipc.rs` 的 `goalAttestManualParams`。缺的一直是**用户
-按得到的那一下**：产品里没有任何界面会发 `goal.attestManual`，于是"这条判据由你自己
-确认"在界面上走不通。
+`crates/pet-types/src/contracts/ipc.rs` 的 `goalAttestManualParams`。助手对话的目标条
+把用户的签认交给 `GoalPage.attest()`，由它使用本模块判定并委托引擎记录。
 
 本模块只做两件事，都不碰 Qt：把一张目标卡算成"这条判据现在能不能核对、缺什么"
 （[`manual_targets`] / [`AttestTarget`]），以及把这件事的措辞固定下来。
@@ -17,9 +16,12 @@
 1. **措辞绝不说「已验证 / 已完成」。** 服务端记的是 `user_attested`
    （`goals/service.rs` 的 `attest_manual_record`：`"status":"user_attested"`、
    `"reason":"accepted by the user; not independently verified"`），它的意思是
-   "我看过并承担确认"，机器验证才配说验证。`manual` 判据也**永远不会**让目标变成
-   `completed`：`AcceptanceSpec::covers` 明确要求 `criterion.kind != Manual`。所以本层
-   产出的每一句话都避开 [`FORBIDDEN_CLAIMS`] 里的词。
+   "我看过并承担确认"，机器验证才配说验证。签名本身会**让目标完成**——`covered` 之后
+   `attest_manual_record` 写 `GoalStatus::Completed`，因为每个 required 判据都有了
+   自己那一档的通过证明（2026-12-08 校正：此处原先写"manual 永远不会让目标变成
+   completed"，那句话在引擎支持初始基准签认之后已经不成立）。完成与否照引擎的
+   `status` 说，但每一句都要说清"这是你的话，不是机器验证"，本层产出的文字一律避开
+   [`FORBIDDEN_CLAIMS`] 里的词。
 2. **参数缺一律不许猜。** `attempt` / `workspaceDigest` / 五维身份 + `turnId` 缺席时
    不许编默认值，只许把"缺什么"说出来（[`MISSING_REASONS`]）。也**不许借别的字段
    顶替**：`evidence[].attempt` 是上一轮**观测**发生在第几次，不是这次核对归属的尝试
@@ -35,14 +37,15 @@
 | --- | --- | --- |
 | `criterionId` | `acceptance.criteria[].id`（本来就是卡片的一部分） | — |
 | `attempt` | 判据对象自带的 `attempt` | 标 `attempt` 缺失 |
-| `turnId` | **判据行自带的 `turnId`**（引擎把 `last_turn_id` 和那次判定的 `attempt` 写在同一行） | 标 `turnId` 缺失——**不许**拿注入身份里别的回合顶替 |
+| `turnId` | **判据行自带的 `turnId`**（引擎把回合和那次核对归属的 `attempt` 写在同一行） | 标 `turnId` 缺失——**不许**拿注入身份里别的回合顶替 |
 | `workspaceDigest` | 判据自带的 `workspaceDigest`，否则卡片顶层的 `workspaceDigest` | 标 `workspaceDigest` 缺失（**非法摘要也算缺**，见 [`is_digest`]） |
 | `identity`（五维 + `instanceEpoch`） | 注入点给的映射/取值函数；产品里那一个是 [`connection_identity`]（连接上 `hello` 报的三维 + 产品唯一的后端 + 当前会话） | 标 `identity`，并**点名缺哪一维**（[`identity_gaps`]） |
 
 ## 回合为什么要单独从判据行取
 
-`goals/rpc.rs::uncovered_facts` 把 `attempt` 与 `turnId` 成对折进同一行：两者来自**同一条**
-证据（`evidence[].attempt` 与 `goal.last_turn_id` 在同一次判定里写下）。所以这一层也只认
+`goals/rpc.rs::uncovered_facts` 把 `attempt` 与 `turnId` 成对折进同一行。已有判据证据时，
+使用那次判定的序号和回合；模型创建的目标尚无推进时，使用创建依据的回合和当前工作区摘要，
+不冒称那次回合已校验过产物。所以这一层也只认
 成对的那一份——判据行给了就是它，行上没给就是"这次尝试的回合不可知"，此时注入身份自带的
 回合**不是**替身：它多半是"现在这一轮"的回合，而人要核对的是一次**已经过去**的尝试，
 把它补上去，记下的就是一次说不清是谁判的核对。`attempt` 与 `turnId` 的关系同理，两者
@@ -74,18 +77,25 @@ DIGEST_PREFIX = "sha256:"
 
 #: 服务端对人工核对记下的那一档（`goals/service.rs`）。
 SERVER_RECORD = "user_attested"
+CONFIRMED_CAPTION = "你已核对（非机器验证）"
 
 #: 人工核对**永远**不该用的说法。机器验证才配用它们。
 FORBIDDEN_CLAIMS = ("已验证", "已完成", "验证通过", "已核验")
 
 #: 卡片上那一段的固定口径：说清记的是什么、不是什么。
+#: 2026-12-08：引擎会把「全部 required 判据都满足（其中 manual 那一档由你本人签认）」
+#: 记成完成，所以这里不再说"不会让目标变成完成状态"——那句话现在是假的。完成与否由
+#: 引擎的判据表判定；产品只说"这是你的话，不是机器验证"。
 MEANING_CAPTION = (
     "「我已核对」记下的是你的话：我看过，并承担确认。"
-    f"服务端记的是 {SERVER_RECORD}；这不算机器验证，也不会让目标变成完成状态。"
+    f"服务端记的是 {SERVER_RECORD}；这不算机器验证——它只把这一条判据按你的话记下来，"
+    "完成与否由引擎的判据表判定。"
 )
 
 #: 缺参数时的一句人话。键就是 [`AttestTarget.missing`] 里的代号。
 MISSING_REASONS = {
+    "machine_pending": "仍有机器判据未通过，不需要你签认",
+    "proposal_pending": "助手还没有交付可供签认的结果",
     "terminal": "缺 terminal —— 这条目标已经结束（completed / cancelled），引擎不再接受新的核对",
     "identity": "缺 identity —— 界面拿不到这次会话的五维身份"
                 "（profileId / instanceId / backendId / sessionId / branchId）",
@@ -125,6 +135,7 @@ class AttestTarget:
     missing: tuple[str, ...] = ()
     #: `identity` 缺的具体维度（`missing` 只说"缺 identity"，这一项点名是哪一维）。
     gaps: tuple[str, ...] = ()
+    evidence_ref: str = ""
 
     @property
     def can_attest(self) -> bool:
@@ -133,14 +144,13 @@ class AttestTarget:
     def attribution_text(self) -> str:
         """「你核对的是哪一次尝试」：把 attempt 与它的回合摊开。
 
-        不写这一句，用户会以为按钮记的是"现在这个状态"；而引擎记的是一条已有尝试的判定，
-        它属于一次**已经过去**的回合。两者混为一谈，核对就成了对一个不存在的时刻作证。
+        归属回合由引擎确定；核对的内容仍由用户填写，不能拿回合冒称机器判据。
         """
         if not self.attempt or not self.turn_id:
             return ""
         return (
             f"你核对的是第 {self.attempt} 次尝试（回合 {self.turn_id}）——"
-            "它属于那一次回合给的判定，不是现在这个状态。"
+            "核对绑定到列出的摘要，不是现在这个状态的自动判定。"
         )
 
     def params_text(self) -> str:
@@ -349,6 +359,15 @@ def manual_targets(card: Any, *, identity: Any = None) -> list[AttestTarget]:
     card_digest = _field(card, "workspace_digest", "") or _field(card, "workspaceDigest", "")
     shared = identity_missing(identity)
     gaps = identity_gaps(identity)
+    acceptance = _field(card, "acceptance", {}) or {}
+    #: 引擎点名「还没过」的那些判据（`acceptance::uncovered`，只含 required）。
+    #: 这一层不再拿 evidence 自己推一遍：那会漏掉"证据属于上一修订 / 独立性对不上"，
+    #: 于是出一个引擎必然拒掉的签认按钮。
+    machines = [row for row in acceptance.get("criteria", ())
+                if isinstance(row, Mapping) and row.get("required") is True
+                and row.get("kind") != "manual"
+                and str(row.get("id") or "") in uncovered]
+    proposals = _field(card, "completion_proposals")
     targets = []
     for criterion in criteria:
         criterion_id = str(criterion.get("id") or "")
@@ -364,6 +383,14 @@ def manual_targets(card: Any, *, identity: Any = None) -> list[AttestTarget]:
         missing: list[str] = []
         if status in {"completed", "cancelled"}:
             missing.append("terminal")
+        if machines:
+            missing.append("machine_pending")
+        # `waiting_review` 本身就是引擎的"工作已提交验收"：提案闸是给 `waiting_user` 用的
+        # （模型还没提完成），这一档再拿 `completionProposals` 挡一次，就等于拒绝一个
+        # 引擎已经点名等人签认的入口。
+        if (status != "waiting_review" and _field(card, "consumed_turns", 0)
+                and proposals == 0):
+            missing.append("proposal_pending")
         missing.extend(shared)
         if attempt is None:
             missing.append("attempt")
@@ -371,13 +398,15 @@ def manual_targets(card: Any, *, identity: Any = None) -> list[AttestTarget]:
             missing.append("turnId")
         if not digest:
             missing.append("workspaceDigest")
+        attestation = next((item for item in evidence if _is_attested(item, criterion_id)), {})
         targets.append(
             AttestTarget(
                 criterion_id=criterion_id,
                 statement=str(criterion.get("statement") or ""),
                 revision=revision,
                 uncovered=criterion_id in uncovered,
-                attested=any(_is_attested(item, criterion_id) for item in evidence),
+                attested=bool(attestation),
+                evidence_ref=str(attestation.get("evidenceRef") or ""),
                 attempt=attempt,
                 turn_id=turn,
                 workspace_digest=digest,
@@ -441,15 +470,21 @@ def refusal_text(reason: Any) -> str:
 
 
 def recorded_text(reply: Any) -> str:
-    """记下来了之后该说的话：记的是谁的话、不是什么。"""
+    """记下来了之后该说的话：记的是谁的话、不是什么。
+
+    2026-12-08：引擎会把「全部 required 判据都满足（其中 manual 那一档由你本人签认）」
+    记成完成。所以这里不再断言"不会变成完成状态"——那句话在 completed 上是假的；
+    完成与否只照引擎的 `status` 说，并且一定带上"不是机器验证"。
+    """
     status = str((reply or {}).get("status") or "") if isinstance(reply, Mapping) else ""
-    text = (
-        f"引擎记下了你的核对（{SERVER_RECORD}）：这是你的话，不算机器验证，"
-        "也不会让目标变成完成状态。"
-    )
+    text = f"引擎记下了你的核对（{SERVER_RECORD}）：这是你的话，不算机器验证。"
     if status == "waiting_user":
-        return text + "目标现在停在「等你回答」。"
-    return text
+        return text + "目标仍在等你处理其余判据。"
+    if status == "waiting_review":
+        return text + "目标仍在等你验收其余判据。"
+    if status == "completed":
+        return text + "目标按判据表记为完成——依据是你本人的核对，不是机器核验。"
+    return text + "目标是否完成，只看引擎的判据表。"
 
 
 def _is_attested(item: Mapping, criterion_id: str) -> bool:
@@ -457,6 +492,7 @@ def _is_attested(item: Mapping, criterion_id: str) -> bool:
         str(item.get("criterionId") or "") == criterion_id
         and item.get("passed") is True
         and str(item.get("independence") or "") == SERVER_RECORD
+        and is_digest(str(item.get("evidenceRef") or ""))
     )
 
 

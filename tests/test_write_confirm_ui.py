@@ -175,7 +175,7 @@ def test_the_card_names_the_target_file_and_never_the_tool_name():
             if isinstance(widget, QLabel):
                 order.append(widget.text())
         assert order[:2] == [title, path], order
-        assert kicker.font().pixelSize() == 12, kicker.font().pixelSize()
+        assert kicker.font().pixelSize() == theme.AUX_PX, kicker.font().pixelSize()
         assert strip.title_label.font().pixelSize() == 16, strip.title_label.font().pixelSize()
         # 路径行：独立控件 + 等宽字体（与面板代码块同一支），长路径换行不裁字
         path_label = strip.findChild(QLabel, wc.PATH_OBJECT)
@@ -441,6 +441,23 @@ def test_a_timeout_answers_false(tmp_path):
     assert panel.has_write_confirm() is False, "超时之后会话区里还挂着这条"
 
 
+def test_the_confirm_window_is_the_shared_user_confirm_budget():
+    """写确认条与定时任务确认卡共用**同一份** 120 s，不各写一个 120 字面量。
+
+    两处都是"等人点一下才允许一次写入"，窗口长短不同会让同一件事在两处难度不同。
+    这个窗口还必须**一个 RPC 等得起**：默认读超时 125 s = 这个窗口 + 5 s 传输余量，
+    否则用户点下「只允许这一次」时那条 RPC 已经先死了。
+    """
+    from pet.harness_client import client as client_module
+    from pet.scheduler import model as scheduler_model
+
+    assert wc.WRITE_CONFIRM_TIMEOUT_S == scheduler_model.USER_CONFIRM_TIMEOUT_S == 120.0
+    assert scheduler_model.SCHEDULE_CONFIRM_TIMEOUT_S == scheduler_model.USER_CONFIRM_TIMEOUT_S
+    assert client_module.DEFAULT_REQUEST_TIMEOUT_S - wc.WRITE_CONFIRM_TIMEOUT_S == 5.0
+    # 桥不传 `timeout_s` 时就是这个数：窗口长度只有一处定义。
+    assert wc.WriteConfirmBridge()._timeout_s == wc.WRITE_CONFIRM_TIMEOUT_S
+
+
 def test_cancel_wakes_the_waiting_worker_immediately(tmp_path):
     """停止/关窗走 `cancel()`：等待方立刻拿到 False（不用等满超时）。"""
     panel, bridge = _hosted_bridge(tmp_path, timeout_s=30.0)
@@ -585,11 +602,11 @@ def test_the_settings_page_has_exactly_one_write_tier_entry(tmp_path):
             assert et.write_tier_copy(tier) in button.toolTip(), tier
         # 三档的后果都要在用户看得到的地方说清，并且明说定时任务在逐条确认档会拒绝写
         row = drawer.findChild(SettingsRow, f"settingRow_{asettings.WRITE_TRUST_ROW_KEY}")
-        assert row.desc_label.text() == ADVANCED_WRITE_TRUST_DESC
+        assert ADVANCED_WRITE_TRUST_DESC in row.desc_label.text()
         assert "定时任务没有确认窗" in row.desc_label.text()
         assert "拒绝写" in row.desc_label.text()
         assert "定时任务没有确认窗" in picker.buttons()["confirm"].toolTip()
-        assert drawer.groups[0].rows[2] is row, "它在「执行引擎」组的第三行"
+        assert row in drawer.groups[0].rows, "它在「执行引擎」组里（位置按内容判，不按序号）"
     finally:
         drawer.deleteLater()
 

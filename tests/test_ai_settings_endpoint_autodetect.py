@@ -145,13 +145,24 @@ def _page(tmp_path, probe):
     from pet.assistant.harness_config import HarnessConfigLink
     from tests.test_assistant_settings_simplified import FakeConnection
 
+    class PageConnection(FakeConnection):
+        @staticmethod
+        def _default(method, params):
+            if method == "config.patch":
+                return {"kind": "config.patch", "namespace": params["namespace"],
+                        "revision": 9, "document": params["patch"],
+                        "activation": "next_turn"}
+            return FakeConnection._default(method, params)
+
     app = QApplication.instance() or QApplication([])
     window = AiSettingsWindow(
         client=__import__("pet.assistant.ai_settings_client", fromlist=["AiSettingsClient"])
-        .AiSettingsClient(HarnessConfigLink(lambda: FakeConnection())),
-        probe=probe)
+        .AiSettingsClient(HarnessConfigLink(lambda: PageConnection())),
+        probe=None)
     window.resize(720, 640)
     window.show()
+    assert window.wait_for_idle()
+    window._probe = probe
     for _ in range(6):
         app.processEvents()
     return window
@@ -218,3 +229,160 @@ def test_a_failed_auto_probe_points_at_the_protocol_row(tmp_path):
     finally:
         page.close()
         page.deleteLater()
+
+
+class _RecordingConnection:
+    def __init__(self, document):
+        self.document = json.loads(json.dumps(document))
+        self.revision = 3
+        self.patches = []
+
+    def call(self, method, params=None):
+        payload = dict(params or {})
+        if method == "config.schema":
+            return {"protocols": ["openai_chat", "anthropic_messages"], "namespaces": []}
+        if method == "config.get":
+            if payload.get("namespace") == "harness.connections":
+                return {"revision": self.revision, "document": json.loads(json.dumps(self.document))}
+            return {"revision": 1, "document": {"workspace": {"workspaceId": "ws:one"}}}
+        if method == "runtime.describe":
+            return {"workspaceRoot": "D:/fake/ws", "workspaceId": "ws:one"}
+        if method == "config.patch":
+            self.patches.append(json.loads(json.dumps(payload)))
+            self.document = json.loads(json.dumps(payload.get("patch") or {}))
+            self.revision += 1
+            return {"kind": "config.patch.committed", "namespace": payload["namespace"],
+                    "revision": self.revision, "document": json.loads(json.dumps(self.document)),
+                    "activation": "next_turn"}
+        raise AssertionError(method)
+
+
+def test_probe_write_waits_for_real_probe_and_specific_ticket(tmp_path):
+    import threading
+    import time
+
+    from PySide6.QtWidgets import QApplication
+
+    from pet.assistant.ai_settings import AiSettingsWindow
+    from pet.assistant.ai_settings_client import AiSettingsClient, ProbeResult
+    from pet.config import Config
+
+    document = {
+        "connections": [{
+            "connectionId": "conn:custom", "protocol": "openai_chat",
+            "baseUrl": "https://api.example.com/v1", "credentialRef": "provider/custom",
+            "models": [],
+        }],
+        "assistantModelRef": {
+            "connectionId": "conn:custom", "modelId": "", "protocol": "openai_chat"},
+    }
+    connection = _RecordingConnection(document)
+    config = Config(base=tmp_path / "cfg")
+    app = QApplication.instance() or QApplication([])
+    window = AiSettingsWindow(AiSettingsClient(connection), config=config)
+    entered = threading.Event()
+    release = threading.Event()
+    try:
+        assert window.wait_for_idle()
+        window._probe = lambda target: (entered.set() or release.wait(5),
+                                        ProbeResult(
+                                            True, "list_only", "连上了", ["ticket-model"], [],
+                                            protocol="openai_chat",
+                                            base_url="https://api.example.com/v1",
+                                            tried=("openai_chat",)))[1]
+        window.provider_combo.setCurrentIndex(window.provider_combo.count() - 1)
+        window._sync_protocol_row()
+        window.base_url_edit.setText("https://api.example.com/v1")
+        window._start_probe(purpose="fetch", inference=False)
+        deadline = time.monotonic() + 5.0
+        while not entered.is_set() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.001)
+        assert entered.is_set()
+        assert window.wait_for_idle(0.1) is False, (
+            "wait_for_idle returned while the probe thread was still running")
+        release.set()
+        deadline = time.monotonic() + 5.0
+        while (window._probe_thread is not None
+               or window._last_discovery_ticket is None
+               or window._writer.is_busy()) and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.001)
+        ticket = window._last_discovery_ticket
+        assert window._probe_thread is None
+        assert ticket is not None
+        assert not window._writer.is_busy()
+        assert connection.patches, "discovery write did not settle"
+        assert window.model_list.models() == ["ticket-model"]
+    finally:
+        release.set()
+        if window._probe_thread is not None:
+            window._shutdown_live_for_tests()
+        window.close()
+        window.deleteLater()
+        app.processEvents()
+
+
+def _wait_probe_write_settled(window, app, timeout=5.0):
+    import time
+
+    from tests.test_assistant_connection_probe import pump_until
+
+    pump_until(app, lambda: window._probe_thread is None, timeout=timeout)
+    pump_until(app, lambda: window._last_discovery_ticket is not None,
+               timeout=timeout)
+    ticket = window._last_discovery_ticket
+    pump_until(app, lambda: not window._writer.is_busy(), timeout=timeout)
+    return ticket
+
+
+def test_auto_detected_protocol_and_models_commit_in_one_cas_patch(tmp_path):
+    from PySide6.QtWidgets import QApplication
+
+    from pet.assistant.ai_settings import AiSettingsWindow
+    from pet.assistant.ai_settings_client import AiSettingsClient, ProbeResult
+    from pet.config import Config
+
+    document = {
+        "connections": [{
+            "connectionId": "conn:custom", "protocol": "openai_chat",
+            "baseUrl": "https://api.example.com/v1", "credentialRef": "provider/custom",
+            "models": [],
+        }],
+        "assistantModelRef": {
+            "connectionId": "conn:custom", "modelId": "", "protocol": "openai_chat"},
+    }
+    connection = _RecordingConnection(document)
+    config = Config(base=tmp_path / "cfg")
+    app = QApplication.instance() or QApplication([])
+    window = AiSettingsWindow(AiSettingsClient(connection), config=config)
+    window.show()
+    try:
+        assert window.wait_for_idle()
+        window._probe = lambda target: ProbeResult(
+            True, "list_only", "连上了", ["claude-x"], [],
+            protocol="anthropic_messages", base_url="https://api.example.com/v1",
+            tried=("openai_chat", "anthropic_messages"))
+        window.provider_combo.setCurrentIndex(window.provider_combo.count() - 1)
+        window._sync_protocol_row()
+        window.base_url_edit.setText("https://api.example.com")
+        window._start_probe(purpose="fetch", inference=False)
+        ticket = _wait_probe_write_settled(window, app)
+        assert ticket is not None
+        assert not window._writer.is_busy()
+        assert connection.patches, "auto-detected protocol/models were not persisted"
+        patch = connection.patches[-1]
+        row = patch["patch"]["connections"][0]
+        assert row["protocol"] == "anthropic_messages", row
+        assert row["baseUrl"] == "https://api.example.com/v1", row
+        assert [item["id"] for item in row["models"]] == ["claude-x"], row
+        assert patch["patch"]["assistantModelRef"]["protocol"] == "anthropic_messages"
+        assert connection.document["connections"][0]["protocol"] == "anthropic_messages"
+        assert window.protocol_combo.currentData() == "anthropic_messages"
+        provider = Config(base=tmp_path / "cfg").chat_settings().active_config
+        assert provider.protocol == "anthropic"
+        assert provider.protocol != "openai"
+    finally:
+        window.close()
+        window.deleteLater()
+        app.processEvents()

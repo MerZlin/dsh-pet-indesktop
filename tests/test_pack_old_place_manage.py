@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -270,7 +271,7 @@ def test_download_card_offers_nothing_for_a_fully_installed_old_place_pack(
     # 那个对象推进 deleteLater 队列。换成空实现，让整个用例只观察一套卡片。
     monkeypatch.setattr(section, "_rerender", lambda: None)
 
-    # 记下"有没有真的去下载"：`_download_all` 会把异常吞成"失败"文案，所以不能
+    # 记下"有没有真的去下载"：worker 会把异常吞成"失败"文案，所以不能
     # 靠抛异常当判据，必须有账本（否则一旦真去下，红的是下面那条文案断言，
     # 读起来像文案问题）。
     downloads: list[str] = []
@@ -295,10 +296,18 @@ def test_download_card_offers_nothing_for_a_fully_installed_old_place_pack(
 
         batches = content.findChildren(page._BatchDownloader)
         assert batches, "批量入口仍在（它要能如实回答已是全部安装）"
-        batches[0]._download_all()
+        batch = batches[0]
+        outcomes: list = []
+        batch.done.connect(lambda text, ok: outcomes.append((text, ok)))
+        batch._start()
+        batch._thread.join(10.0)
+        deadline = time.monotonic() + 5.0
+        while not outcomes and time.monotonic() < deadline:
+            app.processEvents()
+        assert [text for text, _ok in outcomes] == ["已是全部安装状态"], (
+            f"缺件为空时必须立刻答'已是全部安装状态'，而不是去下载：{outcomes}")
         assert downloads == [], f"已经装好的分件不许再走下载，实际下了 {downloads}"
-        assert "已是全部安装状态" in batches[0].status().text(), \
-            batches[0].status().text()
+        assert "已是全部安装状态" in batch.status().text(), batch.status().text()
     finally:
         content.deleteLater()
         app.processEvents()

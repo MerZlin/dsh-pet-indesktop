@@ -11,13 +11,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = Path("D:/dsh-pet-4.5/evidence/45/ui-shots/")
-SIZE = (1440, 900)
+OUTPUT = Path(os.environ.get("ASSISTANT_UI_OUTPUT", "D:/dsh-pet-4.5/evidence/45/ui-shots/"))
+SIZE = (int(os.environ.get("ASSISTANT_UI_WIDTH", "1440")),
+        int(os.environ.get("ASSISTANT_UI_HEIGHT", "900")))
+EXPECTED_QPA = os.environ.get("ASSISTANT_UI_QPA", "offscreen")
 #: 设置页的两档窄窗（2026-11-22 设计 §4：940 模型 / 860 对话偏好）。
 SMALL = (940, 680)
 NARROW = (860, 580)
 MIN_COLORS = 64
 TURN_ID = "turn:preview"
+CAPTURE_DPR = float(os.environ.get("ASSISTANT_UI_DPR", "1"))
 
 
 def require(condition, explanation):
@@ -36,9 +39,8 @@ def render(base):
     from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetrics, QImage,
                                QPainter, QPixmap)
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QLabel, QToolButton, QWidget
+    from PySide6.QtWidgets import QLabel, QPushButton, QToolButton, QWidget
 
-    from pet.assistant import fish_catalog
     from pet.assistant.harness_lane import APPROVAL_SCOPE_FACT, HarnessLane, close_lane
     from pet.assistant.harness_rewind import ExecutionRewind
     from pet.assistant.panel import PAGE_SETTINGS, AssistantPanel
@@ -52,8 +54,10 @@ def render(base):
     from tests.test_assistant_background_view import _FakeClient, _service_wire
     from tests.test_assistant_panel import _FakeService, _pump_deferred, _pump_until, app
 
-    require(app.platformName() == "offscreen", "Qt did not start on offscreen")
-    require(app.primaryScreen().logicalDotsPerInch() == 96, "Expected 96 logical DPI")
+    require(app.platformName() == EXPECTED_QPA,
+            f"Expected Qt platform {EXPECTED_QPA}, got {app.platformName()}")
+    if EXPECTED_QPA == "offscreen":
+        require(app.primaryScreen().logicalDotsPerInch() == 96, "Expected 96 logical DPI")
     # 已知**取证介质**缺陷（不是产品缺陷）：offscreen 平台没有系统字体库，只认这里
     # `addApplicationFont` 装进来的那几个文件；用 msyh.ttc 里的 "Microsoft YaHei UI"
     # 画 `✓`(U+2713) 与 `▸`/`▾`(U+25B8/25BE) 会落成豆腐块（`QFontMetrics.inFont` 仍
@@ -100,15 +104,28 @@ def render(base):
         # 抓不到它（它不在面板的子树里），所以按全局偏移把它合成到同一张纸上。
         nonlocal saved
         QTest.qWait(settle)
+        if name in ("settings-models", "settings-models-940"):
+            window = panel.settings_host.ai_window()
+            _pump_until(lambda: (window._probe_thread is None
+                                 and window.model_list.fetch_button.isEnabled()
+                                 and bool(window.status.text())), budget=8.0)
+            verify_model_row_chain(panel)
         pixmap = panel.grab()
-        require((pixmap.width(), pixmap.height()) == size and pixmap.devicePixelRatio() == 1,
-                f"{name}: expected {size} at DPR 1, got {pixmap.size()} at {pixmap.devicePixelRatio()}")
+        expected = (round(size[0] * CAPTURE_DPR), round(size[1] * CAPTURE_DPR))
+        require((pixmap.width(), pixmap.height()) == expected
+                and abs(pixmap.devicePixelRatio() - CAPTURE_DPR) < 0.01,
+                f"{name}: expected {expected} at DPR {CAPTURE_DPR}, "
+                f"got {pixmap.size()} at {pixmap.devicePixelRatio()}")
         # 2026-11-21 UI 重构前置：panel.grab() 的外壳阴影区是透明的，直接转
         # Format_RGB32 会把 alpha 丢掉、把透明区压成黑/深蓝（21 张曾经四角
         # 是 (0,0,85)）。验收介质必须先合成纸色，否则会把一个渲染器缺陷当成
-        # 真实边框去修。纸色与新版 PAPER 同值；P0 改 token 时这里跟着改。
+        # 真实边框去修。纸色读令牌 `theme.PAPER`（2026-12-20 起不再抄字面量）。
+        from pet.assistant import theme as theme_mod
+
+        paper = theme_mod.PAPER
         canvas = QPixmap(pixmap.size())
-        canvas.fill(QColor("#FBFAF7"))
+        canvas.setDevicePixelRatio(CAPTURE_DPR)
+        canvas.fill(QColor(paper))
         painter = QPainter(canvas)
         painter.drawPixmap(0, 0, pixmap)
         for popup in popups:
@@ -116,7 +133,7 @@ def render(base):
             painter.drawPixmap(offset, popup.grab())
         painter.end()
         image = canvas.toImage().convertToFormat(QImage.Format.Format_RGB32)
-        require(image.pixelColor(0, 0).name().upper() == "#FBFAF7",
+        require(image.pixelColor(0, 0).name().upper() == paper.upper(),
                 f"{name}: alpha was not composited onto paper: {image.pixelColor(0, 0).name()}")
         if name == "settings-models":
             verify_models_settled(panel)
@@ -131,11 +148,11 @@ def render(base):
                      if card.isVisible()]
             heights = [card.height() for card in cards]
             viewport_height = host._body.viewport().height()
-            require(len(cards) == 3 and max(heights) < viewport_height * 0.9,
+            require(len(cards) == 2 and max(heights) < viewport_height * 0.9,
                     f"Sparse cards expanded into the viewport: {heights} / {viewport_height}")
             print(f"tools geometry: card heights={heights}, viewport height={viewport_height}", flush=True)
-        image.setDotsPerMeterX(round(96 / 0.0254))
-        image.setDotsPerMeterY(round(96 / 0.0254))
+        image.setDotsPerMeterX(round(96 * CAPTURE_DPR / 0.0254))
+        image.setDotsPerMeterY(round(96 * CAPTURE_DPR / 0.0254))
         colors = len(set(image.constBits().cast("I")))
         require(colors > MIN_COLORS, f"{name}: blank or too few colors ({colors} ≤ {MIN_COLORS})")
         path = output / f"{name}.png"
@@ -167,12 +184,59 @@ def render(base):
               f"fetch='{window.model_list.fetch_button.text()}' "
               f"rows={[row.model_id for row in window.model_list.rows]}", flush=True)
 
-    def verify_settings_models(panel, image):
-        """「模型」页自检（B4：行结构 + 模型列表）。
+    def verify_model_row_chain(panel):
+        window = panel.settings_host.ai_window()
+        for row in window.model_list.rows:
+            label = row.meta_label
+            if not label.isVisibleTo(panel):
+                continue
+            needed = max(label.sizeHint().height(), label.heightForWidth(label.width()))
+            require(label.height() >= needed,
+                    f"Meta label is shorter than its text: {label.height()} < {needed}")
+            ancestor = label.parentWidget()
+            while ancestor is not None and ancestor is not panel:
+                box = label.rect().translated(label.mapTo(ancestor, QPoint()))
+                contained = ancestor.rect().contains(box)
+                items = []
+                if not contained and ancestor.layout() is not None:
+                    for index in range(ancestor.layout().count()):
+                        item = ancestor.layout().itemAt(index)
+                        widget = item.widget()
+                        items.append({
+                            "widget": widget.objectName() if widget is not None else "layout",
+                            "itemHint": item.sizeHint().height(),
+                            "itemMin": item.minimumSize().height(),
+                            "itemHFW": item.heightForWidth(box.width()),
+                            "widgetHint": widget.sizeHint().height() if widget is not None else None,
+                            "widgetMinHint": widget.minimumSizeHint().height() if widget is not None else None,
+                            "geometry": item.geometry().getRect(),
+                        })
+                require(contained,
+                        f"Meta line escapes {ancestor.objectName() or type(ancestor).__name__}: "
+                        f"label={box.getRect()}, ancestor={ancestor.rect().getRect()}, "
+                        f"ancestorHint={ancestor.sizeHint().height()}, "
+                        f"ancestorLayoutHint={ancestor.layout().sizeHint().height() if ancestor.layout() else None}, "
+                        f"row={row.rect().getRect()}, rowHint={row.sizeHint().height()}, "
+                        f"rowLayoutHint={row.layout().sizeHint().height()}, "
+                        f"id={row.id_label.geometry().getRect()}, "
+                        f"idHint={row.id_label.sizeHint().height()}, "
+                        f"fonts={row.id_label.font().pixelSize()}/{label.font().pixelSize()}, "
+                        f"margins={ancestor.layout().contentsMargins() if ancestor.layout() else None}, "
+                        f"items={items}")
+                ancestor = ancestor.parentWidget()
+            print(f"model row chain: row={row.geometry().getRect()} hint={row.sizeHint().height()} "
+                  f"meta={label.geometry().getRect()} metaHint={needed} "
+                  f"list={window.model_list.geometry().getRect()} "
+                  f"listHint={window.model_list.sizeHint().height()} "
+                  f"holder={window.model_list._rows_holder.geometry().getRect()} "
+                  f"group={window._models_group.geometry().getRect()} "
+                  f"groupHint={window._models_group.sizeHint().height()}", flush=True)
 
-        判据：三组白面（`settings-group`）、组间只有 24px 空白（无通栏线）、短控件宽 ≤280 且
-        高 28、整页不越过内容列 720、模型列表真的列出模型并有唯一一枚「在用」、页脚那枚
-        `保存` 拿到了主色且高 28。
+    def verify_settings_models(panel, image):
+        """「模型」页自检：单列四组、行结构与真实模型列表。
+
+        当前顺序是模型列表 → 能力与上下文 → 服务商 → API 密钥。组间保留统一画布间隔；
+        短控件宽 ≤280、高 28，整页不越过内容列 720，列表有唯一一枚「在用」。
         """
         host = panel.settings_host
         window = host.ai_window()
@@ -183,7 +247,8 @@ def render(base):
             return widget.rect().translated(widget.mapTo(panel, QPoint()))
 
         def color(point):
-            return image.pixelColor(point).name()
+            scaled = QPoint(round(point.x() * CAPTURE_DPR), round(point.y() * CAPTURE_DPR))
+            return image.pixelColor(scaled).name()
 
         groups = sorted((rect(group) for group in
                          model_page.findChildren(QWidget, "settings-group") if group.isVisible()),
@@ -201,20 +266,39 @@ def render(base):
                              for w in (label.parentWidget(), label.parentWidget().parentWidget()))),
                      None)
         require(title is not None, "设置页页头里没有标题")
-        require(title.font().pixelSize() == 16, f"page title {title.font().pixelSize()}")
+        from pet.assistant import settings_copy, theme as _ui_theme
+        require(title.font().pixelSize() == _ui_theme.PAGE_TITLE_PX,
+                f"page title {title.font().pixelSize()}")
         require(title.font().weight() == _QFont.Weight.Medium, title.font().weight())
         group_titles = [label for label in model_page.findChildren(QWidget, "settings-group-title")
                         if label.isVisible()]
         require(bool(group_titles), "no group titles on the models page")
         for label in group_titles:
-            require(label.font().pixelSize() == 14, label.font().pixelSize())
+            require(label.font().pixelSize() == _ui_theme.GROUP_TITLE_PX,
+                    label.font().pixelSize())
             require(label.font().weight() == _QFont.Weight.Medium, label.font().weight())
-        require(len(groups) == 3, f"Expected three groups: {groups}")
+        require(len(groups) == 4, f"Expected four groups in the single-column flow: {groups}")
+        viewport_region = rect(viewport)
         for region in groups:
             point = QPoint(region.right() - 20, region.top() + 20)
-            require(color(point) == "#ffffff", f"Expected a white group surface at {region}")
-        gaps = [b.top() - a.bottom() - 1 for a, b in zip(groups, groups[1:])]
-        require(gaps == [24, 24], f"Group gaps: {gaps}")
+            if viewport_region.contains(point):
+                require(color(point).lower() == _ui_theme.PAPER.lower(),
+                        f"Expected the warm page surface ({_ui_theme.PAPER}) at {region}, got {color(point)}")
+        by_title = {group.title_text: group for group in window.model_page.groups}
+        ordered_regions = [
+            rect(by_title[settings_copy.MODEL_GROUP_MODELS]),
+            rect(window._caps_group),
+            rect(by_title[settings_copy.MODEL_GROUP_CONNECTION]),
+            rect(by_title[settings_copy.MODEL_GROUP_KEYS]),
+        ]
+        group_gaps = []
+        for previous, following in zip(ordered_regions, ordered_regions[1:]):
+            require(following.top() >= previous.bottom(),
+                    f"Single-column groups overlap: {previous} / {following}")
+            gap = following.top() - previous.bottom() - 1
+            require(gap == _ui_theme.SETTINGS_GROUP_GAP,
+                    f"Single-column group gap: {gap}")
+            group_gaps.append(gap)
 
         fields = [window.provider_combo, window.protocol_combo,
                   window.base_url_edit, window.api_key_edit]
@@ -229,20 +313,30 @@ def render(base):
                 and column.width() <= 720,
                 f"Width constraint failed: short {short_widths}, long {long_widths}, "
                 f"column {column.width()}")
-        require(heights == [28] * len(fields), f"Control heights: {heights}")
+        require(heights == [_ui_theme.CONTROL_HEIGHT] * len(fields), f"Control heights: {heights}")
         for field in fields:
             region = rect(field)
             require(region.right() <= column.right(), f"Control outside column: {region}")
 
-        # AUTO-MODEL Task B（2026-11-23）：普通路径不再让用户填技术参数——
-        # 「最大输出」输入框与三个三态能力下拉都不许在这一页上（不是藏起来，是不存在）。
+        # ModelFactsEditor 已接入生产模型页（组级详情内）：三态能力下拉与窗口预设/自定义/清除
+        # 都必须是真控件；「最大输出」仍完全自动，不出现手填框。
         from PySide6.QtWidgets import QComboBox, QLineEdit as _LineEdit
+        from pet.assistant import model_caps as _mc
 
+        editor = window.model_facts
+        require(editor is not None and set(editor.tristate_combos) == set(_mc.CONTRACT_KEYS),
+                "ModelFactsEditor tristate combo set mismatch")
         require(window.findChild(_LineEdit, "ai-settings-fact-maxOutputTokens") is None,
-                "the max-output box is back on the models page")
-        for key in ("imageInput", "toolCalling", "thinking"):
-            require(window.findChild(QComboBox, f"ai-settings-fact-{key}") is None,
-                    f"the {key} tristate is back on the models page")
+                "the max-output box must stay automatic and absent from the models page")
+        for key in _mc.CONTRACT_KEYS:
+            combo = editor.tristate_combos[key]
+            require(window.findChild(QComboBox, f"ai-settings-fact-{key}") is combo,
+                    f"{key} tristate combo is not the shared editor control")
+            require(combo.count() == len(_mc.TRISTATE_CHOICES)
+                    and [combo.itemData(i) for i in range(combo.count())] == [v for v, _ in _mc.TRISTATE_CHOICES],
+                    f"{key} tristate choices do not match model_caps.TRISTATE_CHOICES")
+        require(editor.window_combo is not None and editor.window_clear_button is not None,
+                "window preset / clear controls missing")
 
         rows = window.model_list.rows
         require(bool(rows), "The model list rendered no rows")
@@ -264,7 +358,7 @@ def render(base):
         app.processEvents()
         require(window.save_key_button.isVisible(), "填了密钥之后「保存密钥」必须出现")
         buttons = [rect(button) for button in (window.test_button, window.save_key_button)]
-        require(all(button.height() == 28 for button in buttons), f"Button heights: {buttons}")
+        require(all(button.height() == _ui_theme.CONTROL_HEIGHT for button in buttons), f"Button heights: {buttons}")
         require(all(button.width() < column.width() / 2 for button in buttons),
                 f"Buttons half-width: {buttons}")
         # 页脚在页内滚动区的底部（B4/B5 之后模型页比视口高），所以判据取按钮**自己**渲染出来
@@ -278,7 +372,7 @@ def render(base):
         app.processEvents()
         print(f"settings geometry: viewport={rect(viewport).getRect()}, "
               f"column={column.getRect()}, groups={[g.getRect() for g in groups]}, "
-              f"gaps={gaps}, fields={list(zip(widths, heights))}, "
+              f"group_gaps={group_gaps}, fields={list(zip(widths, heights))}, "
               f"model rows={[row.model_id for row in rows]}, "
               f"in use={window.model_list.in_use!r}, "
               f"buttons={[button.getRect() for button in buttons]}", flush=True)
@@ -393,6 +487,11 @@ def render(base):
             lambda: SimpleNamespace(client=lambda: client, identity=lambda _session: identity))
         return lane
 
+    def stub_identity_checks(lane):
+        # 离线预览的替身：线上会话 id 与分支都落到 stub identity 自己那一份。
+        lane.harness_session_id = lambda: identity.session_id
+        lane._selected_branch = None
+
     def ordinary(panel):
         show_conversation(panel, "帮我读一下项目笔记，提炼下一步待办。")
         reply = panel._add_bubble("assistant", "项目笔记里有三项待办：补齐验收清单、更新进度、约一次复盘。")
@@ -420,7 +519,7 @@ def render(base):
         require(block.header_meta() == "1 个 · 1 个在跑", block.header_meta())
         row = block.row_widgets()[0]
         require(row.text_label.text() == "python -m http.server", row.text_label.text())
-        require(row.state_text() == "正在运行", row.state_text())
+        require(row.state_text() == "进行中", row.state_text())
         require(row.glyph_state() == "running", row.glyph_state())
         row, = lane._background_panel.row_widgets()
         row.expand_button.click()
@@ -578,6 +677,57 @@ def render(base):
         require(reply.steps.tool_call_count() == 3,
                 f"Expected a three-step tool chain, got {reply.steps.tool_call_count()}")
 
+    def long_reading(panel):
+        show_conversation(
+            panel,
+            "Please review the release notes and summarize the remaining work. "
+            "请同时保留关键路径、失败原因和下一步，不要省略长模型名称。")
+        reply = panel._add_bubble("assistant", "")
+        reply.append_text(
+            "## 核对结果\n\n"
+            "主要工作已经完成，剩余的是高 DPI 截图和长文本复核。"
+            "The assistant response should stay readable with a long English sentence "
+            "that wraps naturally instead of forcing a horizontal scrollbar.\n\n"
+            "- 保留真实错误与取消原因\n"
+            "- Keep the provider-model-with-a-very-long-name visible where possible\n\n"
+            "```python\n"
+            "def verify_release():\n"
+            "    assert composer.isVisible()\n"
+            "    return 'windows-qpa'\n"
+            "```")
+        reply.finish()
+        require(reply.body.font().pixelSize() == 16, reply.body.font().pixelSize())
+        require(panel.conversation.horizontalScrollBar().maximum() == 0,
+                "Long reading introduced horizontal scrolling")
+        capture(panel, "chat-long-reading")
+        panel.resize(*SMALL)
+        panel.show()
+        app.processEvents()
+        require(panel.conversation.horizontalScrollBar().maximum() == 0,
+                "Long reading overflowed at 940px")
+        capture(panel, "chat-long-reading-940", size=SMALL)
+        panel.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, False)
+        panel.show()
+        panel.activateWindow()
+        panel.input.setFocus(Qt.FocusReason.TabFocusReason)
+        app.processEvents()
+        require(panel.composer_focused(), "Composer did not enter its visible focus state")
+        capture(panel, "chat-composer-focus", size=SMALL)
+
+    def session_library(panel):
+        panel.resize(*SMALL)
+        panel.show()
+        app.processEvents()
+        panel.sessions_button.click()
+        app.processEvents()
+        require(panel.session_library.isVisibleTo(panel), "Session library did not open")
+        require(panel.session_list.isVisibleTo(panel.session_library),
+                "Existing session list is not reused inside the library")
+        capture(panel, "chat-session-library", size=SMALL)
+        panel.session_library.close_button.click()
+        app.processEvents()
+        require(panel.session_library.isHidden(), "Session library did not dismiss")
+
     def question(panel):
         show_conversation(panel, "把这些待办整理成一份计划。")
         lane = lane_with(panel)
@@ -611,7 +761,8 @@ def render(base):
         require(bool(buttons) and buttons[0].text() in ("按默认继续", "先不回答"),
                 f"The safe action must sit leftmost in the action row: "
                 f"{[b.text() for b in buttons]}")
-        require(all(b.height() == 28 for b in buttons), [b.height() for b in buttons])
+        from pet.assistant import theme as _qt_theme
+        require(all(b.height() == _qt_theme.ACTION_ROW_HEIGHT for b in buttons), [b.height() for b in buttons])
         rects = [b.rect().translated(b.mapTo(panel, QPoint())) for b in buttons]
         require([r.left() for r in rects] == sorted(r.left() for r in rects),
                 "The action row is not laid out left-to-right")
@@ -620,7 +771,8 @@ def render(base):
     def subtasks(panel):
         show_conversation(panel, "请并行整理笔记和检查待办。")
         lane = lane_with(panel, ChildClient())
-        lane.turn = SimpleNamespace(identity=identity, turn_id=TURN_ID)
+        stub_identity_checks(lane)
+        lane.turn = SimpleNamespace(identity=identity, turn_id=TURN_ID, harness_turn_id=TURN_ID)
         tools = [dict(tool_name="task.spawn", outcome="succeeded", turn_id=TURN_ID,
                       operation_id=f"op-spawn-{index}", target=("整理三条待办", "检查待办截止时间")[index - 1],
                       summary=f"child task:7-000{index} is spawned (3 request(s) reserved, "
@@ -700,10 +852,14 @@ def render(base):
                       summary="2 children are running and 2 are queued for a free slot "
                               "(they start in the order you asked)")]
         lane = lane_with(panel, FishClient(children, tools))
-        lane.turn = SimpleNamespace(identity=identity, turn_id=TURN_ID)
+        stub_identity_checks(lane)
+        lane.turn = SimpleNamespace(identity=identity, turn_id=TURN_ID, harness_turn_id=TURN_ID)
         lane._sync_task_tree(SimpleNamespace(tools=tools, turn_id=TURN_ID))
+        require(_pump_until(lambda: lane._task_tree is not None, 5), "No fish dock")
         block = lane._task_tree
-        require(block is not None and block.parentWidget() is panel.activity_dock,
+        require(_pump_until(lambda: len(block.row_widgets()) == len(children), 5),
+                "Fish rows never arrived")
+        require(block.parentWidget() is panel.activity_dock,
                 "The fish dock must live in the activity dock")
         return lane, block
 
@@ -716,12 +872,15 @@ def render(base):
             fish_child(4, phase="queued"),
         ))
         require(block.header_title() == "鱼群", block.header_title())
-        require(block.header_meta() == "4 个 · 2 个在跑 · 2 个排队", block.header_meta())
+        require(block.header_meta() == "4 个 · 2 个在跑 · 2 个待开始", block.header_meta())
         require(block.caret_direction() == "right", block.caret_direction())
-        names = [widget.text_label.text() for widget in block.row_widgets()]
-        require(names == ["力工肥鱼", "策划肥鱼", "审核肥鱼", "中文润色"], names)
+        widgets = block.row_widgets()
+        names = [widget.text_label.text() for widget in widgets]
+        expected = [f"{role} · {widget.display_name()}"
+                    for role, widget in zip(("力工肥鱼", "策划肥鱼", "审核肥鱼", "中文润色"), widgets)]
+        require(names == expected, names)
         states = [widget.state_text() for widget in block.row_widgets()]
-        require(states[2:] == ["排队中", "排队中"], states)
+        require(states[2:] == ["待开始", "待开始"], states)
         require(block.row_widgets()[2].glyph_state() == "pending", "排队中的图形是待办")
         require(not block.stop_all_button.isVisibleTo(panel), "折叠时列表底那一行不出现")
         require(not block.row_widgets()[0].isVisibleTo(panel), "折叠时不许列出子行")
@@ -748,6 +907,27 @@ def render(base):
         require(block.stop_all_button.isVisibleTo(panel), "展开的列表底要有「全部停止」")
         require(block.row_widgets()[2].cancel_button.isVisibleTo(panel),
                 "排队中的行也能单独停")
+        scroll = block._list_scroll
+        if SIZE[0] <= 860:
+            last = block.row_widgets()[-1]
+            viewport = scroll.viewport()
+            initially_visible = viewport.rect().contains(
+                last.rect().translated(last.mapTo(viewport, QPoint())).center())
+            require(initially_visible or scroll.verticalScrollBar().maximum() > 0,
+                    "The narrow fish list clips members without a scrolling path")
+            scroll.ensureWidgetVisible(last)
+            app.processEvents()
+            require(viewport.rect().contains(
+                last.rect().translated(last.mapTo(viewport, QPoint())).center()),
+                "The last fish member is not reachable inside the activity dock")
+            scroll.verticalScrollBar().setValue(0)
+            app.processEvents()
+        print(f"fish geometry: rows={len(block.row_widgets())} "
+              f"scroll_max={scroll.verticalScrollBar().maximum()} "
+              f"list_height={scroll.height()} slot={panel.activity_dock.slot_height_budget('subtasks')} "
+              f"dock_budget={panel._activity_dock_budget()} block={block.geometry()} "
+              f"dock={panel.activity_dock.geometry()} bulk={block._bulk.geometry()} "
+              f"composer={panel.composer.geometry()}", flush=True)
         lane.turn = None
 
     def fish_partial_failed(panel):
@@ -764,7 +944,7 @@ def render(base):
         # 2026-11-26：折叠摘要必须自己说清"没做成"几个——折叠是默认态，而标题图形
         # 先判 running 后判 failed，所以"1 个失败 + 1 个还在跑"那一格里除了这句没有
         # 任何失败信号。这一条现在钉的是新契约。
-        require(block.header_meta() == "3 个 · 1 个没做成 · 1 个排队", block.header_meta())
+        require(block.header_meta() == "3 个 · 1 个没做成 · 1 个待开始 · 1 个待合入", block.header_meta())
         require("已结束" not in block.header_meta(), "半失败 + 排队不许说成已结束")
         notes = [widget.state_text() for widget in block.row_widgets()]
         require("失败" in notes[0], notes)
@@ -790,6 +970,11 @@ def render(base):
         panel.refresh_usage()
         app.processEvents()
         label = panel.usage_label
+        deadline = __import__("time").monotonic() + 6.0
+        while "角色" not in label.toolTip() and __import__("time").monotonic() < deadline:
+            app.processEvents()
+            __import__("time").sleep(0.01)
+        app.processEvents()
         require(label.isVisibleTo(panel), "用量那一格不在屏上")
         require("本对话" in label.text() and "缓存" in label.text(), label.text())
         require(label.height() <= 20, f"这一格该是轻量行：{label.height()}")
@@ -847,6 +1032,11 @@ def render(base):
         panel.refresh_usage()
         app.processEvents()
         label = panel.usage_label
+        deadline = __import__("time").monotonic() + 6.0
+        while "角色" not in label.toolTip() and __import__("time").monotonic() < deadline:
+            app.processEvents()
+            __import__("time").sleep(0.01)
+        app.processEvents()
         require(label.isVisibleTo(panel), "用量那一格不在屏上")
         text = label.text()
         require("约" in text, f"估算必须标「约」：{text}")
@@ -946,7 +1136,9 @@ def render(base):
         require(all(r.left() >= 0 and r.right() <= panel.width() for r in rects),
                 f"{label}: 顶栏越界 {[r.getRect() for r in rects]}")
         ring = panel.context_ring
-        require(ring.isVisible() and ring.width() == 28, f"{label}: 圆环被挤掉了")
+        from pet.assistant import theme as _theme
+        require(ring.isVisible() and ring.width() == _theme.BADGE_HEIGHT,
+                f"{label}: 圆环被挤掉了")
         return ring
 
     def context_ring(panel):
@@ -1104,8 +1296,9 @@ def render(base):
         require(sheet.isVisible(), "明细浮层没有打开（待补全）")
         text = "\n".join(label.text() for label in sheet.findChildren(QLabel) if label.text())
         require("未知" in text, text)
-        # 那句话现在的口径是「模型服务没回报，不按窗口倒推」（同一件事的人话版）。
-        require("剩余" in text and "不按窗口倒推" in text, text)
+        # 窗口未知时口径是「窗口大小没读到：补齐一次之后这里会显示比例」；
+        # 「剩余」一栏如实写「未知」，不拿窗口倒推。
+        require("剩余" in text and "窗口大小没读到" in text, text)
         require("?" not in text, text)
         capture(panel, "chat-context-ring-sheet-pending-940", size=SMALL, popups=(sheet,))
         sheet.close()
@@ -1152,11 +1345,134 @@ def render(base):
                 and notice.width() >= 520 and notice.height() == 24,
                 f"Incorrect undo surface for {availability}")
 
+    def workbench_dialogue(panel):
+        show_conversation(panel, "先读项目笔记，告诉我哪些事情今天必须完成。")
+        first = panel._add_bubble(
+            "assistant", "有三项：补齐验收清单、更新进度、约一次复盘。我先核对清单是否完整。")
+        first.upsert_tool({
+            "operation_id": "op-dialogue-read", "turn_id": "turn:first",
+            "tool_name": "fs.read", "state": "committed", "outcome": "succeeded",
+            "text": "读取 项目笔记.md", "summary": "读取 84 行 · 3 项待办"})
+        show_conversation(panel, "补齐验收清单，再跑一遍相关测试。")
+        reply = panel._add_bubble(
+            "assistant", "已补上 Windows QPA、命令键盘路径和失败恢复三项验收。相关测试已通过。")
+        reply.upsert_tool({
+            "operation_id": "op-dialogue-test", "turn_id": TURN_ID,
+            "tool_name": "exec.run", "state": "committed", "outcome": "succeeded",
+            "text": "运行 python -m pytest -q tests/test_assistant_slash_ui.py",
+            "summary": "tests/test_assistant_slash_ui.py\n38 passed in 4.2s\nexit code 0"})
+        reply.steps.expand()
+        output = reply.steps.findChild(QToolButton, "assistant-step-output")
+        require(output is not None, "The test evidence has no progressive output control")
+        output.click()
+        panel._scroll_to_bottom()
+        app.processEvents()
+        require(reply.steps.tool_call_count() == 1 and panel.conversation_body.layout().count() >= 4,
+                "The multi-turn dialogue did not retain its turns and evidence")
+        if SIZE[0] >= 940:
+            app.processEvents()
+            panel.conversation.verticalScrollBar().setValue(0)
+
+    def multiline(panel):
+        fish_expanded(panel)
+        panel.input.setPlainText("请检查以下项目：\n" + "\n".join(
+            f"{i}. 核对第 {i} 组测试的结果和交付文件" for i in range(1, 16)))
+        app.processEvents()
+        require(panel.input.verticalScrollBar().maximum() > 0, "No composer scroll range")
+        require(panel.composer.height() <= min(220, panel.height() * .35), "Composer too tall")
+        _pump_deferred()
+        for control in (panel.input, panel.send_button if panel.send_button.isVisible() else panel.stop_button):
+            require(control.isVisibleTo(panel) and panel.rect().contains(
+                control.mapTo(panel, control.rect().bottomRight())), f"Composer clipped: {control.objectName()} {control.mapTo(panel, control.rect().bottomRight())} {panel.size()}")
+
+    def plain_reply(panel):
+        show_conversation(panel, "用一句话告诉我今天的重点。")
+        panel._add_bubble(
+            "assistant",
+            "今天先完成验收清单：它已经串联起 Windows 截图、命令键盘路径和失败恢复，"
+            "其余事项可以在这之后安排。")
+
+    def delivery_result(panel):
+        show_conversation(panel, "把验收结论写进报告，并附上真实测试结果。")
+        reply = panel._add_bubble(
+            "assistant",
+            "验收报告已经更新。结论与证据分开列出，便于你直接交付或继续复核。")
+        reply.upsert_tool({
+            "operation_id": "op-delivery-write", "turn_id": TURN_ID,
+            "tool_name": "fs.write", "state": "committed", "outcome": "succeeded",
+            "text": "写入 验收报告.md", "summary": "已写入验收结论与测试证据",
+            "artifacts": [{"path": "D:/workspace/验收报告.md", "bytes": 2048,
+                           "source": "modified"}]})
+        reply.steps.expand()
+        app.processEvents()
+        require(reply.delivery.isVisibleTo(panel),
+                f"The factual artifact has no delivery closure: hidden={reply.delivery.isHidden()} "
+                f"parent={reply.delivery.parentWidget()} entries={reply.delivery._entries} "
+                f"cards={reply.steps.tool_cards()}")
+        require("验收报告.md" in reply.delivery.artifact_label.text(),
+                reply.delivery.artifact_label.text())
+        panel._scroll_to_bottom()
+        app.processEvents()
+        panel.conversation.verticalScrollBar().setValue(0)
+
+    def command_palette(panel):
+        panel.set_input_text("/")
+        app.processEvents()
+        palette = panel.slash_palette()
+        require(panel.slash_palette_open() and palette.isVisibleTo(panel),
+                "The slash palette did not open from the real composer")
+        require(palette.row_widgets() and palette.current_index() == 0,
+                "The slash palette has no keyboard selection")
+        QTest.keyClick(panel.input, Qt.Key.Key_Down)
+        app.processEvents()
+        require(palette.current_index() == 1, "Down did not move the command selection")
+        require("Tab 补全" in palette.toolTip() and "Enter 执行" in palette.toolTip(),
+                palette.toolTip())
+
+    def side_question(panel):
+        show_conversation(panel, "让鱼群并行整理材料，我顺便问一个只读问题。")
+        lane, block = fish_lane(panel, (
+            fish_child(1, phase="running", progress="读完了 3 份材料"),
+            fish_child(2, phase="running"),
+            fish_child(3, phase="queued"),
+        ))
+        require(block.header_title() == "鱼群", block.header_title())
+        from pet.assistant.side_question_ui import SideQuestionResult
+
+        panel.show_side_question_result(SideQuestionResult(
+            sideQuestionId="side:preview", status="completed",
+            question="这条命令会不会修改文件？",
+            answer="不会。它只读取并汇总当前目录。",
+            error="", usage={"inputTokens": 120, "outputTokens": 24},
+            cache={"usedSnapshot": True, "sourceTurnId": "turn:source"}))
+        app.processEvents()
+        expected = "right" if SIZE[0] >= 1180 else "composer"
+        require(panel.side_question_ui.placement() == expected,
+                f"Unexpected side-question placement at {SIZE}: {panel.side_question_ui.placement()}")
+        require(block.isVisibleTo(panel), "The fish school disappeared behind the side question")
+        lane.turn = None
+
+    def models_only(panel):
+        panel.open_settings()
+        host = panel.settings_host
+        window = host.ai_window()
+        require(window._probe_thread is None, "The model probe started before the fixture was installed")
+        window._probe = canned_probe
+        host.select(CATEGORY_MODELS)
+        app.processEvents()
+        capture(panel, "settings-models" if SIZE[0] >= 1200 else "settings-models-940", size=SIZE)
+        scroll = window.model_scroll
+        scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+        app.processEvents()
+        capture(panel, "settings-models-bottom", size=SIZE)
+
     def empty_chat(panel):
         require(panel.empty_state_visible(), "Expected empty chat")
+        app.processEvents()
         empty = panel.empty_state
-        require(empty.avatar.has_pixmap() and empty.avatar.isVisibleTo(empty),
-                "The empty state must really show the pet avatar")
+        require(empty.sigil.isVisibleTo(empty)
+                and empty.sigil.clock() is panel.thought_clock,
+                "The empty state must really show its shared thought field")
         # 2026-11-21 静态视觉批：欢迎块整体在内容列里水平居中（块内仍左对齐）
         axis = panel.content_axis()
         holder = empty._holder
@@ -1177,7 +1493,7 @@ def render(base):
             require("试试" not in texts, f"Suggestion row still says 试试: {texts}")
         require(panel.activity_dock.isHidden(),
                 "With no running facts the activity dock must take zero pixels")
-        print(f"empty state: avatar={empty.avatar.rect().getRect()} "
+        print(f"empty state: sigil={empty.sigil.rect().getRect()} "
               f"title_x={empty.title.mapTo(empty, QPoint()).x()}", flush=True)
 
     def page_scroll(host, name):
@@ -1401,10 +1717,13 @@ def render(base):
         drawer = panel.settings_drawer
         host.select(CATEGORY_DRAWER)
         app.processEvents()
-        control = drawer.rows.get("assistant_harness_engine")
-        row = drawer.findChild(QWidget, "settingRow_assistant_harness_engine")
+        # 2026-11-30（设置瘦身第一批）：引擎开关那一行删了，组内第一行现在是能力总闸；
+        # 这条截图判据（控件 28px、行不比控件矮、不裁字）跟着换到那一行上。
+        control = drawer.rows.get("chat_agent_tools")
+        row = drawer.findChild(QWidget, "settingRow_chat_agent_tools")
         require(control is not None and row is not None, "Missing paired execution row")
-        require(control.height() == 28 and row.height() >= control.height(),
+        from pet.assistant import theme as _row_theme
+        require(control.height() == _row_theme.CONTROL_HEIGHT and row.height() >= control.height(),
                 f"Paired execution row is clipped: control={control.height()}, row={row.height()}")
         capture(panel, "pair-row-height")
         scroll = page_scroll(host, "ai-settings-page-drawer")
@@ -1420,14 +1739,30 @@ def render(base):
                 f"Settings bottom row is clipped after scrolling: {actions}")
         capture(panel, "settings-drawer-bottom")
 
-    def settings_models_facts(panel):
-        """模型页「能力与窗口」展开后那一屏（AUTO-MODEL Task B 之后的形状）。
+    def settings_tools_and_records(panel):
+        panel._config_link = FakeConnection
+        panel.open_settings()
+        host = panel.settings_host
+        host.open_category("skills")
+        app.processEvents()
+        capture(panel, "settings-skills")
+        anchor = host.findChild(QPushButton, "assistant-capability-anchor-mcp")
+        require(anchor is not None, "MCP section anchor is missing")
+        anchor.click()
+        app.processEvents()
+        capture(panel, "settings-mcp")
+        panel.open_task_log()
+        app.processEvents()
+        capture(panel, "task-log")
 
-        这一块是**组级折叠**（B7 裁定），默认收起，所以 `settings-models` 里看不见它。
-        这里把组展开，证四件事：① 只剩**一行**可选窗口（最大输出框与三态下拉都不在页面
-        上）；② 那一行是按用户的手填进**真控件**的（`setText`，不是伪造像素），28px 短
-        控件且落在内容列里；③ 提示常显、报错那一行不常显；④ 换成**目录认识**的模型时
-        那一行收起，只留"窗口 N · 自动识别（内置目录）"，而且**不许**说成"未声明"。
+    def settings_models_facts(panel):
+        """模型页「能力与窗口」展开后的新形状（ModelFactsEditor 已接入）。
+
+        这里把组展开，证四件事：① 三个三态能力下拉都在、且各有「未声明/支持/不支持」
+        三档，「最大输出」框仍不存在；② 窗口预设/自定义/清除始终可编辑，自定义输入框
+        在 custom 档下是可真手填的短控件（`setText` 真改值），提示常显、报错不常显；
+        ③ 非用户来源（目录/接口）已知窗口时显示紧凑 `auto_label`，预设与清除不隐藏；
+        ④ 换成 `source=user` 的覆盖后 `auto_label` 收起，自定义覆盖值显示正确。
         """
         from PySide6.QtWidgets import QLineEdit
 
@@ -1452,54 +1787,71 @@ def render(base):
 
         editor = window.model_facts
         require(editor.isVisibleTo(panel), "「能力与窗口」展开之后仍不在屏上")
-        # AUTO-MODEL Task B：这一块只剩**一个**可选数字（窗口覆盖），而且只在自动链
-        # 失败（端点没报、目录里也没有）时才出现。fixture 的模型不在目录里 ⇒ 这一行在。
         require(editor.offers_window_override(),
-                "自动链明明不知道窗口，却没有让用户补一次的入口")
+                "窗口手动覆盖始终应提供入口")
+        for _ in range(30):
+            if not getattr(window, "_load_pending", False):
+                break
+            _pump_deferred()
+        for key in model_caps.CONTRACT_KEYS:
+            combo = editor.tristate_combos[key]
+            require(combo.isVisibleTo(panel) and combo.count() == len(model_caps.TRISTATE_CHOICES),
+                    f"{key} 三态下拉不可见或选项数不对")
         field = editor.findChild(
             QLineEdit, f"ai-settings-fact-{model_caps.CONTEXT_WINDOW_KEY}")
-        require(field is not None, "没有上下文窗口这个数值输入框")
-        require(field.isVisibleTo(panel), "窗口覆盖那一行不在屏上")
-        require(field.height() == 28 and field.width() <= 280,
+        require(field is editor.window_edit, "窗口输入框应指向编辑器共享控件")
+        require(editor.window_combo.isVisibleTo(panel) and editor.window_clear_button.isVisibleTo(panel),
+                "窗口预设下拉与清除按钮应在屏上")
+        custom_idx = editor.window_combo.findData("custom")
+        editor.window_combo.setCurrentIndex(custom_idx)
+        editor._on_window_preset(custom_idx)
+        app.processEvents()
+        require(field.isVisibleTo(panel), "custom 档下窗口数值输入框应可见")
+        from pet.assistant import theme as _row_theme
+        require(field.height() == _row_theme.CONTROL_HEIGHT and field.width() <= 360,
                 f"窗口输入框尺寸不对：{field.width()}×{field.height()}")
-        # 32767 是 QLineEdit 的默认 maxLength：这里**没有**第二个人工上限
         require(field.maxLength() == 32767, "窗口输入框自己设了一个人工上限")
         window_spec = next(spec for spec in model_caps.FIELDS
                            if spec.key == model_caps.CONTEXT_WINDOW_KEY)
         require(field.accessibleName() == window_spec.label, field.accessibleName())
         require(editor.findChild(QLineEdit, "ai-settings-fact-maxOutputTokens") is None,
-                "最大输出输入框又回来了（它应该完全自动）")
+                "最大输出输入框又出现了（它应该完全自动）")
         hints = [label.text() for label in editor.findChildren(QLabel)
                  if label.isVisibleTo(panel)]
         require(settings_copy.MODEL_WINDOW_HINT in hints, f"缺那句提示：{hints}")
         error = editor.findChild(QLabel, "ai-settings-facts-error")
         require(error is not None and error.isHidden(), "报错那一行不该常显")
         field.setText("131072")
+        editor._on_number(model_caps.CONTEXT_WINDOW_KEY)
         app.processEvents()
-        require(field.text() == "131072", "填进去的数没留在框里")
-        require(error.isHidden(), "填了合法值却弹出报错")
-        # 自动链**知道**窗口的模型（内置目录里有的那一条）：那一行不该再出现。
-        # 这一格证明"要不要问用户"是世界状态决定的，不是永远摆一个框。
-        window.base_url_edit.setText("https://api.deepseek.com/v1")
-        window.model_list.set_models(
-            [{"id": "deepseek-flash", "facts": {}}], in_use="deepseek-flash")
+        require(field.text() == "131072" and error.isHidden(), "填了合法值却弹出报错")
+        editor.choose_window_preset(256_000)
+        app.processEvents()
+        require(field.text() == "256000" and editor.window_combo.currentData() == 256_000,
+                "256k 预设没有把窗口输入框同步到 256000")
+
+        from pet.assistant import model_catalog as _mcatalog
         catalog_rows = [{"id": "deepseek-flash", "facts": {}}]
-        window.model_facts.reset(catalog_rows, "deepseek-flash",
-                                 connection=window._connection_id,
-                                 known=window._catalog_facts(catalog_rows))
-        app.processEvents()
-        require(not editor.offers_window_override(),
-                "内置目录已经写着这条模型的窗口，页面却还在问用户")
-        require(editor.window_row.isHidden(),
-                "窗口那一行还在屏上：自动链知道的时候它必须收起")
-        # 数字是**紧凑**写法（`compact_tokens`：`1M`），不再摆 `1048576`。
+        editor.reset(catalog_rows, "deepseek-flash",
+                     connection=window._connection_id,
+                     known={"deepseek-flash": _mcatalog.facts_for_id("deepseek-flash") or {}})
+        require(editor.offers_window_override() and editor.window_row.isVisibleTo(panel),
+                "目录知道窗口后仍应允许手动覆盖（行与预设保持可见）")
         from pet.token_scale import compact_tokens as _compact
         require(editor.auto_label.isVisibleTo(panel)
                 and "未声明" not in editor.auto_label.text()
                 and _compact(1048576) in editor.auto_label.text(),
                 f"自动识别那一行说错了：{editor.auto_label.text()!r}")
-        print("catalog-known model: window override hidden as expected", flush=True)
-        window.base_url_edit.setText("https://api.example.invalid/v1")
+
+        user_rows = [{"id": "deepseek-flash", "facts": {
+            "contextWindow": {"value": 262144, "source": model_caps.SOURCE_USER}}}]
+        editor.reset(user_rows, "deepseek-flash",
+                     connection=window._connection_id,
+                     known={"deepseek-flash": _mcatalog.facts_for_id("deepseek-flash") or {}})
+        require(editor.auto_label.isHidden(),
+                "用户手动覆盖生效时不该再挂一条自动识别标签误导来源")
+        require(editor.window_edit.text() == "262144", f"用户覆盖窗口显示不对：{editor.window_edit.text()}")
+        print("ModelFactsEditor tristate/window/auto_label checks passed", flush=True)
 
         capture(panel, "settings-models-facts")
         print("facts geometry: "
@@ -1590,34 +1942,12 @@ def render(base):
             "assistantModelRef": {"connectionId": "conn:main", "modelId": "main-model",
                                   "protocol": "openai_chat"},
             "sessionModelRefs": {},
-            "fishSchool": {
-                "enabled": True,
-                "roles": [
-                    {"roleId": "coordinator", "name": "主脑肥鱼", "kind": "coordinator",
-                     "modelRef": {"connectionId": "conn:main", "modelId": "main-model"},
-                     "enabled": True, "instructions": ""},
-                    {"roleId": "executor", "name": "力工肥鱼", "kind": "executor",
-                     "modelRef": {"connectionId": "conn:work", "modelId": "work-model"},
-                     "enabled": True, "instructions": "只改我点名的目录。"},
-                    {"roleId": "planner", "name": "策划肥鱼", "kind": "planner",
-                     "modelRef": {"connectionId": "conn:work", "modelId": "work-model"},
-                     "enabled": True, "instructions": ""},
-                    {"roleId": "reviewer", "name": "审核肥鱼", "kind": "reviewer",
-                     "modelRef": {"connectionId": "conn:work", "modelId": "review-model"},
-                     "enabled": False, "instructions": ""},
-                    {"roleId": "custom-1", "name": "中文润色", "kind": "custom",
-                     "modelRef": None, "enabled": True, "instructions": ""},
-                ],
-            },
+            "fishSchool": {"enabled": True},
         }
 
     def settings_fish(panel):
-        """鱼群设置页（F1 Task 3 / F2 Task 3 复审）：1440 与 940 两档，全部在助手设置页里。
-
-        拍之前把这一页的 `load` 换成一份假文档（离屏渲染没有真实配置）；判据是屏上事实：
-        五行角色、每行一个模型下拉、页脚那枚「保存」在视口里。
-        """
-        from pet.assistant.ai_settings_client import PAGE_EXECUTION, Draft
+        """鱼群设置页（全自动）：整页只有「启用鱼群」一个开关，拨动即刻写盘；1440 与 940 两档。"""
+        from pet.assistant.ai_settings_client import PAGE_MODELS, Draft
 
         panel._config_link = FakeConnection
         panel.open_settings()
@@ -1625,65 +1955,22 @@ def render(base):
         host = panel.settings_host
         window = host.ai_window()
         fish = window.fish_widget
-        canned = fish_document()
-        #: 第二份文档（`harness.execution`）：并行子任务上限住在那里，与鱼群不是同一份。
-        execution = {"workspace": {"workspaceId": "ws:preview",
-                                   "canonicalPath": "D:/fake/workspace"},
-                     "execTier": "workspace", "approvalMode": "ask",
-                     "taskChildren": 3}
-        fish.client.load = lambda namespace: Draft(
-            namespace, execution if namespace == PAGE_EXECUTION else canned,
-            2 if namespace == PAGE_EXECUTION else 3)
+        fish.client.load = lambda namespace: Draft(PAGE_MODELS, fish_document(), 3)
         host.select(CATEGORY_FISH)
         app.processEvents()
         fish.reload()
-        # 凭据状态：离屏渲染这台机器没有系统钥匙串，真读只会得到"未知"——那正是最没有
-        # 信息的一张图（每行都说"密钥未知"）。这里注入一份**两种状态都有**的替身，
-        # 让它拍出"主连接有 key（可用）/ 力工连接没 key（缺密钥 + 去哪补）"这一屏。
-        fish.set_credential_checker(lambda _document: {
-            "conn:main": fish_catalog.CREDENTIAL_PRESENT,
-            "conn:work": fish_catalog.CREDENTIAL_MISSING_KEY,
-        })
-        app.processEvents()
-        require(len(fish.role_rows) == 5, f"鱼群页角色数不对：{len(fish.role_rows)}")
-        states = [row._description().split(" · ")[1] for row in fish.role_rows]
-        require(states.count("缺密钥") >= 1 and "可用" in states,
-                f"凭据状态没有两种都上屏：{states}")
-        pairs = [(row.role_id, state) for row, state in zip(fish.role_rows, states)]
-        print(f"fish credential states: {pairs}", flush=True)
-        require(all(row.model_combo.count() >= 4 for row in fish.role_rows),
-                "每行的模型下拉没有列出文档里的模型")
-        require(fish.stated_children() == 3 and fish.children_combo.currentData() == 3,
-                f"并行子任务上限那一格没读到真实值：{fish.stated_children()}")
-        require(fish.children_combo.isVisibleTo(fish.widget), "并行子任务上限那一行没上屏")
-        require(fish.children_combo.count() >= 5,
-                f"上限下拉少了档位：{fish.children_combo.count()}")
-        capture(panel, "settings-fish")
-        # 展开一行的披露：价格与实测是"未知如实"的落点，要能读全（不是只在控件里存着）
-        first = fish.role_rows[0]
-        first.row.set_detail_open(True)
+        require(fish.wait_for_idle(5), "鱼群页读取没有收口")
         for _ in range(3):
             app.processEvents()
-        require(first.price_label.isVisibleTo(fish.widget), "价格那一行没上屏")
-        require(first.evaluation_label.text().strip(), "实测那一行是空的")
-        require(first.price_label.height() >= first.price_label.heightForWidth(
-            first.price_label.width()), "价格那一行被裁了")
-        capture(panel, "settings-fish-detail")
-        first.row.set_detail_open(False)
-        app.processEvents()
-        # 940：整页仍在内容列里，页脚「保存」不许被推出窗口
+        require(fish.school_switch.isChecked(), "开关没读出文档里的开启状态")
+        require(len(fish.page_view.groups) == 1, f"鱼群页应当只有一组：{fish.page_view.groups}")
+        capture(panel, "settings-fish")
+        # 940：整页仍在内容列里
         panel.resize(*SMALL)
-        app.processEvents()
-        fish.reload()
         for _ in range(3):
             app.processEvents()
         capture(panel, "settings-fish-940", size=SMALL)
-        save = fish.save_button
-        top = save.mapTo(panel, QPoint()).y()
-        require(0 <= top and top + save.height() <= panel.height(),
-                "940 里鱼群页的「保存」被推出窗口")
-        print(f"fish geometry: rows={[(row.role_id, row.widget.height()) for row in fish.role_rows]}"
-              f" page={fish.page_view.width()} save_y={top}", flush=True)
+        print(f"fish geometry: page={fish.page_view.width()}", flush=True)
 
     def decisions_narrow(panel):
         """860×580：三张待决定卡同时在——**卡片是自然高度、坞内部滚动**，不压卡不顶窗口。
@@ -1752,6 +2039,8 @@ def render(base):
             for button in card.findChildren(QPushButton):
                 if not button.isVisibleTo(card):
                     continue
+                scroll.ensureWidgetVisible(button, 0, 4)
+                app.processEvents()
                 top = button.mapTo(scroll.viewport(), QPoint()).y()
                 require(0 <= top and top + button.height() <= scroll.viewport().height(),
                         f"{key}: 滚到这张卡后按钮仍不可点（{button.text()}）")
@@ -1771,12 +2060,19 @@ def render(base):
 
     scenarios = (
         ("chat-empty", empty_chat),
+        ("chat-workbench-dialogue", workbench_dialogue),
+        ("chat-plain-reply", plain_reply),
+        ("chat-delivery-result", delivery_result),
+        ("chat-command-palette", command_palette),
+        ("chat-side-question", side_question),
         ("chat-ordinary-tool-call", ordinary),
         ("chat-todo", todo),
         ("chat-waiting", waiting),
         ("chat-failed", failed),
         ("chat-cancelled", cancelled),
         ("chat-multi-step", multi_step),
+        ("chat-long-reading", long_reading),
+        ("chat-session-library", session_library),
         ("chat-background-running-log", background),
         ("chat-approval", approval),
         ("chat-model-question", question),
@@ -1788,6 +2084,7 @@ def render(base):
         ("chat-subtask-tree-expanded", subtasks),
         ("chat-fish-folded", fish_folded),
         ("chat-fish-expanded", fish_expanded),
+        ("chat-multiline", multiline),
         ("chat-fish-partial-failed", fish_partial_failed),
         ("chat-fish-940", fish_narrow),
         ("chat-usage-conversation", usage_conversation),
@@ -1797,26 +2094,33 @@ def render(base):
         ("chat-undo-no_effect", lambda panel: rewind(panel, "no_effect")),
         ("chat-undo-uncertain", lambda panel: rewind(panel, "uncertain")),
         ("settings", settings),
+        ("settings-models-main", models_only),
+        ("settings-tools", settings_tools_and_records),
         ("settings-models-facts", settings_models_facts),
         ("settings-narrow", settings_narrow),
         ("settings-fish", settings_fish),
     )
+    selected = set(os.environ.get("ASSISTANT_UI_ONLY", "").split())
     for name, prepare in scenarios:
+        if selected and name not in selected:
+            continue
         config = Config(base=base / name)
         config.set("assistant_harness_engine", "off")
         panel = AssistantPanel(config, service=_FakeService())
-        if name == "settings":
+        if name in {"settings", "settings-models-main"}:
             panel._config_link = FakeConnection
         try:
-            panel.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+            panel.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen,
+                               EXPECTED_QPA == "offscreen")
             panel.resize(*SIZE)
             panel.show()
             panel.resize(*SIZE)
             app.processEvents()
             panel.refresh_status()
             prepare(panel)
-            if name not in ("settings", "settings-models-facts", "settings-narrow",
-                             "settings-fish", "chat-fish-940", "chat-context-ring"):
+            if name not in ("settings", "settings-models-main", "settings-tools", "settings-models-facts", "settings-narrow",
+                             "settings-fish", "chat-fish-940", "chat-context-ring", "chat-long-reading",
+                             "chat-session-library"):
                 capture(panel, name)
         finally:
             close_lane(panel)
@@ -1845,6 +2149,7 @@ def render(base):
         question = dock.holder("harness-question").layout().itemAt(0).widget()
         # 折叠之后先切到提问那一项（切换只改显示），再把它滚到眼前。
         dock._expanded = "harness-question"
+        dock._selected = None
         dock._apply_fold()
         app.processEvents()
         dock.scroll_area().ensureWidgetVisible(question)
@@ -1881,11 +2186,11 @@ def main():
             "APPDATA", "LOCALAPPDATA", "HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR",
             "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
         )}
-        env.update(QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR="1", QT_FONT_DPI="96",
+        env.update(QT_QPA_PLATFORM=EXPECTED_QPA, QT_SCALE_FACTOR=str(CAPTURE_DPR), QT_FONT_DPI="96",
                    QT_SCREEN_SCALE_FACTORS="", QT_DEVICE_PIXEL_RATIO="", DSH_PET_ASSISTANT_ENGINE="off")
         with patch.dict(os.environ, env):
             count = render(base)
-    print(f"Generated {count} PNGs (26 at {SIZE[0]}×{SIZE[1]}, rest at 860×580, 96 DPI, DPR 1).")
+    print(f"Generated {count} PNGs at {SIZE[0]}×{SIZE[1]} on {EXPECTED_QPA}, DPR {CAPTURE_DPR}.")
 
 
 if __name__ == "__main__":

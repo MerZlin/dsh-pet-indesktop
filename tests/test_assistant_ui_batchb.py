@@ -9,10 +9,10 @@
 1. **P1 步骤行回写状态行**：长任务进行中，底部状态行跟着最后一条播报走（真实溢出
    40+ 步，不是 mock 时序），并且**用户上翻之后状态行照常刷新**——状态行在滚动区
    之外，这条断言就是防"下一批把它挪进滚动区"的钉子；
-2. **P2 `pendingItems` 中文可操作句**：问题行的 `detail` 第一行必须是中文（点明缺
-   哪条判据、怎么补），Harness 的英文原文退到它后面只作排查；
+2. **P2 `pendingItems`**：缺判据时清空旧问题；其他待办显示数量，详情逐条保留；
 3. **P3 `inconclusive` 不再走 `fail()`**：节点说「未判定」而不是「失败」/「没做成」，
-   结论行只写一次；四值仍是 `failed`（没有第五个终态）；
+   结论行只写一次；这一档的产品 outcome 仍是 `failed`（Harness 第五终态
+   `delivered_unverified` 是另一档，不落四值）；
 4. **P6 取消态去重**：同一个气泡里"停下"这件事只说一次（结论行不再复述），而落盘
    判据（正文末标记）照旧成立；
 5. **P7 空态上留白**（2026-11-18 台账 C 落地）：细头下沿到第一行内容的留白收到
@@ -25,9 +25,7 @@
 
 from __future__ import annotations
 
-import dataclasses
 import os
-import re
 import types
 from pathlib import Path
 
@@ -54,20 +52,7 @@ app = QApplication.instance() or QApplication([])
 #: 视口尺寸取评审截图那一档：40 条步骤行 + 正文在这里**真的**溢出（`maximum > 0`）。
 VIEW = (940, 680)
 
-#: Harness 终态自己点名的那条待办（真实原文，与
-#: `tests/test_assistant_harness_verification_inconclusive.py::PENDING` 同一句）。
-PENDING = ("no independent criterion judged this turn: pass `verification` in the "
-           "submission (a command that checks the result, run as a separate process) so "
-           "that completion is decided by evidence")
-
 INCONCLUSIVE_STATE = "无法判定是否做成 · 缺少独立判据"
-
-_CJK = re.compile(r"[\u3400-\u9fff]")
-
-
-# ------------------------------------------------------------------ 公共小工具
-def _cjk_len(text: str) -> int:
-    return len(_CJK.findall(str(text or "")))
 
 
 def _panel_at(tmp_path, width: int = VIEW[0], height: int = VIEW[1]):
@@ -219,81 +204,42 @@ class _ProblemRecorder:
         return self.problems.pop(str(key), None) is not None
 
 
-def _inconclusive_view(pending=(PENDING,)):
-    """真投影（同一份 `turn_terminal` 事件流）→ 一份终态视图（`pendingItems` 可替换）。"""
-    from tests.test_assistant_harness_verification_inconclusive import (
-        _inconclusive_projection,
-    )
+def _inconclusive_view():
+    from tests.test_assistant_harness_verification_inconclusive import _inconclusive_projection
 
-    view = _inconclusive_projection()
-    assert view.pending_items == (PENDING,), view.pending_items
-    return dataclasses.replace(view, pending_items=tuple(pending))
+    return _inconclusive_projection()
 
 
-def _problem_after_pending_items(view):
+def test_missing_criteria_pending_items_clear_the_previous_problem():
+    from tests.test_delivered_unverified_surface import _fifth_terminal_view
+
     host = types.SimpleNamespace(panel=_ProblemRecorder())
+    for view in (_inconclusive_view(), _fifth_terminal_view()):
+        assert view.pending_items
+        host.panel._set_problem(problem_notice.PROBLEM_VERIFICATION, "上一轮待办")
+        lane_mod.HarnessLane._note_pending_items(host, view)
+        assert problem_notice.PROBLEM_VERIFICATION not in host.panel.problems
+
+
+def _pending_problem(items):
+    host = types.SimpleNamespace(panel=_ProblemRecorder())
+    view = types.SimpleNamespace(harness_reason_codes=({"code": "verification_failed"},),
+                                 pending_items=items)
     lane_mod.HarnessLane._note_pending_items(host, view)
-    assert problem_notice.PROBLEM_VERIFICATION in host.panel.problems, (
-        f"`pendingItems` 没上屏：{host.panel.problems}")
     return host.panel.problems[problem_notice.PROBLEM_VERIFICATION]
 
 
-def test_pending_items_reach_the_problem_row_as_a_chinese_action():
-    """P2：问题行那条 `detail` 的第一行是**中文可操作句**，英文原文只排在后面排查用。
-
-    修前这条 `detail` 就是 Harness 的英文原话——"要补什么"只存在于 tooltip，
-    而 tooltip 在触屏/触控板上基本不出现（评审 P2 的原话）。
-    """
-    title, detail = _problem_after_pending_items(_inconclusive_view())
-    # 标题（那条事实的"结论面"）本批不动，钉住它免得被顺手改掉。
-    assert title == lane_mod.INCONCLUSIVE_NOTICE, title
-
-    lines = [line for line in detail.splitlines() if line.strip()]
-    assert lines, "detail 不能是空串：那就等于什么都没说"
-    first = lines[0]
-    assert _cjk_len(first) >= 8, f"第一行不是中文可操作句：{first!r}"
-    assert "判据" in first, f"第一行没点明缺的是哪条判据：{first!r}"
-    # 2026-11-21「完全开放不阻塞」：这一行**不给用户布置作业**。改前它写"补法：在提交里
-    # 声明一条 verification 命令"——用户根本没有那个入口（提交载荷由产品拼）。现在只说
-    # 事实与后果，不指向任何设置项；其余 `pendingItems` 照旧各占一行（见下一条用例）。
-    chinese_block = detail.split(report_mod.PENDING_RAW_TITLE)[0]
-    assert "不会被判成完成" in chinese_block, (
-        f"中文块里没说这条事实的后果：{chinese_block!r}")
-    assert "没有独立核验" in chinese_block, (
-        f"中文块里没说清它只是没有独立核验：{chinese_block!r}")
-    for homework in ("在提交里声明", "verification 命令", "设置 → 高级", "补法："):
-        assert homework not in chinese_block, (
-            f"又把「补判据」当成了用户的作业（{homework}）：{chinese_block!r}")
-    # 英文原文退到后面，而且没丢（排查要能查到原话）。
-    assert PENDING not in chinese_block, f"英文原文还在中文块里：{chinese_block!r}"
-    assert PENDING in detail, "英文原文必须保留（排查用），不许直接吞掉"
-    assert detail.index(chinese_block) < detail.index(PENDING), "中文必须在英文原文之前"
+def test_pending_items_count_only_nonblank_lines_and_keep_their_order():
+    title, detail = _pending_problem(("核对日期", "  ", "确认附件"))
+    assert title == lane_mod.PENDING_ITEMS_NOTICE.format(count=2)
+    assert detail.splitlines() == ["待处理项：", "核对日期", "确认附件"]
 
 
-def test_every_pending_item_gets_its_own_chinese_line():
-    """P2：多条待办各自一行中文（不是把几条英文糊成一段）。"""
-    second = "verification did not pass; the answer is a draft"
-    _title, detail = _problem_after_pending_items(_inconclusive_view((PENDING, second)))
-    chinese = [line for line in detail.splitlines()
-               if line.strip() and _cjk_len(line) >= 8 and line.strip() != PENDING]
-    assert len(chinese) == 2, detail
-    assert second in detail, "第二条的英文原文同样要留着"
-
-
-def test_an_unknown_pending_item_still_says_what_to_supply():
-    """P2：认不出的待办也必须给一句中文可操作句（**不**许把英文直接顶到第一行）。
-
-    Harness 侧的 `pendingItems` 是自由文本，产品不能只对"本版本认识的那一句"负责：
-    认不出时说的仍然是"缺一条能判定结果的判据、怎么补"，原话附在后面。
-    """
+def test_unknown_pending_item_is_preserved_in_detail_only():
     strange = "some future harness hint nobody mapped yet: check the widget"
-    _title, detail = _problem_after_pending_items(_inconclusive_view((strange,)))
-    lines = [line for line in detail.splitlines() if line.strip()]
-    first = lines[0]
-    assert _cjk_len(first) >= 8, first
-    assert "判据" in first, first
-    assert strange not in first
-    assert strange in detail
+    title, detail = _pending_problem((strange,))
+    assert title == lane_mod.PENDING_ITEMS_NOTICE.format(count=1)
+    assert detail.splitlines() == ["待处理项：", strange]
 
 
 # ------------------------------------------------------------------ P3 inconclusive
@@ -318,7 +264,8 @@ def test_the_inconclusive_terminal_in_the_panel_writes_the_conclusion_once(tmp_p
     """P3：面板这条路径**单写**——结论行只落一次，节点说「未判定」。
 
     修前是 `fail()` 写一次（"这一轮没做成。"）面板再写一次，前一句被覆盖；屏上留下的
-    节点与结论彼此相反。四值仍是 `failed`：没有第五个终态、没有新 outcome。
+    节点与结论彼此相反。这一档的产品 outcome 仍是 `failed`：Harness 第五终态
+    `delivered_unverified` 不落四值，也不是这里收口的那一档。
     """
     panel, service = _panel_at(tmp_path)
     try:
@@ -349,7 +296,7 @@ def test_the_inconclusive_terminal_in_the_panel_writes_the_conclusion_once(tmp_p
         assert not bubble.steps_text(), "零真实步骤时不补一条终态步骤"
         # 四值没变：状态行照旧是"无法判定"这一档，配色仍是 failed。
         assert panel.state_text() == INCONCLUSIVE_STATE, panel.state_text()
-        assert report.outcome == "failed", "没有第五个终态：inconclusive 仍是 failed"
+        assert report.outcome == "failed", "inconclusive 这一档的产品 outcome 仍是 failed"
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -422,7 +369,7 @@ def test_the_empty_state_is_centered_below_the_header(tmp_path):
         bottom = top + holder.height()
         assert top >= empty.layout().contentsMargins().top()
         assert bottom <= viewport.height() - 48
-        assert empty.layout().contentsMargins().bottom() == 48
+        assert empty.layout().contentsMargins().bottom() == 28
         assert abs(top + bottom - viewport.height()) <= 48
     finally:
         panel.deleteLater()
@@ -500,6 +447,7 @@ def test_a_long_failure_reason_still_wraps_across_the_whole_row(tmp_path):
         label = panel.state_label
         row = label.parentWidget()
         assert panel.state_text() == STATE_ROW_LONG_REASON, "状态行不许把原因截成半句"
+        assert panel.status_flow.isHidden(), "失败原因优先于装饰，流带不得占用整行文本宽度"
         assert label.width() >= row.width() * 0.8, (
             f"长原因没有整行铺开（{label.width()} / {row.width()}）")
         lines = max(1, round(label.height() / QFontMetrics(label.font()).lineSpacing()))

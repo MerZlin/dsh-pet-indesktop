@@ -10,7 +10,6 @@ from __future__ import annotations
 import logging
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections import deque
@@ -208,15 +207,25 @@ def _frame(pid, chain, between_ms, displayed_ms="NA", event_ms=0.0,
 _READING_FRAMES = 12
 
 
-def _dummy_backend() -> Path:
+def _dummy_backend(base: Path) -> Path:
     """测试用"存在的后端"：真身不在仓库（打包那一步才进），这里只要 is_file 成立。"""
-    path = Path(tempfile.mkdtemp(prefix="dsh-fps-backend-")) / gf.BACKEND_EXE_NAME
+    path = base / gf.BACKEND_EXE_NAME
     path.write_bytes(b"MZ")
     return path
 
 
 #: 默认注入的后端路径（存在但从不被真的执行——会话全是替身）。
-_BACKEND = _dummy_backend()
+#: 模块级常量没法直接吃函数夹具，由下面这条模块夹具用 `tmp_path_factory` 供料：
+#: 目录随 pytest 的临时根一起清掉，不在系统临时目录里留垃圾。
+_BACKEND: Path | None = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _dummy_backend_file(tmp_path_factory):
+    global _BACKEND
+    _BACKEND = _dummy_backend(tmp_path_factory.mktemp("fps-backend"))
+    yield _BACKEND
+    _BACKEND = None
 
 
 def _wait_until(predicate, timeout: float = 5.0, interval: float = 0.005) -> bool:

@@ -168,18 +168,9 @@ def test_the_school_switch_is_read_from_the_document_and_defaults_to_off():
     assert catalog.school_enabled(None) is False
 
 
-def test_the_four_default_roles_are_offered_as_skeletons_not_written_into_the_document():
-    """设置页第一次打开要摆四张卡；但空文档读出来**一个角色都没有**（不伪造在册角色）。"""
+def test_an_empty_document_reads_no_legacy_roles():
+    """自动模式下没有手工角色目录；旧配置读不出角色行时就是空元组。"""
     catalog = _catalog()
-    defaults = catalog.default_roles()
-    # 骨架是**可直接写进文档**的字典（roleId/name/kind/modelRef/enabled/instructions）
-    assert [(row["roleId"], row["kind"]) for row in defaults] == [
-        ("coordinator", "coordinator"), ("executor", "executor"),
-        ("planner", "planner"), ("reviewer", "reviewer"),
-    ]
-    assert [row["name"] for row in defaults] == ["主脑肥鱼", "力工肥鱼", "策划肥鱼", "审核肥鱼"]
-    assert all(row["modelRef"] is None for row in defaults), "骨架不许替用户先选一个模型"
-    assert all(row["enabled"] is True and row["instructions"] == "" for row in defaults)
     assert catalog.role_rows({}) == ()
     assert catalog.role_rows(document([], school=False)) == ()
 
@@ -367,6 +358,12 @@ def test_a_broken_record_is_skipped_rather_than_read_as_a_score():
 
 
 # ---------------------------------------------------------------- 6. 历史快照优先
+def test_model_reference_text_never_exposes_internal_connection_ids():
+    reference = _catalog().ModelRefView(
+        connection_id="conn:private-id", model_id="example-model")
+    assert reference.text() == "example-model"
+
+
 def test_a_snapshot_row_never_reads_the_current_catalog():
     catalog = _catalog()
     snapshot = {
@@ -464,52 +461,3 @@ def test_the_module_never_opens_a_file_or_a_socket():
     assert len(rows) == 5
     assert rows[1].evaluation is not None
     assert rows[1].evaluation.evidence_refs, "证据引用照实搬进视图，但一个字节都不读"
-
-
-# ------------------------- 5. 凭据可用性：与"目录 ready"是**两个**事实（F2 Task 3 复审）
-def test_a_ready_role_without_a_key_is_not_reported_as_available():
-    """目录 ready（模型在册）+ 连接没有 key ⇒ 不是"可用"，而是"缺密钥"。
-
-    复审发现的正是这一条：页面只看目录，缺 `credentialRef`/钥匙串里没有 key 的角色照样
-    显示「可用」，直到 spawn 才被拒。
-    """
-    catalog = _catalog()
-    assert catalog.merged_state(catalog.STATE_READY, catalog.CREDENTIAL_PRESENT) == (
-        catalog.STATE_READY)
-    assert catalog.merged_state(catalog.STATE_READY, catalog.CREDENTIAL_MISSING_KEY) == (
-        catalog.STATE_MISSING_KEY)
-    assert catalog.merged_state(catalog.STATE_READY, catalog.CREDENTIAL_MISSING_REF) == (
-        catalog.STATE_MISSING_KEY)
-    # 读不出来 = **未知**，不是可用、也不是缺
-    assert catalog.merged_state(catalog.STATE_READY, catalog.CREDENTIAL_UNKNOWN) == (
-        catalog.STATE_KEY_UNKNOWN)
-    assert catalog.merged_state(catalog.STATE_READY, "") == catalog.STATE_KEY_UNKNOWN
-    # 这条连接**不认证**（`authMode: none`）：没有钥匙不是它的缺口，与"有 key"同一条路
-    # （报成"缺密钥"就会把一条跑得起来的角色说成坏的）
-    assert catalog.merged_state(catalog.STATE_READY, catalog.CREDENTIAL_NOT_REQUIRED) == (
-        catalog.STATE_READY)
-    assert catalog.merged_state(catalog.STATE_READY, catalog.CREDENTIAL_NOT_REQUIRED,
-                                limits=False) == catalog.STATE_MISSING_LIMITS
-
-
-def test_the_directory_state_wins_when_the_role_is_not_ready_at_all():
-    """目录本身不是 ready 时凭据不参与——不能把"还没选模型"说成"缺密钥"。"""
-    catalog = _catalog()
-    for state in (catalog.STATE_DISABLED, catalog.STATE_UNCONFIGURED,
-                  catalog.STATE_MISSING_MODEL, catalog.STATE_UNKNOWN):
-        assert catalog.merged_state(state, catalog.CREDENTIAL_MISSING_KEY) == state
-        assert catalog.merged_state(state, catalog.CREDENTIAL_UNKNOWN) == state
-
-
-def test_the_two_new_states_have_words_and_never_claim_availability():
-    """屏上那句话：状态词必须在 `settings_copy.FISH_STATE_LABELS` 里，且都不是「可用」。"""
-    from pet.assistant import settings_copy
-
-    catalog = _catalog()
-
-    for state in (catalog.STATE_MISSING_KEY, catalog.STATE_KEY_UNKNOWN):
-        assert state in settings_copy.FISH_STATE_LABELS, state
-        label = settings_copy.FISH_STATE_LABELS[state]
-        assert label and "可用" not in label, (state, label)
-    assert settings_copy.FISH_STATE_LABELS[catalog.STATE_MISSING_KEY] == "缺密钥"
-    assert settings_copy.FISH_STATE_LABELS[catalog.STATE_KEY_UNKNOWN] == "密钥未知"

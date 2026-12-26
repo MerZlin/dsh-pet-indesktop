@@ -152,6 +152,48 @@ def test_a_draft_executing_snapshot_is_treated_as_unapproved(tmp_path):
     assert not (workspace / "notes.txt").exists()
 
 
+def test_a_corrupt_artifact_blocks_the_write_instead_of_unlocking_it(tmp_path):
+    """坏文件不许变成"没开计划模式"：闸门必须 fail-closed，且理由说清是哪一种对不上。
+
+    修前的链路是：计划产物读不懂 → `snapshot` 读成 `off` → `denial_reason` 返回空串 →
+    `plan_mode_refusal` 不拦 → 写真的落盘。一条手改/半截写入/别版本留下的文件就能把
+    `planning` 态的只读闸整体关掉。
+    """
+    cfg, workspace = _config(tmp_path)
+    session = _session(cfg)
+    sid = session.session_id
+    pm.enter(cfg, sid)
+    path = pm.plan_mode_path(cfg, sid)
+
+    cases = {
+        pm.DAMAGE_CORRUPT: "{ 这不是 JSON",
+        pm.DAMAGE_VERSION: '{"version": 99, "session_id": "%s", "state": "planning"}' % sid,
+        pm.DAMAGE_SESSION: '{"version": 1, "session_id": "someone-else", "state": "planning"}',
+    }
+    for damage, body in cases.items():
+        path.write_text(body, encoding="utf-8")
+        snapshot = pm.snapshot(cfg, sid)
+        assert (snapshot.state, snapshot.damaged) == (pm.STATE_UNREADABLE, damage)
+
+        plan = _plan(cfg, session)
+        outcome = _write(plan)
+        assert outcome.ok is False, f"{damage}: 坏文件放行了写"
+        assert outcome.code == pm.CODE_READONLY
+        assert "没有执行" in outcome.text and "取不出来" in outcome.text
+        assert not (workspace / "notes.txt").exists()
+
+        # 只读工具照常（闸门守的是"动手"，不是把人彻底断电）
+        (workspace / "seed.txt").write_text("原有内容", encoding="utf-8")
+        assert _run(plan, "fs_read", {"path": "seed.txt"}).ok is True
+
+    # 用户显式重进计划模式：写侧修好那份产物，闸门按合法产物继续判（读照旧、写仍被拦）
+    pm.enter(cfg, sid)
+    assert pm.snapshot(cfg, sid).damaged == ""
+    plan = _plan(cfg, session)
+    assert _write(plan).ok is False
+    assert not (workspace / "notes.txt").exists()
+
+
 # ------------------------------------------------------------------ 2. 读照常
 def test_read_tools_keep_working_while_planning(tmp_path):
     cfg, workspace = _config(tmp_path)

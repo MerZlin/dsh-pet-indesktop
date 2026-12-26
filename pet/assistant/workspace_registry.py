@@ -42,6 +42,7 @@ import json
 import logging
 import sqlite3
 import uuid
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -573,7 +574,7 @@ def read_execution_document(store_root: Any) -> dict[str, Any] | None:
     if not database.is_file():
         return None
     try:
-        with sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True) as connection:
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
             row = connection.execute(
                 "SELECT document FROM config_documents WHERE namespace = ?",
                 (NAMESPACE_EXECUTION,),

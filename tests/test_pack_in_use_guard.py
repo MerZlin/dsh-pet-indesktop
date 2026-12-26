@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import socket
@@ -115,6 +116,23 @@ def _dead_pid() -> int:
     return proc.pid
 
 
+@contextlib.contextmanager
+def _live_pid():
+    """一个**现在才创建**、还活着的 pid（退出时收掉）。
+
+    「pid 被复用」的判据是"该进程的创建时刻晚于锁写入"。拿 `os.getpid()` 当被测
+    pid 时，那个创建时刻其实是**整个 pytest 进程启动**的时刻：在长套件里跑到这条
+    用例往往早就过了锁的 age 窗口，判据于是按"还是原持有者"处理——红的不是产品，
+    是把墙钟写进了前提。真正的复用要一个创建于锁写入之后的进程，这里现拉一个。
+    """
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        yield proc.pid
+    finally:
+        proc.kill()
+        proc.wait(timeout=60)
+
+
 # ------------------------------ 删除一律延迟：锁的四种状态都**不影响**"安排"
 def _arrange(pack) -> tuple[bool, str]:
     ok, text = page.delete_pack(pack)
@@ -146,13 +164,19 @@ def test_dead_lock_holder_still_only_arranges(tmp_path, monkeypatch, lock_dir):
 
 
 def test_reused_pid_still_only_arranges(tmp_path, monkeypatch, lock_dir):
-    """锁里那个 pid 被别的进程复用（创建时刻晚于锁写入）→ 仍然只安排。"""
+    """锁里那个 pid 被别的进程复用（创建时刻晚于锁写入）→ 仍然只安排。
+
+    被复用的 pid 用**现拉的、还活着的子进程**：它确实活着（判据不能靠"死了"过关），
+    但创建时刻晚于锁写入，所以仍然只安排。拿 `os.getpid()` + 固定 age 会把前提压在
+    "本 pytest 进程启动不到 age 那么久"上，长套件里迟早翻转。
+    """
     root = tmp_path / "chars"
     pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
     monkeypatch.setenv("PET_PACK_DIR", str(root))
-    _write_lock(lock_dir, os.getpid(), age_s=3600.0)
-    assert pack_runtime.main_process_verdict() == pack_runtime.VERDICT_NONE
-    _arrange(pack)
+    with _live_pid() as pid:
+        _write_lock(lock_dir, pid, age_s=60.0)
+        assert pack_runtime.main_process_verdict() == pack_runtime.VERDICT_NONE
+        _arrange(pack)
 
 
 def test_unreadable_lock_still_only_arranges(tmp_path, monkeypatch, lock_dir):

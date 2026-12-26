@@ -71,6 +71,7 @@ def window():
 
     connection = CatalogConnection()
     widget = AiSettingsWindow(AiSettingsClient(connection))
+    assert widget.wait_for_idle(), "initial config load did not settle"
     try:
         yield widget, connection
     finally:
@@ -115,6 +116,7 @@ def test_switching_connections_preserves_each_form_and_model_list(window):
     assert document["assistantModelRef"]["connectionId"] == "conn:one"
     # 而在 B 上点一次「设为默认」，它就是 B 的那个模型。
     assert widget.set_default_model("claude-b") is True
+    assert widget.wait_for_idle()
     document = widget._compose(PAGE_MODELS, widget._draft(PAGE_MODELS).document)
     assert document["assistantModelRef"] == {
         "connectionId": "conn:two", "modelId": "claude-b", "protocol": "anthropic_messages"}
@@ -137,6 +139,7 @@ def test_add_connection_and_discovery_write_the_whole_catalog_right_away(window)
     added = widget._connection_id
     widget.merge_discovered_models(["new-model-b", "new-model-a"])
     assert _models(widget) == ["new-model-a", "new-model-b"]
+    assert widget.wait_for_idle()
     app.processEvents()
 
     assert len(connection.document["connections"]) == 3
@@ -180,6 +183,7 @@ def test_deleting_in_one_connection_never_touches_the_other_connections_same_nam
 
     widget._ask_delete_model("x")
     widget._on_delete_confirmed("x")
+    assert widget.wait_for_idle()
     app.processEvents()
 
     assert "x" not in [row["id"] for row in connection.document["connections"][0]["models"]], (
@@ -189,6 +193,7 @@ def test_deleting_in_one_connection_never_touches_the_other_connections_same_nam
     widget.connection_combo.setCurrentIndex(index)
     widget.connection_combo.activated.emit(index)
     widget._on_save(PAGE_MODELS)
+    assert widget.wait_for_idle()
     app.processEvents()
 
     conn_two_models = [row["id"] for row in connection.document["connections"][1]["models"]]

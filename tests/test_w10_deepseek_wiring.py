@@ -26,7 +26,9 @@ import pytest
 
 from pet.assistant import harness_session as session_mod
 from pet.chat import web_search as web_search_mod
-from pet.chat.models import WEB_SEARCH_ENGINES, WEB_SEARCH_KEYED_ENGINES, WebSearchSettings
+from pet.chat.models import (
+    WEB_SEARCH_ENGINES, WEB_SEARCH_KEYED_ENGINES, WEB_SEARCH_RESULT_LIMIT, WebSearchSettings,
+)
 from pet.config import Config
 
 # W14-D3 之后产品**默认**声明文档后端（本地、不联网、不要 Key），所以"搜索/抓取备选
@@ -142,7 +144,8 @@ def test_picking_deepseek_declares_it_and_reuses_the_existing_key_variable(tmp_p
     declaration = facts.declaration["webSearch"]
     assert declaration["backend"] == "deepseek", declaration
     assert declaration["endpoint"] == "https://api.deepseek.com/v1/tools/search", declaration
-    assert declaration["maxResults"] == 6, declaration
+    # 2026-11-30 起条数是**产品固定值**：配置里存的 6 不再被读，声明里给的是产品限值。
+    assert declaration["maxResults"] == WEB_SEARCH_RESULT_LIMIT, declaration
     # 复用既有变量名（声明里只写名字，值走环境）。
     assert declaration["apiKeyEnv"] == session_mod.WEB_SEARCH_KEY_ENV, declaration
     env = session_mod.host_tools_env(cfg)

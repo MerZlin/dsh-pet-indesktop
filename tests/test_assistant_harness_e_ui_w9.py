@@ -31,6 +31,7 @@ from pet.assistant import terminal_report as report_mod  # noqa: E402
 from pet.chat import terminal_reason as reason  # noqa: E402
 from pet.harness_client import projection as canonical  # noqa: E402
 
+from tests.assistant_qt_support import wait_for_qt  # noqa: E402
 from tests.test_assistant_panel import _FakeService, _panel, _pump_deferred  # noqa: E402
 from tests.test_harness_projection import (  # noqa: E402
     IDENTITY,
@@ -203,11 +204,11 @@ def test_eui_03_verification_verdicts_are_three_distinct_sentences():
     ])
     texts = [passed.summary, judged.summary, nobody.summary]
     assert len(set(texts)) == 3, texts
-    # 判过、不成立 = 关于工作的结论（没做成）；没人判过 = 关于判据的结论（未独立核验）
+    # 判过、不成立 = 关于工作的结论（没做成）；没人判过 = 结果待确认（用户话术）
     assert judged.recovery_kind == "failed"
     assert nobody.verification_status == "unverified"
-    assert "未独立核验" in nobody.summary
-    assert "未独立核验" not in judged.summary
+    assert "结果待确认" in nobody.summary
+    assert "结果待确认" not in judged.summary
 
 
 # ================================================================ E-UI 6 / 7
@@ -227,8 +228,8 @@ def test_eui_06_a_completed_turn_offers_no_failure_card():
 def test_eui_07_inconclusive_reads_as_delivered_unverified_not_as_failure():
     """§3.10 / 裁决 6：「没人判过」不是「没做成」。
 
-    主状态必须是**交付**口径（已交付 / 已回复 + 未独立核验），配色不得是失败红；
-    结论行仍要如实说"没有独立判据"。运行四态保持不变（仍是 failed）——只在呈现层分开。
+    主状态必须是**交付**口径（已交付 / 已回复 + 结果待确认），配色不得是失败红；
+    运行四态保持不变（仍是 failed）——只在呈现层分开。
     """
     view = harness_view([
         durable("user_intent", {"submissionId": "submission:s1"}, 1),
@@ -242,7 +243,7 @@ def test_eui_07_inconclusive_reads_as_delivered_unverified_not_as_failure():
     assert view.terminal_state == "failed", "运行四态不新造第五态"
     assert view.delivery_status == "delivered"
     assert view.verification_status == "unverified"
-    assert "未独立核验" in view.summary, view.summary
+    assert "结果待确认" in view.summary, view.summary
     assert "没做成" not in view.summary, view.summary
     assert view.summary_kind != "failed", "「没人判过」不许画成失败红"
     assert report_mod.is_inconclusive(view.outcome_code)
@@ -483,7 +484,7 @@ def test_eq_6_explicit_steering_still_injects_into_the_running_turn(tmp_path):
         # 显式插话必须有真的键盘入口（§4）：`Ctrl+Enter` 挂在面板上，焦点在输入框里也生效。
         from PySide6.QtGui import QKeySequence
 
-        shortcut = getattr(panel, "_flip_send_shortcut", None)
+        shortcut = getattr(panel, "_steer_send_shortcut", None)
         assert shortcut is not None, "没有 Ctrl+Enter 入口 = 插话能力实际上拿不到"
         assert shortcut.key() == QKeySequence("Ctrl+Return")
     finally:
@@ -571,6 +572,7 @@ def test_eui_02_an_approval_shows_the_bar_and_never_yanks_the_reader(tmp_path, m
         with monkeypatch.context() as patch:
             patch.setattr(lane, "turn", SimpleNamespace(approve=lambda *args: replies.append(args)))
             card.allow_button.click()
+            assert wait_for_qt(card.is_resolved, 5), "审批回执没有落卡"
         assert replies == [("request:perm1", "allow")]
         # 服务端确认之后卡才记下"已允许"，按钮才点不动
         assert card.is_resolved()

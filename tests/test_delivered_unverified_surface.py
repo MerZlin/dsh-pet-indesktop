@@ -15,9 +15,10 @@ Harness 侧（步骤 1–6）已经能产出第五终态 `delivered_unverified`�
    命令原样保留；**畸形命令必须可见拒绝**（不是退回 `None` 让新态吞掉一个配置错误）。
 4. **反向**：显式 artifacts 且零产物的回合**仍是 failed**，不许被中性化。
 
-`_TEXTS` / 原因码一个字都没动：第五态的措辞只在 `terminal_report` 里新加的那三个常量上，
-产品四值里也没有为它新造一档（`outcome` 是 ``""``，理由见
-`harness_projection.OUTCOME_BY_TERMINAL` 的注释）。
+`_TEXTS` 里只多了**这一档自己的一行**（`turn_delivered_without_criteria`），与第四态
+`turn_verification_inconclusive` 那一行刻意不同——两档共用一句就是把"没有判据"说成
+"判据判不出来"（2026-12-10 修）；产品四值里也没有为它新造一档（`outcome` 是 ``""``，
+理由见 `harness_projection.OUTCOME_BY_TERMINAL` 的注释）。
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from pet.assistant import harness_projection as proj  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import jobs as jobs_mod  # noqa: E402
 from pet.assistant import jobs_ui as jobs_ui_mod  # noqa: E402
+from pet.assistant import notify as notify_mod  # noqa: E402
 from pet.assistant import terminal_report as report_mod  # noqa: E402
 from pet.chat import terminal_reason as reason  # noqa: E402
 from pet.config import Config  # noqa: E402
@@ -44,9 +46,9 @@ from tests.test_harness_projection import durable, text_message  # noqa: E402
 app = QApplication.instance() or QApplication([])
 
 #: 第五态那一句（裁决 §0 的「一句话裁决」，逐字）。
-DELIVERED_STATE = "已答复，未独立核验。"
+DELIVERED_STATE = "已答复。"
 #: 详情必须点明缺的是什么。
-DELIVERED_DETAIL_KEY = "本轮未设置独立判据"
+DELIVERED_DETAIL_KEY = "没有另外执行检查"
 
 #: 这一轮真的交付出去的正文（durable 交付里的那一份）。
 ANSWER_TEXT = "四份材料已经按你给的顺序整理好，放在 work 目录下。"
@@ -150,7 +152,7 @@ def test_the_fifth_terminal_projects_as_neutral_delivery():
 
 
 def test_the_fifth_terminal_has_one_sentence_and_one_detail():
-    """统一文案：「已答复，未独立核验。」；详情注明「本轮未设置独立判据」。"""
+    """统一文案：「已答复。」；详情说明这一轮没有另做检查（不贴内核词汇）。"""
     view = _fifth_terminal_view()
     assert view.summary == DELIVERED_STATE
     assert DELIVERED_DETAIL_KEY in view.summary_detail
@@ -167,8 +169,11 @@ def test_the_raw_terminal_and_reason_codes_stay_readable():
     assert view.terminal_state == "delivered_unverified"
     assert [dict(entry)["code"] for entry in view.harness_reason_codes] == [CRITERION_CODE]
     assert dict(view.harness_reason_codes[0])["detail"] == CRITERION_DETAIL
-    # 产品码走"没人判过"这一族（不落 `turn_state_unknown`：那会让界面说"认不出"）。
-    assert view.reason_codes == (reason.REASON_VERIFICATION_INCONCLUSIVE,)
+    # 产品码：这一档有自己的码（`delivered_without_criteria` → `turn_delivered_without_criteria`），
+    # 不与第四态 `failed · verification_inconclusive` 共用——共用时落盘的 `reasonCodes`
+    # 解释不了同一个码为什么一半是 `failed`（2026-12-10 修）。
+    assert view.reason_codes == (reason.REASON_DELIVERED_WITHOUT_CRITERIA,)
+    assert reason.REASON_VERIFICATION_INCONCLUSIVE not in view.reason_codes
     assert reason.REASON_STATE_UNKNOWN not in view.reason_codes
     # 正文来自 durable 交付：重开/换面板读的是同一份（不是 display 草稿）。
     assert view.body == ANSWER_TEXT
@@ -288,6 +293,26 @@ def test_the_job_notice_does_not_claim_the_work_was_done():
     assert jobs_mod._event_outcome(jobs_mod.STATUS_DELIVERED_UNVERIFIED) == ""
 
 
+def test_the_turn_notice_keeps_one_full_stop_and_one_tail():
+    """回合通知 = 结论句 + 动作尾巴：这一档的句子**自带句号**，不许拼成「。，点一下…」。
+
+    两条入口都要同一句：给了 `summary`（投影那一句）与只给码（`_body`）。修前
+    `_body` 一路没有 `build_notice` 那条"只收一次标点"的规则，于是这一档会印出
+    「已答复，未独立核验。，点一下回到那一轮结果」。
+    """
+    tail = "，点一下回到那一轮结果"
+    with_summary = notify_mod.build_notice(
+        code=reason.REASON_DELIVERED_WITHOUT_CRITERIA, summary=DELIVERED_STATE).body
+    by_code = notify_mod._body("", reason.REASON_DELIVERED_WITHOUT_CRITERIA)
+    assert with_summary == by_code == DELIVERED_STATE.rstrip("。") + tail, (
+        with_summary, by_code)
+    assert "。，" not in with_summary
+    # 反向：这一档的句子确实带句号（否则上面那条断言退化成"什么都没测"）。
+    assert DELIVERED_STATE.endswith("。")
+    # 别的码一个字都没被这条规则改动（它们的句子本来就不带句号）。
+    assert notify_mod._body("", reason.REASON_FAILED) == "这一轮没做成" + tail
+
+
 # ---------------------------------------------------------------- 3. 默认判据（步骤 7）
 class _Config:
     """最小配置替身（`_get` 只问 `.get(key, default)`）。"""
@@ -375,16 +400,17 @@ def test_the_two_kinds_of_no_criterion_are_worded_differently():
     assert (unset_mode, off_mode) == (settings_mod.VERIFY_MODE_UNSET,
                                       settings_mod.VERIFY_MODE_OFF)
     assert unset_text != off_text
-    # 没配：说"没有声明判据"，并交代这一轮界面怎么收口；不许说成"你已经关掉了"
-    assert "没有声明判据" in unset_text, unset_text
-    assert "未独立核验" in unset_text, unset_text
-    assert "已显式关掉" not in unset_text, unset_text
+    # 没配：说"没有设置验证"；不许说成"你已经关掉了"，也不出现内核词汇
+    assert "没有设置验证" in unset_text, unset_text
+    assert "不做额外检查" in unset_text, unset_text
+    assert "未独立核验" not in unset_text and "判据" not in unset_text, unset_text
+    assert "已关闭验证" not in unset_text, unset_text
     assert "off/none/false/0/no" not in unset_text, unset_text
     # 缺省不再声称产物档（W30-N07：产品不替用户补一份 artifacts）
     assert "产物档" not in unset_text, unset_text
     # 显式关：说"你已经关掉了"，并写出那几个取值
-    assert "已显式关掉" in off_text, off_text
-    assert "没有声明判据" not in off_text, off_text
+    assert "已关闭验证" in off_text, off_text
+    assert "没有设置验证" not in off_text, off_text
     # 空白也是"什么都没写"（不是"关掉了"）
     assert settings_mod.verify_mode_facts(
         _Config(assistant_harness_verify="  \n\t "))[0] == settings_mod.VERIFY_MODE_UNSET
@@ -406,8 +432,8 @@ def test_a_broken_criterion_only_breaks_its_own_row(tmp_path):
     cfg.set("assistant_harness_engine", "pipe")
     healthy = {row.name: row for row in settings_mod.capability_inventory(cfg)}
     # 出厂（没配判据）= 未配置：既不是"启用"，也不是"你关掉了"
-    assert healthy["验证判据"].state == settings_mod.CAPABILITY_UNCONFIGURED, (
-        healthy["验证判据"].state)
+    assert healthy["验证方式"].state == settings_mod.CAPABILITY_UNCONFIGURED, (
+        healthy["验证方式"].state)
 
     cfg.set("assistant_harness_verify", '["cmd", "/c"')
     # 它真的写坏了（这一轮不会提交）——清单侧仍然不许整份倒掉
@@ -417,7 +443,7 @@ def test_a_broken_criterion_only_breaks_its_own_row(tmp_path):
     rows = settings_mod.capability_inventory(cfg)      # 不许抛
     by_name = {row.name: row for row in rows}
     assert set(by_name) == set(healthy), "写坏了不该让别的行消失"
-    broken = by_name["验证判据"]
+    broken = by_name["验证方式"]
     assert broken.state == settings_mod.CAPABILITY_UNAVAILABLE, broken
     assert "写坏了" in broken.detail, broken.detail
     assert "原值" in broken.detail, f"写坏了要带原文：{broken.detail}"
@@ -425,7 +451,7 @@ def test_a_broken_criterion_only_breaks_its_own_row(tmp_path):
         f"写坏了要带改法：{broken.detail}")
     # 其余行逐行与健康状态一模一样（照常可读，不是"读不出来"）
     for name, row in healthy.items():
-        if name == "验证判据":
+        if name == "验证方式":
             continue
         assert by_name[name] == row, name
 
@@ -437,7 +463,10 @@ def test_a_broken_criterion_only_breaks_its_own_row(tmp_path):
     # 同一个抽屉里"现在真正生效的三项"那一行也不许陪着倒掉（判据坏只坏验证那一格）
     scope = settings_mod.harness_scope_hint(cfg)
     assert "写坏了" in scope, scope
-    assert "ask" in scope and "1800" in scope, scope
+    assert "ask" in scope, scope
+    # 「单回合最长」这一项已在 2026-11-30 删除（终态等待改成事件空闲阈值 + 墙钟兜底），
+    # 摘要里就不该再出现那个 1800：断言从"含 1800"翻成"不含 1800"，防止旧概念复活。
+    assert "1800" not in scope, f"单回合最长已删除，摘要不该再提它：{scope}"
     drawer = AssistantSettingsDrawer(cfg)
     try:
         assert "assistant_capability_inventory" not in drawer.rows

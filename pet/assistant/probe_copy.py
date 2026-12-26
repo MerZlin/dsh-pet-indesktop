@@ -45,7 +45,7 @@ PROBE_FAILURES = {
     # 「鉴权」「推理」都是我们内部的词，而用户此时真正要知道的是"列表更新了，但我没替你
     # 花过钱问过模型"。这是本表**唯一**一处有意偏离 §3.2 逐字的地方（理由在此，不在别处）；
     # 其余 kind 的失败文案一个字都没动。
-    "list_only": "连上了，模型列表已更新（还没真发过一次提问）。",
+    "list_only": "已连接，尚未测试对话。",
 }
 
 #: 表里那两句带 `{code}`：探测层没说清状态码时用的无码变体（不是新编的口径，
@@ -80,8 +80,13 @@ PROBE_FETCH_PENDING = "正在读取模型列表…"
 PROBE_TEST_PENDING = "测试中…"
 #: 成功三态（§3.2，照 Kimi §5.4 的 `done/noNew/empty` 分开）。
 PROBE_ADDED = "已更新：新增 {n} 个模型"
+#: 远端没有新 id、但已有模型的 facts（窗口/能力/输出上限）被更新了。
+PROBE_UPDATED = "已更新：更新了 {n} 个模型的参数"
+#: 同一次探测既新增了模型、又更新了已有模型的 facts。
+PROBE_ADDED_AND_UPDATED = "已更新：新增 {n} 个模型，更新 {m} 个模型的参数"
 PROBE_NO_NEW = "远端模型都在列表里了"
 PROBE_EMPTY = "这个地址没有返回任何模型"
+PROBE_LIST_READ = "连上了，已读取模型列表，尚未测试提问。"
 
 #: 未知 kind 的唯一兜底（见模块文档第 2 条）。
 PROBE_UNKNOWN = "未知错误：这次探测没有给出可识别的原因；稍后重试。"
@@ -140,29 +145,33 @@ def result_text(result: Any) -> str:
     return text_for(kind, code=http_code(message), message=message)
 
 
-def fetch_text(result: Any, *, added: int, returned: int) -> str:
+def fetch_text(result: Any, *, added: int, returned: int, updated: int = 0) -> str:
     """「获取模型」那一次的结果句：三态（新增 n / 都在 / 空）或失败那一条。
 
     `returned` 是远端这一次真正返回的模型个数（0 = 这个地址没有模型），`added` 是
-    合并进草稿的新增个数。两者分开是因为"远端有、本地都有了"与"远端一个都没有"是
-    两件事，用户要做的事也不同。
+    合并进草稿的新增个数，`updated` 是已有模型 facts 真的变化（并被合并）的个数。
+    `added` 与 `updated` 分开是因为"远端有新模型"与"模型清单没变、但既有模型的窗口/
+    能力被更新了"是两件事，用户看到的回执必须与实际落盘内容一致。
 
     **只验了列表的那一次要把这件事说出来**（2026-11-22，设计 §2）：`list_only` 是三态
     之外的第三种事实——同步是成了，可推理没验过。改前这里不看 kind，`added == 0` 就回
     「远端模型都在列表里了」，句子读作全部成功，却被配上警告色：文案与颜色说的是两件
-    不同的事。现在句尾补上那张表里**同一句**（`PROBE_FAILURES["list_only"]`，说清还没真
-    发过提问），颜色与句子因此一致。
+    不同的事。句尾明确标出对话测试仍未执行。
     """
     kind = str(getattr(result, "kind", "") or "")
     if kind in OK_KINDS:
         if not returned:
             text = PROBE_EMPTY
+        elif added and updated:
+            text = PROBE_ADDED_AND_UPDATED.format(n=added, m=updated)
         elif added:
             text = PROBE_ADDED.format(n=added)
+        elif updated:
+            text = PROBE_UPDATED.format(n=updated)
         else:
             text = PROBE_NO_NEW
         if kind == "list_only":
-            text = f"{text} · {PROBE_FAILURES['list_only']}"
+            text = f"{text}，尚未测试对话。"
         return text
     return result_text(result)
 
@@ -175,8 +184,11 @@ ALL_COPY = (
     PROBE_FETCH_PENDING,
     PROBE_TEST_PENDING,
     PROBE_ADDED,
+    PROBE_UPDATED,
+    PROBE_ADDED_AND_UPDATED,
     PROBE_NO_NEW,
     PROBE_EMPTY,
+    PROBE_LIST_READ,
     PROBE_UNKNOWN,
 )
 

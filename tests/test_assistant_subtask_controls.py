@@ -30,6 +30,7 @@ from tests.test_harness_client_support import make_identity  # noqa: E402
 
 PROFILE = "profile:local"
 SESSION = "session:w69-task"
+PRODUCT_TURN_ID = "4129a7e1c8b34f6d9a0e2c7b8d1f5a63"
 
 _APP: list = []
 
@@ -325,7 +326,7 @@ def test_without_a_reader_the_row_says_it_cannot_see_the_tool_lines():
     host, panel = _panel(_rows())
     row = panel.row_widgets()[0]
     row.toggle()
-    assert "没有读口" in row.detail_text(), row.detail_text()
+    assert "暂时无法查看工具调用" in row.detail_text(), row.detail_text()
 
 
 def test_a_child_from_an_earlier_process_says_unknown_not_empty():
@@ -346,8 +347,9 @@ def test_a_reader_that_raises_is_reported_not_swallowed():
     host, panel = _panel(_rows(), child_reader=boom)
     row = panel.row_widgets()[0]
     _expand_and_wait(row)
-    assert "读不出来" in row.detail_text(), row.detail_text()
-    assert "连接断了" in row.detail_text(), row.detail_text()
+    assert "没能读取子任务调用记录" in row.detail_text(), row.detail_text()
+    assert "连接断了" in row.tool_log.toolTip()
+    assert "连接断了" not in row.detail_text()
 
 
 # --------------------------------------------------------------- 2. 只停这一个
@@ -361,7 +363,8 @@ def test_the_row_cancel_stops_one_child_and_never_the_turn():
     stopped = []
 
     class _Turn:
-        turn_id = "turn:t1"
+        turn_id = PRODUCT_TURN_ID
+        harness_turn_id = "turn:t1"
         identity = _identity()
 
         def cancel(self, **kwargs):            # pragma: no cover - 不该被调用
@@ -445,7 +448,8 @@ def test_the_lane_reads_the_child_with_the_parent_turn():
     asked = []
 
     class _Turn:
-        turn_id = "turn:t1"
+        turn_id = PRODUCT_TURN_ID
+        harness_turn_id = "turn:t1"
         identity = _identity()
 
     class _Client:

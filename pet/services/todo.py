@@ -86,6 +86,16 @@ class TodoAssembly:
             # 条目副本与关之前的 `_prefs` 快照继续发提醒（面板开着、对象被保留时连
             # "是不是同一个对象"都判不出来）。顺序在 `stop()` 之后：先停表再摘源，
             # 中间不留给两套 tick 同时推进的窗口。
+            # 快照本身也要跟着关：摘源只管调度器那一侧，对象还可能被面板保活，而任何
+            # 迟到的一拍（排队中的 timeout、回退路径起的表）读的都是 `_prefs`。留着
+            # 关之前的 `enabled=True`，那一拍就会照旧推进条目、照旧发提醒——正是本条
+            # 退役要消灭的"旧快照"。重读配置（唯一真值）比另记一个标志少一份真相。
+            refresh = getattr(released, "apply_config", None)
+            if callable(refresh):
+                try:
+                    refresh()
+                except Exception:
+                    logging.exception("退役后刷新待办提醒偏好失败")
             retire = getattr(self, "retire_todo_tick_source", None)
             if callable(retire):
                 try:

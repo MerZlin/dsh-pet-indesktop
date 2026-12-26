@@ -31,7 +31,7 @@ import pytest  # noqa: E402
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 from pet.assistant import (  # noqa: E402
     context_ring as ring,
@@ -97,21 +97,6 @@ def test_the_fish_disclosure_prints_compact_windows_not_raw_integers():
     # 审查贴的那句原文，一个字都不许再出现
     assert "上下文 1000000 · 输出 200000" not in text, text
     assert _LONG_INT.search(text) is None, text
-
-
-def test_a_real_fish_role_row_renders_no_long_integer():
-    """同一条规矩在**真控件**上也成立（读的是控件到屏上那一行字，不是纯函数）。"""
-    from tests.test_assistant_fish_row_facts import _widget
-
-    widget = _widget()
-    try:
-        detail = widget.role_rows[0].detail_text()
-        assert "上下文 131k" in detail, detail
-        assert "输出 8.2k" in detail, detail
-        assert _LONG_INT.search(detail) is None, detail
-        assert _THOUSANDS.search(detail) is None, detail
-    finally:
-        widget.widget.deleteLater()
 
 
 def test_the_model_page_auto_window_label_is_compact():
@@ -269,6 +254,12 @@ _ALLOWED = {
     ("pet/assistant/context_ring.py", "label"): "角色名",
     ("pet/assistant/context_ring.py", "HEAD_LABEL"): "表头词",
     ("pet/assistant/context_ring.py", "name"): "角色名",
+    # K3.2 恢复版：前缀、百分比、性质词与模型名，不是 token 量
+    ("pet/assistant/k32_ui/identity.py", "prefix"): "「至少 」前缀词",
+    ("pet/assistant/k32_ui/identity.py", "pct"): "百分比",
+    ("pet/assistant/k32_ui/identity.py", "extra"): "「（估算）」性质词",
+    ("pet/assistant/k32_ui/identity.py", "state_label"): "「实测/估算」性质词",
+    ("pet/assistant/k32_ui/presentation.py", "model_part"): "模型名（不是 token 量）",
     # 助手/引擎：这两处说的是张数、条数、字符数，不是 token
     ("pet/assistant/harness_context.py", "total"): "图片张数",
     ("pet/assistant/harness_usage.py", "prefix"): "「约」/「≥」前缀词",
@@ -344,9 +335,78 @@ def test_the_compact_ruler_is_the_one_definition():
     """一把尺只有一处定义：助手层与引擎层拿到的是**同一个函数对象**。"""
     from pet import token_scale
     from pet.chat import providers
+    from pet.assistant.k32_ui import identity as k32_identity
 
     assert harness_usage.compact_tokens is token_scale.compact_tokens
     assert providers.compact_tokens is token_scale.compact_tokens
+    assert k32_identity.compact_tokens is token_scale.compact_tokens
     assert compact_tokens(1_000_000) == "1M"
     assert compact_tokens(104_807) == "105k"
     assert compact_tokens(8_192) == "8.2k"
+
+
+# ---------------------------------------------------------------- 5. K3.2 工作台组合控件
+def test_the_k32_context_usage_button_prints_compact_numbers():
+    """K3.2 主外壳的上下文按钮：悬停提示与展开菜单都只许紧凑写法。"""
+    from pet.assistant.k32_chrome import ContextUsageButton
+
+    btn = ContextUsageButton()
+    try:
+        btn.set_composition(_Composition())
+        tip = btn.toolTip()
+        assert tip == "已用 1.2k / 窗口 131k tokens（实测）", tip
+        btn.open_details()
+        rows = [
+            action.text() for action in btn._menu.actions()
+            if not action.isEnabled() and not action.isSeparator()
+        ]
+        assert rows == [
+            "上下文窗口：131k", "系统提示：1.2k", "工具定义：10k",
+            "历史消息：16", "动态尾部：30", "预留输出：8.2k",
+            "剩余窗口：未报",
+        ], rows
+        for text in (tip, *rows):
+            assert _LONG_INT.search(text) is None, text
+            assert _THOUSANDS.search(text) is None, text
+    finally:
+        btn._menu.close()
+        btn.deleteLater()
+
+
+def test_the_k32_identity_popover_prints_compact_numbers():
+    """K3.2 恢复版的上下文弹层：分项、已用/窗口与累计都用同一把紧凑尺。"""
+    from PySide6.QtWidgets import QWidget
+
+    from pet.assistant.k32_ui import identity as k32_identity
+
+    host = QWidget()
+    host.body_host = QWidget(host)
+    host.composer = QWidget(host)
+    snap = k32_identity.ContextSnapshot(
+        window=131_072, system=1_247, tools=10_035, history=16, tail=30,
+        estimated=False, remaining=65_536, cumulative_tokens=104_807)
+    btn = k32_identity.WhaleContextButton(parent=host)
+    try:
+        btn.set_snapshot(snap, animate=False)
+        btn._build_popover()
+        btn._fill_popover()
+        used = btn._sheet_used.text()
+        assert used == "11k / 131k", used
+        labels = []
+        for i in range(btn._rows_lay.count()):
+            row = btn._rows_lay.itemAt(i).layout()
+            for j in range(row.count()):
+                widget = row.itemAt(j).widget()
+                if isinstance(widget, QLabel):
+                    labels.append(" ".join(widget.text().split()))
+        assert labels == ["系统 1.2k", "工具 10k", "历史 16", "动态尾 30"], labels
+        foot = btn._sheet_foot.text()
+        assert "剩余约 66k · 不含预留输出" in foot, foot
+        assert "累计消耗 105k tokens（单独记账）" in foot, foot
+        for text in (used, *labels, foot, btn.toolTip()):
+            assert _LONG_INT.search(text) is None, text
+            assert _THOUSANDS.search(text) is None, text
+    finally:
+        btn.close_popover()
+        btn.deleteLater()
+        host.deleteLater()

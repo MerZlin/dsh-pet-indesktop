@@ -135,9 +135,16 @@ def _page(connection, *, store_root="", turn_source=None):
                                turn_source=turn_source)
 
 
+def _widget_wait_idle(widget, budget: float = 5.0):
+    assert widget.wait_for_idle(budget), (
+        f"记忆页后台任务没有收口（pending={widget.pending_text()!r}）")
+
+
 def _widget(page):
     _ensure_app()
-    return page_mod.MemoryWidget(page)
+    widget = page_mod.MemoryWidget(page)
+    _widget_wait_idle(widget)
+    return widget
 
 
 def _counting_reads(monkeypatch):
@@ -246,7 +253,7 @@ def test_a_page_whose_store_lacks_that_turn_says_no_record(tmp_path):
 
     injected = page.injected()
     assert injected.state == "absent", injected.describe()
-    assert "暂无可核验记录" in injected.describe()
+    assert "暂无记录" in injected.describe()
     assert "不等于本轮" in injected.describe()
 
 
@@ -346,6 +353,7 @@ def test_the_terminal_notification_reaches_only_its_own_page(tmp_path, monkeypat
                                refs=("mem:1@1", "mem:9@3"))
         lane._note_memory_terminal(_TerminalView("turn:1-1"))
         lane._refresh_memory_page()
+        _widget_wait_idle(widget)
         assert reads == [(root,)], "页面开着，终态通知应当只让本页重读一次"
         assert widget.turn_audit.isVisible()
         assert widget.turn_audit.text().startswith("本轮注入了 2 条记忆")
@@ -425,6 +433,7 @@ def test_extra_pages_hands_the_lane_to_the_memory_page(tmp_path):
         Config(base=tmp_path), connection=store, turn_source=source, include_goal=False)
     assert [title for title, _ in pages] == ["记忆", "能力与工具"]
     memory = dict(pages)[ai_settings_entry.MEMORY_TITLE]
+    _widget_wait_idle(memory)
     resolved = memory.page.turn_context()
     assert (resolved.session_id, resolved.turn_id) == ("session:H", "turn:H-1"), resolved
     # B5：那一句"本轮用过（第 N 版）"从表格的观察时间格里挪进**行的悬停说明**

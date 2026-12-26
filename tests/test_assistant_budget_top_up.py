@@ -42,6 +42,10 @@ app = QApplication.instance() or QApplication([])
 
 BUDGET_STATE = "budget_exhausted"
 
+#: 真引擎那条用例自己说的请求上限（产品默认是 200，见 `harness_session.ASSISTANT_MAX_REQUESTS`）。
+#: 比引擎的重复指纹阈值（`max_repeats: 3`）大，才轮得到**请求预算**先到。
+SPENT_REQUESTS = 6
+
 
 # ---------------------------------------------------------------- 假投影 / 假接线
 
@@ -170,6 +174,18 @@ def test_a_round_that_did_not_spend_its_budget_gets_no_top_up(terminal):
     assert top_up_mod.offer(_view(terminal=terminal), None) is None
 
 
+@pytest.mark.parametrize("code", [
+    "budget_no_effective_progress",
+    "budget_repeat_fingerprint",
+    "budget_consecutive_failures",
+    "budget_tool_resources",
+    "budget_tokens",
+])
+def test_shape_and_unaddable_budget_stops_do_not_offer_a_request_top_up(code):
+    """形状停止（无进展/重复/连续失败）不是多给请求能解决的，不给 top-up 入口。"""
+    assert top_up_mod.offer(_view(codes=(code,)), None) is None
+
+
 def test_the_one_top_up_is_per_round_so_the_chain_has_no_second_entry():
     """同一轮追加过之后不再给入口——追加不是"每次点都给"，那是永不耗尽。"""
     view = _view()
@@ -276,6 +292,30 @@ def test_a_refused_top_up_is_explained_and_not_recorded_as_granted(tmp_path):
         panel.deleteLater()
 
 
+def test_budget_card_shows_a_chinese_reason_without_protocol_codes(tmp_path):
+    panel = _panel(_config(tmp_path))
+    try:
+        lane = _lane(panel, tmp_path)
+        lane.last_view = _view(
+            codes=("budget_user_limit",),
+            pending_items=("继续处理文件", "整理目录"),
+        )
+        lane.last_view.summary_detail = "budget_user_limit: max requests reached"
+        lane._show_budget_top_up_card(lane.last_view)
+        card = lane._top_up_card
+        assert card is not None
+        visible_text = " ".join(
+            child.text() for child in card.findChildren(__import__(
+                "PySide6.QtWidgets", fromlist=["QLabel"]).QLabel)
+        )
+        assert "达到本轮追加的请求上限" in visible_text
+        assert "budget_user_limit" not in visible_text
+        assert "max requests reached" not in visible_text
+        assert "继续处理文件" not in visible_text
+    finally:
+        panel.deleteLater()
+
+
 def test_the_card_is_inside_the_page_and_carries_the_action(tmp_path):
     """页内动作：卡在消息流里（不是弹窗），按钮文字就是要追加的数目。"""
     panel = _panel(_config(tmp_path))
@@ -352,11 +392,17 @@ def _pump(condition, budget: float = 240.0) -> bool:
 
 
 def _spent_round_script(note, *, requests: int = 32):
-    """把一轮的**请求预算**花干净：32 次只读工具轮 + 最后那次收尾。
+    """把一轮的**请求预算**花干净：`requests` 次只读工具轮 + 收尾。
 
-    `serve` 不接受 `--max-requests`，所以这一轮能花掉的请求数就是 Harness 自己的 32。
-    第 33 个脚本回合是循环在预算触发之后**唯一允许**的那次无工具收尾请求——它把话交回来，
-    终态才是 `budget_exhausted`（而不是"什么都没说就停了"）。
+    `serve` 与 `run` 走同一个 `build_config`，所以 `--max-requests` 在 `serve` 上也生效
+    （产品侧现在是 200：`harness_session.ASSISTANT_MAX_REQUESTS`）；谁一轮能花多少由
+    调用方在那条起进程的参数里说明，脚本只负责把回合数摆够。第 `requests + 1` 个脚本
+    回合是循环在预算触发之后**唯一允许**的那次无工具收尾请求——它把话交回来，终态才是
+    `budget_exhausted`（而不是"什么都没说就停了"）。
+
+    同一个调用重复到第 4 次会先撞上引擎的 `budget_repeat_fingerprint`
+    （`crates/pet-loop/src/progress.rs` 的 `max_repeats: 3`），所以"要把请求预算花满"的
+    用例每轮都要换参数（见 :func:`_varied_round_script`）。
     """
     path = str(note).replace("\\", "/")
     turns = []
@@ -369,15 +415,33 @@ def _spent_round_script(note, *, requests: int = 32):
     return turns
 
 
+def _varied_round_script(workspace, *, requests: int):
+    """每轮读**不同**文件的 `requests` 次工具轮：参数不同，不撞重复指纹。"""
+    turns = []
+    for index in range(requests):
+        note = workspace / f"note-{index:02d}.txt"
+        note.write_text(f"panel truth {index}", encoding="utf-8")
+        turns.append({"toolCalls": [{"name": "fs.read",
+                                     "arguments": {"path": str(note).replace("\\", "/")}}],
+                      "finishReason": "tool_use"})
+    turns.append({"text": "预算用完了，先把做到的说到这里。", "finishReason": "stop"})
+    turns.append({"text": "追加之后做完了。", "finishReason": "stop"})
+    return turns
+
+
 @pytest.mark.skipif(HARNESS_BINARY is None,
                     reason="pet-harness is not built on this machine")
 def test_the_real_harness_extends_the_spent_round_once(tmp_path):
     """真面板 + 真 `pet-harness`：预算耗尽 → 页内追加 → 这一轮接着跑完，且只追加一次。
 
-    这一条走的是用户真会走的路：`send_message` → Harness 把这一轮的 32 次请求花干净 →
+    这一条走的是用户真会走的路：`send_message` → Harness 把这一轮的请求撞满 →
     面板在**这一页**上摆出"再给这一轮 8 次请求 / 10 分钟，继续" → 点它 → 第二个回合带着
-    `budgetTopUp` 提交 → Harness 立案（durable 记录里 `32 → 40`）→ 回合跑完 → 状态行写
+    `budgetTopUp` 提交 → Harness 立案（durable 记录里 `6 → 14`）→ 回合跑完 → 状态行写
     「本轮已追加 1 次：+8 请求」，而入口不再出现。
+
+    上限由这条用例**自己说**（`assistant_harness_args`，`budget_args` 对写明的上限让位）：
+    产品默认是 200（`harness_session.ASSISTANT_MAX_REQUESTS`），那是给真实工作的尺度，
+    要让一条用例真的把请求预算撞满，把上限显式写小才对得起这几秒钟。
     """
     from pet.assistant import harness_lane as lane_mod
     from tests.test_harness_client_support import isolated, write_script
@@ -391,12 +455,13 @@ def test_the_real_harness_extends_the_spent_round_once(tmp_path):
         workspace.mkdir(parents=True, exist_ok=True)
         note = workspace / "note.txt"
         note.write_text("panel truth", encoding="utf-8")
-        script = write_script(tmp_path, _spent_round_script(note))
+        script = write_script(tmp_path, _varied_round_script(workspace, requests=SPENT_REQUESTS))
         harness_root = tmp_path / "harness-store"
         config = _config(tmp_path)
         config.set("assistant_harness_script", str(script))
         config.set("assistant_harness_approval", "allow")
         config.set("assistant_harness_root", str(harness_root))
+        config.set("assistant_harness_args", f"--max-requests {SPENT_REQUESTS}")
         assert config.save() is True
 
         panel = _panel(config)
@@ -437,8 +502,8 @@ def test_the_real_harness_extends_the_spent_round_once(tmp_path):
             assert row["stoppedTurnId"] == view.turn_id
             assert row["requestedBy"] == "user"
             assert row["requests"] == top_up_mod.TOP_UP_REQUESTS
-            assert row["maxModelRequestsBefore"] == 32
-            assert row["maxModelRequestsAfter"] == 32 + top_up_mod.TOP_UP_REQUESTS
+            assert row["maxModelRequestsBefore"] == SPENT_REQUESTS
+            assert row["maxModelRequestsAfter"] == SPENT_REQUESTS + top_up_mod.TOP_UP_REQUESTS
             assert row["grantedAt"]
 
             # 这一条链的第二次：入口不再出现（Harness 那边也留着一条 already_granted 的拒绝）。

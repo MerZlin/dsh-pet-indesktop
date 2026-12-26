@@ -26,11 +26,11 @@
   ``_screen_rect_in_host`` / ``_remember_applied_screen_rect``）与拓扑翻转前的
   比例快照/回位（``_capture_screen_ratios`` / ``_restore_screen_ratios``）；
 - 几何应用（``_sync_host_geometry`` / ``_apply_geometry`` / ``_geometry_plan``）；
-- 混合 DPI 跨屏这条**试验**能力的判据（``_mixed_cross_screen_live`` /
-  ``_cross_screen_frames_trustworthy`` / ``_cross_screen_activity``）：开关打开
+- 混合 DPI 跨屏这条能力的判据（``_mixed_cross_screen_live`` /
+  ``_cross_screen_frames_trustworthy`` / ``_cross_screen_activity``）：父开关开着
   且换算可信才允许跨屏，否则回退成今天「只留启动那块屏」的行为。契约见
-  ``docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md``（本机无混合缩放双屏，
-  真实可见/可点未实机验证）。
+  ``docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md``（4.5 收口已删试验开关，
+  能力恒开；用户在自己的双屏混合缩放下实测通过）。
 
 不归本层：宿主的存在与销毁（``hosts.py``）、精灵生灭与跨屏调度、以及窗口上
 呈现什么（``overlay_shell``）。跨层的两个调用口是壳的 ``_sync_bubble_origin`` /
@@ -334,7 +334,7 @@ class ScreenGeometry:
     def _host_activity(self, host) -> list:
         """该宿主自己的活动区（多窗模式只有它那块屏，局部原点即本窗原点）。
 
-        混合 DPI 跨屏（试验开关）生效时改为"本屏 + 其它各屏换算到本窗"（见
+        混合 DPI 跨屏生效时改为"本屏 + 其它各屏换算到本窗"（见
         :meth:`_cross_screen_activity`）：可站立域里没有邻屏那块矩形，抛掷物理
         与拖拽放宽域就永远够不到缝的另一侧（甩过去只是画到窗外、看不见）。
         """
@@ -345,13 +345,13 @@ class ScreenGeometry:
             return [(host.screen, QRect(0, 0, bounds.width(), bounds.height()))]
         return self._activity_rects()
 
-    # ------------------------------------------------------------ 混合 DPI 跨屏（试验）
+    # ------------------------------------------------------------ 混合 DPI 跨屏
     # 契约：docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md（issue #360/#361）。
-    # 一句话：开关打开 **且** 换算所需的量全都拿得到，才允许宠离开自己那块屏；
-    # 任何一项拿不到立刻回退成"只留启动那块屏"。本机没有混合缩放的物理双屏，
-    # 真实可见/可点由用户在自己的双屏上开试验开关实测。
+    # 一句话：父开关开着 **且** 换算所需的量全都拿得到，才允许宠离开自己那块屏；
+    # 任何一项拿不到立刻回退成"只留启动那块屏"（这条兜底是硬约束，不是可选项）。
+    # 试验开关已在 4.5 收口删除（2026-11-30，用户在自己的双屏混合缩放下实测通过）。
     def _mixed_cross_screen_live(self) -> bool:
-        """混合 DPI 跨屏此刻是否生效（试验开关 + 每屏一窗 + 换算可信）。
+        """混合 DPI 跨屏此刻是否生效（父开关 + 每屏一窗 + 换算可信）。
 
         逐条对应契约 §6 的回退条件，顺序即判据：
         ``_mixed_dpr()`` 为假 = 能力没有对象（全 1 倍多屏本来就同窗自由移动）；
@@ -362,8 +362,6 @@ class ScreenGeometry:
         调用点都在几何事务里（建宿主、几何同步、活动区取值），不在每 tick 的路径上
         ——`_cross_screen_frames_trustworthy` 会去问原生窗口矩形。
         """
-        if not bool(getattr(self, "_mixed_cross_screen_experimental", False)):
-            return False
         if not self._cross_screen_allowed:
             return False
         if not self._mixed_dpr():
@@ -464,7 +462,7 @@ class ScreenGeometry:
         各屏可用工作区平移到窗口局部坐标后是**一组**矩形而不是并集：错位拼接
         的屏间空洞没有显示器，单矩形会让宠走进看不见的地方。关闭跨屏时只留家那
         块屏——窗仍铺满全桌面，但宠出不去；混合 DPR 时同样只留家那块（窗口本身
-        已退化为家屏，见 ``_desktop_bounds``），**除非**混合 DPI 跨屏（试验开关）
+        已退化为家屏，见 ``_desktop_bounds``），**除非**混合 DPI 跨屏
         真的生效（``_mixed_cross_screen_live``）：那时这条过滤让位，可站立域由
         ``_host_activity`` 按每张窗给出。
         """
@@ -549,8 +547,8 @@ class ScreenGeometry:
             # 会把刚交接出去的那只在目标宿主里再判一次——身体正跨在缝上时两次
             # 判定的中心分属两屏，于是同一拍内 A→B→A，位置被 `add_sprite` 的单矩形
             # 钳回 A 的左缘（实测：物理 x 从 −180 跳到 0，看上去就是过缝瞬移，
-            # 而且永远过不去）。混合 DPI 跨屏（试验）把可站立域扩到邻屏之后这条
-            # 路径才真的会被走到；关着时身体中心恒在自己那块窗内，逐位不变。
+            # 而且永远过不去）。混合 DPI 跨屏把可站立域扩到邻屏之后这条
+            # 路径才真的会被走到；能力没生效时身体中心恒在自己那块窗内，逐位不变。
             pending = [sprite for host in list(self._hosts)
                        for sprite in list(host.overlay.sprites)]
             for sprite in pending:

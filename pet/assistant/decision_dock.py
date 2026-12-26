@@ -49,9 +49,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -128,6 +129,10 @@ def card_is_live(card) -> bool:
         except Exception:  # noqa: BLE001
             return True
     return True
+
+
+DECISION_MIN_HEIGHT = 48
+DECISION_COMPACT_HEIGHT = 96
 
 
 def decision_budget(page_height: int, composer_height: int) -> int:
@@ -215,6 +220,8 @@ class DecisionCard(QFrame):
     （`set_kicker` / `set_question` / `set_hint`）；骨架本身不再有第二种写法。
     """
 
+    live_changed = Signal()
+
     def __init__(self, parent=None, *, kicker: str = "", question: str = "",
                  glyph_state: str | None = None) -> None:
         super().__init__(parent)
@@ -277,6 +284,59 @@ class DecisionCard(QFrame):
         self.actions.addStretch(1)
         layout.addLayout(self.actions)
         self._buttons: list[QPushButton] = []
+        self._compact = False
+        self._compact_spacing: tuple[int, int] | None = None
+
+    def set_compact(self, compact: bool) -> None:
+        """决策区放不下自然高度时收紧卡内纵向行距（不缩字、不压控件）。
+
+        ``ActivityDock`` 的既有先例：窄窗先收留白，把高度让给必须同时看见的内容。
+        紧凑档收起主布局与正文布局的行距，同时减少上下留白；恢复时还原。
+        """
+        compact = bool(compact)
+        if self._compact == compact:
+            return
+        layout = self.layout()
+        if compact:
+            self._compact_spacing = (
+                layout.spacing() if layout is not None else theme.ACTIVITY_GAP,
+                self.body.spacing(),
+            )
+            if layout is not None:
+                layout.setSpacing(0)
+            self.body.setSpacing(0)
+        else:
+            spacing, body_spacing = self._compact_spacing or (
+                theme.ACTIVITY_GAP, self.body.spacing())
+            if layout is not None:
+                layout.setSpacing(spacing)
+            self.body.setSpacing(body_spacing)
+        self._compact = compact
+        if layout is not None:
+            pad = theme.SPACE_8 if compact else theme.ACTIVITY_PAD_Y
+            layout.setContentsMargins(theme.ACTIVITY_PAD_X, pad, theme.ACTIVITY_PAD_X, pad)
+            layout.invalidate()
+        self.body.invalidate()
+        self.updateGeometry()
+
+    @staticmethod
+    def _gap_count(layout) -> int:
+        if layout is None:
+            return 0
+        visible = sum(
+            1 for index in range(layout.count())
+            if layout.itemAt(index) is not None and not layout.itemAt(index).isEmpty())
+        return max(0, visible - 1)
+
+    def compact_saving(self) -> int:
+        """紧凑档相对正常档省下的纵向高度（用于空间恢复时决定解压）。"""
+        if not self._compact or self._compact_spacing is None:
+            return 0
+        spacing, body_spacing = self._compact_spacing
+        margins = self.layout().contentsMargins()
+        return (2 * theme.ACTIVITY_PAD_Y - margins.top() - margins.bottom()
+                + max(0, int(spacing)) * self._gap_count(self.layout())
+                + max(0, int(body_spacing)) * self._gap_count(self.body))
 
     # ---- 读 -------------------------------------------------------------
     def kicker_text(self) -> str:
@@ -373,6 +433,7 @@ class DecisionDock(QWidget):
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        self._scroll.verticalScrollBar().installEventFilter(self)
         self._content = QWidget(self._scroll)
         self._content.setObjectName(CONTENT_OBJECT)
         content_layout = QVBoxLayout(self._content)
@@ -383,13 +444,18 @@ class DecisionDock(QWidget):
         content_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self._scroll.setWidget(self._content)
         layout.addWidget(self._scroll)
-        #: 这一帧的预算（0 = 不封顶）；由面板按实际可用高度给
-        self._budget = 0
+        #: 负数表示尚未给出预算；非负数是实际高度上限，包括空间耗尽的 0。
+        self._budget = -1
         self._budget_provider = None
         self._refitting = False
+        self._reveal_target = None
         self._folding = False
+        self._cards_compact = False
+        self._pending_focus = None
         #: 用户自己切过去的那一项（空串 = 跟着优先序走）。纯本地显示状态。
         self._expanded = ""
+        self._selected = None
+        self._shown = None
         # 紧凑切换行：还有几项待处理 + 点一下切到下一项（一行轻文字，见 `SwitcherRow`）。
         self._switcher = SwitcherRow(self._content)
         self._switcher.clicked.connect(self._on_switcher_clicked)
@@ -409,7 +475,11 @@ class DecisionDock(QWidget):
         # 过滤器**最后**装：装早了，下面几个 holder 的 `ChildAdded` 会在 `_holders` 还没填满
         # 时进来，`_has_visible_card` 抛 KeyError 被 Qt 吞成"构造返回 NULL"。
         self._content.installEventFilter(self)
+        if parent is not None:
+            parent.installEventFilter(self)
         self.hide()
+        self.setFixedHeight(0)
+        self._scroll.setFixedHeight(0)
 
     # ---- 槽位 -----------------------------------------------------------
     def holder(self, key: str) -> QWidget:
@@ -437,16 +507,82 @@ class DecisionDock(QWidget):
         """外部几何变了（窗口/输入区换高）时调一次：按当前预算重排自己的高度。"""
         self._refit_height()
 
+    def reveal_after_layout(self, widget) -> None:
+        """在这次 refit 完成后把一个展开控件的上缘对齐到视口上缘。"""
+        self._reveal_target = widget
+        self._refit_height()
+        self._schedule_refit()
+
     def _schedule_refit(self) -> None:
         """下一拍再排一次高：刚挂上的卡这一刻还没走完 polish，`sizeHint` 可能还是 0。"""
         QTimer.singleShot(0, self, self._refit_height)
 
+    def _set_cards_compact(self, compact: bool) -> None:
+        for key in SLOT_ORDER:
+            for card in self.cards(key):
+                setter = getattr(card, "set_compact", None)
+                if callable(setter):
+                    setter(compact)
+
+    def _compact_saving(self) -> int:
+        total = 0
+        for key in SLOT_ORDER:
+            for card in self.cards(key):
+                if card.isHidden():
+                    continue
+                getter = getattr(card, "compact_saving", None)
+                if callable(getter):
+                    total += max(0, int(getter()))
+        return total
+
+    def _content_height(self) -> int:
+        if self.is_empty():
+            return 0
+        layout = self._content.layout()
+        if layout is not None:
+            layout.invalidate()
+            layout.activate()
+        return max(0, self._content.sizeHint().height())
+
     def _budget_now(self) -> int:
         if self._budget_provider is not None:
             try:
-                return max(0, int(self._budget_provider()))
+                budget = max(0, int(self._budget_provider()))
+                parent = self.parentWidget()
+                if budget and parent is not None and parent.objectName() == "assistant-bottom":
+                    # 面板提供的预算已扣除 composer 与正文最小高度。其余底栏项目、间距与
+                    # 内边距按布局实扣；活动坞只保底「压掉明细后的最小高度」，先把高度让给
+                    # 决策卡，卡片仍放不下时由坞内滚动承担。
+                    from .activity_dock import ACTIVITY_DOCK_OBJECT
+
+                    layout = parent.layout()
+                    composer = parent.findChild(QWidget, "assistant-composer")
+                    if composer is None or layout.indexOf(self) < 0:
+                        return budget
+                    activity = parent.findChild(QWidget, ACTIVITY_DOCK_OBJECT)
+                    fixed = (layout.sizeHint().height()
+                             - layout.itemAt(layout.indexOf(self)).sizeHint().height()
+                             - layout.itemAt(layout.indexOf(composer)).sizeHint().height())
+                    activity_index = layout.indexOf(activity) if activity is not None else -1
+                    if activity_index >= 0:
+                        fixed -= layout.itemAt(activity_index).sizeHint().height()
+                    available = max(0, budget - max(0, fixed))
+                    if (activity is None or activity_index < 0 or activity.isHidden()
+                            or not hasattr(activity, "natural_height")):
+                        return available
+                    natural = (max(0, self._content.sizeHint().height())
+                               if not self.is_empty() else 0)
+                    activity_natural = max(0, int(activity.natural_height()))
+                    if activity_natural + natural <= available:
+                        reserve = activity_natural
+                    else:
+                        reserve = min(activity_natural,
+                                      max(0, int(activity.compact_minimum_height())),
+                                      theme.ACTION_ROW_HEIGHT)
+                    return max(0, available - reserve)
+                return budget
             except Exception:            # noqa: BLE001 - 读不出来就按"不封顶"办
-                return 0
+                return -1
         return self._budget
 
     def set_available_height(self, pixels: int) -> None:
@@ -455,7 +591,8 @@ class DecisionDock(QWidget):
         只封**滚动区**的上界：卡片自己的尺寸由内容和布局决定，所以这一条不会压卡——超出
         的部分变成滚动，输入框与消息区一格都不动。
         """
-        budget = max(0, int(pixels))
+        budget = int(pixels)
+        budget = budget if budget > 0 else -1
         if budget == self._budget:
             return
         self._budget = budget
@@ -468,37 +605,77 @@ class DecisionDock(QWidget):
         不会自己长到内容高度，于是"放得下"的那一档也长出滚动条（1440 实测多出 340px 的
         滚动量）。这里把高度定成"内容要多少就给多少，最多给到预算"，两条语义一次说清：
         放得下就没有滚动条，放不下才滚，卡片永远不被压。
+
+        窄窗放不下自然高度时先进入卡内紧凑档（只收卡内纵向留白）；空间恢复后再解压，
+        保证首次挂载与从宽窗缩回后是同一套几何。
         """
         if self._refitting:
             return
         self._refitting = True
+        compact_changed = False
         try:
-            # 目标高度是内容的**自然**高度（sizeHint，不是 minimum）：minimum 是"再压就坏"
-            # 的线，拿它当目标会让每张卡都少一口气，于是明明放得下也长出 28px 的滚动量。
-            wanted = self._content.sizeHint().height()
             budget = self._budget_now()
-            if budget > 0 and wanted > budget:
-                wanted = budget
-            # 滚动区高度钉在 [wanted, wanted]：放得下就是内容高度（没有滚动条），放不下
-            # 就是预算（出现滚动条）。不用 sizeHint 表达是因为 `QScrollArea.sizeHint()`
-            # 并不跟着内容走（实测 253 对 123），坞会长出一个空白高块。
-            if self._scroll.minimumHeight() != wanted:
-                self._scroll.setMinimumHeight(max(0, wanted))
-            if self._scroll.maximumHeight() != max(0, wanted):
-                self._scroll.setMaximumHeight(max(0, wanted))
-            self.updateGeometry()
-            own = self.layout()
-            if own is not None:
-                own.invalidate()
-                own.activate()
-            # 布局本来要等下一拍才回来；这里让它**当场**结算——挂卡/摘卡之后立刻读
-            # `.height()` 或量输入框位置的人（渲染脚本、用例）不该读到一个还没排版的旧值。
-            # `invalidate()` 是必须的：`activate()` 在 Qt 里只重算"已失效"的布局。
-            parent = self.parentWidget()
-            parent_layout = parent.layout() if parent is not None else None
-            if parent_layout is not None:
-                parent_layout.invalidate()
-                parent_layout.activate()
+            if self._cards_compact:
+                self._set_cards_compact(True)   # 新挂上的卡也加入紧凑档
+            wanted = self._content_height()
+            if budget >= 0:
+                if not self._cards_compact and wanted > budget:
+                    self._set_cards_compact(True)
+                    self._cards_compact = True
+                    compact_changed = True
+                    wanted = self._content_height()
+                elif self._cards_compact:
+                    normal = wanted + self._compact_saving()
+                    if normal <= budget:
+                        self._set_cards_compact(False)
+                        self._cards_compact = False
+                        compact_changed = True
+                        wanted = self._content_height()
+                if wanted > budget:
+                    wanted = budget
+            elif self._cards_compact:
+                self._set_cards_compact(False)
+                self._cards_compact = False
+                compact_changed = True
+                wanted = self._content_height()
+            wanted = max(0, int(wanted))
+            if not self.is_empty():
+                wanted = max(wanted, min(self._content_height(), DECISION_MIN_HEIGHT))
+                from .activity_dock import ACTIVITY_DOCK_OBJECT
+
+                parent = self.parentWidget()
+                activity = parent.findChild(QWidget, ACTIVITY_DOCK_OBJECT) if parent else None
+                single_unobstructed = (len(self._live_cards()) <= 1
+                                       and (activity is None or activity.isHidden()))
+                if self.window().height() <= 680 and not single_unobstructed:
+                    wanted = min(wanted, DECISION_COMPACT_HEIGHT)
+            same_height = (self.minimumHeight() == wanted
+                           and self.maximumHeight() == wanted)
+            if not same_height:
+                self._scroll.setFixedHeight(wanted)
+                self.setFixedHeight(wanted)
+                self.updateGeometry()
+            if not same_height or compact_changed:
+                own = self.layout()
+                if own is not None:
+                    own.invalidate()
+                    own.activate()
+                # 布局本来要等下一拍才回来；这里让它**当场**结算——挂卡/摘卡之后立刻读
+                # `.height()` 或量输入框位置的人（渲染脚本、用例）不该读到一个还没排版的旧值。
+                # `invalidate()` 是必须的：`activate()` 在 Qt 里只重算"已失效"的布局。
+                parent = self.parentWidget()
+                parent_layout = parent.layout() if parent is not None else None
+                if parent_layout is not None:
+                    parent_layout.invalidate()
+                    parent_layout.activate()
+            self._reveal_focused_in_dock()
+            target = self._reveal_target
+            if target is not None:
+                try:
+                    top = target.mapTo(self._content, target.rect().topLeft()).y()
+                    self._scroll.verticalScrollBar().setValue(max(0, top))
+                except RuntimeError:
+                    pass
         finally:
             self._refitting = False
 
@@ -517,12 +694,15 @@ class DecisionDock(QWidget):
     # ---- 挂载 / 摘除 -----------------------------------------------------
     def mount(self, key: str, widget, *, show: bool = True) -> None:
         """把一张卡挂进槽位：槽位显示、宿主跟着出现。"""
-        holder, layout = self._holder(key)
+        _, layout = self._holder(key)
         if widget not in self.cards(key):
             layout.addWidget(widget)
-        widget.installEventFilter(self)
+            if isinstance(widget, DecisionCard):
+                widget.live_changed.connect(self._apply_fold)
         widget.setVisible(bool(show))
-        holder.show()
+        widget.installEventFilter(self)
+        self.holder(key).show()
+        self._selected = None
         self._expanded = ""          # 新来的卡按优先序重新排（用户上次的切换不压过优先级）
         self._sync_visible()
         self._refit_height()
@@ -533,6 +713,10 @@ class DecisionDock(QWidget):
         holder, layout = self._holder(key)
         targets = self.cards(key) if widget is None else (widget,)
         for card in targets:
+            if card not in self.cards(key):
+                continue
+            if isinstance(card, DecisionCard):
+                card.live_changed.disconnect(self._apply_fold)
             card.removeEventFilter(self)
             layout.removeWidget(card)
             card.hide()
@@ -564,24 +748,24 @@ class DecisionDock(QWidget):
 
     def pending_count(self) -> int:
         """还有几张卡在等人（已收口的不计数）。"""
-        return sum(len([card for card in self.cards(key) if card_is_live(card)])
-                   for key in self.live_keys())
+        return len(self._live_cards())
+
+    def _live_cards(self):
+        return [(key, card) for key in SLOT_ORDER for card in self.cards(key) if card_is_live(card)]
+
+    def _current_index(self, live):
+        for index, (key, card) in enumerate(live):
+            if key == self._expanded and (self._selected is None or self._selected is card):
+                return index
+        return 0
 
     def expanded_key(self) -> str:
-        """此刻**展开**的那一格（没有 live 卡时为空串）。"""
-        live = self.live_keys()
-        if not live:
-            return ""
-        return self._expanded if self._expanded in live else live[0]
+        live = self._live_cards()
+        return live[self._current_index(live)][0] if live else ""
 
     def collapsed_key(self) -> str:
-        """被折叠的那一张里**下一次**会展开的（切换行读它拼提示；没有就空串）。"""
-        live = self.live_keys()
-        if len(live) < 2:
-            return ""
-        current = self.expanded_key()
-        index = (live.index(current) + 1) % len(live) if current in live else 0
-        return live[index]
+        live = self._live_cards()
+        return live[(self._current_index(live) + 1) % len(live)][0] if len(live) > 1 else ""
 
     def _slot_has_card(self, key: str) -> bool:
         return bool(self.cards(key)) if key in self._holders else False
@@ -605,21 +789,43 @@ class DecisionDock(QWidget):
             return
         self._folding = True
         try:
-            live = self.live_keys()
-            expanded = self.expanded_key()
+            live = self._live_cards()
+            index = self._current_index(live)
+            expanded, selected = live[index] if live else ("", None)
+            if self._selected is not None and self._selected is not selected:
+                self._selected = None
+                self._expanded = ""
+            changed = selected is not self._shown
+            self._shown = selected
+            if selected is not None and (changed or self.sender() is selected):
+                for button in selected.findChildren(QPushButton):
+                    button.installEventFilter(self)
             for key in SLOT_ORDER:
-                holder, _layout = self._holders[key]
-                if not self._slot_has_card(key):
-                    holder.hide()
-                    continue
-                if live:
-                    holder.setVisible(key == expanded)
-                else:
-                    holder.show()
-            more = self.pending_count()
-            self._switcher.setVisible(len(live) > 1)
-            if len(live) > 1:
-                following = self.collapsed_key()
+                holder = self.holder(key)
+                cards = self.cards(key)
+                holder.setVisible(bool(cards) and (not live or key == expanded))
+                # 同一槽可挂多张问题。隐藏父容器即可折叠异槽，保留卡本身的在场状态。
+                for card in cards:
+                    card.setVisible(not live or key != expanded or card is selected)
+            if expanded == "harness-question" and hasattr(selected, "set_composer_target"):
+                first = next(card for key, card in live if key == expanded)
+                selected.set_composer_target(selected is first)
+            if changed:
+                self._scroll.verticalScrollBar().setValue(0)
+                focused = None
+                if expanded == "write-confirm" and hasattr(selected, "cancel_button"):
+                    focused = selected.cancel_button
+                elif expanded == "approval" and hasattr(selected, "deny_button"):
+                    if selected.deny_button.isVisible():
+                        focused = selected.deny_button
+                if focused is not None:
+                    focused.setFocus()
+                    self._pending_focus = focused
+                    self._schedule_focus_reveal()
+            more = len(live)
+            self._switcher.setVisible(more > 1)
+            if more > 1:
+                following = live[(index + 1) % more][0]
                 label = f"还有 {more - 1} 项待处理 · 点这里切到「{_slot_label(following)}」"
                 if self._switcher.text() != label:
                     self._switcher.setText(label)
@@ -632,20 +838,117 @@ class DecisionDock(QWidget):
 
     def _on_switcher_clicked(self) -> None:
         """切到下一项：**只改本地显示**（不 unmount、不发任何 RPC、不关票据）。"""
-        following = self.collapsed_key()
-        if not following:
+        live = self._live_cards()
+        if len(live) < 2:
             return
-        self._expanded = following
+        self._expanded, self._selected = live[(self._current_index(live) + 1) % len(live)]
         self._apply_fold()
         self._schedule_refit()
 
+    def event(self, event):
+        if (event.type() == QEvent.Type.ShortcutOverride and event.key() == Qt.Key.Key_Escape
+                and self.expanded_key() != "approval"):
+            event.accept()
+            return True
+        return super().event(event)
+
+    def _card_for(self, widget):
+        for key in SLOT_ORDER:
+            for card in self.cards(key):
+                if card is widget or card.isAncestorOf(widget):
+                    return card
+        return None
+
+    @staticmethod
+    def _question_anchor(card):
+        for name in ("question_label", "title_label"):
+            anchor = getattr(card, name, None)
+            if isinstance(anchor, QWidget) and anchor.isVisibleTo(card):
+                return anchor
+        return None
+
+    def _reveal_widget(self, watched) -> None:
+        """只滚到「焦点控件 + 问句上沿」都能看见的位置，不再一律滚到底。"""
+        try:
+            if watched is None or not watched.isVisibleTo(self):
+                return
+            viewport = self._scroll.viewport()
+            viewport_height = viewport.height()
+            if viewport_height <= 0:
+                return
+            content = self._content
+            bar = self._scroll.verticalScrollBar()
+            current = bar.value()
+            widget_top = watched.mapTo(content, QPoint(0, 0)).y()
+            widget_bottom = widget_top + watched.height()
+            card = self._card_for(watched)
+            anchor = self._question_anchor(card) if card is not None else None
+            if anchor is not None:
+                anchor_top = anchor.mapTo(content, QPoint(0, 0)).y()
+                low = max(0, widget_bottom - viewport_height)
+                upper = min(anchor_top, widget_top)
+                if low <= upper:
+                    target = min(max(current, low), upper)
+                    if target != current:
+                        bar.setValue(target)
+                    return
+            if watched.height() <= viewport_height:
+                if widget_top < current:
+                    bar.setValue(max(0, widget_top - 4))
+                elif widget_bottom > current + viewport_height:
+                    bar.setValue(min(bar.maximum(), widget_bottom + 4 - viewport_height))
+                return
+            self._scroll.ensureWidgetVisible(watched, 0, 4)
+        except RuntimeError:
+            pass
+
+    def _schedule_focus_reveal(self) -> None:
+        QTimer.singleShot(0, self, self._settle_focus_reveal)
+
+    def _settle_focus_reveal(self) -> None:
+        watched = self._pending_focus
+        if watched is None:
+            return
+        try:
+            if not watched.isVisibleTo(self):
+                self._pending_focus = None
+                return
+            if self._scroll.viewport().height() <= 0 or self._content.height() <= 0:
+                return
+            self._reveal_widget(watched)
+            self._pending_focus = None
+        except RuntimeError:
+            self._pending_focus = None
+
+    def _reveal_focused_in_dock(self) -> None:
+        focused = QApplication.focusWidget()
+        if focused is None or not isinstance(focused, QPushButton):
+            return
+        try:
+            if focused.isVisibleTo(self):
+                self._reveal_widget(focused)
+        except RuntimeError:
+            pass
+
     def eventFilter(self, watched, event):  # noqa: N802 - Qt API
-        if event.type() in _VISIBILITY_EVENTS:
-            self._sync_visible()
+        if watched is self._scroll.verticalScrollBar():
+            if event.type() in {QEvent.Type.Wheel, QEvent.Type.MouseButtonPress,
+                                QEvent.Type.KeyPress}:
+                self._reveal_target = None
             return False
-        if event.type() == QEvent.Type.LayoutRequest and watched is self._content:
-            # 卡片自己换高（展开预览、文案变长）也要重算：坞的高度跟着内容走。
-            self._refit_height()
+        if watched is self.parentWidget():
+            if event.type() == QEvent.Type.LayoutRequest and not self.isHidden():
+                self._refit_height()
+            return False
+        if event.type() == QEvent.Type.FocusIn and isinstance(watched, QPushButton):
+            self._pending_focus = watched
+            self._reveal_widget(watched)
+            self._schedule_focus_reveal()
+        elif event.type() == QEvent.Type.LayoutRequest and watched is self._content:
+            self._apply_fold()
+        elif (event.type() in _VISIBILITY_EVENTS and not self._folding
+              and not isinstance(watched, QPushButton)):
+            self._sync_visible()
         return False
 
 

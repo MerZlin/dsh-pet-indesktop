@@ -1536,7 +1536,8 @@ class ChatWindow(ChatWindowView, QDialog):
 
         * **单飞**：同一时刻只允许一个准备任务（第二次点击只提示，不起第二条线程）；
         * **可取消**：关窗把 `_prep_closing` 立起来并让等待立刻收手，迟到的结果丢掉；
-        * **可超时**：超过 `ATTACHMENT_PREPARE_TIMEOUT` 这一句不发并如实说原因。
+        * **可超时**：上限由附件个数算出来（`pet.prepare_wait`，不再是手写常数），
+          完成事件一到就走；到点这一句不发、原因写清等的是什么与怎么重试。
 
         返回取材结果；**None = 这一句不发**（原因已上屏，输入与附件都留着）。
         """
@@ -1555,8 +1556,9 @@ class ChatWindow(ChatWindowView, QDialog):
         if self._prep_closing:
             return None
         if outcome.payload is None:
+            retry = "，可以再按一次发送重试" if getattr(outcome, "retryable", False) else ""
             self.composer._flash_notice(
-                f"这一句没有发出去：{outcome.reason}（输入与附件都还在）")
+                f"这一句没有发出去：{outcome.reason}（输入与附件都还在{retry}）")
             return None
         payload = outcome.payload
         if payload.problems:

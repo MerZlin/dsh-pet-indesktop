@@ -89,10 +89,11 @@ def test_a_second_lease_shares_one_connection_per_profile(tmp_path):
 
             supervisor.release(first)
             assert supervisor.status()["profiles"][profile]["leases"] == 1
-            assert closes_port(profile), "还有租约时不许停服务"
+            root = tmp_path / "root"
+            assert closes_port(profile, store_root=root), "还有租约时不许停服务"
 
             supervisor.release(second)
-            wait_until(lambda: not closes_port(profile), timeout=30)
+            wait_until(lambda: not closes_port(profile, store_root=root), timeout=30)
             assert supervisor.read_state(profile) == {}
             assert identity.session_id != identity2.session_id
         finally:
@@ -217,7 +218,8 @@ def test_an_existing_endpoint_is_attached_instead_of_spawning_a_second_service(t
         server = _external_server(tmp_path, profile, script)
         supervisor = _supervisor(tmp_path)
         try:
-            attached = supervisor.acquire(profile, transport="pipe")
+            attached = supervisor.acquire(
+                profile, root=tmp_path / "root", transport="pipe")
             assert attached.mode == "attached", "端点已经在了，只许 attach，不许再起一个"
             assert attached.pid is None, "别人的进程不该被记成我们的"
             assert attached.client.hello.profile_id == profile
@@ -337,8 +339,8 @@ def test_a_spawn_after_a_dead_connection_does_not_leak_the_lease_count(tmp_path)
                 "旧租约的释放不许改动新连接的计数"
             )
             supervisor.release(fresh)
-            wait_until(lambda: not closes_port(profile), timeout=30)
-            assert not closes_port(profile), "最后一个占用退出后服务必须收口（计数没有泄漏）"
+            wait_until(lambda: not closes_port(profile, store_root=tmp_path / "root"), timeout=30)
+            assert not closes_port(profile, store_root=tmp_path / "root"), "最后一个占用退出后服务必须收口（计数没有泄漏）"
         finally:
             supervisor.close()
 
@@ -414,7 +416,7 @@ def test_reconnecting_with_a_stale_instance_expectation_is_refused(tmp_path):
         script = write_script(tmp_path, [{"text": "answer", "finishReason": "stop"}])
         server = _external_server(tmp_path, profile, script)
         try:
-            transport = NamedPipeTransport(profile, connect_timeout=20.0)
+            transport = NamedPipeTransport(profile, store_root=tmp_path / "root", connect_timeout=20.0)
             transport.start()
             try:
                 wrong = HarnessClient(transport, profile_id=profile)
@@ -429,3 +431,39 @@ def test_reconnecting_with_a_stale_instance_expectation_is_refused(tmp_path):
         finally:
             server.terminate()
             server.wait(timeout=10)
+
+
+def test_hard_killed_harness_backend_reports_exit_code_and_persisted_stderr_log(tmp_path):
+    profile = "profile:r2-hard-kill-diagnostics"
+    with isolated(tmp_path):
+        script = write_script(tmp_path, [{"text": "answer", "finishReason": "stop"}])
+        supervisor = _supervisor(tmp_path)
+        lease = None
+        try:
+            lease = supervisor.acquire(
+                profile, root=tmp_path / "root", transport="pipe",
+                script=script, approval="allow",
+            )
+            assert lease.mode == "spawned"
+            key = supervisor._instance_key(profile, tmp_path / "root")
+            with supervisor._lock:
+                process = supervisor._owned[key]
+            process.proc.kill()
+            with pytest.raises(HarnessTransportClosed) as excinfo:
+                lease.client.next_event(timeout=15)
+            message = str(excinfo.value)
+            token = supervisor._instance_token(profile, tmp_path / "root")
+            log_path = tmp_path / "state" / "diagnostics" / f"{token}.stderr.log"
+            exit_path = tmp_path / "state" / "diagnostics" / f"{token}.exit.json"
+            assert "returncode=" in message, message
+            assert str(log_path) in message, message
+            assert log_path.is_file()
+            assert json.loads(exit_path.read_text(encoding="utf-8"))["returncode"] == process.proc.returncode
+
+            lease.close()
+            lease = None
+            assert supervisor.read_state(profile) == {}
+        finally:
+            if lease is not None:
+                lease.close()
+            supervisor.close()

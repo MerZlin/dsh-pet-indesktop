@@ -194,26 +194,21 @@ def test_the_task_log_page_offers_a_real_retry_when_it_cannot_read(tmp_path, mon
         _pump_deferred()
 
 
-# ---------------------------------------------------------------- 鱼群那三条上屏通路（审查 #4）
+# ---------------------------------------------------------------- 鱼群页上屏通路（审查 #4）
 class _FishClient:
-    """鱼群页要的两份文档 + 可注入的失败（读 / 两份保存各一种）。"""
+    """鱼群页的一份文档 + 可注入的失败（读 / 保存）。"""
 
-    def __init__(self, *, document, execution, load_error=None, save_error=None):
+    def __init__(self, *, document, load_error=None, save_error=None):
         self.document = document
-        self.execution = execution
         self.load_error = load_error
         self.save_error = save_error
         self.saves = 0
 
     def load(self, namespace):
-        from pet.assistant.ai_settings_client import PAGE_EXECUTION, PAGE_MODELS
-
-        if self.load_error is not None and namespace == PAGE_MODELS:
-            raise self.load_error
         from pet.assistant.ai_settings_client import Draft
 
-        if namespace == PAGE_EXECUTION:
-            return Draft(namespace, dict(self.execution), 4)
+        if self.load_error is not None:
+            raise self.load_error
         return Draft(namespace, dict(self.document), 3)
 
     def save_with_receipt_retry(self, draft, attempts=2):
@@ -227,17 +222,16 @@ def _fish_document():
     from tests.test_assistant_fish_settings import _document
 
     document = _document()
-    document["fishSchool"] = {"enabled": False, "roles": []}
+    document["fishSchool"] = {"enabled": False}
     return document
 
 
 def _fish_widget(client):
     from pet.assistant.fish_settings import FishSettingsWidget
 
-    return FishSettingsWidget(
-        client,
-        credential_checker=lambda _doc: {},
-        on_fix=lambda *a, **k: None)
+    widget = FishSettingsWidget(client)
+    assert widget.wait_for_idle(5.0), widget.pending_text()
+    return widget
 
 
 TECHNICAL_IN_FISH = ("ConnectionRefusedError", "PermissionError", "RuntimeError",
@@ -247,7 +241,7 @@ TECHNICAL_IN_FISH = ("ConnectionRefusedError", "PermissionError", "RuntimeError"
 def test_the_fish_page_load_failure_is_human_text(tmp_path):
     """读不到鱼群配置：屏上是人话（+ 可继续动作），原文只进 tooltip/日志。"""
     exc = ConnectionRefusedError(10061, "[WinError 10061] 目标计算机积极拒绝")
-    widget = _fish_widget(_FishClient(document=_fish_document(), execution={}, load_error=exc))
+    widget = _fish_widget(_FishClient(document=_fish_document(), load_error=exc))
     try:
         said = widget.status.text()
         assert said.strip(), "读不到也要说一句"
@@ -261,14 +255,14 @@ def test_the_fish_page_load_failure_is_human_text(tmp_path):
 
 
 def test_the_fish_save_failure_is_human_text(tmp_path):
-    """两份文档保存失败：状态行不许出现异常类名/系统原文。"""
+    """保存失败：状态行不许出现异常类名/系统原文。"""
     exc = OSError(13, "denied")
-    widget = _fish_widget(_FishClient(document=_fish_document(),
-                                      execution={"workspace": {"workspaceId": "ws:one"}},
-                                      save_error=exc))
+    widget = _fish_widget(_FishClient(document=_fish_document(), save_error=exc))
     try:
         widget.school_switch.setChecked(True)
+        widget.mark_dirty()
         widget.save()
+        assert widget.wait_for_idle(5.0), widget.pending_text()
         said = widget.status.text()
         assert said.strip()
         for token in TECHNICAL_IN_FISH:
@@ -280,23 +274,8 @@ def test_the_fish_save_failure_is_human_text(tmp_path):
         widget.widget.deleteLater()
 
 
-def test_the_fish_children_save_failure_is_human_text(tmp_path):
-    """并行子任务上限那一半失败：同一套人话，不把 RuntimeError 端上屏。"""
-    widget = _fish_widget(_FishClient(document=_fish_document(),
-                                      execution={"workspace": {"workspaceId": "ws:one"}},
-                                      save_error=RuntimeError("boom")))
-    try:
-        widget.children_combo.setCurrentIndex(max(0, widget.children_combo.count() - 1))
-        widget.save()
-        said = widget.status.text()
-        for token in TECHNICAL_IN_FISH + ("boom",):
-            assert token not in said, (token, said)
-    finally:
-        widget.widget.deleteLater()
-
-
 def test_no_fish_status_line_formats_an_exception_directly():
-    """源码级守卫：鱼群页不许再出现 `...：{exc}` / `FISH_READ_FAILED.format(error=exc)` 这类拼法。"""
+    """源码级守卫：鱼群页不许再出现 `...：{exc}` 这类把异常原文拼上屏的写法。"""
     import os as _os
 
     path = _os.path.join(_os.path.dirname(__file__), "..", "pet", "assistant", "fish_settings.py")
@@ -308,8 +287,6 @@ def test_no_fish_status_line_formats_an_exception_directly():
                 continue
             if "_show_status(" in line and ("{exc}" in line or "{error}" in line):
                 offenders.append(f"{number}: {stripped}")
-            if "FISH_READ_FAILED" in line and "error=" in line and "human_error" not in line:
-                offenders.append(f"{number}: {stripped}")
             if "保存失败：" in line and ("{exc}" in line or "{error}" in line):
                 offenders.append(f"{number}: {stripped}")
     assert offenders == [], offenders
@@ -317,41 +294,27 @@ def test_no_fish_status_line_formats_an_exception_directly():
 
 # ---------------------------------------------- 诊断的**生命周期**（复审第三轮 #4）
 class _SlotClient:
-    """按槽位注入失败：`load(PAGE_MODELS)` / `load(PAGE_EXECUTION)` / 两次保存。
+    """按槽位注入失败：`load` 读失败 / 保存失败；保存成功返回真 `SaveResult`。"""
 
-    保存成功时返回一个真的 `SaveResult`（`committed=True`），因为"保存成功"正是复审点名
-    的那一步：它不该把仍然成立的读取诊断一起清掉。
-    """
-
-    def __init__(self, *, document=None, execution=None,
-                 models_load_error=None, execution_load_error=None,
-                 save_error=None, fail_execution_load_times=0,
-                 execution_load_always_fails=False):
+    def __init__(self, *, document=None, models_load_error=None, save_error=None,
+                 fail_load_times=None):
         from tests.test_assistant_fish_settings import _document
 
         self.document = document if document is not None else _document()
-        self.document["fishSchool"] = {"enabled": False, "roles": []}
-        self.execution = execution or {"workspace": {"workspaceId": "ws:one"}}
+        self.document["fishSchool"] = {"enabled": False}
         self.models_load_error = models_load_error
-        self.execution_load_error = execution_load_error
         self.save_error = save_error
-        self.fail_execution_load_times = int(fail_execution_load_times)
-        #: 一直读不到（复审那个场景：保存虽然成功，子项那一路**并没有被解决**）。
-        self.execution_load_always_fails = bool(execution_load_always_fails)
+        self.fail_load_times = fail_load_times
 
     def load(self, namespace):
-        from pet.assistant.ai_settings_client import PAGE_EXECUTION, PAGE_MODELS, Draft
+        from pet.assistant.ai_settings_client import PAGE_MODELS, Draft
 
-        if namespace == PAGE_EXECUTION:
-            if self.execution_load_always_fails:
-                raise self.execution_load_error or RuntimeError("一直读不到")
-            if self.fail_execution_load_times > 0:
-                self.fail_execution_load_times -= 1
-                if self.execution_load_error is not None:
-                    raise self.execution_load_error
-            return Draft(namespace, dict(self.execution), 4)
         if self.models_load_error is not None:
-            raise self.models_load_error
+            if self.fail_load_times is None:
+                raise self.models_load_error
+            if self.fail_load_times > 0:
+                self.fail_load_times -= 1
+                raise self.models_load_error
         return Draft(namespace, dict(self.document), 3)
 
     def save_with_receipt_retry(self, draft, attempts=2):
@@ -366,63 +329,47 @@ class _SlotClient:
 def _fish_widget_slot(client):
     from pet.assistant.fish_settings import FishSettingsWidget
 
-    return FishSettingsWidget(client, credential_checker=lambda _doc: {},
-                              on_fix=lambda *a, **k: None)
-
-
-def test_a_failed_children_read_stays_visible_after_a_successful_save(tmp_path):
-    """复审点名的跨步场景：读子项失败 → 改一项并保存成功 → 原始诊断仍可查。"""
-    from pet.assistant import fish_catalog  # noqa: F401  (保持与其它用例同一套 import)
-
-    client = _SlotClient(
-        execution_load_error=ConnectionRefusedError(10061, "[WinError 10061] 拒绝"),
-        execution_load_always_fails=True)
-    widget = _fish_widget_slot(client)
-    try:
-        assert "WinError 10061" in widget.status.toolTip(), widget.status.toolTip()
-        assert "ConnectionRefusedError" not in widget.status.text()
-
-        widget.school_switch.setChecked(True)
-        widget.save()          # 两份都成功（保存成功会重读，但子项那一路仍然读不到）
-        said = widget.status.text()
-        assert "保存" in said or "已保存" in said, said
-        assert "WinError 10061" in widget.status.toolTip(), (
-            "保存成功把仍然成立的读取诊断一起清了：%r" % widget.status.toolTip())
-        assert "ConnectionRefusedError" in widget.status.toolTip()
-    finally:
-        widget.widget.deleteLater()
+    widget = FishSettingsWidget(client)
+    assert widget.wait_for_idle(5.0), widget.pending_text()
+    return widget
 
 
 def test_a_successful_reload_is_what_clears_the_read_diagnosis(tmp_path):
-    """只有**真的重读成功**才清读取诊断（保存成功不算）。"""
+    """只有**真的重读成功**才清读取诊断。"""
     client = _SlotClient(
-        execution_load_error=OSError(10061, "[WinError 10061] 拒绝"),
-        fail_execution_load_times=1)       # 第一次读失败，之后能读到
+        models_load_error=OSError(10061, "[WinError 10061] 拒绝"),
+        fail_load_times=1)       # 第一次读失败，之后能读到
     widget = _fish_widget_slot(client)
     try:
         assert "WinError 10061" in widget.status.toolTip()
 
         widget.reload(force=True)          # 真的重读一次（这回成功）
+        assert widget.wait_for_idle(5.0), widget.pending_text()
         assert "WinError" not in widget.status.toolTip(), widget.status.toolTip()
         assert widget.status.toolTip() == ""
     finally:
         widget.widget.deleteLater()
 
 
-def test_a_save_failure_does_not_erase_or_borrow_the_read_diagnosis(tmp_path):
-    """保存失败与读取失败各记各的 detail：两份原文都在，人话也不串。"""
+def test_a_save_failure_keeps_its_own_diagnosis_beside_the_read_one(tmp_path):
+    """读失败后重读成功、再保存失败：两条原文不串，人话也不出现异常类名。"""
     client = _SlotClient(
-        execution_load_error=ConnectionRefusedError(10061, "[WinError 10061] 读不到子项"),
-        fail_execution_load_times=1,
+        models_load_error=ConnectionRefusedError(10061, "[WinError 10061] 读不到"),
         save_error=PermissionError(13, "[Errno 13] 写不进去"))
     widget = _fish_widget_slot(client)
     try:
+        assert "WinError 10061" in widget.status.toolTip()
+        # 第二次 reload 仍失败；先让读成功再测保存失败
+        client.models_load_error = None
+        widget.reload(force=True)
+        assert widget.wait_for_idle(5.0), widget.pending_text()
         widget.school_switch.setChecked(True)
-        widget.save()                      # 保存失败
+        widget.mark_dirty()
+        widget.save()
+        assert widget.wait_for_idle(5.0), widget.pending_text()
         tip = widget.status.toolTip()
         said = widget.status.text()
-        assert "WinError 10061" in tip, tip
         assert "Errno 13" in tip, tip
-        assert "ConnectionRefusedError" not in said and "PermissionError" not in said, said
+        assert "PermissionError" not in said, said
     finally:
         widget.widget.deleteLater()

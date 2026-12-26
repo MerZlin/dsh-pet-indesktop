@@ -21,7 +21,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from pet.scheduler import engine, model, service as service_module, store, timeline
+from pet.scheduler import audit, engine, model, service as service_module, store, timeline
 from tests.scheduler_harness import (
     FakeConfirmer,
     FakeDelivery,
@@ -726,3 +726,320 @@ def test_an_old_state_without_the_detail_field_still_loads(qt_app, tmp_path):
         assert row["state"] == model.STATE_ENABLED
     finally:
         reloaded.stop()
+
+
+# ---------------------------------------------------------------- goal 失败终态审计
+
+GOAL_FAILURE_CODES = ("goal_unavailable", "goal_submit_failed", "goal_submit_error")
+
+
+def _goal_task(harness):
+    return harness.add_task(
+        kind="every",
+        schedule={"period_s": 300},
+        action={"class": "goal", "goal_id": "goal-abc123"},
+    )
+
+
+@pytest.mark.parametrize("code", GOAL_FAILURE_CODES)
+def test_goal_failure_codes_are_written_to_occurrence_end_audit_once(qt_app, tmp_path, code):
+    harness = Harness(tmp_path)
+    task = _goal_task(harness)
+    planned = timeline.format_iso_utc(harness.clock())
+    harness.service._record_end(  # noqa: SLF001 - 真服务的唯一终态出口
+        task,
+        "occ-goal",
+        planned,
+        engine.END_FAILED,
+        code,
+        fsync=False,
+        now=harness.clock(),
+        detail="submit_refused",
+    )
+    ends = [
+        record for record in _audit_events(harness.service)
+        if record.get("event") == audit.EVENT_OCCURRENCE_END
+    ]
+    assert [(record["status"], record["code"]) for record in ends] == [("failed", code)]
+    assert harness.service.runtime_of(task["task_id"])["fail_streak"] == 1
+
+
+def test_audit_failure_does_not_double_count_fail_streak(qt_app, tmp_path, monkeypatch):
+    harness = Harness(tmp_path)
+    task = _goal_task(harness)
+    planned = timeline.format_iso_utc(harness.clock())
+    monkeypatch.setattr(
+        harness.service._store, "append_audit", lambda line: False  # noqa: SLF001
+    )
+    harness.service._record_end(  # noqa: SLF001
+        task,
+        "occ-goal",
+        planned,
+        engine.END_FAILED,
+        "tool_error",
+        fsync=False,
+        now=harness.clock(),
+    )
+    assert harness.service.runtime_of(task["task_id"])["fail_streak"] == 1
+
+
+@pytest.mark.parametrize("code", GOAL_FAILURE_CODES)
+def test_five_consecutive_goal_failures_pause_exactly_at_five(qt_app, tmp_path, code):
+    harness = Harness(tmp_path)
+    task = _goal_task(harness)
+    base = harness.clock()
+    for index in range(4):
+        harness.service._record_end(  # noqa: SLF001
+            task,
+            f"occ-{index}",
+            timeline.format_iso_utc(base + timedelta(seconds=300 * index)),
+            engine.END_FAILED,
+            code,
+            fsync=False,
+            now=base + timedelta(seconds=300 * index),
+        )
+        runtime = harness.service.runtime_of(task["task_id"])
+        assert runtime["fail_streak"] == index + 1
+        assert harness.service.task_by_id(task["task_id"])["state"] == model.STATE_ENABLED
+
+    harness.service._record_end(  # noqa: SLF001
+        task,
+        "occ-4",
+        timeline.format_iso_utc(base + timedelta(seconds=1200)),
+        engine.END_FAILED,
+        code,
+        fsync=False,
+        now=base + timedelta(seconds=1200),
+    )
+    runtime = harness.service.runtime_of(task["task_id"])
+    assert runtime["fail_streak"] == 0
+    assert runtime["paused_reason"] == "fail_streak"
+    assert harness.service.task_by_id(task["task_id"])["state"] == model.STATE_PAUSED
+    assert _count(harness.service, audit.EVENT_OCCURRENCE_END, status="failed", code=code) == 5
+
+
+def test_goal_success_resets_streak_and_other_failure_still_counts_once(qt_app, tmp_path):
+    harness = Harness(tmp_path)
+    task = _goal_task(harness)
+    base = harness.clock()
+    harness.service._record_end(  # noqa: SLF001
+        task, "occ-0", timeline.format_iso_utc(base), engine.END_FAILED, "exec_failed",
+        fsync=False, now=base,
+    )
+    assert harness.service.runtime_of(task["task_id"])["fail_streak"] == 1
+    harness.service._record_end(  # noqa: SLF001
+        task, "occ-1", timeline.format_iso_utc(base), engine.END_DELIVERED, "ok",
+        fsync=False, now=base,
+    )
+    assert harness.service.runtime_of(task["task_id"])["fail_streak"] == 0
+    assert _count(harness.service, audit.EVENT_OCCURRENCE_END, status="delivered", code="ok") == 1
+
+
+# ---------------------------------------------------------------- goal 投递真实动作 + 服务终态
+
+def _install_goal_submit(harness, submit):
+    harness.service._goal_submit = submit  # noqa: SLF001 - 注入装配面
+    harness.service._goal = None  # noqa: SLF001 - 让服务用新的投递口重建真实动作
+    return harness
+
+
+def _dispatch_goal(harness, task, *, key: str, now=None):
+    service = harness.service
+    moment = now or harness.clock()
+    decision = engine.Decision(
+        task_id=task["task_id"],
+        key=key,
+        planned_utc=timeline.format_iso_utc(moment),
+        dispatch=engine.DECISION_DISPATCH_GOAL,
+        late_s=0,
+    )
+    service._dispatch_occurrence(  # noqa: SLF001 - 真实派发路径：真实 HarnessGoalAction
+        task, decision, moment, engine.presence_snapshot()
+    )
+    return decision
+
+
+def _goal_end_records(service):
+    return [
+        record for record in _audit_events(service)
+        if record.get("event") == audit.EVENT_OCCURRENCE_END
+    ]
+
+
+def test_goal_prewrite_failure_is_failed_audited_and_counted_once(qt_app, tmp_path):
+    from pet.scheduler.goal_submit import make_goal_submit
+
+    harness = Harness(tmp_path)
+    task = _goal_task(harness)
+    submit = make_goal_submit(type("App", (), {})())  # 没有助手连接 = 写前不可用
+    _install_goal_submit(harness, submit)
+    _dispatch_goal(harness, task, key="occ-prewrite")
+
+    ends = _goal_end_records(harness.service)
+    assert [(record["status"], record["code"]) for record in ends] == [
+        ("failed", "goal_submit_failed")
+    ]
+    assert ends[0]["detail"] == "goal_unavailable"
+    assert harness.service.runtime_of(task["task_id"])["fail_streak"] == 1
+
+
+def test_goal_explicit_refusal_is_failed_audited_and_counted_once(qt_app, tmp_path):
+    harness = Harness(tmp_path)
+    task = _goal_task(harness)
+    _install_goal_submit(
+        harness,
+        lambda goal_id, window, *, timeout_s: (False, "goal_not_active", ""),
+    )
+    _dispatch_goal(harness, task, key="occ-refused")
+
+    ends = _goal_end_records(harness.service)
+    assert [(record["status"], record["code"]) for record in ends] == [
+        ("failed", "goal_submit_failed")
+    ]
+    assert ends[0]["detail"] == "goal_not_active"
+    assert harness.service.runtime_of(task["task_id"])["fail_streak"] == 1
+
+
+def test_goal_explicit_rpc_rejection_is_failed_audited_and_counted_once(qt_app, tmp_path):
+    from pet.harness_client.errors import HarnessRpcError
+
+    def reject(goal_id, window, *, timeout_s):
+        raise HarnessRpcError(-32602, "invalid_params", "goal is not active")
+
+    harness = Harness(tmp_path)
+    task = _goal_task(harness)
+    _install_goal_submit(harness, reject)
+    _dispatch_goal(harness, task, key="occ-rpc-reject")
+
+    ends = _goal_end_records(harness.service)
+    assert [(record["status"], record["code"]) for record in ends] == [
+        ("failed", "goal_submit_error")
+    ]
+    assert ends[0]["detail"] == "HarnessRpcError"
+    assert harness.service.runtime_of(task["task_id"])["fail_streak"] == 1
+
+
+def test_goal_post_write_timeout_is_outcome_unknown_audited_without_fail_streak(
+    qt_app, tmp_path
+):
+    from pet.harness_client.errors import HarnessTimeout
+
+    def timeout(goal_id, window, *, timeout_s):
+        raise HarnessTimeout("goal.submitWindow did not answer in time")
+
+    harness = Harness(tmp_path)
+    task = _goal_task(harness)
+    _install_goal_submit(harness, timeout)
+    _dispatch_goal(harness, task, key="occ-timeout")
+
+    ends = _goal_end_records(harness.service)
+    assert [(record["status"], record["code"]) for record in ends] == [
+        ("outcome_unknown", "goal_outcome_unknown")
+    ]
+    assert ends[0]["detail"] == "HarnessTimeout"
+    runtime = harness.service.runtime_of(task["task_id"])
+    assert runtime["last_end"]["status"] == "outcome_unknown"
+    assert runtime["last_end"]["code"] == "goal_outcome_unknown"
+    assert runtime["fail_streak"] == 0
+    assert harness.service.task_by_id(task["task_id"])["state"] == model.STATE_ENABLED
+    row = next(item for item in harness.service.snapshot() if item["task_id"] == task["task_id"])
+    assert row["badge"] == "!"
+    assert "无法确认目标是否已受理" in row["last_end_text"]
+    assert any("结果未知" in text for text in harness.delivery.bubbles)
+
+
+def test_goal_post_write_transport_closed_is_outcome_unknown_without_fail_streak(
+    qt_app, tmp_path
+):
+    from pet.harness_client.errors import HarnessTransportClosed
+
+    def closed(goal_id, window, *, timeout_s):
+        raise HarnessTransportClosed("the harness closed the connection")
+
+    harness = Harness(tmp_path)
+    task = _goal_task(harness)
+    _install_goal_submit(harness, closed)
+    _dispatch_goal(harness, task, key="occ-closed")
+
+    ends = _goal_end_records(harness.service)
+    assert [(record["status"], record["code"]) for record in ends] == [
+        ("outcome_unknown", "goal_outcome_unknown")
+    ]
+    assert ends[0]["detail"] == "HarnessTransportClosed"
+    assert harness.service.runtime_of(task["task_id"])["fail_streak"] == 0
+
+
+def test_five_consecutive_goal_timeouts_stay_enabled_and_audit_all_unknown(qt_app, tmp_path):
+    from pet.harness_client.errors import HarnessTimeout
+
+    def timeout(goal_id, window, *, timeout_s):
+        raise HarnessTimeout("goal.submitWindow did not answer in time")
+
+    harness = Harness(tmp_path)
+    task = _goal_task(harness)
+    _install_goal_submit(harness, timeout)
+    base = harness.clock()
+    for index in range(5):
+        moment = base + timedelta(seconds=300 * (index + 1))
+        harness.clock.moment = moment
+        _dispatch_goal(harness, task, key=f"occ-timeout-{index}", now=moment)
+        runtime = harness.service.runtime_of(task["task_id"])
+        assert runtime["fail_streak"] == 0
+        assert harness.service.task_by_id(task["task_id"])["state"] == model.STATE_ENABLED
+    ends = _goal_end_records(harness.service)
+    assert [(record["status"], record["code"]) for record in ends] == [
+        ("outcome_unknown", "goal_outcome_unknown")
+    ] * 5
+    assert harness.service.runtime_of(task["task_id"])["paused_reason"] == ""
+
+
+def test_five_consecutive_goal_refusals_pause_exactly_at_five_via_real_action(qt_app, tmp_path):
+    harness = Harness(tmp_path)
+    task = _goal_task(harness)
+    _install_goal_submit(
+        harness,
+        lambda goal_id, window, *, timeout_s: (False, "goal_not_active", ""),
+    )
+    base = harness.clock()
+    for index in range(4):
+        moment = base + timedelta(seconds=300 * (index + 1))
+        harness.clock.moment = moment
+        _dispatch_goal(harness, task, key=f"occ-refused-{index}", now=moment)
+        runtime = harness.service.runtime_of(task["task_id"])
+        assert runtime["fail_streak"] == index + 1
+        assert harness.service.task_by_id(task["task_id"])["state"] == model.STATE_ENABLED
+
+    moment = base + timedelta(seconds=1500)
+    harness.clock.moment = moment
+    _dispatch_goal(harness, task, key="occ-refused-4", now=moment)
+    runtime = harness.service.runtime_of(task["task_id"])
+    assert runtime["fail_streak"] == 0
+    assert runtime["paused_reason"] == "fail_streak"
+    assert harness.service.task_by_id(task["task_id"])["state"] == model.STATE_PAUSED
+    assert len([record for record in _goal_end_records(harness.service)
+                if (record["status"], record["code"]) == ("failed", "goal_submit_failed")]) == 5
+
+
+def test_goal_success_after_failure_audits_delivered_and_resets_streak(qt_app, tmp_path):
+    harness = Harness(tmp_path)
+    task = _goal_task(harness)
+    _install_goal_submit(
+        harness,
+        lambda goal_id, window, *, timeout_s: (False, "goal_not_active", ""),
+    )
+    _dispatch_goal(harness, task, key="occ-failed")
+    assert harness.service.runtime_of(task["task_id"])["fail_streak"] == 1
+
+    _install_goal_submit(
+        harness,
+        lambda goal_id, window, *, timeout_s: (True, "ok", "queued"),
+    )
+    _dispatch_goal(harness, task, key="occ-ok")
+    runtime = harness.service.runtime_of(task["task_id"])
+    assert runtime["fail_streak"] == 0
+    assert runtime["last_end"]["status"] == "delivered"
+    ends = _goal_end_records(harness.service)
+    assert [(record["status"], record["code"]) for record in ends] == [
+        ("failed", "goal_submit_failed"),
+        ("delivered", "ok"),
+    ]

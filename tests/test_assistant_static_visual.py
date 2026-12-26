@@ -92,10 +92,11 @@ def test_the_welcome_block_is_centred_inside_the_content_column(tmp_path, width,
         print(f"{width}x{height}: holder={holder_left}..{holder_right} axis={left_axis}..{right_axis}")
         assert abs(gap_left - gap_right) <= 2, (width, height, gap_left, gap_right)
         assert gap_left > 0 or holder.width() >= (right_axis - left_axis), (gap_left, holder.width())
-        # 块内左对齐：头像在标题左边，标题左缘 == 块内第一列
-        avatar_x = empty.avatar.mapTo(empty, QPoint()).x()
+        # 小印记在标题上方，与文字共用一条左轴，不再横向抢占首屏。
+        avatar_x = empty.sigil.mapTo(empty, QPoint()).x()
         title_x = empty.title.mapTo(empty, QPoint()).x()
-        assert avatar_x < title_x
+        assert avatar_x == title_x
+        assert empty.sigil.mapTo(empty, QPoint()).y() < empty.title.mapTo(empty, QPoint()).y()
         # 三档都不许被裁：块的整高在视口里
         viewport = panel.empty_page.viewport()
         bottom = holder.mapTo(viewport, holder.rect().bottomLeft()).y()
@@ -162,7 +163,7 @@ def test_the_new_session_button_is_light_but_reachable(tmp_path):
         from PySide6.QtCore import Qt
 
         assert button.focusPolicy() != Qt.FocusPolicy.NoFocus, "新对话拿不到键盘焦点"
-        assert button.font().pixelSize() in (13,), button.font().pixelSize()
+        assert button.font().pixelSize() == theme.RAIL_TITLE_PX == 14, button.font().pixelSize()
     finally:
         panel.close()
         panel.deleteLater()
@@ -170,20 +171,20 @@ def test_the_new_session_button_is_light_but_reachable(tmp_path):
 
 
 def test_the_rail_rows_share_one_type_scale_and_hover_layer(tmp_path):
-    """会话行/搜索/底部入口同一把尺：13px、悬停是表面洗色、选中的行才用 SOFT。"""
+    """会话行/搜索/底部入口同一把尺：14px、悬停是表面洗色、选中的行才用 SOFT。"""
     panel, _service, _config = _empty_panel(tmp_path, 1440, 900)
     try:
         row = _block("QLineEdit#assistant-session-search")
-        assert row.get("font-size") == "13px", row
+        assert row.get("font-size") == "14px", row
         for name in ("QPushButton#assistant-rail-settings", "QPushButton#assistant-rail-task-log"):
             rule = _block(name)
             if rule:
-                assert rule.get("font-size") == "13px", (name, rule)
+                assert rule.get("font-size") == "14px", (name, rule)
                 assert rule.get("background", "transparent") == "transparent", (name, rule)
         delegate = panel.sidebar.session_list.itemDelegate()
         title_font = delegate.title_font(panel.font())
-        assert title_font.pixelSize() == theme.RAIL_TITLE_PX == 13, title_font.pixelSize()
-        assert panel.sidebar.width() >= theme.SETTINGS_NAV_WIDTH
+        assert title_font.pixelSize() == theme.RAIL_TITLE_PX == 14, title_font.pixelSize()
+        assert panel.sidebar.width() == 64
     finally:
         panel.close()
         panel.deleteLater()
@@ -315,7 +316,7 @@ def test_the_tool_row_is_one_line_with_the_status_at_the_tail():
 # ------------------------------------------------------------ 5. 按钮阶梯
 def test_the_button_ladder_and_states_are_one_language():
     """32 圆键 / 24 行尾 / 28 卡内；hover 是表面洗色，选中才 SOFT；都有 focus 与 disabled。"""
-    assert theme.COMPOSER_HEIGHT == 56
+    assert theme.COMPOSER_HEIGHT == 96
     send = _block("QPushButton#assistant-send")
     attach = _block("QPushButton#assistant-attach")
     # 32px 圆键：半径 = 半高 16，发送与附件同一支（本批把 11 这个散值收掉）
@@ -332,6 +333,16 @@ def test_the_button_ladder_and_states_are_one_language():
         assert _block(selector), selector
     focus = _block(f"{prefix}:focus")
     assert focus.get("border", "").upper().endswith(theme.PRIMARY.upper()), focus
+
+
+def test_the_composer_model_name_uses_the_auxiliary_type_scale(tmp_path):
+    panel, _service, _config = _panel(tmp_path)
+    try:
+        assert panel.status_label.font().pixelSize() == theme.AUX_PX
+        assert panel.status_label.font().pixelSize() < panel.input.font().pixelSize()
+    finally:
+        panel.close()
+        panel.deleteLater()
 
 
 # ------------------------------------------------------------ 6. 队列 ✕ 的热区
@@ -378,34 +389,22 @@ def test_the_queue_remove_key_has_a_24px_hit_target(tmp_path):
 
 # ------------------------------------------- 6. 空态的两列轴（2026-11-22 设计 §3）
 @pytest.mark.parametrize(("width", "height"), [(1440, 900), (940, 680), (860, 580)])
-def test_the_empty_state_has_two_columns_not_four(tmp_path, width, height):
-    """头像一列、文字一列：标题与说明落在同一条竖轴上（设计 §3）。
-
-    改前一块空态上有四条竖轴：头像 638、建议图标 648、建议文字 675、标题 718。读者看不到
-    "这是一段话"，只看到四段各自起排的短文字。2026-11-24 之后空态默认**没有建议行**
-    （§3.5），所以这里钉两件事：默认这一屏只剩两条轴；一旦有行（模型没连上那一条、
-    或注入的示例行），行的**文字**也落在这条轴上，装饰图标让出头像那一栏。
-    """
+def test_the_empty_state_keeps_work_and_command_entries_on_one_reading_axis(tmp_path, width, height):
+    """小印记、标题和说明同轴；少量真实入口可见，键盘提示不抢正文。"""
     panel, _service, _config = _empty_panel(tmp_path, width, height)
     try:
         assert panel.empty_state_visible()
         empty = panel.empty_state
         text_axis = empty.title.mapTo(empty, QPoint()).x()
-        assert empty.hint.mapTo(empty, QPoint()).x() == text_axis, (width, "说明不同轴")
-        avatar_axis = empty.avatar.mapTo(empty, QPoint()).x()
-        assert avatar_axis < text_axis
-        # 默认一屏：没有建议行（§3.5），所以那两条轴也一并消失
-        assert empty.suggestions == [], (width, "默认空态不该摆建议阵")
-        # 有行时（注入一组示例）：文字仍在标题那条轴上，装饰图标留在头像那一栏
-        empty.apply_capabilities(intents=cards_mod.EMPTY_INTENTS)
-        _pump()
-        assert empty.suggestions, (width, "注入之后应该有行")
+        assert empty.hint.isHidden()
+        assert empty.sigil.mapTo(empty, QPoint()).x() == text_axis
+        assert empty.sigil.height() <= 96
+        assert len(empty.suggestions) >= 2, (width, "空态必须有真实可执行入口")
+        assert "Tab" in panel.input.toolTip()
         for row in empty.suggestions:
-            assert row.title_label.mapTo(empty, QPoint()).x() == text_axis, (
-                width, row.title(), row.title_label.mapTo(empty, QPoint()).x())
-            assert row.detail_label.mapTo(empty, QPoint()).x() > text_axis
-        assert empty.suggestions[0].icon_block.mapTo(empty, QPoint()).x() > avatar_axis
-        assert empty.suggestions[0].icon_block.mapTo(empty, QPoint()).x() < text_axis
+            assert row.isVisibleTo(empty)
+            assert row.accessibleName()
+            assert row.detail_label.isHidden() and row.toolTip() == row.detail()
     finally:
         panel.close()
         panel.deleteLater()

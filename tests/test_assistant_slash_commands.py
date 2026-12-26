@@ -44,7 +44,9 @@ KERNEL = ROOT / "pet" / "assistant" / "commands.py"
 #: 证据与"为什么只做这两条、拒了另外六条"：`.scratch/wave3/P9-COMMANDS-AND-AVAILABILITY.md` §1.2。
 EXPECTED_NAMES = (
     "new", "clear", "history", "settings", "task",
-    "attach", "stop", "retry", "model", "undo", "plan", "remember", "workspace", "help",
+    "attach", "stop", "retry", "model", "undo", "plan", "remember", "workspace",
+    "effort", "mode", "resume", "fork", "rewind", "compact", "goal", "locale",
+    "expert", "workflow", "btw", "help",
 )
 
 
@@ -389,12 +391,18 @@ def test_prefix_ranks_above_substring_and_subsequence():
     from pet.assistant.commands import suggest
 
     names = [c.spec.name for c in suggest("a")]
-    assert names == ["attach", "clear", "task", "plan", "workspace"], names
-    # attach 是**前缀**档；clear/task/plan/workspace 都只是"里面有 a"的**子串**档
-    # （同分），同档之间由声明顺序决定先后（新命令声明在最后，所以它垫底）。
+    assert names == [
+        "attach", "clear", "task", "plan", "workspace", "compact", "goal", "locale",
+        "effort",
+    ], names
+    # attach 是**前缀**档；compact/goal/locale 是命令名子串档；effort 只有别名
+    # variant 命中子串（别名档低于命令名档，所以排在最后）。
     scores = {c.spec.name: c.score for c in suggest("a")}
     assert scores["attach"] > scores["clear"], scores
-    assert scores["clear"] == scores["task"] == scores["plan"] == scores["workspace"], scores
+    same = [scores[name] for name in (
+        "clear", "task", "plan", "workspace", "compact", "goal", "locale")]
+    assert len(set(same)) == 1, scores
+    assert scores["effort"] < scores["compact"], scores
 
     # 新进场的两条都不许挤进 `/n` 的头部：`/new` 仍是第一名（它是名字前缀档，
     # 其余命中 `n` 的都只是子串/子序列档）。
@@ -407,7 +415,7 @@ def test_prefix_ranks_above_substring_and_subsequence():
     assert ranked == ["history", "settings"], ranked
     assert suggest("is")[0].score > suggest("is")[1].score
 
-    assert [c.spec.name for c in suggest("cl")] == ["clear"]
+    assert [c.spec.name for c in suggest("cl")] == ["clear", "locale"]
 
 
 def test_alias_and_title_are_searchable():
@@ -675,10 +683,14 @@ def test_availability_defaults_to_always_and_only_new_has_a_real_hook():
 
     idle = CommandState()
     busy = CommandState(busy=True)
-    assert all(spec.available(idle) == "" for spec in BUILTIN_SPECS), (
-        "空闲时十四条命令全都得用得了（默认钩子返回空串 = 能用）")
+    idle_greyed = {spec.name for spec in BUILTIN_SPECS if spec.available(idle)}
+    assert idle_greyed == {"expert", "workflow"}, (
+        f"空闲时只有没有运行时的两条该灰，实际：{sorted(idle_greyed)}")
+    assert all(spec.available(idle) == "" for spec in BUILTIN_SPECS
+               if spec.name not in idle_greyed), "其余声明命令空闲时都得用得了"
     greyed = {spec.name for spec in BUILTIN_SPECS if spec.available(busy)}
-    assert greyed == {"new"}, f"忙时只该灰掉 /new，实际：{sorted(greyed)}"
+    assert greyed == {"new", "resume", "compact", "expert", "workflow"}, (
+        f"忙时应灰掉 /new /resume /compact 与两条常灰命令，实际：{sorted(greyed)}")
 
 
 def test_the_busy_copy_is_one_constant_for_both_layers():
@@ -754,15 +766,16 @@ def test_suggest_marks_the_disabled_candidates_and_nothing_else():
     """
     from pet.assistant.commands import BUILTIN_SPECS, CommandState, suggest
 
-    idle = suggest("")
-    assert all(candidate.disabled == "" for candidate in idle)
-    assert all(candidate.unavailable is False for candidate in idle)
+    idle = suggest("", state=CommandState())
+    idle_disabled = {c.name: c.disabled for c in idle if c.disabled}
+    assert set(idle_disabled) == {"expert", "workflow"}, idle_disabled
+    assert all(c.disabled == idle_disabled.get(c.name, "") for c in idle)
 
     busy = suggest("", state=CommandState(busy=True))
     assert [c.name for c in busy] == [spec.name for spec in BUILTIN_SPECS]
     assert [c.score for c in busy] == [c.score for c in idle]
     disabled = {c.name: c.disabled for c in busy if c.disabled}
-    assert set(disabled) == {"new"}, disabled
+    assert set(disabled) == {"new", "resume", "compact", "expert", "workflow"}, disabled
     assert "还在运行" in disabled["new"]
 
     # 搜索路径同样只填 disabled，不改排序（打 /n 时 /new 仍是第一条）。
@@ -969,12 +982,13 @@ def test_every_kind_and_status_code_is_declared():
     """`KINDS` / `STATUSES` 这两个元组是值域的**唯一声明**：解析与派发返回的每个码都必须在里面。
 
     这条守卫的作用不是"证明现在对"，而是防两件事：① 有人新增一个结局码却忘了登记（界面按码
-    分支就会掉进 else）；② 有码只存在于文档里、实际再也走不到（死枚举）。所以这里把七种结局
-    全部**真的走一遍**，并要求覆盖到的集合与声明集合**相等**。
+    分支就会掉进 else）；② 有码只存在于文档里、实际再也走不到（死枚举）。所以这里把全部结局
+    都**真的走一遍**，并要求覆盖到的集合与声明集合**相等**。
 
     （2026-10-31 SLASH-3 改写：原文走七种、`STATUS_UNAVAILABLE` 还不存在。声明面新增第
     八种结局码「现在用不了」（`available(state)` 判定），这条用例必须把它也真的走一遍——
-    否则新码正是它要防的那种"只存在于文档里"的码。断言仍要求集合**相等**，不是放宽。）
+    否则新码正是它要防的那种"只存在于文档里"的码。断言仍要求集合**相等**，不是放宽。
+    后续新增 `STATUS_NEEDS_ARGUMENT` 时同一条判据照旧：必须真的走到。）
     """
     from pet.assistant import commands as kernel
 
@@ -991,6 +1005,7 @@ def test_every_kind_and_status_code_is_declared():
         registry.invoke(registry.parse("/")).status,                 # incomplete
         registry.invoke(registry.parse("/nw")).status,               # unknown
         registry.invoke(registry.parse("/new")).status,              # executed
+        registry.invoke(registry.parse("/remember")).status,         # needs_argument
         unbound.invoke(unbound.parse("/new")).status,                # unbound
         registry.invoke(registry.parse("/clear")).status,            # needs_confirm
         boom.invoke(boom.parse("/new")).status,                      # failed
@@ -1021,3 +1036,150 @@ def test_the_kernel_imports_no_qt_and_no_panel():
     assert done.returncode == 0, done.stderr
     assert "qt=-" in done.stdout, f"命令内核把 Qt 拉进来了：{done.stdout}"
     assert "panel=False" in done.stdout, f"命令内核把面板拉进来了：{done.stdout}"
+
+
+
+# --------------------------------------------------------------------------- 分组元数据
+
+
+#: 每条内置命令的稳定分组（界面与 /help 的唯一来源是 `CommandSpec.group`）。
+EXPECTED_GROUPS = {
+    "new": "会话",
+    "clear": "会话",
+    "history": "会话",
+    "settings": "本地控制",
+    "task": "任务",
+    "attach": "本地控制",
+    "stop": "任务",
+    "retry": "任务",
+    "model": "本地控制",
+    "undo": "任务",
+    "plan": "任务",
+    "remember": "辅助",
+    "workspace": "本地控制",
+    "effort": "本地控制",
+    "mode": "本地控制",
+    "resume": "会话",
+    "fork": "会话",
+    "rewind": "任务",
+    "compact": "任务",
+    "goal": "任务",
+    "locale": "本地控制",
+    "expert": "辅助",
+    "workflow": "辅助",
+    "btw": "辅助",
+    "help": "辅助",
+}
+
+
+def test_every_command_declares_a_stable_group():
+    """分组是声明的一部分：四条稳定分组，逐条命令归属固定。"""
+    from pet.assistant import commands as kernel
+
+    assert kernel.GROUPS == ("本地控制", "会话", "任务", "辅助")
+    assert {spec.name: spec.group for spec in kernel.BUILTIN_SPECS} == EXPECTED_GROUPS
+    assert {spec.group for spec in kernel.BUILTIN_SPECS} == set(kernel.GROUPS)
+
+
+def test_unknown_group_is_a_declaration_error():
+    """写错分组名在构造期就炸，不留到界面拿到一个不认识的分组。"""
+    from pet.assistant.commands import CommandRegistry, CommandSpec
+
+    with pytest.raises(ValueError):
+        CommandRegistry((CommandSpec(name="echo", title="回显", summary="把参数念一遍",
+                                     group="乱写"),))
+
+
+def test_candidates_expose_the_declared_group_and_argument_contract():
+    """候选上的分组与参数契约和声明逐条同源（不另维护第二套）。"""
+    from pet.assistant.commands import suggest
+
+    candidates = suggest("")
+    assert {c.name: c.group for c in candidates} == EXPECTED_GROUPS
+    assert all(c.argument_required is c.spec.argument_required for c in candidates)
+    btw = next(c for c in candidates if c.name == "btw")
+    assert btw.argument_required is True
+    assert btw.spec.completion_text == "/btw "
+
+
+def test_help_uses_the_same_groups_in_stable_order():
+    """/help 的分组与小标题直接来自 `CommandSpec.group` 与 `GROUPS`，同组内按声明顺序。"""
+    from pet.assistant import commands as kernel
+
+    text = kernel.render_help()
+    headings = [f"【{group}】" for group in kernel.GROUPS]
+    positions = [text.index(heading) for heading in headings]
+    assert positions == sorted(positions), "帮助里的分组顺序必须与 GROUPS 一致"
+    for index, group in enumerate(kernel.GROUPS):
+        start = positions[index]
+        end = positions[index + 1] if index + 1 < len(positions) else len(text)
+        block = text[start:end]
+        for spec in kernel.BUILTIN_SPECS:
+            if spec.group == group:
+                assert spec.label in block, f"/{spec.name} 不在自己的分组 {group} 里"
+                assert spec.summary in block
+    detail = kernel.render_help(name="btw")
+    assert "辅助" in detail
+
+
+# --------------------------------------------------------------------------- 必填参数
+
+
+def test_missing_required_argument_is_not_executed_and_keeps_original_text():
+    """必填参数没给：内核给需参数/未执行结局，原文留着，执行回调一次都不许跑。"""
+    from pet.assistant.commands import (
+        ARG_REQUIRED, STATUS_NEEDS_ARGUMENT, CommandRegistry, CommandSpec,
+    )
+
+    calls = []
+
+    def handler(call):
+        calls.append(call)
+        return "ran"
+
+    spec = CommandSpec(
+        name="echo", title="回显", summary="把参数念一遍",
+        argument_mode=ARG_REQUIRED, argument_hint="一句话",
+    )
+    registry = CommandRegistry((spec,))
+    registry.bind("echo", handler)
+    parsed = registry.parse("/echo   ")
+    outcome = registry.invoke(parsed)
+
+    assert outcome.status == STATUS_NEEDS_ARGUMENT
+    assert outcome.name == "echo"
+    assert outcome.argument == ""
+    assert outcome.message and "一句话" in outcome.message
+    assert outcome.text == "/echo   ", "缺参数结果必须保留用户原文"
+    assert parsed.text == "/echo   "
+    assert calls == [], "缺必填参数不许调用执行回调"
+
+
+def test_required_argument_still_executes_when_supplied():
+    """带上参数时照旧执行，结果原样带回。"""
+    from pet.assistant.commands import (
+        ARG_REQUIRED, STATUS_EXECUTED, CommandRegistry, CommandSpec,
+    )
+
+    spec = CommandSpec(
+        name="echo", title="回显", summary="把参数念一遍",
+        argument_mode=ARG_REQUIRED, argument_hint="一句话",
+    )
+    registry = CommandRegistry((spec,))
+    registry.bind("echo", lambda call: f"ran:{call.argument}")
+    outcome = registry.invoke(registry.parse("/echo 你好"))
+    assert outcome.status == STATUS_EXECUTED
+    assert outcome.value == "ran:你好"
+
+
+def test_handler_owned_usage_keeps_the_local_hint_for_missing_required_argument():
+    """声明由 handler 负责用法提示的命令：仍由 handler 给出本地用法，结局是需参数。"""
+    from pet.assistant.commands import STATUS_NEEDS_ARGUMENT, CommandRegistry
+
+    registry = CommandRegistry()
+    registry.bind("remember", lambda call: "要记什么？")
+    outcome = registry.invoke(registry.parse("/remember"))
+    assert outcome.status == STATUS_NEEDS_ARGUMENT
+    assert outcome.value == "要记什么？"
+    assert outcome.message == "要记什么？"
+    assert outcome.text == "/remember"

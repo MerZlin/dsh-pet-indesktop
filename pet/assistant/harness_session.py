@@ -33,12 +33,12 @@ import shlex
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from .. import document_worker
-from ..chat.models import HARNESS_PROTOCOLS
+from ..chat.models import HARNESS_PROTOCOLS, CredentialStoreUnavailable, resolve_api_key_value
 from ..harness_client import supervisor as supervisor_mod
 from ..harness_client import (
     ApprovalRequest,
@@ -54,6 +54,7 @@ from ..harness_client import (
     HarnessTransportClosed,
     SequenceGapNotice,
     SessionIdentity,
+    SideQuestionResult,
     Submission,
     derive_submission_id,
     is_namespaced_id,
@@ -61,12 +62,17 @@ from ..harness_client import (
     release_shared_supervisor,
     shared_supervisor,
 )
+from . import gui_identity
+from . import off_gui
 from . import harness_context
+from . import budget_top_up as top_up_mod
 from . import harness_projection as view_mod
 from . import host_services
 from . import jobs as jobs_mod
-from .. import platform_facts
 from . import ui_prefs
+from .. import platform_facts
+from .. import qt_delivery
+from .turn_watchdog import TurnWatchdog
 from ..token_scale import compact_tokens
 
 log = logging.getLogger(__name__)
@@ -108,8 +114,6 @@ VERIFY_MODE_ARTIFACTS = "artifacts"
 #: （Harness 的第五态），区别只在用户意图，由设置页的读数说。
 VERIFY_OFF_VALUES = frozenset({"off", "none", "false", "0", "no"})
 
-#: 终态等待上限（秒）。到点抛 `HarnessTimeout`：宁可如实说"没等到"，也不假装完成。
-TERMINAL_TIMEOUT_DEFAULT = 1800.0
 #: 消费循环里单次取事件的等待（秒）。只影响"多久看一眼投影"，不影响判定。
 POLL_INTERVAL = 0.1
 
@@ -246,6 +250,20 @@ def approval_ack(error: BaseException | None) -> ApprovalAck:
                           HarnessBackpressure)):
         return ApprovalAck(APPROVAL_ACK_DISCONNECTED, str(error))
     return ApprovalAck(APPROVAL_ACK_UNCONFIRMED, str(error))
+
+
+def approval_result_ack(result) -> ApprovalAck:
+    """`approval.respond` 的成功回包 → 回执档（服务端说没受理就不许画成已允许）。"""
+    if result is None:
+        return ApprovalAck(APPROVAL_ACK_CONFIRMED)
+    resolved = getattr(result, "resolved", None)
+    late = bool(getattr(result, "late", False))
+    audit_only = bool(getattr(result, "audit_only", False))
+    if resolved is False or late or audit_only:
+        if late or audit_only:
+            return ApprovalAck(APPROVAL_ACK_EXPIRED, "服务端只记了迟到审计，没有受理这次答复")
+        return ApprovalAck(APPROVAL_ACK_UNCONFIRMED, "服务端没有受理这次答复")
+    return ApprovalAck(APPROVAL_ACK_CONFIRMED)
 
 
 class HarnessUnavailable(RuntimeError):
@@ -469,13 +487,6 @@ def exec_tier_args(config, explicit=()) -> tuple[str, ...]:
     return (EXEC_TIER_FLAG, exec_tier(config))
 
 
-def terminal_timeout(config) -> float:
-    try:
-        return float(_get(config, "assistant_harness_timeout", TERMINAL_TIMEOUT_DEFAULT))
-    except (TypeError, ValueError):
-        return TERMINAL_TIMEOUT_DEFAULT
-
-
 #: 产物档**不收**的字段，与 Rust `parse_verify_spec` 的拒绝清单同源
 #: （`crates/pet-harness/src/lib.rs`：`command` / `expectExitCode` / `expectFile` /
 #: `expectDigest` / `cwd`）。多出来的一条是 `artifacts`：那一档的期望来自 Harness
@@ -556,7 +567,7 @@ class VerifyConfigError(ValueError):
     """`assistant_harness_verify` 写坏了：**提交必须被拒**，不许退化成"没有判据"。
 
     为什么单独一类（W30-N07 裁决 §4/§6）：这一档与"没有判据"在收口上是两件事——
-    *没有判据*是合法的（Harness 走第五态「已答复，未独立核验」），*写坏了*是一条配置
+    *没有判据*是合法的（Harness 走第五态 `delivered_unverified`），*写坏了*是一条配置
     错误。让写坏的那一份落到 ``None``，等于让那个中性终态替用户吞掉一个错，而且表面上
     所有"没有判据"的用例都会通过。所以它抛出：调用方（`harness_lane._dispatch`）当场
     说清哪里写坏了、这一轮**不提交**。
@@ -644,7 +655,7 @@ REASONING_EFFORT_FLAG = "--reasoning-effort"
 #: 自动（不表态，命令行不带这个参数）。
 REASONING_EFFORT_CONFIG_KEY = "chat_reasoning_effort"
 #: 允许的取值（与 `model_caps.EFFORT_LEVELS` 是同一组字，两者都对着 Rust 侧那份拼写）。
-REASONING_EFFORT_LEVELS = ("none", "low", "medium", "high")
+REASONING_EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 #: 认证方式在 `pet-harness` 上的参数名（`crates/pet-harness/src/main.rs` 的
 #: ``--auth-mode bearer|none``）。**不带这个参数 = `bearer`**，所以带密钥的旧连接 argv
@@ -658,6 +669,30 @@ AUTH_MODE_BEARER = "bearer"
 #: （列表与每一轮）都不带任何凭据头。只有 OpenAI 兼容那一种适配器兑现得了它，另外三种
 #: 由 Rust 侧在构造提供者时拒绝（`FactoryError::UnsupportedAuthMode`）。
 AUTH_MODE_NONE = "none"
+
+#: 记忆注入开关在 `pet-harness` 上的参数名（`crates/pet-harness/src/main.rs` 的
+#: ``--memory on|off``）。**不带这个参数 = 开**：所有在这条接线之前起的连接 argv 与
+#: 行为都逐字节不变，旧连接不会因为升级而突然失去记忆。
+MEMORY_FLAG = "--memory"
+#: 关掉时唯一要带的值。
+MEMORY_OFF = "off"
+
+
+def memory_args(config) -> tuple[str, ...]:
+    """把用户既有的「对话记忆」开关翻译成交给 `pet-harness` 的 argv（**唯一**一处）。
+
+    这个开关不是新设置行：它就是 `chat_memory_enabled`。产品侧一直只用它门控
+    `harness_context` 里那几段（角色命中 / 纪要），而引擎侧的记忆注入是**另一条路**
+    （`pet-harness` 从同一个 store 读 user/workspace/persona），所以只关产品侧那几段
+    会留下引擎那一份继续进 system。这里把同一个值声明给引擎：关 = 不带记忆源，
+    system 里也就没有记忆段；开 = 什么都不带，argv 与旧连接一致。
+
+    值只有「关」才写：缺省即开，这是旧连接兼容的落点。显式 argv 是否已经点名
+    `--memory` 由调用方判（`HarnessAssistant` 在追加前查一次），这一层只做翻译。
+    """
+    if config is None:
+        return ()
+    return () if harness_context.history_memory_enabled(config) else (MEMORY_FLAG, MEMORY_OFF)
 
 
 def auth_mode_of(stated) -> tuple[str, str]:
@@ -678,32 +713,132 @@ def auth_mode_of(stated) -> tuple[str, str]:
         "回「模型与连接」页重选一次；或者把这一格删掉（删掉就是带密钥）")
 
 
-def reasoning_effort_level(config) -> str:
-    """用户在顶栏选的思考档位：``""``（自动 / 不表态）或 ``none/low/medium/high``。
+#: Rust 当前真正发送思考档位的协议（线协议与产品配置短名同列）。
+REASONING_EFFORT_PROTOCOLS = ("openai_chat", "openai_responses", "openai", "responses")
+#: 旧 ``ProviderConfig.reasoning_effort`` 的合法取值（旧引擎只写这三档）。
+LEGACY_REASONING_EFFORT_LEVELS = ("low", "high", "max")
 
-    读不懂的取值一律按 ``""`` 处理——**不抛异常、也不猜一档**：这一键只决定"要不要多带
-    一个启动参数"，为一次手改配置把引擎起不来（或替用户选一档）都是更糟的那一半。
-    取值不合法时留一条 WARNING，因为静默按自动处理看上去和"没设过"一模一样。
+
+def reasoning_effort_protocol_supported(protocol) -> bool:
+    """这条协议在 Rust 侧会不会真的发送 ``reasoning_effort``（UI 可复用的唯一判断）。
+
+    空串 = 调用方没有给协议（老调用/未知），保持兼容放行；非空只认 OpenAI 两种协议
+    （线协议 ``openai_chat`` / ``openai_responses`` 与配置短名 ``openai`` / ``responses``）。
+    Anthropic / Gemini 适配器当前明确丢弃 effort，返回 ``False``。
     """
-    raw = _get(config, REASONING_EFFORT_CONFIG_KEY, "")
-    text = str(raw if raw is not None else "").strip().lower()
-    if text in REASONING_EFFORT_LEVELS:
-        return text
+    text = str(protocol or "").strip().lower()
+    return not text or text in REASONING_EFFORT_PROTOCOLS
+
+
+def _active_provider_config(config):
+    try:
+        return getattr(config.chat_settings(), "active_config", None)
+    except Exception:  # noqa: BLE001 - 读不到设置 = 没有旧兼容字段
+        return None
+
+
+def _reasoning_effort_protocol(config, protocol) -> str:
+    text = str(protocol or "").strip().lower()
     if text:
-        log.warning("%s=%r 不是四档之一，按自动（命令行不带该参数）处理",
-                    REASONING_EFFORT_CONFIG_KEY, raw)
-    return ""
+        return text
+    provider = _active_provider_config(config)
+    return str(getattr(provider, "protocol", "") or "").strip().lower()
 
 
-def reasoning_effort_arg(config) -> tuple[str, ...]:
-    """档位 → ``("--reasoning-effort", level)``；**自动档返回空元组**。
+def _flat_reasoning_effort_value(config) -> tuple[bool, str]:
+    """扁平键 → (键是否取到了非 ``None`` 值, 归一后的值)。"""
+    raw = _get(config, REASONING_EFFORT_CONFIG_KEY, None)
+    if raw is None:
+        return False, ""
+    return True, str(raw).strip().lower()
 
-    空元组是有意的（R6）：没选档位的既有部署，启动命令与接线之前**逐字节相同**。
-    档位是 ``serve`` 的**启动参数**（进程级），所以改了它要下一次起 Harness 才生效；
-    这一层只回答"这次启动该带什么"，不做热切换。
+
+def _flat_empty_is_explicit(config) -> bool:
+    """“自动”空串是用户写下的还是默认填充：只在有旧 thinking 兼容位需要裁决时调用。"""
+    explicit = getattr(config, "_explicit_keys", None)
+    if isinstance(explicit, set) and REASONING_EFFORT_CONFIG_KEY in explicit:
+        return True
+    path = getattr(config, "path", None)
+    if path is None:
+        return True  # 最小配置替身：get(..., None) 取到 "" 说明键本身在场
+    try:
+        raw_disk = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return False
+    return isinstance(raw_disk, dict) and REASONING_EFFORT_CONFIG_KEY in raw_disk
+
+
+def _legacy_reasoning_effort(config) -> str | None:
+    """旧 ``chat.providers.*.thinking`` / ``reasoning_effort`` 的只读兼容解析。
+
+    * ``disabled`` → ``"none"``（老用户关掉的思考不能在 Harness 下被重新打开）；
+    * ``enabled`` → 旧 ``reasoning_effort`` 里合法的显式值（``low/high/max``）；
+    * ``auto`` / 缺失 → ``None``（沿用新“自动=不传”语义）。
     """
-    level = reasoning_effort_level(config)
-    if not level:
+    provider = _active_provider_config(config)
+    if provider is None:
+        return None
+    thinking = str(getattr(provider, "thinking", "auto") or "auto").strip().lower()
+    if thinking == "disabled":
+        return "none"
+    if thinking == "enabled":
+        effort = str(getattr(provider, "reasoning_effort", "") or "").strip().lower()
+        return effort if effort in LEGACY_REASONING_EFFORT_LEVELS else None
+    return None
+
+
+def _configured_reasoning_effort(config) -> str:
+    """扁平键优先；用户从未显式设置时才读旧 provider 兼容位（只读，不写盘）。"""
+    present, flat = _flat_reasoning_effort_value(config)
+    if flat:
+        return flat
+    legacy = _legacy_reasoning_effort(config)
+    if legacy is None:
+        return ""
+    if not present:
+        return legacy
+    return "" if _flat_empty_is_explicit(config) else legacy
+
+
+def reasoning_effort_level(config, declaration=None, model_id="", *, provider="",
+                           base_url="", protocol="") -> str | None:
+    """Return the configured level when supported, or ``None`` for no flag.
+
+    ``None`` = 不带 ``--reasoning-effort``（端点默认思考行为）；``"none"`` = 明确关闭思考。
+    ``protocol`` 是本次真实启动协议（线协议或短名）：Anthropic / Gemini 当前不发 effort，
+    直接返回 ``None``，目录档位声明不改变这一事实。
+    """
+    from . import model_caps, model_catalog
+
+    if not reasoning_effort_protocol_supported(
+            _reasoning_effort_protocol(config, protocol)):
+        return None
+    model_id = str(model_id or "")
+    if declaration is None:
+        declaration, saved_model, saved_base_url = _saved_launch_identity(config)
+        model_id = model_id or saved_model
+        base_url = base_url or saved_base_url
+    if not base_url:
+        active = _active_provider_config(config)
+        base_url = str(getattr(active, "base_url", "") or "")
+    provider_key = str(provider or "").strip().casefold()
+    if not provider_key:
+        provider_key = model_catalog.provider_for_base_url(base_url)
+    resolved = resolve_launch_facts(
+        declaration, model=model_id, base_url=base_url, provider_id=provider_key)
+    configured = _configured_reasoning_effort(config)
+    # 精确 (provider, model) 的目录档位已经并进 resolved；不再把裸 model_id 交给
+    # `model_caps` 的跨 provider 目录兜底（自定义网关同名模型不套官方档位）。
+    return model_caps.reasoning_effort_for(resolved, configured, "", provider="")
+
+
+def reasoning_effort_arg(config, declaration=None, model_id="", *, provider="",
+                         base_url="", protocol="") -> tuple[str, ...]:
+    """Return the model's selected/default effort startup argument."""
+    level = reasoning_effort_level(
+        config, declaration, model_id, provider=provider, base_url=base_url,
+        protocol=protocol)
+    if level is None:
         return ()
     return (REASONING_EFFORT_FLAG, level)
 
@@ -787,48 +922,174 @@ def _canonical_workspace_path(root: str) -> str:
 #: 数字必须和真的发出去的那个一致。
 
 
-def _model_limits(provider, declaration=None, *, selected=None) -> tuple[
+def _catalog_provider_key(base_url="", provider_id="") -> str:
+    """(base_url, 可选显式 provider) → 目录 provider id；认不出就是空串（不猜）。"""
+    explicit = str(provider_id or "").strip().casefold()
+    if explicit:
+        return explicit
+    from . import model_catalog
+
+    try:
+        return model_catalog.provider_for_base_url(str(base_url or ""))
+    except Exception:  # noqa: BLE001 - 目录读不出来 = 没有目录默认
+        return ""
+
+
+def _catalog_launch_facts(model="", *, base_url="", provider_id="") -> dict[str, Any]:
+    """精确目录默认；未知 provider 只保留已确认 DeepSeek 型号的适配器默认。
+
+    自定义网关不让裸 id 继承官方目录；只有已确认的三个 DeepSeek 精确 id 可以使用
+    适配器默认。其它模型在 provider 未知时保持未声明。
+    """
+    from . import model_catalog
+
+    provider_key = _catalog_provider_key(base_url, provider_id)
+    model_id = str(model or "").strip()
+    if not model_id:
+        return {}
+    try:
+        facts = (model_catalog.facts_for(provider_key, model_id) if provider_key
+                 else model_catalog.adapter_facts_for_id(model_id))
+    except Exception:  # noqa: BLE001 - 目录缺失/读坏 = 没有声明
+        return {}
+    return dict(facts) if isinstance(facts, Mapping) else {}
+
+
+def resolve_launch_facts(
+    declaration=None,
+    *,
+    model="",
+    base_url="",
+    provider=None,
+    provider_id="",
+    legacy_limits=False,
+) -> dict[str, Any]:
+    """统一启动模型事实解析：**用户覆盖 > 已保存连接/provider 事实 > 精确目录默认**。
+
+    * ``user`` / ``user-config`` 来源的既有事实永远不被更软的来源覆盖（硬度由
+      :func:`_saved_fact_rank` 给出：user-config/user 3 > provider/显式值 2 > catalog 1）；
+    * 已保存连接上的 ``provider`` 事实（以及可选的旧 ``provider.context_window`` /
+      ``provider.max_output_tokens``）压过目录；
+    * 目录只按精确 ``(provider, model)`` 补空缺（provider 由 ``base_url`` 或显式
+      ``provider_id`` 决定；认不出就什么都不补）。
+
+    ``legacy_limits`` 由调用方按“这条旧配置还属于同一个模型”判断后才打开：换模型时
+    上一只模型的窗口/输出不许跟过来。保留未知与显式不支持——这里只做事实合并，
+    不把 ``unknown`` 改写成 ``false``。
+    """
+    from . import model_caps
+
+    saved: dict[str, Any] = dict(declaration) if isinstance(declaration, Mapping) else {}
+    for key in (model_caps.CONTEXT_WINDOW_KEY, model_caps.MAX_OUTPUT_TOKENS_KEY):
+        if key in saved and model_caps.limit_value(saved, key) is None:
+            saved.pop(key, None)
+    if legacy_limits and provider is not None:
+        for key, attr in (
+            (model_caps.CONTEXT_WINDOW_KEY, "context_window"),
+            (model_caps.MAX_OUTPUT_TOKENS_KEY, "max_output_tokens"),
+        ):
+            if key in saved:
+                continue
+            value = model_caps.declared_limit(getattr(provider, attr, None))
+            if value is not None:
+                saved[key] = {"value": value, "source": model_caps.SOURCE_PROVIDER}
+    model_id = str(model or getattr(provider, "model", "") or "").strip()
+    url = str(base_url or getattr(provider, "base_url", "") or "").strip()
+    catalog = _catalog_launch_facts(model_id, base_url=url, provider_id=provider_id)
+    if not catalog:
+        return saved
+    merged = dict(saved)
+    for key, fact in catalog.items():
+        if key not in merged or _saved_fact_rank(merged.get(key)) < 1:
+            merged[key] = dict(fact)
+    return merged
+
+
+def _saved_fact_rank(entry) -> int:
+    """既有事实在启动解析里的硬度：user/user-config > provider/显式值 > catalog 默认。
+
+    ``source=absent`` / 未声明型的 ``unknown``（新加模型那三格）是最软的 0：
+    精确目录默认可以补上；裸布尔 / 裸列表 / 裸数值（老文档里常见的写法）是显式
+    保存过的值，按 provider 事实处理（2），不能被目录默认盖掉。
+    """
+    from . import model_caps
+
+    if entry is None:
+        return 0
+    if not isinstance(entry, Mapping):
+        return 2
+    source = str(entry.get("source") or "").strip().lower()
+    if source in (model_caps.SOURCE_USER, model_caps.SOURCE_USER_CONFIG):
+        return 3
+    if source == model_caps.SOURCE_PROVIDER:
+        return 2
+    if source == model_caps.SOURCE_CATALOG:
+        return 1
+    state = str(entry.get("state") or "").strip().lower()
+    if source == model_caps.SOURCE_ABSENT:
+        if state in ("", model_caps.STATE_UNKNOWN):
+            return 2 if entry.get("value") is not None else 0
+        return 2
+    if state == model_caps.STATE_UNKNOWN:
+        return 0
+    if entry.get("value") is not None or state in (
+        model_caps.STATE_SUPPORTED, model_caps.STATE_UNSUPPORTED,
+    ):
+        return 2
+    return 0
+
+
+def _model_limits(provider, declaration=None, *, selected=None, model=None,
+                  base_url=None) -> tuple[
     tuple[str, ...], str, dict[str, Any]
 ]:
     """声明的模型能力 → ``(argv 片段, 拒绝理由, 事实)``；理由空串 = 可以照此提交。
 
     契约（AUTO-MODEL Task A 之后，与 `pet-harness` 的 `Declarations` 同一套）：
 
-    * **窗口是模型事实**。来源包括用户声明、服务商接口（``GET /models``）和内置目录。
-      Python 只传已知值，缺窗口时交给 Harness 解析。
+    * **窗口是模型事实**。来源包括用户声明、服务商接口（``GET /models``）和内置目录；
+      优先级统一由 :func:`resolve_launch_facts` 解析（用户/连接事实 > 精确目录默认，
+      老 ``provider.context_window`` / ``provider.max_output_tokens`` 即使 facts 只有
+      档位也继续生效）。Python 只传已知值，缺窗口时交给 Harness 解析。
     * **输出上限不必填**。文档里有就带上（``--max-output-tokens``），没有就**不带这个参数**：
       Harness 按 ``derived_output(窗口)`` 派生并记 ``outputDerived``。产品不再自己补一个数字
       ——同一个规则只能有一处实现，否则"界面说 8192、实际发出去 4096"这种漂移没人挡得住。
     * **连窗口都没有** → 不拒绝：窗口可能只是文档还没跟上，Harness 启动时会现场向接口要
       一次（``GET /models``），要不到由它拒绝并点名窗口（不猜）。文档里声明的输出上限照样
       传下去（Harness 接受"只有上限"的部分声明，窗口可以来自接口）。
-    * **自相矛盾**（模型的最大输出大于窗口）→ 拒绝：那是模型事实写错了，不是能裁的东西。
+    * **输出上限必须严格小于上下文窗口**（`declared >= window` 都拒绝，含相等；与
+      Rust `config_service` 同口径）→ 拒绝：那是模型事实写错了，不是能裁的东西。
     * **用户偏好只在用户真的设过时生效**。``max_tokens`` 的默认值（2048）是**旧引擎**的
       出厂值，不是用户偏好；把它当 ``--max-tokens`` 传下去就等于给 Harness 装了一个用户
       看不见的输出上限。只有 ``max_tokens_explicit`` 为真时才算偏好，且超过可用额度时按额度
       裁小、把"由 X 调为 Y"写进 ``notes``（可见记录，不是只在日志里）。
     """
     from ..chat.models import _declared_limit
+    from . import model_caps
 
-    # 有目录 facts 时只用该模型的事实；缺项保持未知。max_tokens 是独立的用户偏好。
-    window = declared = None
-    if declaration:
-        from . import model_caps
-
-        window = model_caps.limit_value(declaration, model_caps.CONTEXT_WINDOW_KEY)
-        declared = model_caps.limit_value(declaration, model_caps.MAX_OUTPUT_TOKENS_KEY)
-    else:
-        # 旧聊天配置没有目录连接 ID。核对**模型身份**：窗口是模型事实，只有"模型不是同一个"
-        # 才叫串模型；端点、协议、凭据引用与窗口无关，把它们也当门槛会把"目录与旧聊天配置
-        # 走不同连接、但指向同一模型"这种正常形态判成不符，结果是丢掉窗口交给 Harness 现场
-        # `GET /models`——假端点与本地端点没有这一步，会直接拒绝启动（2026-11-30 全量门 41 红）。
-        # 带内联密钥的配置仍然不采用它的窗口：那不是"声明"，是一份没进目录的临时设置。
-        same_model = bool(selected) and (
-            str(getattr(provider, "model", "") or "").strip() == selected["model"]
-        )
-        if not selected or (same_model and not getattr(provider, "api_key", "")):
-            window = _declared_limit(getattr(provider, "context_window", None))
-            declared = _declared_limit(getattr(provider, "max_output_tokens", None))
+    saved = selected if isinstance(selected, Mapping) and selected else None
+    if declaration is None and saved is not None:
+        selected_facts = saved.get("facts")
+        if isinstance(selected_facts, Mapping):
+            declaration = selected_facts
+    provider_model = str(getattr(provider, "model", "") or "").strip()
+    saved_model = str(saved.get("model") or "").strip() if saved else ""
+    model_id = str(
+        model if model is not None else (saved_model or provider_model)
+    ).strip()
+    url = str(
+        base_url if base_url is not None
+        else ((saved.get("base_url") if saved else "") or getattr(provider, "base_url", "") or "")
+    ).strip()
+    # 旧聊天配置的窗口/输出仍是 provider 层的模型事实：同一模型（且不是带内联密钥的
+    # 临时设置）继续生效；换了模型就不能继承上一只模型的数。
+    same_model = bool(saved_model) and provider_model == saved_model
+    use_legacy = saved is None or (same_model and not getattr(provider, "api_key", ""))
+    resolved = resolve_launch_facts(
+        declaration, model=model_id, base_url=url, provider=provider,
+        legacy_limits=use_legacy)
+    window = model_caps.limit_value(resolved, model_caps.CONTEXT_WINDOW_KEY)
+    declared = model_caps.limit_value(resolved, model_caps.MAX_OUTPUT_TOKENS_KEY)
     preference = None
     if bool(getattr(provider, "max_tokens_explicit", False)):
         preference = _declared_limit(getattr(provider, "max_tokens", None))
@@ -844,7 +1105,8 @@ def _model_limits(provider, declaration=None, *, selected=None) -> tuple[
     if window is None:
         # 文档里没有窗口：**不是**产品的拒绝点。窗口可能只是文档还没跟上（保存时探测失败、
         # 模型是新加的），而 Harness 启动时会现场向接口要一次（GET /models）；要不到它自己
-        # 拒绝，并且说的就是"缺窗口"（不猜）。产品唯一能确定错的，是下面那条自相矛盾。
+        # 拒绝，并且说的就是"缺窗口"（不猜）。产品唯一能确定错的，是下面那条输出上限
+        # 不小于窗口的拒绝。
         facts["effectiveOutput"] = None
         args: tuple[str, ...] = ()
         if declared is not None:
@@ -857,15 +1119,23 @@ def _model_limits(provider, declaration=None, *, selected=None) -> tuple[
                 "自动派生",
             )
         return args, "", facts
-    if declared is not None and declared > window:
+    if declared is not None and declared >= window:
         facts["effectiveOutput"] = None
         # Astra P1-3：普通模型页**已经没有**「最大输出」输入框（Task B），所以不许再把
         # "改小模型最大输出"当成用户可执行的一步。这里只说清是**哪一份来源**的事实冲突
         # + 用户真的做得到的动作（重新识别/刷新模型事实，或只覆盖上下文窗口）。
+        # 与 Rust `config_service` 同口径：输出上限必须严格小于窗口（相等也拒）。
+        if declared > window:
+            return (), (
+                f"这个模型的事实自相矛盾：输出上限必须小于上下文窗口；来源报告的输出上限"
+                f"（{compact_tokens(declared)}）比上下文窗口（{compact_tokens(window)}）还大，"
+                "一次回答装不进一个窗口。请到「模型」页点「获取模型」重新识别一次；"
+                "产品不会替你改这两项，也不会假装已自动修正"), facts
         return (), (
-            f"这个模型的事实自相矛盾：来源报告的输出上限（{compact_tokens(declared)}）比上下文窗口"
-            f"（{compact_tokens(window)}）还大，一次回答装不进一个窗口。请到「模型」页点「获取模型」"
-            "重新识别一次；产品不会替你改这两项，也不会假装已自动修正"), facts
+            f"这个模型的事实自相矛盾：输出上限必须小于上下文窗口；来源报告的输出上限"
+            f"（{compact_tokens(declared)}）与上下文窗口（{compact_tokens(window)}）相同，"
+            "一次回答装不下这么多输出。请到「模型」页点「获取模型」重新识别一次；"
+            "产品不会替你改这两项，也不会假装已自动修正"), facts
     notes: list[str] = []
     if declared is None:
         notes.append(
@@ -894,6 +1164,9 @@ def _model_limits(provider, declaration=None, *, selected=None) -> tuple[
 
 def model_limit_facts(provider) -> dict[str, Any]:
     """给界面和诊断解释传入的旧聊天配置，不读取连接目录。
+
+    走与启动相同的 :func:`resolve_launch_facts`：旧 ``provider.context_window`` /
+    ``max_output_tokens`` 与精确 ``(provider, model)`` 内置目录默认都算进来。
 
     ``effectiveOutput`` 记录已知窗口下声明的输出上限，
     ``notes`` 说明由 Harness 派生输出或裁小用户偏好的情况。
@@ -975,20 +1248,36 @@ def _connection_launch_facts(root) -> dict[str, object]:
         raise HarnessUnavailable("读不到已保存的模型连接目录，不能确认下一回合使用的模型") from exc
 
 
-def model_capability_declaration(config) -> dict | None:
-    """这条连接**现在**那个模型声明过的能力事实（读不到 = ``None``，不猜）。
+def _saved_launch_identity(config) -> tuple[dict | None, str, str]:
+    """已保存连接里当前模型的身份与**原始** facts（读不到 → ``(None, "", "")``）。
 
-    图片通知通过 `_connection_launch_facts` 按启动时相同的规则选择模型，但独立读取
-    已提交的连接目录。两次读取之间若保存了设置，通知读到的声明可能与启动时不同。
+    图片/视频附件判断与通知都需要和启动同一份 ``(model, base_url, facts)``：只读一次
+    文档，再交给 :func:`resolve_launch_facts`；读失败不猜（返回空身份，由调用方按
+    “没有声明”处理）。
     """
     try:
         saved = _connection_launch_facts(harness_root(config))
     except Exception:  # noqa: BLE001 - 读不到就是没有声明，不为一句通知让这一轮失败
-        return None
-    if not saved:
-        return None
+        return None, "", ""
+    if not isinstance(saved, Mapping) or not saved:
+        return None, "", ""
     facts = saved.get("facts")
-    return dict(facts) if isinstance(facts, dict) else None
+    declaration = dict(facts) if isinstance(facts, Mapping) else None
+    return declaration, str(saved.get("model") or ""), str(saved.get("base_url") or "")
+
+
+def model_capability_declaration(config) -> dict | None:
+    """这条连接**现在**那个模型的能力事实（读不到 = ``None``，不猜）。
+
+    走与启动相同的 :func:`resolve_launch_facts`：已保存 facts + 精确
+    ``(provider, model)`` 目录默认（用户/连接事实优先），所以目录更新不必等设置页保存。
+    图片通知通过 `_connection_launch_facts` 按启动时相同的规则选择模型，但独立读取
+    已提交的连接目录；两次读取之间若保存了设置，通知读到的声明可能与启动时不同。
+    """
+    declaration, model, base_url = _saved_launch_identity(config)
+    if declaration is None:
+        return None
+    return resolve_launch_facts(declaration, model=model, base_url=base_url)
 
 
 def provider_cli_detail(config, *, workspace=None, root=None) -> tuple[tuple[str, ...], dict[str, str], str]:
@@ -1037,6 +1326,7 @@ def _provider_launch_detail(config, *, workspace=None, root=None) -> tuple[
     saved = _connection_launch_facts(root if root is not None else harness_root(config))
     auth_mode = AUTH_MODE_BEARER
     auth_refusal = ""
+    credential_refusal = ""
     if saved:
         protocol = str(saved["protocol"])
         model = str(saved["model"])
@@ -1051,9 +1341,11 @@ def _provider_launch_detail(config, *, workspace=None, root=None) -> tuple[
             # 而多读一次多一次明文进进程的机会），于是下面既不带 `--api-key-env`、env 也空。
             key = ""
         elif credential_ref:
-            from ..chat.models import SecretStore
-
-            key = str(SecretStore().get(credential_ref) or "").strip()
+            try:
+                key = str(resolve_api_key_value(credential_ref) or "").strip()
+            except CredentialStoreUnavailable as exc:
+                key = ""
+                credential_refusal = str(exc)
         else:
             key = ""
     else:
@@ -1064,6 +1356,9 @@ def _provider_launch_detail(config, *, workspace=None, root=None) -> tuple[
         if not key:
             try:
                 key = str(config.resolve_api_key(provider) or "").strip()
+            except CredentialStoreUnavailable as exc:
+                key = ""
+                credential_refusal = str(exc)
             except Exception:  # noqa: BLE001 - 钥匙串读不出来 = 这一轮没有 key
                 key = ""
         connection_args = ()
@@ -1075,92 +1370,101 @@ def _provider_launch_detail(config, *, workspace=None, root=None) -> tuple[
     key_env_args = () if (auth_refusal or auth_mode == AUTH_MODE_NONE) else (
         "--api-key-env", PROVIDER_KEY_ENV)
     declaration = saved.get("facts")
-    limit_args, refusal, limits = _model_limits(provider, declaration, selected=saved)
+    limit_args, refusal, limits = _model_limits(
+        provider, declaration, selected=saved or None, model=model, base_url=base_url)
+    from . import model_catalog
+
+    catalogue_provider = model_catalog.provider_for_base_url(base_url)
     args = ("--provider", protocol, "--model", model, "--base-url", base_url) + key_env_args \
         + auth_args + connection_args + limit_args \
-        + capability_args(provider, declaration) \
+        + capability_args(provider, declaration, model=model, base_url=base_url) \
         + workspace_identity_args(config, workspace, root) \
-        + reasoning_effort_arg(config)
+        + reasoning_effort_arg(config, declaration, model,
+                               provider=catalogue_provider, base_url=base_url,
+                               protocol=protocol)
     env = {PROVIDER_KEY_ENV: key} if key else {}
-    return args, env, refusal or auth_refusal, limits
+    return args, env, refusal or auth_refusal or credential_refusal, limits
 
 
-def capability_args(provider, declaration=None) -> tuple[str, ...]:
-    """模型**能力**声明 → `--capabilities` 的一个 JSON 参数（D4.5-A9；W8-P2；H0-W63）。
-
-    **声明只有一条来源，而且是用户的一句话**：用户在「模型与连接」页按模型选的那一档
-    （`harness.connections` 文档里 `models[i].facts`，由 `pet.assistant.model_caps` 解析）。
-    `declaration` 就是那条模型的事实表，由调用方从**同一次**文档读里带出来
-    （`_connection_launch_facts`）——这一层不再查第二个地方，因为"设置页说的"与"真正
-    声明的"分叉过一次（H0-F04），代价是用户以为模型看过图。
-
-    三态 → 三种请求，逐条对应（`crates/pet-providers/src/capabilities.rs:172-188`）：
-
-    * 用户选了「支持」⇒ `{"imageInput": true}`；
-    * 用户选了「不支持」⇒ `{"imageInput": false}`（Harness 因此收窄，图片不发）；
-    * 用户选了「未声明」/ 这条模型没有任何声明 ⇒ **一个 `--capabilities` 都不传**：
-      Harness 的缺省就是 unknown（图片不发但会告诉模型有这份文件、工具照发、思考照要）。
-
-    **不猜名字**（`kimi providers.md:18` 就是反例）：`None` 就是 `None`，绝不按前缀推断。
-
-    `declaration is None`（文档里没有这条模型：升级过来的老配置、或文档读不出来）时
-    **沿用旧声明**——那条视觉路由也是用户勾过的一句话，行为因此一位不变：
-
-    * `chat_inline`（同一端点、同一个模型名）：用户已经声明"聊天模型自己看图" ⇒
-      `imageInput: true`；
-    * `vision_endpoint` 且**用户真的另配了**视觉模型/端点（勾选被取消）⇒ `false`；
-    * `none`（没配、或缺独立端点的 Key）：什么都不声明。
-
-    `vision_endpoint` 有**第二个**来源（W8-P2）：出厂配置里用户勾着「视觉模型同聊天模型」
-    （`vision_same_as_chat`），`resolve_vision_model` 会替 ds 文本模型把模型名换成
-    `…-vision-exp`，于是 `vision_route` 判成"另配端点"。那个名字是给**旧屏幕视觉功能**
-    挑模型用的，不是用户对聊天模型说过的任何一句话（A2：能力不由模型名推断），而 Harness
-    里只有聊天模型这一个模型。所以勾选还在时照旧声明 `true`——修前这里声明
-    `{"imageInput": false}`，而实测该端点该模型既接受也读得懂图（H0-D §2.4）。
-
-    `toolCalling` / `thinking` 只有在用户按模型声明过时才写；Harness 对未声明项按
-    "保持现有行为"处理（工具照发、思考照要）。`videoInput` **永远不写**：契约对未知键
-    直接 `Err`（`capabilities.rs:65-66`），助手会起不来。视频声明按模型落在**同一份**
-    `facts` 里（`model_caps.VIDEO_KEY`），由 :func:`video_input_declared` 单独读出来
-    给附件入口用——它不进命令行，因为本版 Harness 没有视频面（`pet/video_input.py`）。
-
-    **三态布尔键之外还有一条字符串数组键**（思考档位，`model_caps.EFFORTS_KEY`）：
-    它和那三个布尔键走**同一个** `--capabilities` JSON，但它**不是三态**——
-    `model_caps.efforts_of` 给三种回答（键不存在 = 什么都别声明 / 空 = 声明为空 /
-    元组 = 声明过的档位），只有末一种才把 ``"reasoningEfforts": [...]`` 并进这份 JSON。
-    它声明的是"这个模型接受哪些档位"（Rust 侧判"发不发"的第三个条件），与用户在顶栏
-    选的那一档（`--reasoning-effort`，见 :func:`reasoning_effort_arg`）是两件事。
-    布尔键的取值一位不变：并进去的只有这一个键。
-    """
-    from . import model_caps
-
-    payload = model_caps.capability_payload(declaration)
-    efforts = model_caps.efforts_of(declaration)
-    # 判据是「有布尔键」**或**「声明了档位」：一份 facts 只写了 `reasoningEfforts`、
-    # 三个布尔键一个都没有时，`capability_payload` 回 `None`，若照旧落进下面那条
-    # 视觉路由退路，档位声明就永远到不了 Harness（发不发档位的第三个条件恒假，
-    # 顶栏那个开关等于死的）。
-    if payload is not None or efforts:
-        merged: dict[str, Any] = dict(payload or {})
-        if efforts:
-            merged[model_caps.EFFORTS_KEY] = list(efforts)
-        if not merged:
-            return ()
-        return (CAPABILITIES_FLAG, json.dumps(merged))
+def _legacy_image_input(provider) -> bool | None:
+    """旧视觉路由对 ``imageInput`` 的回退声明（``True`` / ``False`` / 未声明）。"""
     try:
         from ..chat.agent_screen import vision_route
 
         route = vision_route(provider)
     except Exception:  # noqa: BLE001 - 推导不出来 = 没有声明（不猜）
-        return ()
+        return None
     if route == "chat_inline":
-        return (CAPABILITIES_FLAG, json.dumps({"imageInput": True}))
+        return True
     if route == "vision_endpoint":
         if bool(getattr(provider, "vision_same_as_chat", True)):
             # 勾选还在：用户说的是"聊天模型自己看图"，模型名是产品替他换的 ⇒ 声明 true。
-            return (CAPABILITIES_FLAG, json.dumps({"imageInput": True}))
-        return (CAPABILITIES_FLAG, json.dumps({"imageInput": False}))
-    return ()
+            return True
+        return False
+    return None
+
+
+def capability_args(provider, declaration=None, *, model=None, base_url=None) -> tuple[str, ...]:
+    """模型**能力**声明 → `--capabilities` 的一个 JSON 参数（D4.5-A9；W8-P2；H0-W63）。
+
+    事实来源与优先级统一走 :func:`resolve_launch_facts`：**用户（`user` / `user-config`）
+    > 已保存连接/provider 事实 > 精确 `(provider, model)` 目录默认**。`declaration` 通常是
+    `harness.connections` 里 ``models[i].facts``（调用方从同一次文档读带出来）；目录默认
+    按启动身份 ``model`` / ``base_url`` 精确补空缺，所以不必等设置页保存，自定义网关也
+    不会被套上同名官方模型的能力。三态 → 三种请求（`capabilities.rs:172-188`）：
+
+    * 「支持」⇒ ``true``；
+    * 「不支持」⇒ ``false``（Harness 因此收窄）；
+    * 「未声明」/ 没有任何声明 ⇒ 不写这个键；一个键都没有就不传 `--capabilities`。
+
+    **不猜名字**：大模型名不进入任何推断，``None`` 就是 ``None``。
+
+    旧视觉路由（``chat.agent_screen.vision_route``）只在**解析后的事实里没有显式
+    ``imageInput`` 键**时回退（老配置 ``facts: {}`` / 目录也没给这个键）：
+
+    * `chat_inline` 或仍勾着 `vision_same_as_chat` 的 `vision_endpoint` ⇒ `true`；
+    * 另配了独立视觉模型/端点的 `vision_endpoint` ⇒ `false`；
+    * `none` ⇒ 不声明。
+
+    回退结果与 ``reasoningEfforts`` **合并进同一份 JSON**：只有档位（facts 或目录补的）
+    也不会把 ``imageInput: true`` 丢掉。显式 ``unknown`` / ``unsupported`` 键存在时
+    覆盖旧回退——未知保持未知（键不出现），不自动写成 ``false``。
+
+    `toolCalling` / `thinking` 只有在解析后事实里声明过状态时才写；`videoInput` 永远
+    不写（未知键会让 Harness 起不来），视频事实只由 :func:`video_input_declared` 读。
+    档位键 ``reasoningEfforts`` 不是三态：键不存在 = 别声明 / 空 = 声明为空 / 元组 =
+    声明过的档位，只有末一种才并入 JSON。
+    """
+    from . import model_caps
+
+    model_id = str(
+        model if model is not None else getattr(provider, "model", "") or ""
+    ).strip()
+    url = str(
+        base_url if base_url is not None else getattr(provider, "base_url", "") or ""
+    ).strip()
+    resolved = resolve_launch_facts(
+        declaration, model=model_id, base_url=url, provider=provider,
+        legacy_limits=False)
+    payload = model_caps.capability_payload(resolved)
+    booleans: dict[str, Any] = dict(payload or {})
+    # 旧视觉路由是已保存 provider 配置里的用户选择，优先级高于目录默认；只有原始
+    # facts 里显式写了 `imageInput`（支持/不支持/unknown）才覆盖这条旧回退。
+    saved_has_image = (
+        isinstance(declaration, Mapping) and model_caps.IMAGE_KEY in declaration)
+    if not saved_has_image:
+        fallback = _legacy_image_input(provider)
+        if fallback is not None:
+            booleans[model_caps.IMAGE_KEY] = fallback
+    merged = {
+        key: booleans[key] for key in model_caps.CONTRACT_KEYS if key in booleans
+    }
+    efforts = model_caps.efforts_of(resolved)
+    if efforts:
+        merged[model_caps.EFFORTS_KEY] = list(efforts)
+    if not merged:
+        return ()
+    return (CAPABILITIES_FLAG, json.dumps(merged))
 
 
 def image_input_declared(provider, declaration=None, *, config=None) -> bool | None:
@@ -1171,8 +1475,10 @@ def image_input_declared(provider, declaration=None, *, config=None) -> bool | N
     路由返回的 `{"imageInput": false}`（**明确不支持**）被读成支持，随后那句通知说
     "已按你的设置作为图片随请求发送"——用户以为模型看过图，实际一个字节都没发。
 
-    有 `declaration` 时直接使用该声明。未传声明但给了 `config` 时，通过
-    `model_capability_declaration` 独立重读连接目录，结果可能与启动时的声明不同。
+    有 `declaration` 时直接使用该声明。未传声明但给了 `config` 时，从**同一次**连接
+    文档读带出模型身份（`model` / `base_url`）与原始 facts，再走与启动相同的
+    :func:`resolve_launch_facts`——附件判断与 `--capabilities` 因此读同一套解析，
+    目录默认不必等保存即可生效。
 
     三个结果，一个都不许合并：
 
@@ -1180,21 +1486,28 @@ def image_input_declared(provider, declaration=None, *, config=None) -> bool | N
     * 用户声明"不支持"，或取消勾选、另配了独立视觉模型/端点 → ``False``；
     * 未声明 / 读不出设置 / 没有服务商 → ``None``（没配好 ≠ 不支持）。
     """
+    saved_model = ""
+    saved_base_url = ""
     if declaration is None and config is not None:
-        declaration = model_capability_declaration(config)
+        declaration, saved_model, saved_base_url = _saved_launch_identity(config)
     try:
-        args = capability_args(provider, declaration)
+        kwargs: dict[str, Any] = {}
+        if saved_model:
+            kwargs["model"] = saved_model
+        if saved_base_url:
+            kwargs["base_url"] = saved_base_url
+        args = capability_args(provider, declaration, **kwargs)
     except Exception:  # noqa: BLE001 - 推导失败 = 没有声明（不猜）
         return None
     if not args:
         return None
     try:
-        declaration = json.loads(args[-1])
+        payload = json.loads(args[-1])
     except (ValueError, TypeError):
         return None
-    if not isinstance(declaration, dict) or "imageInput" not in declaration:
+    if not isinstance(payload, dict) or "imageInput" not in payload:
         return None
-    value = declaration.get("imageInput")
+    value = payload.get("imageInput")
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in ("true", "supported")
@@ -1209,16 +1522,23 @@ def video_input_declared(provider, declaration=None, *, config=None) -> bool | N
     而本版 Harness 也没有视频面（见 `pet/video_input.py`）。这里通过 `model_caps.state_of`
     读取同一条模型已有的 `facts.inputVideo`，既供设置页只读回显，也供附件入口解释拒收原因。
 
-    `declaration` 不给时按 ``config`` 读同一份文档（`model_capability_declaration`）。
+    `declaration` 不给时按 ``config`` 读同一份连接文档与模型身份，再走统一解析
+    :func:`resolve_launch_facts`。
     """
     from . import model_caps
 
+    saved_model = ""
+    saved_base_url = ""
     if declaration is None and config is not None:
-        declaration = model_capability_declaration(config)
-    if not isinstance(declaration, dict):
-        return None
+        declaration, saved_model, saved_base_url = _saved_launch_identity(config)
+    resolved = resolve_launch_facts(
+        declaration,
+        model=saved_model or str(getattr(provider, "model", "") or ""),
+        base_url=saved_base_url or str(getattr(provider, "base_url", "") or ""),
+        provider=provider,
+        legacy_limits=False)
     try:
-        return model_caps.state_of(declaration, model_caps.VIDEO_KEY)
+        return model_caps.state_of(resolved, model_caps.VIDEO_KEY)
     except Exception:  # noqa: BLE001 - 读坏了 = 没声明（不猜）
         return None
 
@@ -1235,6 +1555,40 @@ def extra_args(config) -> tuple[str, ...]:
     if isinstance(raw, (list, tuple)):
         return tuple(str(item) for item in raw)
     return ()
+
+
+TURN_CHECKPOINTS_FLAG = "--turn-checkpoints"
+
+
+def _flag_stated(tokens, flag: str) -> bool:
+    """`--flag v` 与 `--flag=v` 两种写法都算"调用方自己写明了"。"""
+    return any(token == flag or token.startswith(flag + "=") for token in tokens)
+
+
+def budget_args(existing=(), *, checkpoints=True) -> tuple[str, ...]:
+    """启用轮内检查点；不注入默认请求数或墙钟上限。
+
+    长任务（真实可跑几十分钟到几小时、几百次请求）不该被产品固定上限截停。
+    Harness 默认无请求数/墙钟上限，停手由模型结束、用户停止、无进展/重复/连续失败、
+    token 预算与上下文窗口决定。调用方或配置显式写了 `--max-requests` /
+    `--max-wall-clock-ms`（`--flag v` 或 `--flag=v`）时原样保留，这里只补模式开关。
+    """
+    stated = {str(item) for item in existing or ()}
+    if stated & {TURN_CHECKPOINTS_FLAG, "--resource-budget"}:
+        return ()
+    return (TURN_CHECKPOINTS_FLAG if checkpoints else "--resource-budget",)
+
+
+def with_budget_args(args, config, *, scripted=False) -> tuple[str, ...]:
+    """一段 argv + 回合预算（**唯一**一处叠加：`__init__` 与换代重算都走这里）。
+
+    两处各叠一遍就会分叉——`apply_capability_policy` 有一条"什么都没改就不换代"的判据
+    是拿重算出来的 argv 和快照比；重算漏掉预算，它就每一轮都判"变了"，把一次白换连接
+    当成用户改了设置。
+    """
+    from .goal_switch import enabled
+
+    return (*tuple(args or ()), *budget_args(args, checkpoints=enabled(config) and not scripted))
 
 
 #: 交给 Harness 进程的**执行策略**声明。逐字等于 Rust 侧
@@ -1536,7 +1890,7 @@ def document_worker_declaration() -> dict | None:
 
     * **说不出来就不说。** 命令拼不出来（这套打包没有入口）⇒ 返回 ``None``：不声明一个
       每次调用都失败的能力。Rust 侧此时退回它自己的文字层 worker，行为如实。
-    * **能力是事实。** ``render``/``ocr`` 取自 ``document_worker.capabilities()``：
+    * **能力是事实。** ``render``/``ocr`` 取自 ``document_worker.host_capabilities()``：
       模型文件缺失时 ``ocr`` 是 ``false``，Rust 侧就不会把扫描页说成"已识别"。
     * **只声明 pdf。** ``.docx`` 的段落/表格计数由 Rust 侧那套 OOXML 读者负责，这里不
       声明一个会丢掉结构的第二个读者（声明与事实不一致比不声明更坏）。
@@ -1545,7 +1899,11 @@ def document_worker_declaration() -> dict | None:
         command = document_worker.helper_argv()
     except document_worker.DocumentWorkerUnavailable:
         return None
-    described = document_worker.capabilities()
+    # 这一侧在替引擎写 host tools 声明：**没有 Qt 的进程不去探 Qt**（headless 契约是连
+    # PySide6 都不导入，一次试探性 import 在缺 Qt 的机器上就是一条会被吞掉的启动失败）。
+    # 但"本进程没加载 Qt"也不等于 worker 不能渲染：声明问的是**部署**——`host_capabilities`
+    # 只看部署事实（零导入），worker 子进程自己仍走真探那一档（`capabilities()`）。
+    described = document_worker.host_capabilities()
     if not described.get("textLayer"):
         return None
     return {
@@ -1561,7 +1919,7 @@ def document_worker_declaration() -> dict | None:
     }
 
 
-def host_tools_declaration(config) -> dict:
+def host_tools_declaration(config, *, workspace=None) -> dict:
     """`host_tools_env` 的声明体（空 dict = 不声明任何东西）。"""
     facts = web_tool_facts(config)
     declaration = dict(facts.declaration or {})
@@ -1573,7 +1931,7 @@ def host_tools_declaration(config) -> dict:
         declaration["documentWorker"] = worker
     # W15-D4：技能目录与 MCP 服务器。两段都由**用户自己的记录**产生，默认都是 `None`
     # ——没有额外来源、没关掉的技能、一台 server 都没有时，声明与接线之前逐字节一致。
-    skills = skills_declaration(config)
+    skills = skills_declaration(config, workspace=workspace)
     if skills:
         declaration["skills"] = skills
     mcp = mcp_declaration(config)
@@ -1592,36 +1950,18 @@ def assistant_state_dir(config) -> Path:
     return harness_root(config).parent
 
 
-def skills_declaration(config) -> dict | None:
-    """`skills` 那一段：三个来源（存在的那几个）+ 用户关掉的技能名。
+def skills_declaration(config, *, workspace=None) -> dict | None:
+    """声明技能来源及共享启停文件；Rust 自行定位工作区技能目录。"""
+    from .skill_catalog import SkillCatalog
 
-    作品内置目录随包走（`assets/skills`），用户目录在 `harness/skills`，工作区目录由 Rust
-    侧自己按工作区算（这里不重复声明，否则两份"工作区"会漂）。启停记录是**用户的选择**，
-    与模型能不能读、能不能执行没有任何关系（技能不能给自己授权）。
-    """
     package_root = Path(__file__).resolve().parent.parent.parent
-    roots = []
-    bundled = package_root / "assets" / "skills"
-    if bundled.is_dir():
-        roots.append(("bundled", bundled))
-    user_root = assistant_state_dir(config) / "skills"
-    if user_root.is_dir():
-        roots.append(("user", user_root))
-    store_path = assistant_state_dir(config) / "skills.json"
-    try:
-        disabled = json.loads(store_path.read_text(encoding="utf-8")).get("disabled", [])
-    except (OSError, ValueError):
-        disabled = []
-    disabled = [str(name) for name in disabled if str(name).strip()]
-    if not roots and not disabled:
-        return None
-    # `stateFile` 是启停的**唯一真源**（W45-SKILLS-LANE）：页面写的是这个文件，Rust 侧的
-    # `skill.list` / `skill.read` 读它、`skill.update` 也写它。于是"页面说关"与"模型还能用"
-    # 不可能同时成立，而模型关掉的技能下一轮页面扫描也看得见。不声明它的话，Rust 侧只有分支
-    # 日志那一份记录——页面读不到，两处状态就各说各话（`FEIYU-T0-AGENT-DESIGN.md` §15.6 #11）。
-    return {"sources": [{"kind": kind, "path": str(path)} for kind, path in roots],
-            "disabled": sorted(set(disabled)),
-            "stateFile": str(store_path)}
+    state_dir = assistant_state_dir(config)
+    roots = [("bundled", package_root / "assets" / "skills"), ("user", state_dir / "skills")]
+    workspace = Path(workspace or _default_workspace(config))
+    workspace_has_skills = (workspace / ".agents" / "skills").is_dir()
+    return SkillCatalog(state_dir / "skills.json", roots).declaration(
+        include_state_file=True, use_workspace_root=workspace_has_skills,
+    )
 
 
 def mcp_declaration(config) -> dict | None:
@@ -1668,7 +2008,7 @@ def fetch_fallback_declaration(config, *, facts=None) -> dict | None:
     }
 
 
-def host_tools_env(config) -> dict[str, str]:
+def host_tools_env(config, *, workspace=None) -> dict[str, str]:
     """子进程环境形态的**主机能力声明**；空 dict 表示这一份里没有声明。
 
     空 dict 就是"产品这一代没有意见"：`PET_HARNESS_HOST_TOOLS` 在
@@ -1686,7 +2026,7 @@ def host_tools_env(config) -> dict[str, str]:
     `PRODUCT_OWNED_CHILD_ENV` 里，见 `_child_env`）。
     """
     facts = web_tool_facts(config)
-    declaration = host_tools_declaration(config)
+    declaration = host_tools_declaration(config, workspace=workspace)
     if not declaration:
         return {}
     env = {HOST_TOOLS_ENV: json.dumps(declaration, sort_keys=True)}
@@ -1764,27 +2104,41 @@ def _secret_lookup(reference: str) -> str:
 
 
 def configured_role_connections(document) -> list[tuple[str, str]]:
-    """已配置角色 → ``(roleId, connectionId)``（同一条连接只出现一次）。
+    """需要注入连接密钥的 ``(roleId, connectionId)``（同一条连接只出现一次）。
 
-    "已配置"用的是 `fish_catalog` 那一份判定（鱼群开着 + 角色启用 + 模型真在目录里），
-    不在这里重写一遍：同一件事只能有一处判据，否则设置页说"可用"、执行层说"未配置"。
-    主脑没有自己的 `modelRef` 时，`fish_catalog` 已经把它落到 `assistantModelRef` 上，
-    所以"主脑用主连接"不需要第二个特例。
+    新契约下鱼群是**全自动**的：Harness 会从已提交连接目录里自动选择候选模型，产品
+    不知道到时候会选中哪一条连接，所以鱼群开着时必须给**每一条合法候选连接**派生
+    ``PET_HARNESS_CONN_KEY_<digest>``（有模型的连接才算候选；``authMode: none`` 与缺
+    凭据的连接由 :func:`_role_credential_pairs` 分别处理）。
 
-    返回顺序 = 目录顺序（`fish_catalog` 的排序）。
+    旧 ``fishSchool.roles[]`` 若仍存在，只用于给缺密钥的日志保留可读的 ``roleId`` 名字
+    （不依赖它决定注入哪些连接）；自动路径本身不读手工角色配置。返回顺序 = 文档里连接
+    的顺序。鱼群关着时返回空列表（一个变量都不注入）。
     """
     from . import fish_catalog
 
     if not isinstance(document, dict) or not fish_catalog.school_enabled(document):
         return []
-    seen: list[tuple[str, str]] = []
+    legacy_names: dict[str, str] = {}
     for row in fish_catalog.role_rows(document):
-        if row.state != fish_catalog.STATE_READY:
+        if row.state == fish_catalog.STATE_READY and row.connection_id:
+            legacy_names.setdefault(row.connection_id, row.role_id)
+    seen: list[tuple[str, str]] = []
+    for connection in document.get("connections") or []:
+        if not isinstance(connection, dict):
             continue
-        connection_id = row.connection_id
-        if not connection_id or any(pair[1] == connection_id for pair in seen):
+        connection_id = str(connection.get("connectionId") or "")
+        if not connection_id:
             continue
-        seen.append((row.role_id, connection_id))
+        models = [
+            model for model in connection.get("models") or []
+            if isinstance(model, dict) and str(model.get("id") or "").strip()
+        ]
+        if not models:
+            continue
+        if any(pair[1] == connection_id for pair in seen):
+            continue
+        seen.append((legacy_names.get(connection_id, "auto"), connection_id))
     return seen
 
 
@@ -1835,10 +2189,10 @@ def _role_credential_pairs(document, *, get_secret=None) -> tuple[dict[str, str]
 
 
 def role_credential_env(document, *, get_secret=None) -> dict[str, str]:
-    """已配置角色用到的**每一条连接** → ``{变量名: key}``（空 dict = 谁都没配/都没 key）。
+    """鱼群开启时**每一条候选连接** → ``{变量名: key}``（空 dict = 关闭/谁都没 key）。
 
-    只做三件事：从文档读"哪条连接"，从钥匙串读那条连接的 `credentialRef`，按 Rust 的
-    同一算法算出变量名。**缺凭据条目或读不出值 = 这条连接没有 key**，于是不给变量：
+    只做三件事：从文档读候选连接（鱼群开着时所有带模型的连接；自动调度不依赖手工
+    角色目录），从钥匙串读那条连接的 `credentialRef`，按 Rust 的同一算法算出变量名。**缺凭据条目或读不出值 = 这条连接没有 key**，于是不给变量：
     Rust 工厂那时会拒掉那个角色（`MissingCredential` 点名变量名）。产品交出去的那份 env
     里也不回退父 key——`_child_env` 先按前缀清掉继承来的 `PET_HARNESS_CONN_KEY_*`，再按
     这里的结果逐名放回，所以"一条角色写到另一个端点、却拿主模型的凭据发出去"（用户没给过
@@ -1871,9 +2225,8 @@ def roles_without_credentials(document, *, get_secret=None) -> list[tuple[str, s
 def connection_credential_states(document, *, get_secret=None) -> dict[str, str]:
     """每条连接**有没有可用的密钥**（``{connectionId: 状态词}``，不含任何值）。
 
-    给鱼群页用：一只角色能不能用，是"目录 ready"与"这条连接有没有钥匙"两件事
-    （`fish_catalog.merged_state` 把它们合起来显示）。这里只回答第二件，而且只回状态词
-    ——界面永远拿不到 key 的值，也就不可能把它印出来。
+    给诊断与测试用：这里只回答"这条连接有没有钥匙"，而且只回状态词——界面与测试
+    永远拿不到 key 的值，也就不可能把它印出来。
 
     四种回答（`fish_catalog.CREDENTIAL_*`）：``present`` / ``missing_ref``（连接上没有
     `credentialRef`）/ ``missing_key``（有凭据条目但钥匙串里读不出值）/
@@ -2038,7 +2391,8 @@ class HarnessTurn:
         on_view: Callable[[Any], None] | None = None,
         on_terminal: Callable[[Any], None] | None = None,
         approval_decider: Callable[[ApprovalRequest], str | None] | None = None,
-        terminal_timeout: float = TERMINAL_TIMEOUT_DEFAULT,
+        terminal_timeout: float | None = None,
+        clock: Callable[[], float] | None = None,
         poll_interval: float = POLL_INTERVAL,
         context=None,
         on_fault: Callable[[TurnFault], None] | None = None,
@@ -2054,7 +2408,12 @@ class HarnessTurn:
         #: 与上面的 `turn_id`（产品侧的轮次标签，用来做 nonce/账本）是两件事：
         #: 这个才是"等哪个回合的终态""停哪个回合"的作用域。
         self.harness_turn_id: str = ""
-        self.terminal_timeout = float(terminal_timeout)
+        #: 显式墙钟上限（秒）；`None` = 无产品侧墙钟，长任务由 Harness 自身策略与
+        #: 用户停止收口，产品只在传输/心跳失联时抛故障。
+        self.terminal_timeout = (
+            None if terminal_timeout is None else float(terminal_timeout)
+        )
+        self._clock = time.monotonic if clock is None else clock
         self.poll_interval = max(0.01, float(poll_interval))
         self.view_projection = view_mod.HarnessProjection(
             client.projection(identity), reasoning_expanded=reasoning_expanded
@@ -2068,9 +2427,12 @@ class HarnessTurn:
         self._on_fault = on_fault
         self._approval_decider = approval_decider
         self._consumer_lock = threading.Lock()
+        self._consumer_done = False
+        self._on_consumer_exit = None
         self._consumer: str = ""
         #: 是否已经占住连接的事件队列（`_claim_connection` 置位，释放时清位）。
         self._claimed = False
+        self._schedule_binding = None
         self._thread: threading.Thread | None = None
         self._closed = False
         self._last = _Snapshot()
@@ -2084,6 +2446,29 @@ class HarnessTurn:
         self.fault: TurnFault | None = None
 
     # ------------------------------------------------------------ 投影
+    def _snapshot_with_checkpoint(self):
+        snapshot = self.view_projection.snapshot()
+        projection = self.canonical()
+        if projection is not None:
+            with projection.read_lock():
+                if projection.turn_id == snapshot.turn_id:
+                    note = projection.diagnostic_note
+                    full_note = getattr(projection, "diagnostic_full_note", "") or note
+                else:
+                    note = ""
+                    full_note = ""
+            if note.startswith("Stop checkpoint ("):
+                if not snapshot.terminal_state:
+                    return replace(snapshot, note=note, note_full=full_note)
+                return replace(
+                    snapshot,
+                    note_full=full_note,
+                    summary_detail="\n".join(filter(None, (snapshot.summary_detail, full_note))),
+                )
+            if full_note:
+                return replace(snapshot, note_full=full_note)
+        return snapshot
+
     def view(self):
         """当前视图（面板/气泡/job/headless 的唯一来源）。"""
         if (
@@ -2093,7 +2478,7 @@ class HarnessTurn:
             and self._last_view is not None
         ):
             return self._last_view
-        return self.view_projection.snapshot()
+        return self._snapshot_with_checkpoint()
 
     def canonical(self):
         return self.client.projection(self.identity)
@@ -2115,7 +2500,17 @@ class HarnessTurn:
         """真正提交（幂等键在 `submission` 里：同一 nonce 重放不会产生第二个回合）。"""
         if self.submission is None:
             raise HarnessUnavailable("this turn has no submission to send")
-        result = self.client.submit(self.submission)
+        if self._schedule_binding is not None:
+            # claim 也放进 try：占连接失败同样要退役绑定（`_release_connection` 是唯一
+            # 无条件退役的地方），否则"恰好一次"只由调用方关回合来担保。
+            try:
+                self._claim_connection()
+                result = self.client.submit(self.submission, schedule_owner=self)
+            except BaseException:
+                self._release_connection()
+                raise
+        else:
+            result = self.client.submit(self.submission)
         self._note_receipt(result)
         return result
 
@@ -2143,6 +2538,17 @@ class HarnessTurn:
         if turn_id:
             self.harness_turn_id = turn_id
 
+    def withdraw_schedule(self) -> None:
+        """这一轮不再接受 schedule 委托：已挂出来的卡撤回，迟到的定向帧不再进卡。
+
+        撤的就是 `cancel()` 用的**同一个**入口（`_schedule_binding.withdraw` →
+        `client.revoke_schedule_owner(self)`：连接上按 owner 撤掉本轮授权、清掉在飞
+        请求并回调撤卡）。区别只有一条——**不停回合**，`cancel()` 是停，这里只是把
+        "谁还有资格替这一轮落盘"交回去。幂等：撤过之后 `cancel()` 再撤一次是空操作。
+        """
+        if self._schedule_binding is not None:
+            self._schedule_binding.withdraw()
+
     def cancel(self, *, reason: str = "user_stop"):
         """取消 = `turn.cancel` 回执；`quiescent` 是服务端真值，本层不改写它。
 
@@ -2150,14 +2556,22 @@ class HarnessTurn:
         会明确拒绝（`-32042 not_attached`），而不是把停止投给它。还没拿到 turnId 时
         （回执无 turnId / 只 attach 的恢复回合）退回分支级语义，与修前逐字相同。
         """
-        self.view_projection.cancelling = True
+        client, identity, reason, turn_id = self.cancel_basis(reason=reason)
         try:
-            return self.client.cancel(
-                self.identity, reason=reason, turn_id=self.harness_turn_id
-            )
+            return client.cancel(identity, reason=reason, turn_id=turn_id)
         except Exception:  # noqa: BLE001 - 回执失败不该吞掉"正在停下"的状态
-            self.view_projection.cancelling = False
+            self.cancel_failed()
             raise
+
+    def cancel_basis(self, *, reason: str = "user_stop"):
+        """GUI 线程定格取消所需的纯数据；RPC 在 worker 上用它发 `turn.cancel`。"""
+        self.withdraw_schedule()
+        self.view_projection.cancelling = True
+        return self.client, self.identity, reason, self.harness_turn_id
+
+    def cancel_failed(self) -> None:
+        """取消回执失败：撤回本地"正在停下"的标记（只在 GUI 线程调用）。"""
+        self.view_projection.cancelling = False
 
     def cancel_resolution(self, *, wait_seconds: float = 5.0):
         """读本回合的取消裁决记录（A6 的公开面：`cancel_resolution` 事件）。
@@ -2203,17 +2617,37 @@ class HarnessTurn:
         )
 
     def steer(self, text: str, *, message_id: str = "", nonce: str = ""):
-        """忙时插话：带 `intentKind=steering` 的提交（不另起回合）。"""
+        """忙时插话：带 `intentKind=steering` 与**目标 `turnId`** 的提交（不另起回合）。
+
+        目标必须点名：`payload.turnId` 让引擎只把这句话交给那一个仍在跑的回合。T 已经
+        结束（哪怕 GUI 的终态回调还排在队列里）时引擎回 `-32042 not_attached` 并留下一条
+        `undelivered` 的转向回执——**不会**另起一个没人消费的新回合，也不会投给分支上
+        后来的那一轮（复审 P1-03）。
+
+        拿不到本回合的线上 id（回执没有 `turnId`）就不发：不点名的插话在引擎那边会被
+        当成一次**普通新提交**，那正是这条缺陷的另一半。
+        """
+        #: 本次插话实际构造的 Submission（写前清空）：lane 在写后丢 ACK 时据此记下
+        #: 线缆上真实的 `submissionId`，不重算第二份幂等键。
+        self.steer_submission = None
         payload = {"text": str(text or "")}
         if not payload["text"].strip():
             raise ValueError("steering text must not be empty")
+        target = str(self.harness_turn_id or "")
+        # `_closed` 用 getattr：`tests/test_assistant_steer_plan.py` 把本方法绑到一个只有
+        # `identity/client/harness_turn_id` 的替身上（真方法、真 client），attr 直接取会
+        # 抛 AttributeError，把"这一轮还开着"读成崩溃。
+        if not target or getattr(self, "_closed", False):
+            raise HarnessUnavailable("this turn has no live harness turn to steer")
         submission_id = derive_submission_id(
             self.identity, payload, nonce or message_id or uuid.uuid4().hex
         )
-        return self.client.steer(Submission(self.identity, submission_id, payload))
+        submission = Submission(self.identity, submission_id, payload)
+        self.steer_submission = submission
+        return self.client.steer(submission, turn_id=target)
 
-    def approve(self, request_id: str, decision: str):
-        """审批第二跳。缺省的 revision/digest 取自**那条请求自身**（不答错目标）。"""
+    def prepare_approval(self, request_id: str):
+        """GUI 线程找回这一条待批请求（revision/digest 取自请求自身，不猜）。"""
         request = self._seen_approvals.get(request_id)
         if request is None:
             request = next(
@@ -2222,8 +2656,17 @@ class HarnessTurn:
             )
         if request is None:
             raise HarnessUnavailable(f"no pending approval {request_id!r}")
-        result = self.client.respond_approval(request, decision)
+        return request
+
+    def forget_approval(self, request_id: str) -> None:
+        """审批回执已经在路上结算：这条本地待批登记可以摘掉。"""
         self._seen_approvals.pop(request_id, None)
+
+    def approve(self, request_id: str, decision: str):
+        """审批第二跳。缺省的 revision/digest 取自**那条请求自身**（不答错目标）。"""
+        request = self.prepare_approval(request_id)
+        result = self.client.respond_approval(request, decision)
+        self.forget_approval(request_id)
         return result
 
     def pending_approvals(self) -> tuple[ApprovalRequest, ...]:
@@ -2269,19 +2712,33 @@ class HarnessTurn:
         self._claimed = True
 
     def _release_connection(self) -> None:
-        if not self._claimed:
-            return
-        release = getattr(self.client, "release_consumer", None)
-        if release is not None:
-            release(self)
-        self._claimed = False
+        """收口这一轮：先还连接上的队列占用（占住了才还），再退役 schedule 绑定。
+
+        退役是**独立**的一步，不是"还占用"的附赠：绑定在 claim 之前就建好了，回合建好
+        却在占连接这一步之前失败的路径（attach 被拒、stdio 上另一面板恰在两步之间占住
+        了连接）同样要把那份子 QObject 交回去。幂等：两次调用只退役一次。
+        """
+        if self._claimed:
+            release = getattr(self.client, "release_consumer", None)
+            if release is not None:
+                release(self)
+            self._claimed = False
+        self._retire_schedule_binding()
+
+    def _retire_schedule_binding(self) -> None:
+        """把这一轮的 schedule 绑定交回 GUI 退役（换出即失效，所以恰好一次）。"""
+        binding, self._schedule_binding = self._schedule_binding, None
+        if binding is not None:
+            binding.bridge.retire(binding)
 
     def start(self) -> "HarnessTurn":
         """起消费线程（面板用）：视图变化与终态都从这里回调出去。"""
         self._claim_consumer("thread")
         if self._thread is not None:
             return self
-        self._publish()
+        snapshot = self.view()
+        if not self._own_terminal(snapshot):
+            self._publish(snapshot=snapshot)
         self._thread = threading.Thread(
             target=self._run, name="assistant-harness-turn", daemon=True
         )
@@ -2304,12 +2761,45 @@ class HarnessTurn:
         except BaseException as error:  # noqa: BLE001 - 消费线程的失败必须可见
             self.error = error
             log.warning("harness 回合消费结束（异常）：%s", error)
-            self._publish(force=True)
+            # The watchdog publishes a confirmed terminal in _pump; a timeout here
+            # means settlement was not confirmed.
+            if not isinstance(error, HarnessTimeout):
+                self._publish(force=True)
+                if self._terminal_seen:
+                    return
             # H0-F06：异常只写 `self.error` 与日志，界面就永远不知道这一轮已经跟丢了
             # （`_publish(force=True)` 没有终态就不会触发 terminal 回调），断链之后
             # 面板一直显示"正在处理"。所以这里按回合送一条**独立的故障通知**：
             # 它说"结果未确认"，不冒充终态，也不给自动重发。
             self._report_fault(error)
+        finally:
+            with self._consumer_lock:
+                self._consumer_done = True
+                callback, self._on_consumer_exit = self._on_consumer_exit, None
+            if callback is not None and not self._terminal_seen:
+                self._safe(callback)
+            self._hand_off_callbacks()
+
+    def on_exit_without_terminal(self, callback) -> None:
+        """关窗与消费者退出可任意先后。已投递的终态自己负责收口。"""
+        with self._consumer_lock:
+            if self._thread is not None and not self._consumer_done:
+                self._on_consumer_exit = callback
+                return
+        if not self._terminal_seen:
+            self._safe(callback)
+
+    def _hand_off_callbacks(self) -> None:
+        """消费线程收尾：把回调里那份引用交给 GUI 线程释放。
+
+        消费线程手里的 `on_view` / `on_terminal` / `on_fault` 是跳板的投递口，也就是跳板
+        QObject 的一份引用。最后一个引用在哪个线程放手，C++ 对象就在哪个线程析构；在消费
+        线程析构它会在 Qt 的排队事件表里留下一个已删除的接收方。跳到 GUI 线程放手只改
+        "谁最后放手"，不改投递语义，也不延长跳板的语义寿命。
+        """
+        for callback in (self._on_view, self._on_terminal, self._on_fault):
+            if callback is not None:
+                qt_delivery.hand_off(callback)
 
     def _report_fault(self, error: BaseException) -> None:
         """把"跟丢了这一轮"送出去（幂等：同一个故障只报一次）。"""
@@ -2319,7 +2809,7 @@ class HarnessTurn:
         if self._on_fault is not None:
             self._safe(self._on_fault, self.fault)
 
-    def _pump(self, timeout: float):
+    def _pump(self, timeout: float | None):
         """消费到**本回合**的终态；**无论怎么结束**都把连接上的队列占用还回去。
 
         矩阵：终态返回、超时抛出、被 `close()` 打断——三条路都在 finally 里释放，
@@ -2328,22 +2818,32 @@ class HarnessTurn:
         "终态"是**本回合**的终态（`_own_terminal`）：分支上上一个回合的终态不是这一轮
         的结论。修前这里只问"投影里有没有终态"，于是新提交会立刻拿回上一回合的视图
         （D1.5-3 §1 的 `elapsedSeconds=0.01`）。
+
+        等待只受两件事约束：调用方显式给的 `timeout`（墙钟到期才取消），以及连接
+        传递的传输/心跳/进程失联（`next_event` 立刻抛故障）。没有事件不等于没有进展：
+        长思考与长工具运行都不触发取消。
         """
-        deadline = time.monotonic() + float(timeout)
+        watchdog = TurnWatchdog(self._clock, timeout)
         try:
             while True:
                 self._publish()
-                if self._own_terminal(self._last_view):
+                if self._own_terminal(self._last_view) or self._closed:
                     return self._last_view
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                remaining, reason = watchdog.remaining()
+                if remaining is not None and remaining <= 0:
+                    terminal = self._cancel_on_timeout()
+                    if self._own_terminal(terminal):
+                        self._publish(snapshot=terminal)
+                        return self._last_view
+                    if self._closed:
+                        return self._last_view
                     raise HarnessTimeout(
-                        f"no terminal state for {self.identity.session_id} in {timeout}s"
+                        f"no terminal state for {self.identity.session_id}: {reason}"
                     )
-                if self._closed:
-                    return self._last_view
+                poll = self.poll_interval if remaining is None else min(
+                    self.poll_interval, remaining)
                 try:
-                    item = self.client.next_event(timeout=min(self.poll_interval, remaining))
+                    item = self.client.next_event(timeout=poll)
                 except HarnessTimeout:
                     continue
                 except HarnessBackpressure as error:
@@ -2370,17 +2870,56 @@ class HarnessTurn:
                         continue
                     self._absorb_approval(item)
                     continue
-                # 其余事件（durable / display / diagnostic）客户端读线程已经折进投影：
-                # 到这里只是"有事发生"，下一圈按需发布视图。
         finally:
             self._release_connection()
+
+    def _cancel_on_timeout(self) -> view_mod.Projection | None:
+        """Ask the server to stop, then return only a settled and quiescent terminal."""
+        projection = self.canonical()
+        with projection.read_lock():
+            turn_id = self.harness_turn_id
+            if not turn_id:
+                if self.submission is not None and projection.turn_generation <= self._baseline_generation:
+                    return None
+                turn_id = projection.turn_id
+        if not turn_id:
+            return None
+        deadline = self._clock() + 5.0
+        try:
+            self.client.cancel(
+                self.identity, turn_id=turn_id, reason="system_timeout", timeout=5.0,
+            )
+        except HarnessClientError:
+            # The turn may have finished just before the cancel reached the server.
+            log.info("harness 回合超时后未收到取消回执：%s", turn_id, exc_info=True)
+        while not self._closed:
+            # Read identity, settlement facts and the published view from one snapshot.
+            with projection.read_lock():
+                if projection.terminal_turn_id == turn_id:
+                    payload = projection.terminal_payload or {}
+                    quiescence = payload.get("quiescence") or {}
+                    if quiescence.get("logicalResultSettled") and quiescence.get("executionQuiescent"):
+                        return self.view_projection.snapshot()
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                break
+            try:
+                self.client.next_event(timeout=min(self.poll_interval, remaining))
+            except HarnessTimeout:
+                continue
+            except HarnessClientError:
+                log.warning("harness 回合超时后无法确认取消结果", exc_info=True)
+                break
+        if not self._closed:
+            log.warning("harness 回合超时后未确认执行已静止：%s", turn_id)
+        return None
 
     def _own_terminal(self, view) -> bool:
         """这一帧终态是不是**本回合**的终态（分支上别的回合的不算）。
 
         三级判据，越靠前越确定：
 
-        1. 只 attach 的恢复回合（没有提交）——"这个分支现在是什么"就是答案，语义不变；
+        1. 未指定线上回合的历史 attach 读取分支现状，指定回合的重连按下条核对；
         2. 回执带回了本回合的 `turnId`（harness 在 `start_turn` 里生成）——终态必须
            属于它，`terminalTurnId` 是那个回合的写法；
         3. 回执没有 turnId（老二进制 / 载荷已受理但还没有回合接手）——只认"本回合的
@@ -2389,17 +2928,11 @@ class HarnessTurn:
         """
         if not (view is not None and getattr(view, "terminal_state", "")):
             return False
+        if self.harness_turn_id:
+            return (view.terminal_turn_id or view.turn_id) == self.harness_turn_id
         if self.submission is None:
             return True
-        projection = self.canonical()
-        if self.harness_turn_id:
-            arrived = str(
-                getattr(projection, "terminal_turn_id", "")
-                or getattr(projection, "turn_id", "")
-                or ""
-            )
-            return arrived == self.harness_turn_id
-        return int(getattr(projection, "turn_generation", 0) or 0) > self._baseline_generation
+        return view.turn_generation > self._baseline_generation
 
     def _owns(self, wire_identity) -> bool:
         """这条事件是不是**本回合**那个 (session, branch) 的（跨会话的事件不消费）。"""
@@ -2427,26 +2960,41 @@ class HarnessTurn:
             else:
                 self._seen_approvals.pop(request.request_id, None)
 
-    def _publish(self, *, force: bool = False) -> bool:
+    def _publish(self, *, force: bool = False, snapshot: view_mod.Projection | None = None) -> bool:
         """视图变化才回调（同一份摘要不重复推，界面不必自己去重）。"""
         if self._closed and not force:
             return False
-        snapshot = self.view()
+        if snapshot is None:
+            snapshot = self.view()
+        if self.submission is None and self.harness_turn_id and (
+            snapshot.turn_id != self.harness_turn_id
+            or (snapshot.terminal_state and not self._own_terminal(snapshot))
+        ):
+            if force:
+                return False
+            raise HarnessUnavailable("分支投影无法确认原回合，执行结果尚未确认")
         current = _Snapshot(
-            sequence=self.canonical().applied_sequence,
-            frames=self.canonical().accepted_frames,
+            sequence=snapshot.applied_sequence,
+            frames=snapshot.accepted_frames,
             approvals=len(snapshot.pending_approvals),
             terminal=snapshot.terminal_state,
             note=snapshot.note,
         )
         changed = current != self._last
-        if self._own_terminal(snapshot):
+        own_terminal = self._own_terminal(snapshot)
+        if own_terminal:
+            if not self._terminal_seen and top_up_mod.token_gate_stopped(snapshot):
+                block = top_up_mod.token_top_up_block(self.client)
+                if self._closed and not force:
+                    return False
+                snapshot = replace(snapshot, token_top_up_block=block)
             self._release_connection()
         self._last = current
         self._last_view = snapshot
-        if (changed or force) and self._on_view is not None:
+        if ((changed or force) and self._on_view is not None
+                and (not snapshot.terminal_state or own_terminal)):
             self._safe(self._on_view, snapshot)
-        if self._own_terminal(snapshot) and (force or not self._terminal_seen):
+        if own_terminal and (force or not self._terminal_seen):
             # 终态回调也只报**本回合**的终态：构造时投影里可能还压着上一个回合的
             # 终态，那一条不是这一轮的结论，不许当"完成"通知出去。
             self._terminal_seen = True
@@ -2472,6 +3020,27 @@ class HarnessTurn:
 
 
 # ---------------------------------------------------------------- 助手
+class _TimedClient:
+    """给真实 `HarnessClient` 的只读头查询套上调用方的超时预算（替身不强制该参数）。"""
+
+    def __init__(self, client, timeout):
+        self._client = client
+        self._timeout = float(timeout)
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def call(self, method, params=None, *, timeout=None):
+        selected = self._timeout if timeout is None else timeout
+        return self._client.call(method, params, timeout=selected)
+
+
+def _timed_client(client, timeout):
+    if not isinstance(client, HarnessClient):
+        return client
+    return _TimedClient(client, timeout)
+
+
 class HarnessAssistant:
     """一条助手接线的 Harness 状态机（面板与 headless 共用同一份实现）。
 
@@ -2537,7 +3106,12 @@ class HarnessAssistant:
             # 派生，不是配置默认值——显式给了 `workspace=` 的调用方也必须拿到自己那一个 id。
             provider_args, provider_env, launch_refusal, limits = _provider_launch_detail(
                 config, workspace=self.workspace, root=self.root)
-        self.args = explicit_args or tuple(extra_args(config)) + provider_args
+        if self.script and not explicit_args:
+            provider_args = (*provider_args, *workspace_identity_args(config, self.workspace, self.root))
+        self.args = explicit_args or (*extra_args(config), *provider_args)
+        # 轮内检查点模式由真实启动参数启用；不注入默认请求数/墙钟上限。
+        # 换代重算也走同一个参数装配点。
+        self.args = with_budget_args(self.args, self.config, scripted=bool(self.script))
         #: 与 argv 同一次计算的界面额度事实。脚本或显式 argv 不经这里组装，事实留空。
         self.model_limits: dict[str, Any] = limits
         # 无人值守的 `allow` 档必须能回答唯一那条**可预先回答**的硬护栏问：
@@ -2550,6 +3124,15 @@ class HarnessAssistant:
         # 同一条授权现在也有可见档位（下面那几行），两者在 Harness 侧是同一个判断。
         if allow_interpreters and "--allow-interpreters" not in self.args:
             self.args = (*self.args, "--allow-interpreters")
+        # 记忆注入开关：产品既有设置 → 引擎启动参数。显式 argv 自己写了 `--memory` 就以它
+        # 为准；否则按配置追加（与执行档同一取向：可见设置是权威，显式 argv 只覆盖它点名
+        # 的那一项）。缺省即开，所以旧 argv 一个字都不变。
+        self._memory_owned = config is not None and not _flag_stated(self.args, MEMORY_FLAG)
+        self._memory_on = harness_context.history_memory_enabled(config)
+        #: 扣掉记忆声明之前的 argv。换连接时用它重算，避免把 `--memory` 叠两遍。
+        self._args_before_memory = self.args
+        if self._memory_owned:
+            self.args = (*self.args, *memory_args(config))
         # 执行档（W9-EXEC-TIER）：可见档位才是权威，子进程 argv 只由 `exec_tier_args`
         # 这一处翻译。`config` 缺失时**什么都不声明**——一个没有配置的对象没有用户说过
         # 的话可以转达，凭空补一个档位就是替用户下授权。
@@ -2600,6 +3183,7 @@ class HarnessAssistant:
         #: `own`（管道形态自己的那一份）/ 空串（外部注入，不由我们收口）。
         self._supervisor_scope = ""
         self._lease = None
+        self._schedule_turn = None
         self._client: HarnessClient | None = None
         self._attached: set[tuple[str, str]] = set()
         self._lock = threading.RLock()
@@ -2687,7 +3271,7 @@ class HarnessAssistant:
         #
         # `self._host_tools_fingerprint is None` = 还没有连接过：没有"旧声明"可谈，改动会在
         # 下次 `_child_env()` 自然生效，不该为此白换一次（每换一次都等于重起一次服务）。
-        host_tools = host_tools_env(self.config)
+        host_tools = host_tools_env(self.config, workspace=self.workspace)
         host_tools_fingerprint_now = host_tools_fingerprint(host_tools)
         host_tools_changed = (self._host_tools_fingerprint is not None
                               and host_tools_fingerprint_now != self._host_tools_fingerprint)
@@ -2703,10 +3287,18 @@ class HarnessAssistant:
         provider_env = {}
         refusal = self.model_refusal
         limits = self.model_limits
+        # 记忆注入开关也是启动事实（`--memory off` 进 argv，`serve` 只读一次）。显式 argv
+        # 由调用方自己声明，产品不代管；配置驱动 / 脚本启动则由这一层重算。
+        memory_on = (harness_context.history_memory_enabled(self.config)
+                     if self._memory_owned else self._memory_on)
+        memory_changed = self._memory_owned and memory_on != self._memory_on
         if self._provider_from_config:
             fresh, provider_env, refusal, limits = _provider_launch_detail(
                 self.config, workspace=self.workspace, root=self.root)
-            provider_args = tuple(extra_args(self.config)) + fresh
+            provider_args = with_budget_args(
+                (*extra_args(self.config), *fresh, *memory_args(self.config)), self.config)
+        elif self._memory_owned:
+            provider_args = (*self._args_before_memory, *memory_args(self.config))
         # 主模型那把 key 与上面几项同类（进子进程环境、`serve` 只读一次），而 argv 里只有
         # 变量名——同一个凭据条目换了值，只在这一份里有差别。比较用指纹，不打印明文。
         provider_env_fingerprint_now = env_fingerprint(provider_env)
@@ -2716,7 +3308,8 @@ class HarnessAssistant:
         if (declaration == self._policy and mode == self._mode
                 and provider_args == self._args_before_tier
                 and limits == self.model_limits and not host_tools_changed
-                and not role_keys_changed and not provider_env_changed):
+                and not role_keys_changed and not provider_env_changed
+                and not memory_changed):
             return False
         # 换代原因只报**组名**（值可能是凭据）：够排查"为什么这一轮换连了"，又不会漏明文。
         reasons = [name for name, changed in (
@@ -2727,6 +3320,7 @@ class HarnessAssistant:
             ("providerKey", provider_env_changed),
             ("hostTools", host_tools_changed),
             ("roleKeys", role_keys_changed),
+            ("memory", memory_changed),
         ) if changed]
         # 新连接要**按用户刚改的那一份**起：`--exec-tier` 与 `--approval` 是 argv 里的
         # 启动事实，`__init__` 只快照了一次，不重算就等于换了一条跑旧档位的连接。
@@ -2746,6 +3340,7 @@ class HarnessAssistant:
         self._close_connection(lease, client)
         self._policy = declaration
         self._mode = mode
+        self._memory_on = memory_on
         # 这一代连接按这份声明起：指纹与"活着的那一份"同步（忙时上面已提前返回，
         # 所以那一刻什么都没承诺，下次提交会重新判一次）。
         self._host_tools_fingerprint = host_tools_fingerprint_now
@@ -2777,6 +3372,8 @@ class HarnessAssistant:
         lease，新起的 serve 立刻被拒）。
         """
         with self._lock:
+            if self._closed:
+                raise HarnessUnavailable("Harness assistant is closed")
             if self._client is not None and self._client.failure is None:
                 self._bind_memory_service()
                 return self._client
@@ -2784,6 +3381,8 @@ class HarnessAssistant:
             self._lease, self._client = None, None
         self._close_connection(lease, client)
         with self._lock:
+            if self._closed:
+                raise HarnessUnavailable("Harness assistant is closed")
             # 另一个线程可能刚刚换好了连：有活的就直接用（不要白起一个服务）。
             if self._client is not None and self._client.failure is None:
                 return self._client
@@ -2791,41 +3390,143 @@ class HarnessAssistant:
             self._attached.clear()
             self._client = self._open_client()
             self._bind_memory_service()
+            from ..chat.memory_migration import import_on_connect
+
+            service = self._memory_service()
+            config_dir = getattr(self.config, "dir", None)
+            if service is not None and config_dir:
+                import_on_connect(service, config_dir)
             return self._client
+
+    def compact_session(
+        self,
+        session_id: str = "",
+        *,
+        branch_id: str = "",
+        timeout: float | None = None,
+    ):
+        """`session.compact` 手动压缩：复用当前连接，不创建普通回合。
+
+        `session_id` 可以是产品会话 id 或线上 namespaced id；`branch_id` 显式优先，
+        否则按当前分支登记/在线权威解析。连接层返回结构化 `SessionCompactResult`，
+        主回合运行/分支被占的 `-32002` 由连接层原样抛出，调用方按 busy 处理，绝不排队。
+        """
+        raw_session = str(session_id or "").strip()
+        if not raw_session:
+            raise ValueError("compact needs a session id")
+        client = self.client()
+        identity = self._history_identity(
+            raw_session,
+            client=client,
+            branch_id=str(branch_id or "") or BRANCH_DEFAULT,
+            timeout=timeout,
+        )
+        return client.compact_session(
+            identity.session_id, identity.branch_id, timeout=timeout)
+
+    compact = compact_session
+
+    def ask_side_question(
+        self,
+        question: str,
+        *,
+        session_id: str = "",
+        branch_id: str = "",
+        side_question_id: str = "",
+        resume: bool = False,
+        timeout: float | None = None,
+    ) -> SideQuestionResult:
+        """`/btw` 独立只读副会话：复用当前连接，主线不创建旁路回合。
+
+        只发 `session.sideConversation`，不会写主会话 transcript、不会触发 compact/goal/review；
+        `session_id` 可以是产品会话 id 或已 namespaced 的线上 sessionId（统一经
+        `session_token` 得到线上 id）。当前分支通过既有的 `_history_identity` /
+        `message_recall.resolve_harness_branch` 解析成明确 `branchId` 再传给客户端，
+        不会静默落到别的分支；显式 `branch_id` 优先。`side_question_id` 可由调用方预生
+        成，使取消请求在响应到达前就能点名这一次旁路问答。失败由连接层抛错，调用方按
+        失败呈现，绝不伪造回答。
+        """
+        text = str(question or "").strip()
+        if not text:
+            raise ValueError("side question must not be empty")
+        raw_session = str(session_id or "").strip()
+        if not raw_session:
+            raise ValueError("side question needs a session id")
+        client = self.client()
+        identity = self._history_identity(
+            raw_session,
+            client=client,
+            branch_id=str(branch_id or "") or BRANCH_DEFAULT,
+            timeout=timeout,
+        )
+        kwargs = {
+            "branch_id": identity.branch_id,
+            "timeout": timeout,
+        }
+        if resume:
+            kwargs["resume"] = True
+        caller_id = str(side_question_id or "").strip()
+        if caller_id:
+            kwargs["side_question_id"] = caller_id
+        return client.side_question(identity.session_id, text, **kwargs)
+
+    def cancel_side_question(
+        self,
+        side_question_id: str,
+        *,
+        session_id: str = "",
+        branch_id: str = "",
+        timeout: float | None = None,
+    ):
+        """取消一个在途 `/btw` 旁路问答：复用当前连接，只停这一次旁路请求。
+
+        只发 `session.sideQuestionCancel`；返回服务端真实业务状态
+        （`cancel_requested` / `already_finished` / `not_found`），不影响主回合或其他
+        旁路问答。`branch_id` 给出时作为归属校验一并发送，省略时由服务端按唯一 id 归属
+        校验（仍要求 `session_id` 匹配）。
+        """
+        raw_id = str(side_question_id or "").strip()
+        if not raw_id:
+            raise ValueError("side question id must not be empty")
+        raw_session = str(session_id or "").strip()
+        if not raw_session:
+            raise ValueError("cancelling a side question needs a session id")
+        branch = str(branch_id or "").strip() or None
+        return self.client().side_question_cancel(
+            session_token(raw_session),
+            raw_id,
+            branch_id=branch,
+            timeout=timeout,
+        )
 
     # ------------------------------------------------------------ 记忆绑定
     def _memory_service(self):
-        """这一侧此刻能给的记忆服务，或者 `None`。
-
-        只有**活着的**连接才算：连接失效时递一个必然失败的客户端，等于把每一次记忆
-        写入变成一个失败调用，而 `None` 的含义是"这个进程按原来的文件路径走"——那是
-        改造前逐位相同的行为。
-        """
+        """只给当前可用的连接；断连不会恢复旧文件的写权限。"""
         client = self._client
-        if client is None or getattr(client, "failure", None) is not None:
+        if (client is None or getattr(client, "failure", None) is not None
+                or not getattr(client, "connection_usable", True)):
             return None
         from ..chat.memory_client import HarnessMemoryService
 
         return HarnessMemoryService(client)
 
     def _bind_memory_service(self) -> None:
-        """把"怎么拿到记忆服务"登记到进程里，让十一个 `ChatMemory(...)` 构造点拿到它。
-
-        登记的是一个**函数**而不是一条连接：每次取用时重新判断连接是否还活着，这样引擎
-        重启之后不需要谁记得改这张表（读到失效连接就返回 `None`，回到文件模式）。
-        """
+        """登记活连接提供者和它接管的旧记忆配置根。"""
         from ..chat import memory_binding
 
-        memory_binding.use_provider(self._memory_service)
+        memory_binding.use_provider(self._memory_service, config_dir=getattr(self.config, "dir", None))
 
-    @staticmethod
-    def _close_connection(lease, client) -> None:
+    def _close_connection(self, lease, client) -> None:
         """收口一次连接：先放租约（引用计数 + 该关的连接），没有租约才直接关连接。
 
         有租约时**不能**再直接 `client.close()`：共享租约（mode=`shared`）下那条连接
         还属于别的占用方，直接关等于把别人的连接打断。
         """
         try:
+            if self._schedule_turn is not None:
+                from .schedule_host_wiring import withdraw_turn
+
+                withdraw_turn(self, client)
             if lease is not None:
                 lease.close()
             elif client is not None:
@@ -2901,7 +3602,7 @@ class HarnessAssistant:
         self._policy = capability_policy(self.config)
         self._mode = self._mode_now()
         # B10/B11：联网搜索后端与技能根走同一条启动声明通道。没配置时一个字节都不加。
-        host_tools = host_tools_env(self.config)
+        host_tools = host_tools_env(self.config, workspace=self.workspace)
         # 这条连接实际拿到的就是这一份：把它的**指纹**记成"现在活着的那一代声明"，
         # 换代判据据此比较（指纹里没有 Key 明文，见 `host_tools_fingerprint`）。
         self._host_tools_fingerprint = host_tools_fingerprint(host_tools)
@@ -2988,6 +3689,9 @@ class HarnessAssistant:
             # 连上的是**另一个实例**（另一个 root / workspace / connection）：带着
             # "这条连接属于谁"拒绝，而不是用它跑一轮（H0-W75-G5-LEGACY-14）。
             raise HarnessUnavailable(error.user_text()) from error
+        from .schedule_host_wiring import connect
+
+        connect(self.config, lease.client)
         self._lease = lease
         return lease.client
 
@@ -3004,12 +3708,15 @@ class HarnessAssistant:
         """
         with self._lock:
             if self._supervisor is None:
+                from .schedule_host_wiring import supervisor_options
+
                 state_dir = self.root.parent / "supervisor"
+                options = supervisor_options(self.config)
                 if self.transport == ENGINE_STDIO:
-                    self._supervisor = shared_supervisor(state_dir)
+                    self._supervisor = shared_supervisor(state_dir, **options)
                     self._supervisor_scope = SUPERVISOR_SHARED
                 else:
-                    self._supervisor = HarnessSupervisor(state_dir)
+                    self._supervisor = HarnessSupervisor(state_dir, **options)
                     self._supervisor_scope = SUPERVISOR_OWN
                     # 自有那份进登记表：owner 被丢弃时只有它能收（见 supervisor._OWNED）。
                     supervisor_mod.track_owned_supervisor(self._supervisor)
@@ -3023,6 +3730,10 @@ class HarnessAssistant:
         client = self._client
         if client is None:
             return 0
+        if self._schedule_turn is not None:
+            from .schedule_host_wiring import withdraw_turn
+
+            withdraw_turn(self, client)
         released = 0
         with self._lock:
             keys = list(self._attached)
@@ -3045,10 +3756,9 @@ class HarnessAssistant:
             client, self._client = self._client, None
             supervisor, self._supervisor = self._supervisor, None
             scope, self._supervisor_scope = self._supervisor_scope, ""
-        # 关掉就是关掉：之后 `ChatMemory` 回到文件模式，不许再往一条已收口的连接上写记忆。
         from ..chat import memory_binding
 
-        memory_binding.use_provider(None)
+        memory_binding.release_provider(self._memory_service)
         self._close_connection(lease, client)
         if supervisor is None:
             return
@@ -3065,37 +3775,69 @@ class HarnessAssistant:
 
     # ------------------------------------------------------------ 身份
     def identity(self, session_id, *, branch_id: str = BRANCH_DEFAULT) -> SessionIdentity:
-        """这条会话**现在**的身份。撤回过的会话接着写在**新分支**上（R2a）。
+        """Identify a local view without spawning an engine for offline callers.
 
-        "哪个分支是当前"只有一处真源：`message_recall` 的登记表（每会话一条，撤回成功后
-        写入）。默认分支请求（调用方没点名）才会被改写成登记表里的那个——调用方显式给了
-        分支就以它为准，不猜。
+        `_client` 在**离线构造**的实例上不存在（`__new__` + 只填 config/profile/backend 的
+        调用方，见 `tests/test_assistant_message_recall.py`），所以取它要带默认值：这一格
+        在问"有没有已连上的引擎"，没有就是没有，不是"这个对象坏了"。
         """
-        if str(branch_id) == str(BRANCH_DEFAULT):
-            from . import message_recall       # 函数内 import：避免与撤回模块循环
+        return self._history_identity(session_id, branch_id=branch_id,
+                                      client=getattr(self, "_client", None))
 
-            remembered = message_recall.current_branch(self.config, session_id)
-            if remembered:
-                branch_id = remembered
-        return SessionIdentity(
+    def _history_identity(self, session_id, *, client=None,
+                          branch_id: str = BRANCH_DEFAULT,
+                          timeout: float | None = None) -> SessionIdentity:
+        normalized = gui_identity.normalize_branch(branch_id) or BRANCH_DEFAULT
+        identity = SessionIdentity(
             profile_id=self.profile_id,
             backend_id=self.backend_id,
             session_id=session_token(session_id),
-            branch_id=(
-                str(branch_id)
-                if is_namespaced_id(str(branch_id))
-                else "branch:" + hashlib.sha256(str(branch_id).encode()).hexdigest()[:24]
-            ),
+            branch_id=normalized,
         )
+        from . import message_recall
+
+        default_head = normalized == BRANCH_DEFAULT
+        if client is None:
+            # 离线（这一轮没有已连上的引擎）：**登记表**是唯一权威——撤回之后这一进程的
+            # 下一句话就写在新分支上，所以 `identity()` 必须跟着它；没撤回过就是默认分支。
+            # 修前这里直接读 `self._client`（离线实例上不存在 → AttributeError），读到
+            # 记录时又只会抛"权威不可用"，于是撤回后这一进程永远写回旧分支。
+            remembered = message_recall.current_branch(self.config, session_id) if default_head else ""
+            if remembered and is_namespaced_id(remembered):
+                return replace(identity, branch_id=remembered)
+            return identity
+        if not default_head:
+            return identity
+
+        head = message_recall.resolve_harness_branch(
+            _timed_client(client, timeout) if timeout is not None else client, identity)
+        return identity if head == identity.branch_id else replace(identity, branch_id=head)
+
+    def _adopt_accepted_head(self, identity: SessionIdentity) -> None:
+        """采用已核实的服务端头。没有草稿副本的输入须等发送受理后再交接。"""
+        branch = str(getattr(identity, "branch_id", "") or "")
+        if not is_namespaced_id(branch):
+            return
+        from . import message_recall
+
+        session = str(getattr(identity, "session_id", "") or "")
+        if not session or message_recall.defer_unknown_head(self, identity):
+            return
+        try:
+            local = message_recall.current_branch(self.config, session)
+        except message_recall.BranchRegistryError:
+            local = None
+        if local == branch or (local == '' and branch == BRANCH_DEFAULT):
+            return
+        message_recall.remember_branch(self.config, session, branch)
 
     def _attach_once(self, client: HarnessClient, identity: SessionIdentity) -> None:
-        """同一 (session, branch) 只订阅一次：重复 attach 会在服务端堆订阅。"""
+        """同一 (session, branch) 只订阅一次，长历史只装有界后缀。"""
         key = identity.key
         with self._lock:
             if key in self._attached:
                 return
-        client.attach(identity, cursor_sequence=client.projection(identity).applied_sequence,
-                      want_diagnostics=True)
+        client.attach_recent(identity, limit_events=1000)
         with self._lock:
             self._attached.add(key)
 
@@ -3125,6 +3867,8 @@ class HarnessAssistant:
         recovery_text: str = "",
         context=None,
         on_fault: Callable[[TurnFault], None] | None = None,
+        history_ticket=None,
+        bind_schedule: bool = True,
     ) -> HarnessTurn:
         """提交一个回合（不在这里等终态：调用方决定 `start()` 还是 `wait()`）。
 
@@ -3140,12 +3884,22 @@ class HarnessAssistant:
         """
         if self.model_refusal:
             raise HarnessUnavailable(self.model_refusal)
-        # 用户可能在上一个回合之后改过那三个开关：`serve` 进程只会在启动时读一次
-        # 这份策略，所以派发之前先把"命令还没过期"这件事落实（F01）。
-        self.apply_capability_policy()
-        client = self.client()
-        self._refuse_when_connection_is_busy(client)
-        identity = self.identity(session_id)
+
+        def prepare():
+            # 用户可能在上一个回合之后改过那三个开关：`serve` 进程只会在启动时读一次
+            # 这份策略，所以派发之前先把"命令还没过期"这件事落实（F01）。
+            self.apply_capability_policy()
+            ready_client = self.client()
+            self._refuse_when_connection_is_busy(ready_client)
+            ready_identity = self._history_identity(session_id, client=ready_client)
+            return ready_client, ready_identity
+
+        client, identity = off_gui.run(prepare, name="assistant-submit-prepare")
+        # 这里只装配，面板在切换输入区时一并采纳当前头。
+        if history_ticket is not None:
+            reviewed_client, reviewed_identity, base_context = history_ticket
+            if client is not reviewed_client or identity != reviewed_identity:
+                context = base_context
         if context is None:
             context = harness_context.build(
                 self.config,
@@ -3173,10 +3927,17 @@ class HarnessAssistant:
             on_view=on_view,
             on_terminal=on_terminal,
             approval_decider=approval_decider,
-            terminal_timeout=timeout if timeout is not None else terminal_timeout(self.config),
+            terminal_timeout=timeout,
             context=context,
             on_fault=on_fault,
         )
+        # 宿主桥只服务**窗口里**的那一轮：`bind_turn` 要 `QApplication` 与一个活着的面板，
+        # 而它所在的模块顶层 import 了 PySide6。没有活着的面板（headless `--agent`）就不要
+        # import 它——headless 的契约是连 PySide6 都不导入（`tests/test_agent_headless.py`）。
+        # 判据用 `live_panels` 的登记表（零 Qt），不是"猜自己是不是 GUI"：`bind_turn` 本来
+        # 就只认这张表里对得上这个 assistant 的面板，没有面板时它无论如何返回 None。
+        if bind_schedule:
+            self.bind_schedule_binding(turn)
         if self.transport == ENGINE_STDIO:
             # 共享连接：从**提交这一刻**起就占住事件队列（不是等到消费才占），这样第二个
             # 面板在发出去之前就被明确拒掉，不会出现"提交成功、却没人消费"的孤儿回合。
@@ -3188,17 +3949,33 @@ class HarnessAssistant:
                 raise
         if attach:
             try:
-                self._attach_once(client, identity)
+                off_gui.run(lambda: self._attach_once(client, identity),
+                            name="assistant-harness-attach")
             except BaseException:
                 turn.close()
                 raise
         return turn
+
+    def bind_schedule_binding(self, turn) -> None:
+        """在 GUI 线程把这一轮挂到宿主桥（`bind_turn` 需要活着的 QApplication/面板）。"""
+        from . import live_panels
+
+        if not live_panels.registered_count():
+            return
+        from .harness_schedule_host import bind_turn
+
+        turn._schedule_binding = bind_turn(
+            self, turn, write_allowed=exec_tier(self.config) != EXEC_TIER_READ_ONLY,
+        )
 
     def attach_turn(
         self,
         session_id,
         *,
         turn_id: str = "",
+        resume_identity: SessionIdentity | None = None,
+        before_attach: Callable[[HarnessClient], None] | None = None,
+        harness_turn_id: str = "",
         cursor_sequence: int | None = None,
         recent_events: int | None = None,
         reasoning_expanded: bool | None = None,
@@ -3210,14 +3987,17 @@ class HarnessAssistant:
     ) -> HarnessTurn:
         """恢复：不提交，只以游标 attach 上去接着看（断线、重开、重启之后）。"""
         client = self.client()
-        identity = self.identity(session_id)
+        identity = resume_identity or self._history_identity(
+            session_id, client=client, timeout=timeout)
+        if before_attach is not None:
+            before_attach(client)
         if recent_events is None:
             client.attach(identity, cursor_sequence=cursor_sequence, want_diagnostics=True)
         else:
             client.attach_recent(identity, limit_events=recent_events, timeout=timeout)
         with self._lock:
             self._attached.add(identity.key)
-        return HarnessTurn(
+        turn = HarnessTurn(
             client,
             identity,
             submission=None,
@@ -3230,9 +4010,11 @@ class HarnessAssistant:
             on_view=on_view,
             on_terminal=on_terminal,
             approval_decider=approval_decider,
-            terminal_timeout=timeout if timeout is not None else terminal_timeout(self.config),
+            terminal_timeout=timeout,
             on_fault=on_fault,
         )
+        turn.harness_turn_id = harness_turn_id
+        return turn
 
 
 def committed_workspace(config, root=None) -> str:

@@ -131,6 +131,38 @@ jobs:
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Harness 源码是三端同一份的可选输入：仓库变量 HARNESS_REPO 指向 Harness 仓库时
+      # 检出到 `.harness-src`，不按 OS 分叉。没设就交给下一步的二进制探测。
+      - name: Checkout harness source (optional)
+        if: ${{ vars.HARNESS_REPO != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.HARNESS_REPO }}
+          ref: ${{ vars.HARNESS_REF || 'main' }}
+          path: .harness-src
+          token: ${{ secrets.HARNESS_TOKEN || github.token }}
+
+      # 检出源码时顺手构建引擎：Windows 分片的身份预检要求真实二进制，
+      # 只解析源码满足不了它。没设 HARNESS_REPO 的腿不付这笔构建时间。
+      - name: Build harness engine (optional)
+        if: ${{ vars.HARNESS_REPO != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release -p pet-harness --manifest-path .harness-src/Cargo.toml
+          SUFFIX="${{ runner.os == 'Windows' && '.exe' || '' }}"
+          echo "PET_HARNESS_BIN=$GITHUB_WORKSPACE/.harness-src/target/release/pet-harness${SUFFIX}" >> "$GITHUB_ENV"
+
+      # 三端同一条注册表路径（scripts/ci_harness_registry.py）：有源码树用源码导出，
+      # 否则用本平台 `pet-harness reason-codes`；两者都没有时读随仓库提交的机器生成
+      # 快照 tests/fixtures/harness_reason_codes.json——所以默认不需要任何仓库变量。
+      # 有活源时必须与快照一致，漂移判红（快照不会变成无人维护的第二真源）。
+      # JSON 经 PET_HARNESS_REASON_REGISTRY 交给产品测试；用二进制时同时钉
+      # PET_HARNESS_BIN，Windows 分片与用例查询的是同一份引擎。
+      - name: Harness reason-code registry
+        shell: bash
+        run: python scripts/ci_harness_registry.py --env-file "$GITHUB_ENV"
+
       - name: Ruff
         run: ruff check pet/ tests/
 
@@ -179,9 +211,11 @@ jobs:
         run: python scripts/ci_shards.py
 
       # Linux 主套件失败后的**受限前缀**重跑（诊断，不是覆盖）：只跑收集序前缀
-      # test_action_sound → test_config_schema（50 个文件；48 文件时代本机 3.11 +
+      # test_action_sound → test_config_schema（47 个文件；48 文件时代本机 3.11 +
       # offscreen 同口径实测 948 passed / 7 skipped / 2:27 全绿；新增的两个
-      # test_action_sound* 是纯单元用例、不进窗口）。第三轮那次 abort 就落在该前缀的最后
+      # test_action_sound* 是纯单元用例、不进窗口。2026-12-11：`test_chat_safe_emit.py`
+      # 与 `pet/chat/agent_timeline_dialog.py` 一并删除，清单同步去掉该行 ⇒ 47）。
+      # 第三轮那次 abort 就落在该前缀的最后
       # 一个文件里（tests/test_config_schema.py::
       # test_reload_whitelist_snapshot_matches_current，面包屑只有 [call] 没有
       # [teardown]），-vv 会把崩溃点印成日志最后一行。
@@ -217,7 +251,6 @@ jobs:
           tests/test_agent_link_threads.py
           tests/test_agent_settings_hot_reload.py
           tests/test_agent_timeline.py
-          tests/test_agent_timeline_dialog.py
           tests/test_alert_queue.py
           tests/test_animation_icon_worker_lifecycle.py
           tests/test_animation_menu_close_and_group.py
@@ -235,7 +268,6 @@ jobs:
           tests/test_bundle_encoding_check.py
           tests/test_bundle_slim.py
           tests/test_chat_attachments.py
-          tests/test_chat_safe_emit.py
           tests/test_chat_service.py
           tests/test_chat_shared_behavior.py
           tests/test_chat_subsystem.py

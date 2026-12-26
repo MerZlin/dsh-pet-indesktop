@@ -105,8 +105,10 @@ def test_rows_taken_out_by_rebuild_stay_owned_by_their_wrappers(tmp_path):
         panel.show()
         panel.refresh_sessions()
         _pump_deferred()
-        assert panel.session_list.count() == 2
-        old_wrappers = [panel.session_list.item(r) for r in range(panel.session_list.count())]
+        old_wrappers = [
+            panel.session_list.item(r) for r in range(panel.session_list.count())
+            if panel.session_list.item(r).data(Qt.ItemDataRole.UserRole)]
+        assert len(old_wrappers) == 2
 
         panel.refresh_sessions()
         _pump_deferred()
@@ -146,7 +148,10 @@ def test_rebuild_leaves_no_stale_rows_and_preserves_selection(tmp_path):
         panel.show()
         panel.refresh_sessions()
         _pump_deferred()
-        assert panel.session_list.count() == 3
+        session_rows = [
+            panel.session_list.item(r) for r in range(panel.session_list.count())
+            if panel.session_list.item(r).data(Qt.ItemDataRole.UserRole)]
+        assert len(session_rows) == 3
 
         panel.select_session(ids[1])
         _pump_deferred()

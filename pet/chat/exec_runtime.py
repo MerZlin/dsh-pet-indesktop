@@ -55,6 +55,10 @@ __all__ = [
 _LOCK = threading.Lock()
 _RUNTIME: "ExecRuntime | None" = None
 _RUNTIME_KEY: tuple[str, str] | None = None
+#: 装配时的「工作区配置原文」（`config.dir` + `chat_agent_write_root` + 默认根）。
+#: 单例已在时判断"工作区配置动过没有"只比这组值：解析真实路径要付保护区集合那串
+#: realpath，而那串开销唯一的用途就是这条 warning（见 :func:`exec_runtime_for`）。
+_RUNTIME_SETTING: tuple[tuple[str, str, str], ...] | None = None
 #: 退出钩子只装一次（`aboutToQuit` 允许多次 connect，但重复装没有意义）。
 _EXIT_HOOKED = False
 #: **进程级** latch（复审 P0-3）：latch 是"这个进程不许再执行"的一次性状态翻转，不能被
@@ -88,6 +92,18 @@ def workspace_root_for(config) -> str:
     from .agent_write import resolve_workspace_root
 
     return str(resolve_workspace_root(config.get("chat_agent_write_root", ""), default=default_agent_write_root()))
+
+
+def _workspace_setting(config) -> tuple[str, str, str]:
+    """工作区配置的**原文**（`resolve_workspace_root` 的两个入参 + 配置目录）。
+
+    与 :func:`workspace_root_for` 同一份来源，只是不解析路径：它用来回答"这一回合的
+    工作区配置和装配那一刻还是不是同一份"。
+    """
+    from ..config import default_agent_write_root
+
+    return (str(config.dir), str(config.get("chat_agent_write_root", "") or ""),
+            str(default_agent_write_root()))
 
 
 def _protected_roots(config, app_dir: str) -> tuple[str, ...]:
@@ -186,7 +202,8 @@ def exec_runtime_for(
     引用（工具回合抓到的协调器、上一窗口的 `ExecRuntime`）仍然能向旧实例提交，两套单槽/预算
     谁也不管谁。因此这里改成**执行工作区在本次进程内固定**：
 
-    1. 实例一旦装配，工作区键变化**既不替换实例、也不新建协调器**（只记一条 warning）；
+    1. 实例一旦装配，工作区键变化**既不替换实例、也不新建协调器**（只记一条 warning，
+       按配置原文比对，不为此重解析路径——解析是保护区集合那串 `realpath` 的唯一消费者）；
        要换工作区就必须重启应用——设置页那一行如实写"下次启动后生效"；
     2. latch 提到**:data:`_PROCESS_LATCH`**：万一实例被重建，协调器立刻重新 latch，不许变干净；
     3. 恢复扫描每进程只跑一次（:data:`_RECOVERED`）：重建的实例不再扫 `exec-inflight/`。
@@ -194,19 +211,26 @@ def exec_runtime_for(
     if not exec_enabled(config):
         return None
     config_dir = str(config.dir)
-    workspace_root = workspace_root_for(config)
-    key = (config_dir, os.path.normcase(workspace_root))
-    global _RUNTIME, _RUNTIME_KEY, _PROCESS_LATCH, _RECOVERED
+    setting = _workspace_setting(config)
+    global _RUNTIME, _RUNTIME_KEY, _RUNTIME_SETTING, _PROCESS_LATCH, _RECOVERED
     with _LOCK:
         if _RUNTIME is not None:
             # 先把当前实例上的 latch 记进进程级（任何一次装配都记）。
             _remember_latch(_RUNTIME.coordinator)
-            if _RUNTIME_KEY != key:
-                log.warning(
-                    "工作区已改动（%s → %s），但执行器的工作区在本次进程内固定："
-                    "沿用已装配的实例，改动要重启应用才生效",
-                    _RUNTIME.workspace_root, workspace_root)
+            # 工作区在本次进程内固定（见上），所以这里只需要回答"配置动过没有"：
+            # 原文一致就一个路径都不解析（逐回合解析那串 realpath 只为下面这条 warning）。
+            if _RUNTIME_SETTING != setting:
+                _RUNTIME_SETTING = setting
+                moved = workspace_root_for(config)
+                if _RUNTIME_KEY != (config_dir, os.path.normcase(moved)):
+                    log.warning(
+                        "工作区已改动（%s → %s），但执行器的工作区在本次进程内固定："
+                        "沿用已装配的实例，改动要重启应用才生效",
+                        _RUNTIME.workspace_root, moved)
             return _RUNTIME
+
+        workspace_root = workspace_root_for(config)
+        key = (config_dir, os.path.normcase(workspace_root))
 
         registry = ExeRegistry.build(app_dir=app_dir or _app_dir())
         protected = _protected_roots(config, app_dir or _app_dir())
@@ -272,6 +296,7 @@ def exec_runtime_for(
 
         _RUNTIME = runtime
         _RUNTIME_KEY = key
+        _RUNTIME_SETTING = setting
     # 锁外装退出钩子：它自己也要取 `_LOCK`，`threading.Lock` 不可重入（锁内调用=自锁）。
     _install_exit_hook()
     return runtime
@@ -416,10 +441,11 @@ def shutdown_exec_runtime() -> None:
 
 def reset_exec_runtime() -> None:
     """测试用：清掉进程级单例**和进程级 latch / 恢复标记**（产品里不调用）。"""
-    global _RUNTIME, _RUNTIME_KEY, _PROCESS_LATCH, _RECOVERED
+    global _RUNTIME, _RUNTIME_KEY, _RUNTIME_SETTING, _PROCESS_LATCH, _RECOVERED
     with _LOCK:
         _RUNTIME = None
         _RUNTIME_KEY = None
+        _RUNTIME_SETTING = None
     with _STATE_LOCK:
         _PROCESS_LATCH = None
     _RECOVERED = False

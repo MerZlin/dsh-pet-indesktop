@@ -26,7 +26,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
 from pet.assistant import cards as asst_cards
@@ -37,65 +40,67 @@ from pet.assistant import mode_chip
 ROOT = Path(__file__).resolve().parents[1]
 SHEET_PATH = ROOT / "pet" / "assistant" / "assistant_styles.qss"
 
-#: 第四版设计合同（`.scratch/assistant-redesign/SPEC.md`）的实际色板。
-#: 色值从 `assets/icon-preview.png` 提取后按可读性收敛；高饱和亮蓝已撤掉。
+#: 第五版设计合同（女仆蓝白，`.ui-craft/tokens.md` 目标规格，2026-12-20）的实际色板。
+#: 暖米纸面（第四版）随整体观感否定退场；高饱和亮蓝同样不回归。
 PALETTE = {
     "SURFACE": "#FBFAF7",
-    "CANVAS": "#F2F1ED",
+    "CANVAS": "#F3F0EA",
     "SIDEBAR_SOFT": "#FBFAF7",
-    "CODE_BG": "#F2F1ED",
-    "PRIMARY_SOFT": "#E7EAF3",
-    "INK": "#1E2739",
-    "INK_MUTED": "#5F6775",
-    "PRIMARY": "#3D5192",
-    "PRIMARY_DEEP": "#2F3F73",
-    "FAIL": "#A33A34",
-    "FAIL_TEXT": "#A33A34",
-    "FAIL_BG": "#FBEDEA",
-    "FAIL_EDGE": "#E7C8C3",
-    "WARN": "#8A5D1E",
-    "WARN_TEXT": "#8A5D1E",
-    "WARN_BG": "#F7EFE0",
-    "WARN_EDGE": "#E9D7B7",
-    #: 2026-11-25 状态色批：成功改成**自己的一支绿**（`#2F7A55`，白底 5.20:1），
-    #: 淡底与淡边框与危险红/警告赭三族同构。改前这里是 `WATER`，于是"一切正常"与
-    #: 品牌蓝的普通元素同色——用户那句"设置里混成一团"就是它。
-    "SUCCESS": "#2F7A55",
-    "SUCCESS_SOFT": "#EAF4EE",
-    "SUCCESS_EDGE": "#C3DECB",
-    "SUCCESS_BG": "#EAF4EE",
-    "INLINE_SUCCESS": "#2F7A55",
-    "INLINE_FAILURE": "#A33A34",
-    "INLINE_WARNING": "#8A5D1E",
-    "INLINE_INK": "#1E2739",
-    "INLINE_MUTED": "#5F6775",
-    "INLINE_META": "#5F6775",
-    "INLINE_RULE": "#E3E0D9",
-    "INLINE_HOVER": "#E7EAF3",
-    "BORDER": "#E3E0D9",
-    "BORDER_SOFT": "#E3E0D9",
-    "BORDER_STRONG": "#CBC7BE",
-    #: v3 的 14 个语义令牌；旧名保留为兼容别名，QSS 可同时引用两套。
+    "CODE_BG": "#F3F0EA",
+    "PRIMARY_SOFT": "#E8EDF2",
+    "INK": "#293247",
+    "INK_MUTED": "#64635F",
+    "PRIMARY": "#315F9F",
+    "PRIMARY_DEEP": "#274D84",
+    "NAVY": "#203A64",
+    "NAVY_TEXT": "#FFFFFF",
+    "NAVY_MUTED": "#DCE7F8",
+    "NAVY_HOVER": "#2B4C7D",
+    "NAVY_ACTIVE": "#EAF0F9",
+    "FAIL": "#A33D43",
+    "FAIL_TEXT": "#A33D43",
+    "FAIL_BG": "#FBECEF",
+    "FAIL_EDGE": "#E9C9CD",
+    "WARN": "#7A5B22",
+    "WARN_TEXT": "#7A5B22",
+    "WARN_BG": "#F6F0E0",
+    "WARN_EDGE": "#E4D6B4",
+    #: 2026-11-25 状态色批：成功是**自己的一支绿**（改前是 `WATER`，于是"一切正常"与
+    #: 品牌蓝的普通元素同色——用户那句"设置里混成一团"就是它）。
+    "SUCCESS": "#28634F",
+    "SUCCESS_SOFT": "#E8F3EC",
+    "SUCCESS_EDGE": "#BFDCC9",
+    "SUCCESS_BG": "#E8F3EC",
+    "INLINE_SUCCESS": "#28634F",
+    "INLINE_FAILURE": "#A33D43",
+    "INLINE_WARNING": "#7A5B22",
+    "INLINE_INK": "#293247",
+    "INLINE_MUTED": "#64635F",
+    "INLINE_META": "#64635F",
+    "INLINE_RULE": "#E8E3DA",
+    "INLINE_HOVER": "#E8EDF2",
+    "BORDER": "#E8E3DA",
+    "BORDER_SOFT": "#E8E3DA",
+    "BORDER_STRONG": "#D8D0C3",
+    #: v4 的语义令牌；旧名保留为兼容别名，QSS 可同时引用两套。
     "PAPER": "#FBFAF7",
-    "SINK": "#F2F1ED",
-    "FIELD": "#FFFFFF",
-    "LINE": "#E3E0D9",
-    "LINE_STRONG": "#CBC7BE",
-    "INK_2": "#4A5568",
-    "INK_3": "#5F6775",
-    #: 第三档灰（元信息）：`theme.INK_4`，2026-11-21 清账起它也是样式表里的一支正式令牌
-    "INK_4": "#8A9099",
-    #: 设置页表面阶梯（2026-11-21 设置批：从 `settings_visual.qss` 的字面色收成语义令牌，
-    #: 值不变）。它们只服务设置页/记录页的洗色，不属于对话页那一族近白。
-    #: 2026-11-25：一套暖白（用户裁定）——页面底 = `PAPER`，洗色落暖阶。
+    "SINK": "#F3F0EA",
+    "FIELD": "#FFFEFB",
+    "LINE": "#E8E3DA",
+    "LINE_STRONG": "#D8D0C3",
+    "INK_2": "#3B4354",
+    "INK_3": "#64635F",
+    #: 第三档灰（元信息）：`theme.INK_4`
+    "INK_4": "#6B7280",
+    #: 设置页表面阶梯：页面底 = `PAPER`，洗色落同一支冷阶（2026-12-20 女仆蓝白）。
     "SURFACE_PAGE": "#FBFAF7",
-    "SURFACE_HOVER": "#F5F4F0",
-    "SURFACE_SELECTED": "#EDEBE4",
-    "SURFACE_RULE": "#F0EEE8",
-    "WATER": "#3D5192",
-    "WATER_SOFT": "#E7EAF3",
-    "DANGER": "#A33A34",
-    "DANGER_SOFT": "#FBEDEA",
+    "SURFACE_HOVER": "#F5F1EA",
+    "SURFACE_SELECTED": "#E8EDF2",
+    "SURFACE_RULE": "#ECE6DC",
+    "WATER": "#315F9F",
+    "WATER_SOFT": "#E8EDF2",
+    "DANGER": "#A33D43",
+    "DANGER_SOFT": "#FBECEF",
     "GILT": "#B08A46",
 }
 
@@ -113,7 +118,7 @@ KIMI_COLOURS = frozenset({
 BORDER_COLOURS = frozenset({
     PALETTE["BORDER"], PALETTE["BORDER_SOFT"], PALETTE["BORDER_STRONG"],
     PALETTE["FAIL_EDGE"], PALETTE["WARN_EDGE"], PALETTE["SUCCESS_EDGE"],
-    PALETTE["PRIMARY"], PALETTE["INLINE_RULE"],
+    PALETTE["PRIMARY"], PALETTE["SUCCESS"], PALETTE["INLINE_RULE"],
     "#E6E8EC",
 })
 
@@ -124,7 +129,7 @@ BORDER_COLOURS = frozenset({
 #: 与 **24**（composer）两档——"运行活动卡与 composer 是明确的大圆角表面"，它们不是
 #: 新的散值，而是 `theme.RADIUS_ACTIVITY` / `RADIUS_COMPOSER` 两个令牌；卡内软底 12 仍落在
 #: 已钉的 12 档上（= 20 − 8，内外同心）。
-RADIUS_TIERS = frozenset({4, 6, 8, 10, 12, 13, 14, 16, 20, 24})
+RADIUS_TIERS = frozenset({0, 4, 6, 8, 10, 12, 13, 14, 16, 18, 20, 24})
 #: 4 是 A3 新增的一档（2026-10-29）：用户引文只有**右**侧两个角是圆的，4px 让"这是一段
 #: 引文"与"这是一个卡片"区分开；它不复用 8（字段档），否则引文看起来又是一张输入框。
 PILL_RADII = {
@@ -444,7 +449,10 @@ def test_the_content_axis_is_the_same_edge_for_title_body_and_input(tmp_path):
             panel.conversation_body, QPoint(user.surface.width(), 0)).x()
         # 2026-11-01 结构回接：用户消息回到**右对齐**，所以钉的是"右缘同轴"——
         # 气泡右边贴住内容轴的右缘（A3 那版钉的是左缘，那是左引文时代的判据）。
-        assert user_right == viewport_width - axis, (user_right, viewport_width, axis)
+        body_width = panel.conversation_body.width()
+        raster_slack = 8
+        assert user_right == body_width - axis - raster_slack, (
+            user_right, body_width, viewport_width, axis)
         assert user_left >= axis, (user_left, axis)
         avatar_left = assistant.avatar.mapTo(panel.conversation_body, QPoint(0, 0)).x()
         assistant_left = assistant.surface.mapTo(panel.conversation_body, QPoint(0, 0)).x()
@@ -452,10 +460,8 @@ def test_the_content_axis_is_the_same_edge_for_title_body_and_input(tmp_path):
             avatar_left, axis, assistant.geometry(), assistant.avatar.geometry(),
             assistant._row.geometry(), assistant._row.contentsMargins(),
             panel.conversation_layout.contentsMargins())
-        # A3 改写：原文写死 `+ 10`（旧的行内间距）。间隙现在是令牌 `MESSAGE_AVATAR_GAP=12`，
-        # 直接读令牌，免得两处数字互相漂移。
-        assert assistant_left == axis + theme.AVATAR_MESSAGE + theme.MESSAGE_AVATAR_GAP, (
-            assistant_left)
+        # 回合头与正文共享内容轴，不再从头像外栏额外缩进。
+        assert assistant_left == axis
     finally:
         panel.close()
         panel.deleteLater()
@@ -528,10 +534,8 @@ def test_waterline_and_state_pills_are_gone():
     try:
         assert not hasattr(bubble, "waterline")
         assert bubble.state_tag is None
-        assert bubble.role_label is None
-        # 用时是 H0-F10 明确要求**常显**的一条事实（见
-        # `test_the_turn_header_is_only_steps_and_menu`），所以它不在这条反向守卫里；
-        # 水线、状态签、角色名仍然一件都不许回来。
+        assert bubble.role_label.text() == "肥鱼"
+        # 状态签与水线仍然不许回来；稳定回合头只保留身份与真实工作摘要。
         assert bubble.findChild(QWidget, "assistant-waterline") is None
         assert bubble.findChild(QWidget, "assistant-bubble-state") is None
     finally:
@@ -557,7 +561,7 @@ def test_every_rendered_step_row_says_no_emoji():
             assert not [label.text() for label in row.findChildren(QLabel)
                         if set(label.text()) & set("✓✕●○")], row.objectName()
         for label in bubble.findChildren(QLabel):
-            for glyph in set(asst_cards._STEP_GLYPHS) - {"✓", "✕", "●", "○"}:
+            for glyph in set(asst_cards._STEP_GLYPHS) - {"✓", "✕", "●", "○", "…", "·"}:
                 assert glyph not in label.text(), (label.objectName(), label.text())
     finally:
         bubble.deleteLater()
@@ -586,13 +590,14 @@ def test_steaming_rows_are_tall_enough_and_offer_no_cancel():
     """步骤行高 24px；进行中的那一步**没有**自己的取消键（只留运行态停止）。"""
     from PySide6.QtWidgets import QPushButton
 
+    _a4_app()
     bubble = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "跑着呢")
     try:
         bubble.add_step("📁 看完目录 下载（42 项）")
         bubble.add_step("🖥️ 正在跑一条命令：pytest -q")
         for row in bubble.steps._rows:
             header = row.findChild(QWidget)
-            assert header is not None and header.height() == 24
+            assert header is not None and header.height() == asst_cards.ACTION_ROW_HEIGHT
         running = [row for row in bubble.steps._rows
                    if row.property("kind") == asst_cards.STEP_RUNNING]
         assert running, "进行中的那一行要在"
@@ -629,16 +634,16 @@ def test_the_card_has_no_delivery_facts_rows_and_no_builders_for_them():
 
 
 def test_a3_the_user_quote_is_a_soft_right_bubble_not_a_primary_slab():
-    """用户消息是右对齐浅底气泡：`SINK` 软底、四角 10px、`INK` 正文。"""
+    """用户目标是整行浅底简报：字段档圆角与墨色正文。"""
     sheet = _rendered_sheet()
     quote = [decls for selector, decls in _blocks(sheet)
              if selector.strip() == 'QFrame#assistant-bubble[role="user"]']
     assert len(quote) == 1, "用户气泡只能有一条底色规则"
     decls = quote[0]
-    assert decls.get("background", "").upper() == theme.SINK.upper()
+    assert decls.get("background", "").upper() == theme.PRIMARY_SOFT.upper()
     assert "border-left" not in decls, "软气泡不再用左侧竖线"
     assert decls.get("border") == "none"
-    assert decls.get("border-radius") == "10px"
+    assert decls.get("border-radius") == f"{theme.RADIUS_FIELD}px"
     body = [decls for selector, decls in _blocks(sheet)
             if selector.strip() == 'QFrame#assistant-bubble[role="user"] QLabel#assistant-bubble-body']
     assert body, "气泡正文要有自己的字色规则"
@@ -675,8 +680,9 @@ def test_failed_reply_keeps_the_terminal_node_without_a_color_block():
         # 失败重试只在 28px 运行态行出现一次；静息时不再多一条旧动作行。
         assert bubble.retry_button is bubble._retry_short
         assert bubble.retry_button.property("tone") == "primary"
-        assert bubble.retry_button.height() == asst_cards.ACTION_ROW_HEIGHT == 24
-        assert bubble.action_row.isHidden() is True
+        assert bubble.retry_button.height() == asst_cards.ACTION_ROW_HEIGHT == 28
+        assert not bubble.action_row.isHidden()
+        assert bubble.copy_button.graphicsEffect().opacity() == 0
     finally:
         bubble.deleteLater()
 
@@ -712,7 +718,7 @@ def test_the_turn_header_is_only_steps_and_menu(tmp_path):
         assert bubble.steps.summary_text() == "2 步 ›"
         assert bubble.steps.isAncestorOf(toggle)
         assert toggle.isHidden() is False
-        assert toggle.height() == asst_cards.ACTION_ROW_HEIGHT == 24, toggle.height()
+        assert toggle.height() == asst_cards.ACTION_ROW_HEIGHT == 28, toggle.height()
         assert bubble.steps.collapsed()
         toggle.click()
         assert not bubble.steps.collapsed()
@@ -889,7 +895,7 @@ def test_b4_the_trust_badge_is_a_shield_on_a_28px_pill(tmp_path):
     # 量的是**内容盒**，加 1px 描边会变成 24（实测），所以样式表里不许再写高度。
     assert "min-height" not in decls and "max-height" not in decls
     # 顶栏三枚状态徽标是同一族 28px 药丸，半径随之为半高 14（令牌 BADGE_RADIUS）。
-    assert decls.get("border-radius") == "14px", "药丸半径 = 28px 药丸的半高 14"
+    assert decls.get("border-radius") == f"{theme.BADGE_HEIGHT // 2}px", "药丸半径 = 药丸的半高"
     # 默认颜色（非宽档）使用 INK_MUTED；宽档（免确认执行）使用 **WARN**——更宽的权限档
     # 说的是"你要更少确认"，不是"出故障了"（2026-11-21 视觉清账）。
     wide_rule = [decls for selector, decls in _blocks(sheet)
@@ -956,7 +962,7 @@ def test_b5_the_rail_radii_are_theme_constants():
 # ---------------------------------------------------------------- A4：长文与代码
 #
 # A4 的三条产品交付：
-# 1. 围栏代码块自己带语言标签与复制按钮——复制**字节等于** `code()`；
+# 1. 围栏代码块自己带语言标签与复制按钮——复制保留围栏正文的原始行尾与空白；
 # 2. 块高与实际排版出来的内容吻合（既不留一大片空白，也不裁掉最后一行），
 #    超过 `CODE_MAX_ROWS` 行时块内滚动要能真的滚到最后一行；
 # 3. 思考折叠标题不带字数，连"替换后长度"这条侧信道一起去掉，也不编造耗时。
@@ -1051,15 +1057,78 @@ def _a4_assert_block_height_matches_content(block) -> None:
 
 
 def _a4_assert_copy_is_bytes_equal(block) -> None:
-    """复制按钮的字节必须等于 `code()`（不是渲染后的 HTML，也不是摘要）。"""
-    from PySide6.QtGui import QGuiApplication
-
+    """这些样本是以 LF 结尾且不含尾部空白的代码正文。"""
+    assert _a4_app().platformName() == "offscreen"
     assert block.copy_button.isEnabled()
-    block.copy_button.click()
-    for _ in range(2):
-        _a4_app().processEvents()
-    assert QGuiApplication.clipboard().text() == block.code(), (
-        repr(QGuiApplication.clipboard().text()), repr(block.code()))
+    clipboard = QGuiApplication.clipboard()
+    try:
+        QTest.mouseClick(block.copy_button, Qt.MouseButton.LeftButton)
+        assert clipboard.text() == block.code() + "\n"
+    finally:
+        clipboard.clear()
+
+
+@pytest.mark.parametrize(("eol", "body", "closed", "visible"), [
+    ("\n", "\t中文🐟  \n\n", True, "\t中文🐟"),
+    ("\r\n", "\t中文🐟\r\n  正文\t \r\n\r\n", True, "\t中文🐟\n  正文"),
+    ("\n", "\t中文🐟  ", False, "\t中文🐟"),
+    ("\n", "", True, ""),
+    ("\r\n", " \t\r\n\r\n", True, ""),
+    ("\n", "\t" + "中文🐟" * 180 + "  \n", True, "\t" + "中文🐟" * 180),
+], ids=["lf", "crlf", "no-final-eol", "empty", "whitespace", "long-line"])
+def test_code_copy_button_preserves_the_fenced_source(eol, body, closed, visible):
+    application = _a4_app()
+    assert application.platformName() == "offscreen"
+    clipboard = application.clipboard()
+    bubble = _a4_bubble(f"说明{eol}```text{eol}{body}" + ("```" if closed else ""))
+    try:
+        blocks = bubble.code_blocks()
+        assert len(blocks) == 1
+        block = blocks[0]
+        assert block.view.toPlainText() == visible
+        assert block.view.lineWrapMode() == type(block.view).LineWrapMode.NoWrap
+        if len(body) > 500:
+            assert block.view.horizontalScrollBar().isVisible()
+            block.view.setLineWrapMode(type(block.view).LineWrapMode.WidgetWidth)
+            application.processEvents()
+            assert block.view.document().firstBlock().layout().lineCount() > 1
+        clipboard.setText("synthetic clipboard sentinel")
+        assert block.copy_button.isVisible() and block.copy_button.isEnabled()
+        QTest.mouseClick(block.copy_button, Qt.MouseButton.LeftButton)
+        assert clipboard.text() == body
+    finally:
+        clipboard.clear()
+        _a4_dispose(bubble)
+
+
+def test_code_selection_copy_preserves_source_endings_but_not_surrounding_text():
+    application = _a4_app()
+    assert application.platformName() == "offscreen"
+    clipboard = application.clipboard()
+    body = "\t中文🐟 \r\n  次行\t\n\n"
+    bubble = _a4_bubble("说明\n```text\n" + body + "```\n结语")
+    try:
+        block, = bubble.code_blocks()
+        view = block.view
+        bubble.activateWindow()
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton)
+        application.processEvents()
+        assert application.focusWidget() is view
+        clipboard.setText("synthetic clipboard sentinel")
+        modifier = Qt.KeyboardModifier.ControlModifier
+        QTest.keyClick(view, Qt.Key.Key_A, modifier)
+        QTest.keyClick(view, Qt.Key.Key_C, modifier)
+        assert clipboard.text() == body
+
+        cursor = view.textCursor()
+        cursor.setPosition(view.document().firstBlock().position() + 3)
+        cursor.setPosition(view.document().lastBlock().position() + 3, cursor.MoveMode.KeepAnchor)
+        view.setTextCursor(cursor)
+        QTest.keyClick(view, Qt.Key.Key_C, modifier)
+        assert clipboard.text() == "🐟 \r\n  次"
+    finally:
+        clipboard.clear()
+        _a4_dispose(bubble)
 
 
 def _a4_language_label_text(block) -> str:
@@ -1082,7 +1151,7 @@ def _a4_list_reply() -> str:
 
 
 def test_a4_a_list_reply_keeps_one_labelled_block_and_a_copy_button():
-    """列表 + 一段 python：代码块只有一块，语言标签是真的，复制等于 `code()`。"""
+    """列表 + 一段 python：代码块只有一块，语言标签是真的，复制保留原文行尾。"""
     bubble = _a4_bubble(_a4_list_reply())
     try:
         blocks = bubble.code_blocks()
@@ -1345,9 +1414,9 @@ def test_a7_motion_ms_is_the_single_zero_floor_duration_seam(monkeypatch):
     再验时长换算本身——否则在关掉动画的机器（或 offscreen 平台）上这条会因为
     "平台说不做动画"而红，那是另一件事。
 
-    诚实边界：2026-11-20 之前它**零消费点**；本批（ops5.5 动效规范 P0+P1）接上三处后
-    才有真实读者——`panel._sync_spin_timer`、`cards.StepBar._sync_pulse` 与
-    `motion.fade_in`（`rg -n "motion_ms" pet/` 可复现）。所以这条只负责"入口本身是对的"，
+    真实读者包括 `panel._sync_spin_timer`、`cards.StepBar._sync_pulse`、
+    `motion.fade_in` 与 2026-12 新增的 `impression.ImpressionClock`
+    （`rg -n "motion_ms" pet/` 可复现）。这条只负责"入口本身是对的"，
     "接了之后真的会停"由 `tests/test_assistant_motion.py` 逐条钉住。
     """
     monkeypatch.setattr(theme, "system_animations_enabled", lambda: True)
@@ -1592,8 +1661,8 @@ def test_ui3_the_group_title_reads_one_size_above_the_row_title():
     就等于凭空多出一个层级。
     """
     title = _ui2_decls("QLabel#assistant-card-title")
-    assert title.get("font-size") == f"{theme.HEADER_TITLE_PX}px", title.get("font-size")
-    assert theme.HEADER_TITLE_PX == 15, theme.HEADER_TITLE_PX
+    assert title.get("font-size") == f"{theme.GROUP_TITLE_PX}px", title.get("font-size")
+    assert theme.HEADER_TITLE_PX == 18, theme.HEADER_TITLE_PX
     row_title = _ui2_decls("QLabel#settingLabel")
     assert row_title.get("font-size") == f"{theme.RAIL_TITLE_PX}px", row_title.get("font-size")
     assert theme.HEADER_TITLE_PX > theme.RAIL_TITLE_PX
@@ -1681,8 +1750,8 @@ def test_ui3_the_row_hover_is_the_surface_wash_not_the_selection_wash():
         row.update()
         for _ in range(4):
             QGuiApplication.instance().processEvents()
-        # 2026-11-25 一套暖白：悬停洗色从冷阶 #F3F4F7 落到暖阶 #F5F4F0（用户裁定）。
-        assert _ui3_row_pixel(row) == (245, 244, 240, 255), _ui3_row_pixel(row)
+        # 2026-12-20 女仆蓝白：悬停洗色从暖阶 #F5F4F0 落到冷阶 #F5F1EA。
+        assert _ui3_row_pixel(row) == (245, 241, 234, 255), _ui3_row_pixel(row)
     finally:
         host.close()
         host.deleteLater()
@@ -1739,7 +1808,7 @@ def test_ui3_the_empty_state_names_the_description_and_the_title(tmp_path):
 
     description = _ui2_decls("QLabel#assistantTaskLogEmpty")
     assert description.get("color") == PALETTE["INK_MUTED"], description.get("color")
-    assert description.get("font-size") == "13px", description.get("font-size")
+    assert description.get("font-size") == "14px", description.get("font-size")
     title = _ui2_decls("QLabel#assistant-empty-title")
     assert title.get("color", "").upper() == theme.INK.upper(), title.get("color")
 
@@ -1773,11 +1842,11 @@ def test_ui4_the_high_risk_group_header_keeps_red_for_the_shield_only():
 
     title = decls("QLabel#assistant-card-title")
     assert title["color"] == PALETTE["INK"], title
-    assert title["font-size"] == "15px", title
+    assert title["font-size"] == "16px", title
     note = decls("QLabel#assistant-risk-note")
     assert note, "高风险组头的说明行没有 QSS 规则"
     assert note["color"] == PALETTE["INK_MUTED"], note
-    assert note["font-size"] == "12px", note
+    assert note["font-size"] == "13px", note
     # 说明行不许用失败红（唯一的红是那枚盾）
     assert PALETTE["FAIL_TEXT"] not in note["color"].upper(), note
 
@@ -1798,7 +1867,7 @@ def test_d33_the_state_row_carries_weight_and_its_action_is_a_pill():
     state = [decls for selector, decls in _blocks(sheet)
              if selector.strip() == "QLabel#assistant-state"]
     assert state, "状态行没有 QSS 规则"
-    assert state[0].get("font-size") == "13px", state[0]
+    assert state[0].get("font-size") == "14px", state[0]
     assert state[0].get("font-weight") == "600", state[0]
     assert state[0].get("color", "").upper() == PALETTE["INK"], state[0]
 

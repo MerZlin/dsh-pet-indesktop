@@ -30,17 +30,24 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                                QVBoxLayout, QWidget)
 
 from .feature_activation import CURRENT_VERSION, pending_enabled
-from .features import (CATEGORY_ORDER, FEATURES, all_features,
-                       hard_dependency_closure, normalize_enabled,
-                       resolve_dependencies)
+from .features import (CATEGORY_INTELLIGENCE, CATEGORY_ORDER, FEATURES,
+                       all_features, hard_dependency_closure,
+                       normalize_enabled, resolve_dependencies)
 from . import settings_default_marks
 from .settings_widgets import SettingsSection, ToggleSwitch
 
 log = logging.getLogger(__name__)
 
 #: 「推荐套件」：一键勾上的模块（纯 UI 捷径，改的就是 pending 集）。
-RECOMMENDED_SUITE: tuple[str, ...] = (
-    "weather", "todo", "divination", "festival", "voice", "chat",
+#:
+#: 口径（2026-11-30 用户裁定）：**智能整块** + 灵动岛 / 快捷启动 / 待办提醒。
+#: 语音、天气、节日这类是可选小玩意，不进推荐。智能那一块按分组**推**出来而不是
+#: 再列一遍 id：模块表是「谁属于智能」的唯一真相，抄一份就会在加模块时漂移。
+#: 顺序取 ``all_features()``（功能页卡片的呈现顺序），不另立一套排序。
+RECOMMENDED_EXTRA: tuple[str, ...] = ("todo", "dynamic_island", "quick_launch")
+RECOMMENDED_SUITE: tuple[str, ...] = tuple(
+    spec.id for spec in all_features()
+    if spec.category == CATEGORY_INTELLIGENCE or spec.id in RECOMMENDED_EXTRA
 )
 
 #: 顶部说明条（如实写：本页改动重启才生效，本次运行不受影响）。

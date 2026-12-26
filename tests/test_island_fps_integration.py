@@ -844,7 +844,7 @@ def test_the_real_collector_reaches_the_island_through_the_qt_loop(tmp_path, mon
 
     monkeypatch.setattr(island_fps, "_HUB", island_fps.FpsHub(monitor_factory=factory))
     monkeypatch.setattr(gf, "platform_support", lambda: True)
-    monkeypatch.setattr(gf, "bundled_backend_path", lambda: _fake_backend(monkeypatch))
+    monkeypatch.setattr(gf, "bundled_backend_path", lambda: _fake_backend(monkeypatch, tmp_path))
     cfg = _config(tmp_path, metrics=[FPS])
     island = DynamicIsland(cfg)          # 不替换任何岛侧工厂：走真实接线
     monitor = None
@@ -901,7 +901,7 @@ def test_repeated_hide_show_cycles_keep_one_session_and_leak_no_worker(
 
     monkeypatch.setattr(island_fps, "_HUB", island_fps.FpsHub(monitor_factory=factory))
     monkeypatch.setattr(gf, "platform_support", lambda: True)
-    monkeypatch.setattr(gf, "bundled_backend_path", lambda: _fake_backend(monkeypatch))
+    monkeypatch.setattr(gf, "bundled_backend_path", lambda: _fake_backend(monkeypatch, tmp_path))
     before = _fps_threads()
     island = DynamicIsland(_config(tmp_path, metrics=[FPS]))
     monitor = None
@@ -936,12 +936,9 @@ def _fps_threads() -> list[str]:
                   if str(thread.name).startswith(fm.THREAD_NAME))
 
 
-def _fake_backend(monkeypatch):
+def _fake_backend(monkeypatch, tmp_path):
     """给"内置采集程序在不在"这一关一个真实存在的文件（不启动它）。"""
-    import tempfile
-    from pathlib import Path
-
-    path = Path(tempfile.mkdtemp(prefix="dsh-fps-")) / gf.BACKEND_EXE_NAME
+    path = tmp_path / gf.BACKEND_EXE_NAME
     path.write_bytes(b"stub")
     monkeypatch.setattr(gf, "BACKEND_EXE_NAME", path.name)
     return path
@@ -981,7 +978,7 @@ def test_a_slow_session_stop_proves_running_false_is_not_stop_completed(
 
     monkeypatch.setattr(island_fps, "_HUB", island_fps.FpsHub(monitor_factory=factory))
     monkeypatch.setattr(gf, "platform_support", lambda: True)
-    monkeypatch.setattr(gf, "bundled_backend_path", lambda: _fake_backend(monkeypatch))
+    monkeypatch.setattr(gf, "bundled_backend_path", lambda: _fake_backend(monkeypatch, tmp_path))
     island = DynamicIsland(_config(tmp_path, metrics=[FPS]))
     monitor = None
     try:

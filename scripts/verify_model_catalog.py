@@ -24,10 +24,12 @@ KNOWN_PROVIDERS = ("anthropic", "deepseek", "google", "openai")
 #: 一条记录允许的键（多余键 = 手改过 / 生成器漂了）。
 RECORD_KEYS = frozenset({
     "provider", "id", "aliases", "contextWindow", "maxOutputTokens",
-    "capabilities", "source", "sourceModel",
+    "capabilities", "reasoningEfforts", "source", "sourceModel",
 })
 #: 能力只认 `model_caps.CONTRACT_KEYS` 那三个（未知键会让 Harness 直接 Err）。
 CAPABILITY_KEYS = frozenset({"imageInput", "toolCalling", "thinking"})
+#: 思考档位名（与生成器、`model_caps.EFFORT_LEVELS` 同一组字）。
+EFFORT_LEVELS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -100,6 +102,15 @@ def validate(catalog, *, path: str = "") -> list[str]:
             for key, value in capabilities.items():
                 if not isinstance(value, bool):
                     problems.append(f"{at}: capabilities.{key} 必须是 true/false")
+        if "reasoningEfforts" in row:
+            efforts = row["reasoningEfforts"]
+            if not isinstance(efforts, list) or not efforts:
+                problems.append(f"{at}: reasoningEfforts 必须是非空的档位名数组")
+            else:
+                if any(not isinstance(item, str) or item not in EFFORT_LEVELS for item in efforts):
+                    problems.append(f"{at}: reasoningEfforts 含未知档位名 {efforts}")
+                if len(set(efforts)) != len(efforts):
+                    problems.append(f"{at}: reasoningEfforts 有重复项 {efforts}")
         if str(row.get("source") or "") != str((source or {}).get("id") or ""):
             problems.append(f"{at}: source 必须与目录的 source.id 一致")
         if not str(row.get("sourceModel") or "").strip():

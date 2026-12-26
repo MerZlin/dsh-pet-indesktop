@@ -104,6 +104,8 @@ def _window(tmp_path, monkeypatch, *, sent=None):
     from pet.chat.widgets import ChatWindow
     from pet.config import Config
 
+    monkeypatch.setattr("pet.chat.models.SecretStore.available", True)
+    monkeypatch.setattr("pet.chat.models.SecretStore.get", lambda self, ref: "test-chat-key")
     window = ChatWindow(Config(tmp_path), "shenshen")
     sent = [] if sent is None else sent
     record_requests(monkeypatch, window, lambda *args: sent.append(args))

@@ -85,7 +85,8 @@ def test_remaining_stays_unknown_and_is_never_back_computed():
     assert facts["剩余"] == "未知", facts
     # 明细面板末行说清"上游没报"，而不是自己拿 window-used-reserved 算一个精度出来
     note = ring.sheet_footnote(comp)
-    assert "不按窗口倒推" in note, note
+    assert note == ring.REMAINING_FOOTNOTE, note
+    assert "暂不可知" in note and "服务未提供这一项" in note, note
     assert str(comp.window - comp.used() - comp.reserved) not in note, note
 
 

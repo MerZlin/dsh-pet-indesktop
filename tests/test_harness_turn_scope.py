@@ -273,6 +273,84 @@ class _ScopeClient:
         )
 
 
+class _TimedScopeClient(_ScopeClient):
+    def __init__(self, *, progress_until):
+        super().__init__(_identity())
+        self.now = 0.0
+        self.progress_until = progress_until
+        self.sequence = 0
+        self.released = False
+
+    def next_event(self, timeout=None):
+        if self.cancels:
+            self.now += 0.5
+            self.sequence += 1
+            item = durable_from_envelope(_terminal(SECOND, self.sequence, "cancelled", []))
+            self.projection_obj.apply_durable(item)
+            return item
+        self.now += timeout
+        if self.progress_until is None or self.now > self.progress_until:
+            raise session_mod.HarnessTimeout("poll expired")
+        self.sequence += 1
+        wire = (
+            _terminal(SECOND, self.sequence, "completed", [])
+            if self.now == self.progress_until
+            else _answer(SECOND, self.sequence, SECOND_ANSWER)
+        )
+        item = durable_from_envelope(wire)
+        self.projection_obj.apply_durable(item)
+        return item
+
+    def release_consumer(self, owner):
+        self.released = True
+
+    def cancel(self, identity, *, reason, turn_id, timeout=None):
+        self.cancelled_at = self.now
+        self.cancel_rpc_timeout = timeout
+        return super().cancel(identity, reason=reason, turn_id=turn_id, timeout=timeout)
+
+
+def _timed_turn(monkeypatch, *, progress_until, terminal_timeout=None):
+    from types import SimpleNamespace
+
+    client = _TimedScopeClient(progress_until=progress_until)
+    monkeypatch.setattr(session_mod, "time", SimpleNamespace(monotonic=lambda: client.now))
+    turn = session_mod.HarnessTurn(
+        client, client.identity,
+        submission=Submission(client.identity, "submission:scope-b", {"text": "继续"}),
+        terminal_timeout=terminal_timeout,
+        poll_interval=200,
+    )
+    turn.submit()
+    return client, turn
+
+
+def test_progress_keeps_turn_alive_past_old_wall_limit(monkeypatch):
+    """默认没有墙钟：跑过旧 7200 s 上限的进展回合照常等到自己的终态。"""
+    client, turn = _timed_turn(monkeypatch, progress_until=8000)
+    view = turn.wait()
+    assert view.terminal_state == "completed"
+    assert client.now == 8000
+    assert not client.cancels
+
+
+@pytest.mark.parametrize(("progress_until", "limit"), [(None, 300), (7400, 7200)])
+def test_explicit_wall_timeout_cancels_owned_turn_and_returns_confirmed_terminal(
+    monkeypatch, progress_until, limit,
+):
+    client, turn = _timed_turn(monkeypatch, progress_until=progress_until, terminal_timeout=limit)
+    view = turn.wait()
+    assert client.now == limit + 0.5
+    assert view.terminal_state == "cancelled"
+    assert view.terminal_turn_id == SECOND
+    assert view.quiescence["executionQuiescent"]
+    assert client.cancels == [{"reason": "system_timeout", "turnId": SECOND}]
+    assert client.cancelled_at == limit
+    assert client.cancel_rpc_timeout == 5.0
+    assert client.released
+    assert turn.fault is None
+
+
 def _new_turn(client) -> session_mod.HarnessTurn:
     return session_mod.HarnessTurn(
         client,

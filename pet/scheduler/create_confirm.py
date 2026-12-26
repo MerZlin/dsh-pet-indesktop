@@ -7,8 +7,9 @@
 
 与 v2 的差别只有两处，都是 spec 定的：
 
-- **超时 40 秒**（`SCHEDULE_CONFIRM_TIMEOUT_S`）：写配置的等待不需要执行等待那么长，
-  而"超时即创建"会绕过用户确认。
+- **确认预算与写确认条同一份**（`model.USER_CONFIRM_TIMEOUT_S`，120 s）：两处都是"等人
+  点一下才允许一次写入"，窗口长短不同会让同一件事在两处难度不同；超时仍然等于不创建
+  （"超时即创建"会绕过用户确认）。
 - **卡上不给 `task_id`、内部路径、模型给的理由**——理由属"说服材料"，确认卡不是说服界面。
 
 真实点击判定复用 v2 的 `_GuardedButton`（"用按钮 API 假装用户点了"必须拦下）：一个
@@ -19,6 +20,7 @@ no-chat 打包变体里定时任务的创建/取消会因此永远 `no_surface`�
 
 from __future__ import annotations
 
+import itertools
 import logging
 import threading
 import time
@@ -35,13 +37,16 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
-    QWidget,
 )
+from shiboken6 import isValid
 
+from .. import qt_delivery
 from ..confirm_ui import _GuardedButton, sanitize_display, widget_parent
-from . import model
+from . import model, policy, timeline
 
 __all__ = ["DECISION_VALUES", "QtScheduleConfirm", "ScheduleConfirmDialog"]
+
+log = logging.getLogger(__name__)
 
 DECISION_ALLOW = "allow"
 DECISION_DENY = "deny"
@@ -49,9 +54,22 @@ DECISION_EXPIRED = "expired"
 DECISION_NO_SURFACE = "no_surface"
 DECISION_VALUES = (DECISION_ALLOW, DECISION_DENY, DECISION_EXPIRED, DECISION_NO_SURFACE)
 
-#: 展示期最多等多久"窗口真的建出来"（GUI 忙时别把 40s 预算算进去）。
+#: 展示期最多等多久"窗口真的建出来"（GUI 忙时别把确认预算算进去）。
 _SHOW_TIMEOUT_S = 5.0
 _CONTENT_MAX_HEIGHT = 260
+
+
+def cancel_card(task: dict, *, future_only=False) -> dict:
+    action = task.get("action") or {}
+    if action.get("class") == model.ACTION_HARNESS_MEMORY:
+        label = "工作区助手记忆"
+    elif future_only:
+        label = "提醒"
+    else:
+        label = policy.human_action(action)
+    return {"kind": "cancel", "title": str(task.get("title") or ""),
+            "human_schedule": timeline.human_schedule(task), "action": label,
+            "future_only": future_only, "timeout_s": model.SCHEDULE_CONFIRM_TIMEOUT_S}
 
 
 def _rows_for(card: dict) -> list[tuple[str, str]]:
@@ -61,7 +79,8 @@ def _rows_for(card: dict) -> list[tuple[str, str]]:
             ("任务", str(card.get("title") or "")),
             ("计划", str(card.get("human_schedule") or "")),
             ("动作", str(card.get("action") or "")),
-            ("取消后", "这个任务不会再生效，也不能恢复。"),
+            ("取消后", "只取消未来触发，已经发生的提醒或写入不会撤销。" if card.get("future_only")
+             else "这个任务不会再生效，也不能恢复。"),
         ]
     rows = [
         ("标题", str(card.get("title") or "")),
@@ -80,6 +99,8 @@ def _rows_for(card: dict) -> list[tuple[str, str]]:
     rows.append(("无人策略", str(card.get("absent_policy") or "")))
     if card.get("egress"):
         rows.append(("外发", "无人时也会联网"))
+    if card.get("enable_service"):
+        rows.insert(0, ("开启定时服务并安排本条", "已有启用任务也会恢复按规则检查。"))
     return rows
 
 
@@ -95,7 +116,7 @@ class ScheduleConfirmDialog(QDialog):
         self.setWindowTitle("取消定时任务" if self._cancel_card else "创建定时任务")
         self._decision: str = ""
         self._on_decided = None
-        timeout_s = int(card.get("timeout_s") or model.SCHEDULE_CONFIRM_TIMEOUT_S)
+        timeout_s = float(card.get("timeout_s") or model.SCHEDULE_CONFIRM_TIMEOUT_S)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 12)
@@ -138,9 +159,10 @@ class ScheduleConfirmDialog(QDialog):
         self.deny_button.setDefault(False)
         self.deny_button.clicked.connect(lambda: self._emit(DECISION_DENY))
         buttons.addWidget(self.deny_button)
-        self.allow_button = _GuardedButton(
-            "确认取消" if self._cancel_card else "创建", footer
-        )
+        allow_text = "确认取消" if self._cancel_card else "创建"
+        if card.get("enable_service"):
+            allow_text = "开启并安排"
+        self.allow_button = _GuardedButton(allow_text, footer)
         self.allow_button.setObjectName("scheduleConfirmAllow")
         self.allow_button.setAutoDefault(False)
         self.allow_button.setDefault(False)
@@ -187,19 +209,25 @@ class ScheduleConfirmDialog(QDialog):
     def _emit(self, decision: str) -> None:
         if self._decision:
             return
+        if decision == DECISION_ALLOW and time.monotonic() >= self._deadline_mono:
+            decision = DECISION_EXPIRED
         self._decision = str(decision)
+        self._timer.stop()
+        self.accept()
         if self._on_decided is not None:
             self._on_decided(self._decision)
-        self.accept()
+
+    def reject(self) -> None:
+        self._emit(DECISION_DENY)
 
     def _tick(self) -> None:
-        remaining = int(round(self._deadline_mono - time.monotonic()))
+        remaining = self._deadline_mono - time.monotonic()
         if remaining <= 0:
             self.countdown.setText("已超时，不会创建（也不会取消）。")
             self._timer.stop()
             self._emit(DECISION_EXPIRED)
             return
-        self.countdown.setText(f"还剩 {remaining} 秒未操作将自动取消")
+        self.countdown.setText(f"还剩 {max(1, round(remaining))} 秒未操作将自动取消")
 
     # ---- 键鼠 ------------------------------------------------------------
 
@@ -221,19 +249,28 @@ class ScheduleConfirmDialog(QDialog):
 
 @dataclass
 class _Pending:
+    """一次确认的跨线程载荷：**纯 Python**，一个 QWidget/QDialog 都不许挂。
+
+    `confirm()` 在 worker 线程等，这个对象就活在那根线程的帧里。这一次建出来的卡另存在
+    `QtScheduleConfirm._dialogs`（GUI 线程侧按 `token` 找回）。卡一旦进了这里，用户关掉它
+    之后 `WA_DeleteOnClose` 删的是 C++ 对象、Python 壳仍挂在 worker 帧上：`confirm()`
+    返回时最后一次释放落在 worker 线程，QDialog 就在非 GUI 线程里析构
+    （`pet/qt_delivery.py` 记的那族 `0xC0000005` / `0xC0000374`）。
+    """
+
     card: dict
     shown: threading.Event
     decided: threading.Event
     decision: str = ""
-    dialog: QWidget | None = None
+    token: int = 0
 
 
 class _Bridge(QObject):
     show_requested = Signal(object)
     close_requested = Signal(object)
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
         self.confirmer: "QtScheduleConfirm | None" = None
         self.show_requested.connect(self._on_show, Qt.ConnectionType.QueuedConnection)
         self.close_requested.connect(self._on_close, Qt.ConnectionType.QueuedConnection)
@@ -243,13 +280,13 @@ class _Bridge(QObject):
             self.confirmer._present(pending)  # noqa: SLF001 - GUI 线程侧的唯一入口
 
     def _on_close(self, pending: _Pending) -> None:
-        dialog = pending.dialog
-        if dialog is not None:
-            dialog.close()
+        # 卡只在 GUI 线程手里（`_dialogs`）；worker 那侧没有引用可按。
+        if self.confirmer is not None:
+            self.confirmer.close(pending.token)  # noqa: SLF001 - GUI 线程侧的唯一入口
 
 
 class QtScheduleConfirm(QObject):
-    """确认面的产品实现：GUI 线程建窗、调用线程等决定（≤40s）。
+    """确认面的产品实现：GUI 线程建窗、调用线程等决定（≤ `SCHEDULE_CONFIRM_TIMEOUT_S`）。
 
     `confirm(card)` 可能在**任何**线程被调用（工具 handler 跑在对话 worker 线程上）：
     它把建窗请求 queued 到 GUI 线程，然后在本线程等 `decided` 事件——不轮询、不 sleep。
@@ -261,6 +298,12 @@ class QtScheduleConfirm(QObject):
         self._parent_provider = parent_provider
         self._lock = threading.Lock()
         self._bridge: _Bridge | None = None
+        self._tokens = itertools.count(1)
+        self._post_show = None
+        self._post_close = None
+        #: 这一次建出来的卡（GUI 线程侧唯一的持有者）。键是单调 token：`id(pending)`
+        #: 会在旧对象回收后被复用，拿它当键会把两张卡认成同一张。
+        self._dialogs = qt_delivery.SurfaceRegistry("schedule-confirm")
         self._ensure_bridge()
 
     def _ensure_bridge(self) -> _Bridge | None:
@@ -270,43 +313,91 @@ class QtScheduleConfirm(QObject):
         if self._bridge is None:
             if app.thread() is not QThread.currentThread():
                 return None
-            self._bridge = _Bridge()
+            self._bridge = _Bridge(self)
             self._bridge.confirmer = self
+            # 投递口在这里（GUI 线程）建好：worker 只拿这两个函数，属主没了就返回 False。
+            self._post_show = qt_delivery.channel(self._bridge, "show_requested")
+            self._post_close = qt_delivery.channel(self._bridge, "close_requested")
         return self._bridge
 
     def confirm(self, card: dict) -> str:
         bridge = self._ensure_bridge()
-        if bridge is None:
+        if bridge is None or QThread.currentThread() is bridge.thread():
             return DECISION_NO_SURFACE
+        post_show = self._post_show
+        post_close = self._post_close
+        with self._lock:
+            token = next(self._tokens)
         pending = _Pending(card=dict(card or {}), shown=threading.Event(),
-                           decided=threading.Event())
-        bridge.show_requested.emit(pending)
-        if not pending.shown.wait(_SHOW_TIMEOUT_S):
+                           decided=threading.Event(), token=token)
+        if post_show is None or not post_show(pending):
+            # 投递口拒绝 = 属主（确认面）已经销毁：这一次没有界面可按，不是异常。
+            log.info("定时任务确认卡没有投递口（确认面已销毁）：本次按不可展示收场")
             return DECISION_NO_SURFACE
-        timeout_s = int(card.get("timeout_s") or model.SCHEDULE_CONFIRM_TIMEOUT_S)
+        if not pending.shown.wait(_SHOW_TIMEOUT_S):
+            with self._lock:
+                pending.decision = DECISION_NO_SURFACE
+            post_close(pending)
+            return DECISION_NO_SURFACE
+        timeout_s = float(card.get("timeout_s") or model.SCHEDULE_CONFIRM_TIMEOUT_S)
         if not pending.decided.wait(timeout_s + 1.0):
-            bridge.close_requested.emit(pending)
+            post_close(pending)
             return DECISION_EXPIRED
         return pending.decision or DECISION_DENY
 
     # ---- GUI 线程侧 ------------------------------------------------------
 
-    def _present(self, pending: _Pending) -> None:
+    def present(self, card: dict, on_decided) -> int:
+        """在 GUI 线程显示同一张非阻塞确认卡；返回这一次的 **token**（纯数据）。
+
+        调用方（`HostOperations`）只该留下这个 token：卡由确认面自己在 `_dialogs` 里持有，
+        按 token 找回。**别把卡写回调用方的 `_Pending`**——那份载荷活在别的线程的帧上，
+        最后一次释放就会落在那个线程上（`pet/qt_delivery.py` 记的那族）。
+        """
+        with self._lock:
+            token = next(self._tokens)
+        dialog = self._build_dialog(card, on_decided)
+        self._track_dialog(token, dialog)
+        self._show_dialog(dialog)
+        return token
+
+    def _build_dialog(self, card, on_decided):
         try:
             parent = self._parent_provider() if self._parent_provider is not None else None
         except Exception:  # noqa: BLE001
-            logging.getLogger(__name__).exception("定时任务确认卡的父窗取用失败（按无父窗展示）")
+            log.exception("定时任务确认卡的父窗取用失败")
             parent = None
-        # parent 必须是 QWidget：overlay 拓扑下 `app.win` 是 sprite 壳（QObject），直接当
-        # parent 会在 QDialog 构造期 TypeError，而这里跑在 queued 槽里（同一先例见 app.py）。
-        parent = widget_parent(parent)
-        try:
-            dialog = ScheduleConfirmDialog(pending.card, parent=parent)
-        except Exception:  # noqa: BLE001 - 建窗在 queued 槽里：抛出去会被 Qt 吞掉，只留得下这条日志
-            logging.getLogger(__name__).exception("定时任务确认卡建不出来（本次按不可展示处理）")
-            return
-        pending.dialog = dialog
+        dialog = ScheduleConfirmDialog(card, parent=widget_parent(parent))
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.bind(on_decided)
+        return dialog
 
+    @staticmethod
+    def _show_dialog(dialog):
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _track_dialog(self, token: int, dialog) -> None:
+        """把这一次的卡登记在 GUI 线程手里：worker 侧一个引用都不留。"""
+        self._dialogs.track(token, dialog)
+
+    def close(self, token: int) -> bool:
+        """按 token 找回这一次的卡并关掉。找不回来 → 丢弃并留一句，不静默。"""
+        dialog = self._dialogs.take(token)
+        if dialog is None:
+            log.info("确认卡已经不在了，关闭请求丢弃（token=%s）", token)
+            return False
+        if not isValid(dialog):
+            log.info("确认卡已经销毁，关闭请求丢弃（token=%s）", token)
+            return False
+        dialog.close()
+        return True
+
+    def _present(self, pending: _Pending) -> None:
+        with self._lock:
+            if pending.decision:
+                return
         def _on_decided(decision: str) -> None:
             with self._lock:
                 if pending.decision:
@@ -314,8 +405,18 @@ class QtScheduleConfirm(QObject):
                 pending.decision = str(decision)
             pending.decided.set()
 
-        dialog.bind(_on_decided)
-        dialog.show()
-        dialog.raise_()
-        dialog.activateWindow()
+        try:
+            dialog = self._build_dialog(pending.card, _on_decided)
+        except Exception:  # noqa: BLE001 - report failed presentation without waiting out the queue
+            log.exception("定时任务确认卡建不出来（本次按不可展示处理）")
+            _on_decided(DECISION_NO_SURFACE)
+            pending.shown.set()
+            return
+        self._track_dialog(pending.token, dialog)
+        with self._lock:
+            if pending.decision:
+                self._dialogs.take(pending.token)
+                dialog.deleteLater()
+                return
+        self._show_dialog(dialog)
         pending.shown.set()

@@ -321,9 +321,11 @@ def test_the_todo_view_reads_the_log_and_never_falls_back_to_the_disk_ledger(mon
     class View:
         def __init__(self):
             self.items = None
+            self.revision = None
 
-        def apply(self, items):
+        def apply(self, items, revision=0):
             self.items = list(items)
+            self.revision = revision
             return True
 
     class Lane:
@@ -344,6 +346,8 @@ def test_the_todo_view_reads_the_log_and_never_falls_back_to_the_disk_ledger(mon
     assert calls["disk"] == 0, "Harness 引擎下不许再读磁盘账本（两套事实源）"
     assert stub.todo_view.items == [
         {"id": "1", "text": "日志里的条目", "status": "done"}]
+    assert stub.todo_view.revision == 0, (
+        "回执没报 planRevision 时版本是 0（老引擎），不许编一个版本号")
 
 
 def test_the_todo_status_words_are_the_old_vocabulary_and_do_not_drift():

@@ -62,17 +62,17 @@ def mixed_dpr_notice(ratios, *, multi_window: bool) -> str:
 
 
 def mixed_cross_screen_notice(ratios, *, live: bool) -> str:
-    """混合 DPI 跨屏（试验开关）的一句话说明（一次启动只打一次）。
+    """混合 DPI 跨屏的一句话说明（一次启动只打一次）。
 
     ``live`` = 能力真的生效；否则要说清**为什么**没生效——"这台机器的缩放组合
-    暂不支持跨屏"是回退时唯一能让用户理解"开关明明打开着，为什么还是过不去"的
+    暂不支持跨屏"是回退时唯一能让用户理解"跨屏明明该能用，为什么还是过不去"的
     信息（契约 §7）。两种没生效的原因（没达成每屏一窗 / 拿不到可信的原生坐标）
     在用户视角是同一件事（换算不可信），所以那句话把两者都括进去，不猜是哪一条；
     两支都不许出现"跨屏本次不可用"那种给多窗形态的假警报。
     """
     shown = sorted({round(float(ratio or 1.0), 3) for ratio in ratios})
     if live:
-        return ("多屏缩放不一致（DPR {}）：试验性跨屏已开启，"
+        return ("多屏缩放不一致（DPR {}）：混合缩放跨屏已开启，"
                 "桌宠可以靠窗的原生坐标换算拖到/抛到别的屏上".format(shown))
     return ("多屏缩放不一致（DPR {}）：这台机器的缩放组合暂不支持跨屏"
             "（没达成每屏一窗，或拿不到跨窗换算所需的原生窗口坐标），"
@@ -119,16 +119,13 @@ class ScreenHosts:
             bool(self._config.get("allow_cross_screen", False))
             and _fa.is_active("cross_screen")
         )
-        # 混合 DPI 跨屏（**试验**开关、默认关、重启级）：多屏缩放不一致时是否允许
-        # 桌宠离开自己那块屏。默认关 = 与今天逐位相同（本机无法验证真实双屏混合
-        # 缩放下是否可见可点，见 docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md）。
-        # 与父开关相与：父开关关着时它不可能单独生效，也不留"开了没反应"的活开关。
-        self._mixed_cross_screen_experimental = (
-            bool(self._config.get("allow_cross_screen_mixed_dpr", False))
-            and _fa.is_active("cross_screen")
-        )
+        # 混合 DPI 跨屏（4.5 收口 2026-11-30）：用户在自己的双屏混合缩放下实测通过，
+        # 试验开关已从设置页与判据里一并删除 ⇒ 能力恒开，是否真的生效只看父开关
+        # 「允许桌宠跨屏」+ 换算基准可信（`geometry._mixed_cross_screen_live`）。
+        # 残留的 `allow_cross_screen_mixed_dpr` 是兼容键（旧配置里可能写着 false），
+        # 零读点——它不再能关掉这条能力。
         self._mixed_dpr_logged = False  # 混合缩放退化只提示一次
-        #: 混合 DPI 跨屏（试验）的说明也只提示一次（只在开关打开时才有词）
+        #: 混合 DPI 跨屏的说明只提示一次（建壳收口那一拍）
         self._mixed_cross_screen_logged = False
         #: 每块屏**上一次真正应用**的矩形（宿主窗局部坐标）。缩放变化时
         #: `screen.availableGeometry()` 已经变成**新**尺寸，而精灵坐标还是旧形态；
@@ -307,6 +304,7 @@ class ScreenHosts:
         三条碰撞监听是**壳自己的绑定方法**（与单世界时代同一对象、同一签名），
         属唯一世界的一份。
         """
+        host.behavior.config = self._config
         host.behavior.on_flight_changed = self._on_sprite_flight_changed
         # 唱歌续播判据（``window.py::PetWindow._on_anim_ended``）：行为层不查音频，只问这一面。缺它
         # 则唱歌 clip 播完走掷骰链——约 60% 概率被切到随机动作，唱歌循环碎裂。
@@ -571,7 +569,7 @@ class ScreenHosts:
         if driver is not None:
             driver.refresh_tick_interval()
 
-    # ------------------------------------------------------------ 混合 DPI 跨屏（试验）
+    # ------------------------------------------------------------ 混合 DPI 跨屏
     # 契约：docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md（issue #360/#361）。
     # 判据与算式在 `geometry.py`（`_mixed_cross_screen_live` / `_cross_screen_activity`），
     # 本层只负责"什么时候补一次"与"对用户说一句话"。
@@ -588,8 +586,9 @@ class ScreenHosts:
           上这第一拍就有人在看，不能等下一次几何事务（宠停在原位时根本没有下一次）。
 
         运行期的补窗/拆窗走 ``_sync_host_geometry``，那边本来就逐宿主重算，不需要
-        再调这里。混合 DPI 关着时（默认）活动区与日志一个字节都不动，但探头域照样
-        要补——"哪块是屏幕边缘"与跨屏开关无关，缝在开关关着时同样是缝。
+        再调这里。能力没生效时（不是混合 DPR，或换算不可信）活动区与日志一个字节都
+        不动，但探头域照样要补——"哪块是屏幕边缘"与跨屏能力无关，缝在它没生效时
+        同样是缝。
         """
         if self._mixed_dpr():
             if self._mixed_cross_screen_live():
@@ -606,14 +605,13 @@ class ScreenHosts:
                 probe.set_bounds(self._probe_bounds(host))
 
     def _notice_mixed_cross_screen(self) -> None:
-        """混合 DPI 跨屏（试验）的一次性说明：生效说生效，回退说清原因。
+        """混合 DPI 跨屏的一次性说明：生效说生效，回退说清原因。
 
-        **开关关着时一个字都不打**：默认关必须与今天逐位一致，连日志都不许多一行
-        （今天那条 ``mixed_dpr_notice`` 照旧，它讲的是多窗/单窗的形态）。
+        **没有对象时一个字都不打**：不是混合 DPR 就没有这条能力（全 1 倍多屏本来
+        就同窗自由移动），不该冒出跨屏换算的话；今天那条 ``mixed_dpr_notice`` 照旧，
+        它讲的是多窗/单窗的形态。
         """
         if self._mixed_cross_screen_logged:
-            return
-        if not bool(getattr(self, "_mixed_cross_screen_experimental", False)):
             return
         if not self._cross_screen_allowed:
             # 父开关关着：这不是"这台机器不支持"，而是"你没开跨屏"。既有那条

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -151,6 +152,37 @@ def test_approving_the_plan_dispatches_a_real_execution_turn(tmp_path):
         _retire(panel, service)
 
 
+def test_a_legacy_card_cannot_approve_a_revision_it_has_not_rendered(tmp_path):
+    provider = _RecordingProvider()
+    panel, service, cfg = _panel(tmp_path, provider)
+    try:
+        session_id = _awaiting(panel, cfg)
+        card = panel.plan_card()
+        assert "第 1 版" in card.text()
+        changed_steps = ("重新核对目录",)
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            updated = worker.submit(pm.submit, cfg, session_id, changed_steps).result(timeout=10)
+        assert updated.revision == 2
+        assert "第 1 版" in card.text()
+
+        card.approve_button.click()
+
+        snap = pm.snapshot(cfg, session_id)
+        assert (snap.state, snap.status, snap.revision, snap.steps) == (
+            pm.STATE_AWAITING_APPROVAL, pm.STATUS_DRAFT, 2, changed_steps,
+        )
+        assert not service.sent
+        assert "第 2 版" in panel.state_text()
+        assert "第 2 版" in panel.plan_card().text()
+
+        panel.plan_card().approve_button.click()
+        assert len(service.sent) == 1
+        assert _pump_until(lambda: len(provider.requests) == 1)
+        assert changed_steps[0] in str(provider.requests[0][0]["content"])
+    finally:
+        _retire(panel, service)
+
+
 # ------------------------------------------------------------------ 2. 只执行一次
 def test_approving_twice_only_runs_one_turn(tmp_path):
     """重复点击 / 迟到重复信号：只执行一次。"""
@@ -161,7 +193,7 @@ def test_approving_twice_only_runs_one_turn(tmp_path):
         card = panel.plan_card()
         card.approve_button.click()
         # 同一个信号再来一次（按钮已经禁用，这里直接打信号——模拟迟到重复投递）
-        card.approve_requested.emit()
+        card.approve_requested.emit(1)
         assert len(service.sent) == 1, "重复点击派发了第二个回合"
 
         # 等这一轮真的收口，再点一次「开始执行」（状态机已进入 executing）
@@ -288,3 +320,22 @@ def test_approving_while_a_turn_runs_executes_as_soon_as_it_ends(tmp_path):
         assert len(parsed) == 1, f"执行回合派发了 {len(parsed)} 次"
     finally:
         _retire(panel, service)
+
+
+# ------------------------------------------------------------------ 5. 宽泛 except 的界线
+def test_a_signature_type_error_is_named_instead_of_swallowed():
+    """`send_text` 关键字漂移是接线缺陷：TypeError 原文与类型都必须留在可见原因里。
+
+    这里不构造面板，只钉住那句可见原因的规则：宽泛 `except Exception` 允许，但
+    `TypeError` 不许被写成一句没有原因的"派发失败"。
+    """
+    from pet.assistant.plan_approval import failure_text
+
+    drift = TypeError("send_text() got an unexpected keyword argument 'approved_plan'")
+    said = failure_text("派发失败", drift)
+    assert "TypeError" in said and "approved_plan" in said, said
+    assert "接线签名不一致" in said, said
+
+    blank = failure_text("派发失败", RuntimeError())
+    assert "RuntimeError" in blank, "空消息的异常也不能退化成没有原因"
+    assert blank != "派发失败（）"

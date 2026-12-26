@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt, QTimer
@@ -65,6 +66,20 @@ PROBLEM_APPROVAL = "harness_approval"
 #: 本分支**有一份计划，但这次读不出来**（H0-W5b②）：底栏清单收起与"本来就没有计划"
 #: 在屏上逐像素相同，用户会以为模型什么都没写。读成了或换会话时收起。
 PROBLEM_PLAN_UNREADABLE = "harness_plan"
+#: 已批准的计划**这次没有自动开始**（用户在这一轮还在跑时按了停止）：那份"等收口再派发"
+#: 的批准被撤掉，用户得自己发一句「继续」。计划版本与批准状态都没有被改写。
+PROBLEM_PLAN_START = "approved_plan_start"
+#: 转向之后那份计划**被改写了没有**（真实能力矩阵 2026-12-10 · steer_cancel R3）。
+#: 判据与措辞在 `harness_steer_plan`：改写过的给一条回执（作废了哪几步、新增了哪几步），
+#: 没改写的给一条常显问题行。两句话共用一个键——说的是同一件事，只是结论相反；
+#: 下一轮**没有转向**的终态把它收起来（与 `harness_lane.PROBLEM_PLAN_ADOPT` 同一条规则）。
+PROBLEM_PLAN_STEER = "plan_steer"
+#: 这一次插话（转向）**没有送到**（Astra §4：`submitResult.receipt.deliveryStatus` =
+#: `undelivered`，或那一格读不懂）。它说的不是计划有没有改写，而是"你刚才那句话根本
+#: 没进这一轮"——用户必须自己重发，所以常显；送达/排队的那次不留问题（排队不是失败）。
+#: 与 `PROBLEM_PLAN_STEER` 分成两个键：一句话没送到时，"计划有没有被改写"这件事
+#: 压根不成立，两句话不能互相顶掉，也不能合成一句。
+PROBLEM_STEER_DELIVERY = "steer_delivery"
 #: 关窗选了「继续跑」的那条连接，重开面板时**探不通**（服务端没应答）：这一次按新连接
 #: 打开，上一轮的结果还在侧栏那条会话里。用户得知道这件事，否则会以为那一轮被丢了。
 #: 用户点掉或换会话时收起（与其余问题行同一条规则）。
@@ -137,6 +152,8 @@ class ProblemNoticeMixin:
         self._problem_actions: dict[str, tuple] = {}
         #: 屏上这一刻显示的是不是"问题行渲染出来的内容"（普通提示不许被问题行顺手清掉）
         self._notice_from_problems = False
+        #: 普通提示的过期令牌：旧提示的 5 秒定时器不许清掉后来那条新的普通提示
+        self._notice_flash_seq = 0
 
     # ---- 动作位（P2 #10：每个键各自带"可继续动作"） --------------------
     def _bind_notice_action(self, action) -> None:
@@ -175,13 +192,23 @@ class ProblemNoticeMixin:
         text = str(message or "").strip()
         if not text:
             return
-        if self._notice_persistent:
+        if self._notice_persistent or getattr(self, "_problems", None):
             return  # 屏上已经有一条问题提示：它先说完
+        self._notice_flash_seq = getattr(self, "_notice_flash_seq", 0) + 1
+        token = self._notice_flash_seq
         self._notice_from_problems = False
         self.attachment_notice.setText(text)
         self._set_notice_visible(True)
         # 带上下文对象：面板销毁时定时器自动取消，不回调到已删控件
-        QTimer.singleShot(5000, self.attachment_notice, self._clear_attachment_notice)
+        QTimer.singleShot(
+            5000, self.attachment_notice,
+            lambda token=token: self._expire_flash(token))
+
+    def _expire_flash(self, token: int) -> None:
+        """5 秒定时器到点：只清**这一条**普通提示（后写的新提示不受旧定时器影响）。"""
+        if token != getattr(self, "_notice_flash_seq", 0):
+            return
+        self._clear_attachment_notice()
 
     def _offer_web_search(self, text: str) -> bool:
         if (not web_search_requested(text)
@@ -292,6 +319,15 @@ class ProblemNoticeMixin:
             self._set_notice_visible(True)
             return
         self._notice_persistent = bool(self._problems)
+        if self._problems:
+            # 持久事实登记着，但这一句此刻正由状态行说着：普通提示不许留在屏上——
+            # 它既不归状态行那条事实管，又会因为持久态挡住了 5 秒定时器而永远卡住。
+            self._notice_flash_seq = getattr(self, "_notice_flash_seq", 0) + 1
+            self._notice_from_problems = False
+            self.attachment_notice.setText("")
+            self.attachment_notice.setToolTip("")
+            self._set_notice_visible(False)
+            return
         if not self._notice_from_problems:
             return   # 屏上是普通提示：不归这里收
         self._notice_from_problems = False
@@ -300,9 +336,41 @@ class ProblemNoticeMixin:
         self._set_notice_visible(False)
 
     # ---- 收尾 -----------------------------------------------------------
+    def _attachment_rejection_text(self, message: str) -> str:
+        """把附件拒收原因排成**按条可读**的几行，并收起托盘那行重复说明。
+
+        托盘自己那行「N 个附件没有被接收：…」只报文件名；提示行已经有逐条原因与
+        恢复动作（例如「去掉一份再试」）。两者同时在屏上等于同一件事说两遍，还把
+        正文挤掉一截（P1-07）。已接收的附件仍由托盘的芯片清单独立显示。
+        """
+        parts = [part.strip() for part in re.split(r"[；\n]+", str(message or ""))
+                 if part.strip()]
+        tray = getattr(self, "attachments", None)
+        note = getattr(tray, "rejected_note", None) if tray is not None else None
+        names_text = ""
+        if tray is not None and hasattr(tray, "rejected_note_text"):
+            names_text = str(tray.rejected_note_text() or "").strip()
+        if note is not None:
+            note.hide()
+        if not parts:
+            return ""
+        names = []
+        if "：" in names_text:
+            raw = names_text.split("：", 1)[1].strip()
+            if raw.endswith("…"):
+                raw = raw[:-1]
+            names = [item for item in raw.split("、") if item]
+        lines = []
+        for part in parts:
+            if names and not any(name in part for name in names) and "份图片没有收" in part:
+                part = f"{'、'.join(names)}：{part}"
+            lines.append(f"· {part}")
+        return "\n".join(lines)
+
     def _on_attachment_rejected(self, message: str) -> None:
         """托盘收不了这个文件（格式不支持 / 超限 / 盘上那份坏了）：持续可见地说原因。"""
-        self._show_attachment_problem(message, kind=NOTICE_KIND_ATTACHMENT)
+        self._show_attachment_problem(
+            self._attachment_rejection_text(message), kind=NOTICE_KIND_ATTACHMENT)
 
     def _on_attachments_changed(self) -> None:
         """附件集合变了 = 用户移除或补齐了文件，上一条"附件有问题"不再成立。
@@ -330,6 +398,7 @@ class ProblemNoticeMixin:
 
     def _reset_attachment_notice(self) -> None:
         """换会话/换面板/用户点掉/问题已不成立：清掉这一条。"""
+        self._notice_flash_seq = getattr(self, "_notice_flash_seq", 0) + 1
         self._problems.clear()
         self._notice_action.hide()
         self._notice_persistent = False

@@ -576,7 +576,7 @@ def test_solver_flight_keeps_the_previous_geometry_after_restart(tmp_path, monke
                      dpr=1.5 if mode == "multi" else 1.0, name="B")
 
     def boot(enabled):
-        shell = M._shell(tmp_path, a, monkeypatch, experimental=True, screens=(b,),
+        shell = M._shell(tmp_path, a, monkeypatch, screens=(b,),
                          values={"allow_cross_screen": enabled})
         if enabled and mode == "multi":
             M._frames(shell, monkeypatch, origins={"A": (0, 0), "B": (1920, 160)},

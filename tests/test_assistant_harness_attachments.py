@@ -61,9 +61,43 @@ class _FakeClient:
     替产品做决定。
     """
 
+    instance_id = 'instance:test-attachments'
+    instance_epoch = 1
+
     def __init__(self):
         self.failure = None
         self.routes: list = []
+        self.sessions = set()
+        self.invalidations = []
+
+    def background_list(self, identity):
+        from pet.harness_client.client import BackgroundList
+
+        return BackgroundList.from_wire({
+            'kind': 'backgroundList', 'ownerSessionId': identity.session_id,
+            'processes': [], 'runningCount': 0, 'quiescent': True,
+        })
+
+    def list_all_sessions(self, **kwargs):
+        return [SimpleNamespace(session_id=session_id, updated_at='', event_count=1,
+                                terminal_state='completed') for session_id in sorted(self.sessions)]
+
+    def call(self, method, params):
+        if method == 'history.memorySources':
+            return {'kind': 'historyMemorySources', 'sources': []}
+        assert method == 'history.invalidate', method
+        identity, mode = params['identity'], params['mode']
+        assert identity['instanceId'] == self.instance_id
+        assert identity['instanceEpoch'] == self.instance_epoch
+        assert identity['profileId'] == 'profile:local'
+        assert identity['backendId'] == 'backend:local-harness'
+        assert identity['branchId'] == session_mod.BRANCH_DEFAULT
+        assert mode in ('clear', 'delete')
+        assert identity['sessionId'] in self.sessions
+        self.invalidations.append((identity['sessionId'], mode))
+        if mode == 'delete':
+            self.sessions.remove(identity['sessionId'])
+        return {'kind': 'historyInvalidated', 'invalidated': True}
 
     def subscribe(self, callback):
         self.routes.append(callback)
@@ -78,18 +112,23 @@ class _FakeClient:
 class _FakeTurn:
     """`HarnessTurn` 的最小面：这一批只关心"提交了什么"，不关心投影。"""
 
-    def __init__(self, text, kwargs):
+    def __init__(self, text, kwargs, client):
         self.text = str(text)
         self.kwargs = dict(kwargs)
         self.context = kwargs.get("context")
+        self.identity = SimpleNamespace(profile_id="profile:local", backend_id="backend:local-harness",
+                                        session_id=session_mod.session_token(kwargs["session_id"]),
+                                        branch_id=session_mod.BRANCH_DEFAULT)
+        self.harness_turn_id = f'turn:{kwargs["turn_id"]}'
         #: 真 `HarnessTurn` 的这一轮就挂着它自己那条连接；提交被受理后 lane 会去订阅
         #: （`watch_questions`），所以替身必须有这个字段。
-        self.client = _FakeClient()
+        self.client = client
         self.submitted = False
         self.started = False
         self.cancelled = False
 
     def submit(self):
+        self.client.sessions.add(self.identity.session_id)
         self.submitted = True
 
     def start(self):
@@ -114,6 +153,16 @@ class _FakeAssistant:
     def __init__(self, workspace):
         self.workspace = str(workspace)
         self.turns: list = []
+        self._client = _FakeClient()
+
+    def client(self):
+        return self._client
+
+    def identity(self, session_id):
+        from pet.harness_client import SessionIdentity
+
+        return SessionIdentity('profile:local', 'backend:local-harness',
+                               session_mod.session_token(session_id), session_mod.BRANCH_DEFAULT)
 
     def available(self):
         return True
@@ -125,7 +174,7 @@ class _FakeAssistant:
         return ""
 
     def submit_turn(self, text, **kwargs):
-        turn = _FakeTurn(text, kwargs)
+        turn = _FakeTurn(text, kwargs, self._client)
         self.turns.append(turn)
         return turn
 
@@ -147,6 +196,8 @@ class _DoneView:
     """
 
     terminal_state = "completed"
+    outcome = "completed"
+    outcome_code = "completed_verified"
     answer_text = "改好了"
     summary = "2 步已生效"
     reason_codes = ()
@@ -158,9 +209,10 @@ class _DoneView:
     pending_approvals = ()
     note = ""
 
-    def __init__(self, session_id="", branch_id=""):
+    def __init__(self, session_id="", branch_id="", turn_id=""):
         self.session_id = str(session_id or "")
         self.branch_id = str(branch_id or "")
+        self.turn_id = turn_id
 
     def job_view(self):
         return {"status": "done", "summary": self.summary, "error": ""}
@@ -182,7 +234,7 @@ def _terminal_view(lane, **fields):
     """
     return _DoneView(session_id=lane.harness_session_id(),
                      branch_id=lane._current_recall_branch() or session_mod.BRANCH_DEFAULT,
-                     **fields)
+                     turn_id=getattr(lane.turn, "harness_turn_id", ""), **fields)
 
 
 def _panel(tmp_path: Path, **extra):
@@ -416,7 +468,7 @@ def test_the_harness_branch_records_the_ledger_and_clears_the_tray(tmp_path):
         assert display_text.startswith(TEXT) and source.name in display_text
         assert panel.attachment_paths == [], "发出去的那一份要在成功后收走"
 
-        ledger = ledger_mod.AttachmentLedger(panel.config, panel.current_session_id())
+        ledger = ledger_mod.AttachmentLedger(panel.config, turn.identity.session_id)
         record = ledger.latest_for(display_text)
         assert record is not None, "Harness 分支也要记附件账本（否则重试只能重发文字）"
         assert record.names() == (source.name,)
@@ -436,10 +488,9 @@ def test_retry_re_stages_the_same_original_attachment_from_the_ledger(tmp_path):
         first_turn = fake.turns[-1]
         first_dir = _staged_files(workspace)[0].parent
 
-        # 模拟"这一轮已经收口"：重试只拦在途回合，不拦已经结束的那一轮。
-        lane.turn = None
-        panel._set_busy(False)
-        assert lane.retry_turn() is True, _problems(panel)
+        lane.on_terminal(_terminal_view(lane))
+        assert panel.retry_last_turn() is True, _problems(panel)
+        assert panel.attachment_paths == []
 
         assert len(fake.turns) == 2, "重试必须真的再提交一轮"
         second_turn = fake.turns[-1]
@@ -454,6 +505,47 @@ def test_retry_re_stages_the_same_original_attachment_from_the_ledger(tmp_path):
         assert first_turn.kwargs["context"].structured["userText"] == \
             second_turn.kwargs["context"].structured["userText"]
     finally:
+        _release(panel)
+
+
+def test_retrying_a_pasted_image_keeps_the_snapshot_identity_and_clears_the_tray(tmp_path):
+    """重试一张粘贴的图：还是同一份快照（transient），不是被当成普通文件重记一遍。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+
+    panel, lane, fake, _workspace = _panel(tmp_path)
+    try:
+        image = QImage(8, 6, QImage.Format.Format_RGB32)
+        image.fill(Qt.GlobalColor.red)
+        QApplication.clipboard().setImage(image)
+        panel.input.paste()
+        _pump_deferred()
+        assert panel.attachment_paths, "粘贴要先落进托盘"
+        _send(panel, lane, text="这张图里是什么")
+        display = fake.turns[-1].kwargs["context"].structured["displayText"]
+        ledger = ledger_mod.AttachmentLedger(
+            panel.config, lane.attachment_ledger_session())
+        original = ledger.latest_for(display)
+        assert original is not None and original.refs[0].transient is True
+        assert original.refs[0].path == ""
+        lane.on_terminal(_terminal_view(lane))
+
+        assert panel.retry_last_turn() is True, _problems(panel)
+        assert panel.attachment_paths == [], "重试后不该把附件留在输入区"
+        assert len(fake.turns) == 2, "重试必须真的再提交一轮"
+        retried = ledger.turns()[-1]
+        assert retried.turn_id != original.turn_id
+        assert retried.refs[0].transient is True, "快照身份不许在重试时退化成普通文件"
+        assert retried.refs[0].path == ""
+        assert retried.refs[0].digest == original.refs[0].digest
+        assert Path(retried.refs[0].stored_path).is_file()
+        assert retried.refs[0].stored_path != original.refs[0].stored_path, (
+            "重试要落一份新回合自己的快照，不能两家共用一份"
+        )
+        assert Path(original.refs[0].stored_path).is_file(), "上一轮的快照不能被搬走"
+        assert list(Path(ledger.path).parent.glob("*.json")) == [Path(ledger.path)]
+    finally:
+        QApplication.clipboard().clear()
         _release(panel)
 
 

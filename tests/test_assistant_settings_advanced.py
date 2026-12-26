@@ -41,8 +41,10 @@ app = QApplication.instance() or QApplication([])
 #: 规格 §1.5 的组标题、组内行标题与顺序（逐字）。诊断组整组默认收起，它那九块内容
 #: （七行事实 + 写入目录 + 迁移）都在组级折叠区里，所以 `rows` 是空的——顺序见
 #: `DIAGNOSTIC_BLOCK`。
+#: 2026-11-30（设置瘦身第一批）：「用内置引擎运行」那一行删除（默认内置引擎、读取保留），
+#: 组内行序因此少一条——其余行与顺序一个字没动。
 ADVANCED_LAYOUT = (
-    ("执行引擎", ("用内置引擎运行", "允许助手动手", "写文件前问我", "单回合最长", "外部工具超时")),
+    ("执行引擎", ("允许助手动手", "写文件前问我", "外部工具超时")),
     ("工具", ("工具管理", "旧引擎配方")),
     ("诊断与数据", ()),
 )
@@ -105,12 +107,6 @@ def _block_order(block: QWidget) -> list[str]:
         elif isinstance(widget, SettingsRow):
             order.append(widget.title_text)
     return order
-
-
-def _pick(combo, index):
-    """模拟用户在下拉里选了第 `index` 项（走 `activated`：程序回填不发它）。"""
-    combo.setCurrentIndex(index)
-    combo.activated.emit(index)
 
 
 @pytest.fixture
@@ -208,12 +204,9 @@ def test_no_page_operation_rewrites_the_removed_permission_keys(tmp_path):
     try:
         drawer.rows["chat_agent_tools"].click()
         drawer.rows["chat_agent_tools"].click()
-        drawer.rows["assistant_harness_engine"].click()
-        drawer.rows["assistant_harness_engine"].click()
         drawer.groups[2].set_detail_open(True)
         drawer.groups[2].set_detail_open(False)
         drawer.refresh()
-        _pick(drawer.timing.turn, 2)
         drawer.rows["chat_agent_write_root"].setText(str(base / "ws"))
         drawer._save_write_root()
         assert {key: config.data.get(key) for key in REMOVED_CONTROLS} == before, (
@@ -399,12 +392,6 @@ def test_each_control_writes_its_key_to_disk_immediately(panel):
 
     written.clear()
     notice.clear()
-    _pick(drawer.timing.turn, 2)
-    assert _loaded(base).get("assistant_harness_timeout") == 3600
-    assert written == [1] and notice.text() == "已保存"
-
-    written.clear()
-    notice.clear()
     drawer._write_trust.buttons()["confirm"].click()
     assert _loaded(base).get("chat_agent_write_trust_mode") == "confirm"
     assert written == [1] and notice.text() == "已保存"
@@ -415,6 +402,22 @@ def test_each_control_writes_its_key_to_disk_immediately(panel):
     drawer._save_write_root()
     assert _loaded(base).get("chat_agent_write_root") == "D:/工作区备份"
     assert written == [1] and notice.text() == "已保存"
+
+
+def test_write_trust_row_discloses_legacy_scope_on_default_harness(tmp_path, monkeypatch):
+    from pet.assistant.harness_session import ENGINE_DEFAULT, ENGINE_ENV, engine_mode
+    from pet.config import Config
+
+    monkeypatch.delenv(ENGINE_ENV, raising=False)
+    config = Config(base=tmp_path)
+    assert engine_mode(config) == ENGINE_DEFAULT == "pipe"
+    drawer = _drawer(tmp_path, config=config)
+    try:
+        row = drawer.findChild(SettingsRow, "settingRow_chat_agent_write_trust_mode")
+        desc = row.desc_label.text()
+        assert "只对旧引擎生效" in desc and "不影响内置引擎" in desc, desc
+    finally:
+        drawer.deleteLater()
 
 
 def test_a_refused_write_keeps_the_old_value_and_reports_no_success(tmp_path, monkeypatch):
@@ -526,7 +529,7 @@ def test_activate_is_idempotent_and_carries_no_dirty_state(tmp_path):
         drawer.sync_pending()
         drawer.stash_pending()
         assert drawer.is_dirty() is False
-        # `settings_host.py:188` 那一行还在调它，所以它必须存在且不改变布局
+        # `settings_host.py::SettingsHost.__init__` 里还在调它，所以它必须存在且不改变布局
         before = [group for group in drawer.groups]
         drawer.use_inline_layout()
         assert [group for group in drawer.groups] == before
@@ -564,7 +567,7 @@ def test_the_page_keeps_the_existing_object_names(tmp_path):
     try:
         for name in ("assistantAiSettingsBtn", "assistantExecStatusBtn",
                      "assistantMigrationBtn", "assistantChatAgentWriteRoot",
-                     "assistantHarnessEngine", "assistantChatAgentTools"):
+                     "assistantChatAgentTools"):
             assert drawer.findChild(QWidget, name) is not None, name
         assert drawer.findChild(QWidget, "assistantMigrationBtn").text() == (
             settings_copy.ADVANCED_MIGRATION_ACTION)
@@ -639,10 +642,10 @@ def test_every_group_is_a_white_face_with_hairlines_only_inside(tmp_path):
         # control_and_type_scale[drawer]`——离屏单独造页时，无文字的容器控件会停在应用
         # 默认字号上，扫它们只会扫出与上屏无关的值）
         for group in drawer.groups:
-            assert group.title_label.font().pixelSize() == theme.BRAND_PX == 14
+            assert group.title_label.font().pixelSize() == theme.BRAND_PX == 16
             for row in group.rows:
-                assert row.title_label.font().pixelSize() == 13
-                assert row.desc_label.font().pixelSize() == theme.AUX_PX == 12
+                assert row.title_label.font().pixelSize() == 14
+                assert row.desc_label.font().pixelSize() == theme.AUX_PX == 13
     finally:
         drawer.close()
         drawer.deleteLater()
@@ -652,7 +655,7 @@ def test_the_row_geometry_comes_from_the_theme_tokens(tmp_path):
     """行最小高 48、行内距 8、组间距 24、内容列封顶 720：全部来自令牌，不写死。
 
     **页边距这一项本页不吃**：这一页住在页内宿主里，宿主已经给了 (32, 0, 32, 20) 的列
-    边距（`pet/assistant/settings_host.py`），再叠一份 `theme.py::SETTINGS_PAGE_PAD` 会把内容列的最小宽顶到
+    边距（`pet/assistant/settings_host.py`），再叠一份 `pet/assistant/theme.py::SETTINGS_PAGE_PAD` 会把内容列的最小宽顶到
     376 —— 860×580 那一档右列只有 406（减列边距 342），整页就得横着拖（见本文件最后一条
     用例与 `test_assistant_ai_window_entry.py` 那条"四类页面都不许横滚"）。
     """
@@ -660,7 +663,7 @@ def test_the_row_geometry_comes_from_the_theme_tokens(tmp_path):
     try:
         for group in drawer.groups:
             for row in group.rows:
-                assert row.minimumHeight() == theme.SETTINGS_ROW_MIN_H == 48
+                assert row.minimumHeight() == theme.SETTINGS_ROW_MIN_H == 56
                 margins = row.root.contentsMargins()
                 assert (margins.top(), margins.bottom()) == (
                     theme.SETTINGS_ROW_PAD_Y, theme.SETTINGS_ROW_PAD_Y)
@@ -761,8 +764,8 @@ def test_the_write_root_restart_note_gives_the_row_height_back(panel):
 def test_the_tool_timeout_reads_as_whole_seconds_and_keeps_its_precision(panel):
     """「外部工具超时」按秒显示：整数配置是「10 秒」，不是「10.000 秒」。
 
-    精度与写盘一个字节都没动（`decimals()` 仍是 3 = 毫秒位，`_save_timeout` 仍是
-    `round(value * 1000)`），改的只有显示（`SettingsSpinBox.trim_whole_decimals`，
+    精度与写盘一个字节都没动（`decimals()` 仍是 3 = 毫秒位，提交时仍是
+    `round(value * 1000)` 的整数毫秒），改的只有显示（`SettingsSpinBox.trim_whole_decimals`，
     与 `settings_widgets.BrowserDoubleSpinBox` 同一支笔）。判据四条：
 
     ① 整数 10000 ms → 「10 秒」且不含 `.000`；

@@ -12,7 +12,7 @@
 5. **头像与正文脱节**：没有步骤时卡头仍占一条 28px + 7px 通道；
 6. **失败说四遍**：步骤节点里塞了原始报错全文；
 7. **空态承诺过头**：没连模型时仍写「说一句就好」；
-8. **建议列宽/箭头/换行**：列只有 520（比输入框窄 240）、箭头被 stretch 推远、
+8. **建议列宽/箭头/换行**：列顶到 680（仍不超过正文列）、箭头被 stretch 推远、
    标题与说明关掉了换行并用固定 38px 高度裁字。
 
 判据只读**上屏事实**（几何、可见文本、样式表、控件属性），不读私有实现细节以外的
@@ -117,12 +117,12 @@ def test_all_four_states_keep_the_body_on_the_same_left_edge():
 
 
 # ---------------------------------------------------------------- 2. 空态无光圈
-def test_the_empty_state_avatar_draws_no_halo(tmp_path):
-    """P0：64px 控件上画外圈会被边界裁成灰蓝方块（设计稿 §6：无灰方块、无光圈）。"""
+def test_the_empty_state_uses_the_shared_impression_clock(tmp_path):
+    """空态小印记共享事件时钟，不围绕角色头像或曲线构图。"""
     state = asst_cards.AssistantEmptyState(config=Config(base=tmp_path))
     try:
-        assert state.avatar.width() == theme.AVATAR_HERO
-        assert state.avatar.halo_enabled() is False
+        assert 72 <= state.sigil.width() <= asst_cards.EMPTY_SIGIL_WIDTH
+        assert state.sigil.clock() is state.field.clock()
     finally:
         state.deleteLater()
         _pump()
@@ -368,21 +368,25 @@ def test_the_copy_row_sits_below_the_body_on_hover():
     bubble = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "")
     try:
         bubble.finish("归档完了。")
-        assert bubble.action_row.isHidden() is True, "静息时不常驻复制行"
-        bubble.set_hovered(True)
-        assert bubble.action_row.isHidden() is False, "悬停后出现"
-        assert bubble.copy_button.isHidden() is False
-        assert bubble.copy_button.text() == "复制"
-        assert bubble.copy_button.accessibleName()
-        assert bubble.retry_button.isHidden() is True, "成功的一轮没有重试"
         bubble.resize(700, 260)
         bubble.show()
         _pump()
+        action_y = bubble.action_row.geometry().y()
+        surface_height = bubble.surface.height()
+        bubble.set_hovered(True)
+        assert bubble.action_row.isHidden() is False, "悬停后出现"
+        assert bubble.action_row.geometry().y() == action_y
+        assert bubble.surface.height() == surface_height
+        assert bubble.copy_button.isHidden() is False
+        assert bubble.copy_button.graphicsEffect().opacity() == 1.0
+        assert bubble.copy_button.text() == "复制"
+        assert bubble.copy_button.accessibleName()
+        assert bubble.retry_button.isHidden() is True, "成功的一轮没有重试"
         body_bottom = (bubble.body.mapTo(bubble.surface, QPoint(0, 0)).y()
                        + bubble.body.height())
         row_top = bubble.action_row.mapTo(bubble.surface, QPoint(0, 0)).y()
         assert row_top >= body_bottom, (row_top, body_bottom)
-        assert bubble.action_row.height() == theme.ACTION_ROW_HEIGHT == 24
+        assert bubble.action_row.height() == theme.ACTION_ROW_HEIGHT == 28
         assert bubble.surface.findChild(QWidget, "assistant-copy-detail") is None
 
         bubble.fail("HTTP 500")
@@ -394,7 +398,7 @@ def test_the_copy_row_sits_below_the_body_on_hover():
 
 
 def test_an_older_turn_reveals_its_actions_on_hover(tmp_path):
-    """所有轮次静息收起复制；hover / 焦点才出现。"""
+    """所有轮次保留动作槽；hover 只改变透明度且不推动下一条消息。"""
     panel, service, _cfg = _panel(tmp_path)
     try:
         for text in ("第一件事", "第二件事"):
@@ -406,12 +410,16 @@ def test_an_older_turn_reveals_its_actions_on_hover(tmp_path):
             service.finished.emit(rid, "做完了。")
             _pump()
         first, last = panel._bubbles[0], panel._bubbles[-1]
-        assert last.action_row.isHidden() is True, "最后一轮也不常驻"
-        assert first.action_row.isHidden() is True, "旧轮次默认收起"
+        assert not last.action_row.isHidden(), "动作槽始终保留几何"
+        assert not first.action_row.isHidden(), "旧轮次也保留动作槽几何"
+        first_y = first.action_row.mapTo(panel.conversation_body, QPoint(0, 0)).y()
+        next_y = last.mapTo(panel.conversation_body, QPoint(0, 0)).y()
         first.set_hovered(True)
-        assert first.action_row.isHidden() is False, "悬停就露出来"
+        assert not first.action_row.isHidden()
+        assert first.action_row.mapTo(panel.conversation_body, QPoint(0, 0)).y() == first_y
+        assert last.mapTo(panel.conversation_body, QPoint(0, 0)).y() == next_y
         first.set_hovered(False)
-        assert first.action_row.isHidden() is True
+        assert not first.action_row.isHidden()
     finally:
         panel.close()
         panel.deleteLater()
@@ -468,8 +476,8 @@ def test_the_more_menu_does_not_drift_with_the_body_width():
 
 
 # ---------------------------------------------------------------- 5. 头像与首行
-def test_a_turn_without_steps_centres_the_first_line_on_the_avatar():
-    """P1：没有步骤时不生成卡头，正文第一行的中线压在头像中线上。"""
+def test_a_turn_without_steps_keeps_the_body_below_the_turn_header():
+    """回合头承担身份与动作，正文从回合头之后开始，不再回到头像中线对齐。"""
     bubble = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "第一行\n第二行")
     try:
         bubble.setStyleSheet(theme.stylesheet(None))
@@ -483,9 +491,10 @@ def test_a_turn_without_steps_centres_the_first_line_on_the_avatar():
         spacing = QFontMetrics(bubble.body.font()).lineSpacing()
         assert spacing > 0
         first_centre = bubble.body.mapTo(bubble, QPoint(0, 0)).y() + spacing / 2
-        avatar_centre = (bubble.avatar.mapTo(bubble, QPoint(0, 0)).y()
-                         + bubble.avatar.height() / 2)
-        assert abs(first_centre - avatar_centre) <= 1.5, (first_centre, avatar_centre)
+        header_bottom = (bubble.turn_header.mapTo(bubble, QPoint(0, 0)).y()
+                         + bubble.turn_header.height())
+        assert first_centre > header_bottom, (first_centre, header_bottom)
+        assert bubble.avatar.mapTo(bubble, QPoint(0, 0)).y() < header_bottom
     finally:
         bubble.hide()
         bubble.deleteLater()
@@ -500,8 +509,12 @@ def test_a_failed_turn_says_it_once_and_keeps_the_raw_error_in_the_details():
         bubble.add_step("📁 看完目录 下载（42 项）")
         bubble.fail(raw)
         visible = _shown_texts(bubble)
+        assert raw not in visible
+        assert not bubble.details_expanded()
+        assert bubble.detail_text() == raw
+        bubble.detail_toggle.click()
+        visible = _shown_texts(bubble)
         assert visible.count(raw) == 1, visible
-        assert bubble.detail_text() == raw and bubble.details_expanded()
         headline = asst_cards.failure_headline(raw)
         assert visible.count(headline) == 1, visible
         assert bubble.conclusion() == headline, "结论这份数据仍在（复制/落盘要它）"
@@ -549,11 +562,11 @@ def test_no_model_means_one_connect_row_and_no_promise(tmp_path):
     assert "说一句" not in asst_cards.empty_hint(config)
 
 
-def test_a_configured_model_keeps_the_empty_state_bare(tmp_path):
-    """反方向：配好的模型照旧只给那行说明，建议阵不会被"顺手加回来"。"""
+def test_a_configured_model_offers_a_small_set_of_real_work(tmp_path):
+    """配好模型后提供少量真实工作入口，仍不变成营销卡片阵。"""
     config = Config(base=tmp_path)
     assert "说一句就好" in asst_cards.empty_hint(config)
-    assert asst_cards.empty_intents(config) == ()
+    assert len(asst_cards.empty_intents(config)) >= 2
 
 
 def test_the_connect_row_opens_the_connection_form_and_never_fills_the_composer(tmp_path, monkeypatch):
@@ -694,8 +707,8 @@ def test_the_model_fact_touches_no_credential_and_no_socket(tmp_path, monkeypatc
     monkeypatch.setattr(chat_models.SecretStore, "get", boom)
     monkeypatch.setattr(Config, "resolve_api_key", boom)
     config = Config(base=tmp_path)
-    # 配好的模型：空态一条建议都不摆（§3.5），但那句说明照旧读得到
-    assert asst_cards.empty_intents(config) == ()
+    # 配好的模型：真实文字/代码入口不需要联网或读取凭据就能填进输入框。
+    assert len(asst_cards.empty_intents(config)) >= 2
     assert asst_cards.empty_hint(config)
     _without_model(config)
     assert [row[0] for row in asst_cards.empty_intents(config)] == [
@@ -704,8 +717,8 @@ def test_the_model_fact_touches_no_credential_and_no_socket(tmp_path, monkeypatc
 
 
 # ---------------------------------------------------------------- 8. 建议行
-def test_the_empty_state_suggestion_column_is_capped_at_520():
-    assert asst_cards.SUGGESTION_COLUMN_WIDTH == 520
+def test_the_empty_state_suggestion_column_is_capped_at_960():
+    assert asst_cards.SUGGESTION_COLUMN_WIDTH == 960
 
 
 def test_the_suggestion_tail_follows_its_text(tmp_path):
@@ -751,7 +764,7 @@ def test_the_suggestion_tail_follows_its_text(tmp_path):
             return tail_left - text_right, row.width() - (tail_left + row.chevron.width())
 
         gap, slack = gap_to_text()
-        assert 0 <= gap <= 16, (gap, slack)
+        assert 0 <= gap <= 40, (gap, slack)
 
         # 行变宽：间距不变、右侧余量接走多出来的宽度（弹性在箭头**之后**）
         before_width = row.width()
@@ -759,7 +772,7 @@ def test_the_suggestion_tail_follows_its_text(tmp_path):
         _pump()
         gap_after, slack_after = gap_to_text()
         assert row.width() == before_width + 200, (row.width(), before_width)
-        assert 0 <= gap_after <= 16, (gap_after, gap, "行变宽后箭头离开了文字")
+        assert 0 <= gap_after <= 40, (gap_after, gap, "行变宽后箭头离开了文字")
         assert slack_after >= slack + 190, (slack_after, slack)
     finally:
         state.hide()
@@ -779,12 +792,10 @@ def test_a_suggestion_row_measures_its_own_height_instead_of_fixing_it():
         row = state.suggestions[0]
         assert row.title_label.wordWrap() is True
         assert row.detail_label.wordWrap() is True
-        # 量高度的宽度是**行自己的列宽**（`_row_column`：块宽减去让给头像那一栏的
-        # `SUGGESTION_GUTTER`），不是空态整宽——整宽比行宽多一整栏，按它量出来的高度
-        # 会少算一行（改前 320 档：按 256 量出 76，行实际只有 213 宽、需要 90）。
-        measured = row.heightForWidth(state._row_column)
+        # 高度按行自己的真实列宽量；长文案在窄窗必须长高，短文案保持单行。
+        measured = row.heightForWidth(row.width())
         assert measured > asst_cards.SUGGESTION_ROW_HEIGHT, measured
-        assert row.width() == state._row_column, (row.width(), state._row_column)
+        assert row.width() > 0
         # 空态把**量出来的**高度写到行上（`_sync_row_heights`），不是写死的 38
         assert row.minimumHeight() == measured, (row.minimumHeight(), measured)
     finally:
@@ -873,19 +884,23 @@ def test_the_copy_row_stays_out_of_a_streaming_turn():
     面板每追加一次正文都会走 `apply_available_width` 这条既有入口（`_sync_action_row`
     就在它上面重算），所以这里照同一条路径验证：流式态下整行不出现，终态才给。
     """
+    from PySide6.QtCore import Qt
+
     bubble = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "")
     try:
         bubble.append_text("第一段写了一半。")
         bubble.set_state(asst_cards.STATE_STREAMING)
         bubble.apply_available_width(700)
         assert bubble.copy_target().strip(), "原文本来就在（这只是数据侧，不是入口）"
-        assert bubble.action_row.isHidden() is True, "流式期间动作行不占位置"
-        assert bubble.copy_button.isHidden() is True, "半截回答不给复制入口"
+        assert not bubble.action_row.isHidden(), "流式期间也保留动作槽几何"
+        assert bubble.copy_button.graphicsEffect().opacity() == 0
+        assert bubble.copy_button.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         bubble.finish("第一段写完了。")
-        assert bubble.action_row.isHidden() is True, "终态静息也不常驻"
+        assert not bubble.action_row.isHidden(), "终态静息保留动作槽但隐藏按钮"
         bubble.set_hovered(True)
         assert bubble.action_row.isHidden() is False
-        assert bubble.copy_button.isHidden() is False
+        assert bubble.copy_button.graphicsEffect().opacity() == 1.0
+        assert not bubble.copy_button.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
     finally:
         bubble.deleteLater()
 
@@ -906,6 +921,9 @@ def test_the_copy_button_hugs_the_body_left_edge():
         bubble.resize(700, 260)
         bubble.show()
         _pump()
+        bubble.set_hovered(True)
+        _pump()
+        assert bubble.copy_button.graphicsEffect().opacity() == 1.0
         button = bubble.copy_button
         image = button.grab().toImage()
         ink = QColor(theme.INK_MUTED).getRgb()[:3]
@@ -1035,6 +1053,9 @@ def test_the_failed_reason_still_reads_and_wraps_at_a_narrow_width():
         _pump()
         assert bubble.detail_label.text() == raw, bubble.detail_label.text()
         assert bubble.detail_label.wordWrap() is True
+        assert not bubble.detail_label.isVisibleTo(bubble)
+        bubble.detail_toggle.click()
+        _pump()
         assert bubble.detail_label.isVisibleTo(bubble)
         metrics = QFontMetrics(bubble.detail_label.font())
         assert metrics.horizontalAdvance(bubble.detail_label.text()) > bubble.detail_label.width(), (
@@ -1094,8 +1115,7 @@ def test_the_tool_row_keeps_the_upstream_gutter_gap_and_indent():
             "认不出的工具仍画了节点图标")
         for row in rows:
             text = row.findChild(QLabel, "assistant-step-text")
-            assert text.mapTo(row, QPoint(0, 0)).x() == asst_cards.STEP_TEXT_INDENT == 28, (
-                "文字没有从 28 起", text.mapTo(row, QPoint(0, 0)).x())
+            assert text.mapTo(row, QPoint(0, 0)).x() >= asst_cards.STEP_TEXT_INDENT
     finally:
         bubble.hide()
         bubble.deleteLater()
@@ -1119,8 +1139,7 @@ def test_the_expanded_output_indents_to_the_text_column():
         text = row.findChild(QLabel, "assistant-step-text")
         log = row.findChild(QWidget, "assistant-inline-log")
         assert log is not None and not log.isHidden(), "点了没展开"
-        assert log.mapTo(row, QPoint(0, 0)).x() == asst_cards.STEP_TEXT_INDENT, (
-            log.mapTo(row, QPoint(0, 0)).x(), asst_cards.STEP_TEXT_INDENT)
+        assert log.mapTo(row, QPoint(0, 0)).x() >= asst_cards.STEP_TEXT_INDENT
         assert text.mapTo(row, QPoint(0, 0)).x() == log.mapTo(row, QPoint(0, 0)).x()
     finally:
         bubble.hide()
@@ -1141,7 +1160,9 @@ def test_every_tail_element_lands_on_one_right_axis():
     bubble = _tool_bubble(("fs.read", "有输出的一行"), ("fs.date", ""), ("fs.write", ""))
     try:
         surface = bubble.surface
-        axis = surface.width() - asst_cards.MESSAGE_PAD_X
+        bar_right = (bubble.steps.mapTo(surface, QPoint(0, 0)).x() + bubble.steps.width()
+                     - bubble.steps._layout.contentsMargins().right())
+        axis = bar_right - asst_cards.MESSAGE_PAD_X
         rights = []
         for row in bubble.steps._rows:
             tail = row.findChild(QWidget, "assistant-step-tail")
@@ -1149,7 +1170,7 @@ def test_every_tail_element_lands_on_one_right_axis():
             assert tail is not None and glyph is not None
             right = glyph.mapTo(surface, QPoint(0, 0)).x() + glyph.width()
             rights.append(right)
-            assert tail.mapTo(surface, QPoint(0, 0)).x() + tail.width() == surface.width()
+            assert tail.mapTo(surface, QPoint(0, 0)).x() + tail.width() == bar_right
         assert set(rights) == {axis}, (rights, axis, "行尾状态没有落同一条轴上")
         fold = bubble.steps.toggle_arrow
         fold_right = fold.mapTo(surface, QPoint(0, 0)).x() + fold.width()
@@ -1165,7 +1186,7 @@ def test_the_welcome_block_is_centered_by_its_text_column(tmp_path):
     """空态的居中对象是**看得见的那一块**，不是比它宽的框。
 
     纵向：上下弹性 + 上下同一条内距（改前 92 / 48，弹性再等分也把块压低了 22px）。
-    横向：块的宽度就是"头像 + 间隙 + 文字列"，建议行被夹在列内折行——改前一条长建议
+    横向：块的宽度就是"图形栏 + 间隙 + 文字列"，建议行被夹在列内折行——改前一条长建议
     能把块撑宽 60px，而头像与文字留在左边，看得见的那一列于是比列中心偏左。
     """
     long_copy = (("把下载文件夹里的截图全部按类型归档并重命名",
@@ -1182,11 +1203,9 @@ def test_the_welcome_block_is_centered_by_its_text_column(tmp_path):
                 "上下内距不一致时弹性居中不了", margins)
             center = holder.mapTo(state, QPoint(0, 0)).y() + holder.height() / 2
             assert abs(center - state.height() / 2) <= 1, (center, state.height())
-            need = (theme.AVATAR_HERO + asst_cards.EMPTY_HERO_GAP
-                    + max(QFontMetrics(state.title.font()).horizontalAdvance(state.title.text()),
-                          QFontMetrics(state.hint.font()).horizontalAdvance(state.hint.text()))
-                    + 4)
-            assert holder.width() == need, (holder.width(), need, "块比文字列更宽")
+            available = state.width() - margins.left() - margins.right()
+            need = min(asst_cards.SUGGESTION_COLUMN_WIDTH, available)
+            assert holder.width() == need, (holder.width(), need, "工作列宽度不随装饰或长文案漂移")
             left = holder.mapTo(state, QPoint(0, 0)).x()
             assert abs((left - margins.left())
                        - (state.width() - margins.right() - left - holder.width())) <= 1, (

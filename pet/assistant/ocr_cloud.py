@@ -1,13 +1,18 @@
 # -*- coding: utf-8 -*-
 """云端 OCR（DeepSeek ``POST /v1/tools/ocr``）—— **用户显式开的可选档**，不是默认。
 
-## 为什么它只补一个洞
+## 为什么它只补一个洞 — 以及它今天**没有接线**（2026-12-10 复核）
 
-本地 RapidOCR（``pet/screen_capture/ocr.py``）仍然是默认档：离线、0 元、隐私不出机器。
-``pet/assistant/image_degrade.py`` 的降级闭集里 ``ocr_text`` 那一档**今天没有生产者**
-（H0-PROGRESS O5：本机有本地 OCR，但那条发送路径不会自动把图转成文字）。云端档的职责就是
-给这一档补上生产者——用户在图/文档读取链上显式选「云端识别」时，``ocr_text`` 才第一次
-真的有东西可填，并且 provenance 写全（``basis=ocr_text`` / provider / page_count / 源 SHA）。
+本地 RapidOCR（``pet/screen_capture/ocr.py``）仍是默认档：离线、0 元、隐私不出机器。
+默认助手那条发送路径在图片没有以原生视觉送出时，已经在准备 worker 上跑一次本机识别
+（``pet/assistant/image_ocr.py`` → ``image_degrade.produce_ocr_text``），所以
+``ocr_text`` 那一档**已经有生产者**了。
+
+本模块是另一条「云端识别」的实现，**没有任何生产调用点**：``pet/`` 里零处调用
+``ocr_cloud.recognize``，设置页也没有开关。它是一份可用但**未接上**的能力——报告与
+注释都按这个事实写，谁要说"云端识别在跑"，先给出调用点。真接上时的职责是：用户显式
+选「云端识别」时给 ``ocr_text`` 补一个生产者，并把 provenance 写全（``basis=ocr_text``
+/ provider / page_count / 源 SHA）。
 
 **它不许做的事**：不许把云端识别结果写成 ``native_image``（那是「模型真的看过图」的唯一
 含义）；不许在本地能做的时候自己偷偷改成云端（计费与隐私都是用户的选择权）；不许在 UI

@@ -91,6 +91,36 @@ recovery
 
 ## 变更记录
 
+### 2026-12-01 — 只在屏幕底部走动（新增一个全局开关）
+
+| 项 | 契约 |
+|---|---|
+| setting_id / 配置键 | `floor_line_enabled` |
+| 域 / 组 / 披露 | 桌宠 › 动作与碰撞 › 动画与移动；常用 |
+| 标题、说明、搜索 | `pet/settings_copy.py`；标题和说明可直接搜「屏幕底部」，不增别名 |
+| 默认 / 迁移 / 恢复 | 默认关；旧档无键或格式无效按关处理，无迁移；支持行内改回默认；不改位置档案 |
+| 能力 / 依赖 | overlay 与经典窗共享；不依赖助手、鱼群或拖动物理。保持锁定位置的优先级 |
+| 保存 / 预览 | 沿用设置窗现有保存路径；保存后下次规划使用新值，无单独预览。未锁位的桌宠从带外松手或恢复位置后走现成重力链回落，不改拖拽边界 |
+| 带宽和兜底 | 每屏可用工作区底部取 1.5 倍身体高度，至少留够上下安全距与 1px 行程；不足时纵向冻结。手动抛掷行为不变 |
+| 守卫 | `tests/test_floor_line.py`：两块不同工作区、开关对照、极小工作区、拖放与带外初始位置、Qt 设置行与落盘 |
+
+### 2026-11-30 设置瘦身第一批（4 项）：删行 + 消费点改固定值 / 默认内置（**零新增键、零迁移**）
+
+判据来自用户口径「绝大部分功能由肥鱼助手自己完成」「设置是例外，不是常态」，以及一条更硬的
+要求：「只删设置行有啥用勒？」——**只把选项藏起来、运行时还读旧值不算数**。所以本批每一项都
+同时改三处：删行（控件 / 分组元组 / 回显 / 写盘 / 默认值标记 / 搜索别名 / page guide）、把
+**消费点**改成固定值或产品默认、把键的去向写清楚。审计见 `.scratch/settings-diet-2026-11-30.md`
+「一、候选删除」的 #1 / #4 / #23 / #25。
+
+| 项 | 处置 | 消费点现在取什么 | 键的去向 |
+|---|---|---|---|
+| 工具步骤显示几行（`assistant_step_density`，对话偏好 › 窗口与任务） | 删行 + 删三档 + 删文案（`EXEC_STEP_DENSITY_*`）+ 删读函数（`ui_prefs.step_density` / `step_density_lines`） | `ui_prefs.STEP_LINES = 4`，`cards.DEFAULT_STEP_LINES` 是它的别名；`cards` 造卡时**不再读配置**（`pet/assistant/cards.py:2172`） | **零读点兼容键**：出厂值 `"compact"` 与 reload 白名单都保留（旧值不丢），登记 `pet/features.py` 的 `assistant.legacy_config_keys` 与 `pet/assistant/module.toml` |
+| 每次搜索结果数（`chat.web_search.max_results`，AI 与对话 › 深度思考与联网） | 删行 + 删控件 + 删 `_apply_web_search_settings` 里那一行写盘 + 删默认值标记映射 | `models.WEB_SEARCH_RESULT_LIMIT = 5`，由 `WebSearchSettings.from_dict` 直接给（**不再从配置取**）⇒ 两条消费链（`pet/chat/web_search.py` 的检索、`harness_session` 的搜索后端声明）拿到的是同一个值，无需改动后者 | 键随整棵 `chat` 字典保留（该字典由 `pet/chat/module.toml` 整体登记，子键不逐条抄——见 `ENTRY-INVENTORY`）；旧值在盘上，下一次整段写回归到产品值 |
+| Temperature（`chat.providers.<id>.temperature`，生成参数高级 + 旧对话设置） | **两处**行都删（`ai_settings_page` 与 `chat/settings_dialog`） | `models.CHAT_TEMPERATURE = 0.7`，由 `ProviderConfig.from_dict` 直接给 ⇒ `providers.py` 的请求体、`vision.py` 的识图请求、两处"测试连接"的临时配置读到的是同一个值 | 同上，随 `chat.providers` 保留 |
+| 用内置引擎运行（`assistant_harness_engine`，高级 › 执行引擎） | 删行 + 删开关写盘 + 删文案（`ADVANCED_ENGINE_TITLE/_DESC`）；重启提示与「现在应用」改挂在组内第一行（`chat_agent_tools`），提示内容一字未改 | **读取保留**：`harness_session.engine_mode` 照旧认这个键，新用户（键为空）默认内置 Harness | 仍是**活键**（`config_keys`），不迁兼容桶——这是本批唯一一条"删行不删读"：审计点名"已切回旧引擎的用户"，强制切走等于替他们改决定 |
+
+守卫同步：`tests/test_assistant_chat_prefs.py`（原三档用例改写为"固定 4 行"+"旧值不再决定行数"+ `test_the_step_density_setting_is_gone`）、`tests/test_chat_thinking_web_search.py`（`test_the_search_result_count_setting_is_gone` / `test_the_temperature_setting_is_gone`，两条都带正控制；两处 round-trip 断言改成产品值）、`tests/test_assistant_settings_engine.py`（`test_the_engine_switch_row_is_gone_but_the_read_is_kept`；"关引擎绕过既有 lane"改由直接写配置触发，判据不放宽）、`tests/test_assistant_settings_advanced.py` / `_rows` / `_settings.py` / `test_assistant_harness_exec_tier.py` / `test_config_schema.py`（注释）/ `test_feature_config_key_liveness.py`（无改动，兼容键默认值已在出厂表）/ `tests/test_settings_default_marks.py`（映射表少一行，快照无需变）/ `docs/SETTINGS-CHANGE-GATES.md`（本条）。`tests/product_e2e_baseline.json` 按 `python -B -m tests.product_e2e_manifest --update` 重算并 review diff。
+
 ### 2026-11-21 助手设置页重构 B3：「高级」页重建为三组 + 删除权限重复入口与草稿机制（**零新增键、零迁移**）
 
 规格 `D:/dsh-pet-4.5/evidence/45/SETTINGS-REBUILD-SPEC-2026-11-21.md` §1.5 / §2.3–§2.6 / §5 B3。
@@ -370,6 +400,22 @@ H0-A03 的 F02/F03：Harness 真正读的是 `assistant_harness_approval` / `ass
 > 翻回别的档，也不许被下一次无关的「保存」写回磁盘**。守卫：
 > `tests/test_assistant_settings_engine.py` 的两组各三例（不在草稿键里 / 保存不写回 / 旧草稿
 > 涂不回来）与 `tests/test_assistant_settings.py` 的键集对账（只读名单本身被逐字钉住）。
+
+> **2026-12-01 校正（`assistant_harness_timeout` 的读点已不存在）**：本节开头那句
+> "`assistant_harness_timeout`（读侧在 `pet/assistant/harness_session.py`）"**已不成立**——
+> 自 2026-11-30 起它是 **legacy 零读点**：单回合上限改由**事件空闲 300 s + 墙钟 7200 s 兜底**
+> （`pet/assistant/turn_watchdog.py:6`、`:9`），设置页那一行也已删除
+> （`tests/test_assistant_settings_engine.py:80`、`:126` 断言 `"assistant_harness_timeout" not in drawer.rows`，
+> 而 `:131` 仍允许旧盘上的值被读回来）。本节表格原文保留，是那一批的判断依据，**不是当前行为**；
+> 逐处现状如下（口径：`grep -n "assistant_harness_timeout"` 全仓，2026-12-01 实测：**改前 21 命中／10 个文件**，补完本节与本批注释后 **27 命中**——多出来的 6 处全部是下面这张表和 `pet/assistant/prompt.py` 的说明自己。口径：产品树 `D:/dsh-pet-wt-main`，`grep -rn`，**不含 `.scratch/`**（那是被 gitignore 的台账区，本台账自己也会命中，不计入）。
+>
+> | 位置 | 现在是什么 | 处置 |
+> |---|---|---|
+> | `pet/config.py:1689` | 出厂默认值 `1800.0` | **兼容数据**：留着，只为旧用户盘上的值不被当未知键丢掉 |
+> | `pet/config.py:2111` | `Config.reload()` 白名单 | 同上（理由写在 `:2117` 的注释里） |
+> | `pet/features.py:416`、`pet/assistant/module.toml:32` | `legacy_config_keys` 声明 | 同上；声明层与白名单必须一致（`tests/test_assistant_wiring.py:54`、`:82` 逐字钉住） |
+> | `pet/assistant/prompt.py:176`、`:491–494`、`:556–558` | 注释写明"别把它加回 Harness 真正读的那几项"；`harness_engine_context(..., timeout=None)` 里那条会写「单回合上限：N 秒」的分支也标了"零生产调用方，今天没人走到"（唯一调用 `pet/assistant/harness_context.py:482` 不传 `timeout`） | 已改对，今天不会产生假话；删参数属行为改动，本批只补注释、另开一刀。守卫 `tests/test_assistant_prompt_harness_facts.py:143`（system 里不许出现「单回合上限」） |
+> | `docs/SETTINGS-CHANGE-GATES.md:353` | 本节开头那句话 | **以本注为准**；它此前让读者去一个不存在的读点找生效逻辑 |
 
 ### 2026-11-12 — 新增每服务商两项「模型能力事实」（上下文窗口 / 最大输出），留空即自动发现（**新增 2 个持久键、无默认值、无迁移、不新增设置项类型**）
 
@@ -1663,3 +1709,30 @@ Windows 上想换掉内置抓屏也没有入口。本刀加**一条可选**的�
 准出证据：`tests/test_vision_capture.py`（26 例：默认不启用、两条产出约定、四种失败、解析、
 环境白名单、超时夹紧、设置行 round trip）、`tests/test_config_schema.py` 白名单快照，
 逐项实测见 `D:/dsh-pet-4.5/evidence/45/H0-W67-capture-and-qr-2026-11-18.md`。
+
+### 2026-11-30 — 删除「混合缩放跨屏（试验）」设置行，能力改为常开（`allow_cross_screen_mixed_dpr`）
+
+用户在**自己的双屏 + 混合 DPI** 上按契约 §9 实测通过后裁定「这个设置没必要留了，
+留下来的意义何在？」。这是本文适用范围里的**删除设置行 + 能力转常开**，逐项记录。
+
+| 项 | 本刀口径 |
+|---|---|
+| 准入复核 | 删除不新增准入。被删项也不再满足准入第 5 条：它在契约 §8 里的移除条件（真实双屏混合缩放机器跑通六条）已经由用户实测兑现，产品此后按固定判据自动决定"能不能跨"，不需要用户再决策 |
+| 行与控件 | `modern_settings_dialog.py`：行装配（`SettingRow("mixed_cross_screen", ...)`）、`claim(...)` 表、`_write_config` 的写盘分支一并删除；`settings_pet_controls.py`：`mixed_cross_screen_check` 控件、`MIXED_CROSS_SCREEN_HINT` 常量、`GLOBAL_SCOPE_ROWS` 那一行同删；`settings_default_marks._ROW_DEFAULT_PATHS` 条目删除。骨架文件净减行 |
+| 判据 | `geometry._mixed_cross_screen_live()` 去掉开关那一项；`hosts` 不再有 `_mixed_cross_screen_experimental`（零读点）。**回退兜底一字未改**：拿不到可信换算基准就收回启动那块屏 + 一条说清原因的日志 |
+| 键与去向 | `allow_cross_screen_mixed_dpr` **保留**：出厂默认值与归一化仍在 `pet/config.py`，但登记从 `config_keys` 移到 `legacy_config_keys`（`pet/features.py` + `pet/cross_screen/module.toml`），零读点。不选"默认值改 True 保留 key"的唯一理由：已装用户盘上是 `false`，默认值改不到他们身上 ⇒ 能力对老用户等于没开；不删键的理由：会丢掉旧用户的值 |
+| 旧入口去向 | 设置页不再有这一行；搜索「混合缩放」自此 0 候选（行不存在，不是没搜到）。能力本身没有独立入口，随父开关「允许桌宠跨屏」生效 |
+| 恢复路径 | 拿不到可信坐标自动回退（契约 §6/§7 原样）；用户想彻底关掉这条能力就关父开关 `allow_cross_screen` |
+| 平台 | 无平台分支变化（非 overlay 拓扑本来就置灰，随行一起消失） |
+| 不适用 | 披露层级、预览、跨平台 capability matrix —— 本刀只删一项，没有新增界面 |
+
+准出对应：
+
+1. **契约**：`docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md` §6/§8/§9 同步改写（§8 改为「能力是常开的」）。
+2. **TDD**：`tests/test_settings_mixed_cross_screen.py` 由"开关两态"改写为"行已消失 + 复位/作用域表无孤儿 +
+   键是兼容键"；`tests/test_screen_host_mixed_cross_screen.py` 把"开关关着不做某事"的用例改成
+   "残留 `false` 不再有否决权"与"基准不可信仍是那堵墙"；行序断言（`test_settings_ia_first_cut` /
+   `test_settings_compat_layering`）同步；`tests/test_feature_config_key_liveness.py` 钉住新分桶。
+3. **布局与可访问性**：「窗口与系统」组少一行，行序只有删除、没有新增控件。
+4. **跨平台**：无平台分支变化。
+5. **视觉与文档**：本记录即变更记录；契约文档与 `AGENTS.md` 的那条指针同步（原文写"experimental switch, default off"）。

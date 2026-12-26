@@ -148,12 +148,19 @@ class _FakeMemoryStore:
         return {"kind": "memoryMutation", "outcome": "applied", "entry": dict(entry)}
 
 
+def _wait(widget, budget: float = 5.0):
+    assert widget.wait_for_idle(budget), (
+        f"记忆页后台任务没有收口（pending={widget.pending_text()!r}）")
+
+
 def _widget(store, *, clock=None, seconds=None):
     """页对象拿注入的时钟（判据层判时间），控件壳只是照它画。"""
     _qapp()
     module = _module()
     page = module.MemoryPage(store, undo_seconds=seconds, clock=clock)
-    return module.MemoryWidget(page)
+    widget = module.MemoryWidget(page)
+    _wait(widget)
+    return widget
 
 
 def _action_button(list_widget, entry_id: str):
@@ -331,6 +338,7 @@ def test_deleting_a_row_shows_an_in_page_undo_bar():
     assert widget.undo_bar.isHidden(), "还没删东西就挂着一条反悔行"
 
     _action_button(widget.rows_list, "mem:1").click()
+    _wait(widget)
     clock.advance(0.001)
     widget.tick_undo()
 
@@ -349,10 +357,12 @@ def test_clicking_undo_really_restores_the_row_through_memory_mutate():
     store = _FakeMemoryStore([_entry()])
     widget = _widget(store, clock=clock)
     _action_button(widget.rows_list, "mem:1").click()
+    _wait(widget)
     _assert_in_bin(widget, "mem:1", _entry()["text"])
     assert _revision(widget, "mem:1") == 3, "删除之后应该回读到第 3 版"
 
     widget.undo_button.click()
+    _wait(widget)
 
     frames = _mutate_frames(store)
     assert [frame["operation"] for frame in frames] == ["forget", "restore"], frames
@@ -373,6 +383,7 @@ def test_the_undo_bar_ticks_down_and_turns_into_a_pointer_to_the_recycle_bin():
     store = _FakeMemoryStore([_entry()])
     widget = _widget(store, clock=clock)
     _action_button(widget.rows_list, "mem:1").click()
+    _wait(widget)
 
     clock.advance(4.001)
     widget.tick_undo()
@@ -394,9 +405,11 @@ def test_the_undo_does_not_lie_when_the_restore_fails():
     store = _FakeMemoryStore([_entry()])
     widget = _widget(store, clock=clock)
     _action_button(widget.rows_list, "mem:1").click()
+    _wait(widget)
 
     store.refuse = "credential"
     widget.undo_button.click()
+    _wait(widget)
 
     text = widget.undo_bar.text()
     assert "撤销没有成功" in text, text
@@ -412,8 +425,10 @@ def test_a_second_delete_leaves_one_countdown_and_the_first_row_in_the_bin():
     widget = _widget(store, clock=clock)
 
     _action_button(widget.rows_list, "mem:1").click()
+    _wait(widget)
     clock.advance(2.0)
     _action_button(widget.rows_list, "mem:2").click()
+    _wait(widget)
     clock.advance(0.001)
     widget.tick_undo()
 
@@ -423,6 +438,7 @@ def test_a_second_delete_leaves_one_countdown_and_the_first_row_in_the_bin():
     assert "顶掉" in text and "回收站" in text, text
 
     widget.undo_button.click()
+    _wait(widget)
 
     frames = _mutate_frames(store)
     assert [frame["entryId"] for frame in frames] == ["mem:1", "mem:2", "mem:2"], frames
@@ -436,6 +452,7 @@ def test_switching_the_page_away_ends_the_undo():
     widget = _widget(store, clock=clock)
     widget.widget.show()
     _action_button(widget.rows_list, "mem:1").click()
+    _wait(widget)
     assert "· 撤销" in _bar(widget)
 
     widget.widget.hide()
@@ -453,6 +470,7 @@ def test_clicking_undo_after_the_window_passed_sends_nothing_and_says_so():
     store = _FakeMemoryStore([_entry()])
     widget = _widget(store, clock=clock)
     _action_button(widget.rows_list, "mem:1").click()
+    _wait(widget)
 
     clock.advance(10.0)
     assert widget.page.undo_delete() is False
@@ -467,9 +485,11 @@ def test_restoring_by_hand_drops_the_pending_undo():
     clock = _Clock()
     widget = _widget(_FakeMemoryStore([_entry()]), clock=clock)
     _action_button(widget.rows_list, "mem:1").click()
+    _wait(widget)
     assert "· 撤销" in _bar(widget)
 
     _assert_in_bin(widget, "mem:1", _entry()["text"]).click()
+    _wait(widget)
 
     _assert_active(widget, "mem:1", _entry()["text"])
     assert widget.undo_bar.isHidden(), (
@@ -482,6 +502,7 @@ def test_the_expired_bar_never_vanishes_without_saying_where_the_row_went():
     clock = _Clock()
     widget = _widget(_FakeMemoryStore([_entry()]), clock=clock)
     _action_button(widget.rows_list, "mem:1").click()
+    _wait(widget)
 
     clock.advance(11.0)
     widget.search.setText("pytest")      # 一次与撤销无关的重画
@@ -497,10 +518,12 @@ def test_undo_after_the_row_was_restored_elsewhere_says_it_is_not_needed():
     store = _FakeMemoryStore([_entry()])
     widget = _widget(store, clock=clock)
     _action_button(widget.rows_list, "mem:1").click()
+    _wait(widget)
 
     store.entries["mem:1"]["status"] = "active"
     store.entries["mem:1"]["revision"] = 7
     widget.reload()
+    _wait(widget)
 
     assert widget.page.undo_delete() is False
     text = widget.page.undo_message()

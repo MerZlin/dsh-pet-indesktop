@@ -68,6 +68,7 @@ from . import bubble_click_through
 from . import catalog
 from . import clip_protocol
 from . import feature_activation as feature_activation_mod
+from . import floor_line
 from . import gui_stall_sampler
 from . import input_region
 from . import perfstats
@@ -82,7 +83,7 @@ from .config import (
     _float_or_default,
 )
 from .library import MovieLibrary
-from .movement import body_reach, choose_move_direction, inward_facing, move_anim_tick, move_position_at_frame, quantize_move, wander_target_y
+from .movement import body_reach, choose_move_direction, inward_facing, move_anim_tick, move_position_at_frame, quantize_move
 from .predictive_prewarm import PredictivePrewarm, pick_from_pool, roll_next
 from . import window_placement
 from . import window_screen
@@ -338,6 +339,33 @@ def _content_frame_rect(pet) -> QRect:
                  int(round(catalog.CANVAS_H * pet.scale)))
 
 
+def _look_offthread(provider, system_prompt: str, pet_name: str, post) -> bool:
+    """worker：抓一次屏交给视觉模型，把 `(答复, 会话侧原文, 是否失败)` 投回 GUI 线程。
+
+    线程帧里只有模块级函数、三份纯数据快照和一个投递口——**窗口不进去**。旧形状是
+    `Thread(target=self._look_worker)`：窗口在识屏在飞时被拆掉（退出/切角色），
+    Python 壳仍挂在 worker 帧上，最后一次释放（C++ 析构）就落在非 GUI 线程
+    （`pet/qt_delivery.py` 记的那族 `0xC0000005` / `0xC0000374`）。
+
+    `offthread` **不在模块层导入**：无 Chat 的构建（`packaging` 的 standalone-webm / gif
+    都把 `pet.assistant` 放进 `excludes`）里窗口照样要能建。这里取的是缓存——投递口在
+    `_on_look_screen()`（GUI 线程）里建，那一步已经载入过 `pet.assistant.offthread`。
+    """
+    # 延迟导入：无 Chat / 不使用「看看屏幕」的实例启动时不加载 PIL
+    from . import vision as vision_mod
+    from .assistant import offthread
+
+    try:
+        # 抓屏 → 视觉模型，一条实现两个 worker 共用
+        reply, app_info = vision_mod.look_at_screen_reply(
+            provider, system_prompt, pet_name)
+        user_text = f"[看看屏幕] 前台窗口：{app_info}" if app_info else "[看看屏幕]"
+        return offthread.deliver(post, (reply, user_text, False), what="看看屏幕结局")
+    except Exception as exc:  # noqa: BLE001 - 失败要说给用户，不许静默
+        logging.exception("看看屏幕失败")
+        return offthread.deliver(post, (str(exc), "", True), what="看看屏幕结局")
+
+
 class PetWindow(QWidget, WindowFeatureGateMixin, WindowPlaybackMixin):
     """桌宠窗口本体。"""
 
@@ -467,6 +495,11 @@ class PetWindow(QWidget, WindowFeatureGateMixin, WindowPlaybackMixin):
         self._look_busy = False
         self._last_look_ts = 0.0
         self.look_done.connect(self._on_look_done)
+        #: 「看看屏幕」的结局落点：worker 只拿它的记号句柄，窗口一个字节都不进线程
+        #: （退出/切角色会把窗口拆掉，那时那一投被丢并记一句）。**首次识屏才建**
+        #: （`_look_port_for_use`）：无 Chat 的构建里 `pet.assistant` 根本不存在，
+        #: 而窗口在那两种 standalone 包里照样要能建（见 `_look_offthread` 的说明）。
+        self._look_port = None
         self._self_talk_enabled = bool(config.get('self_talk_enabled', False))
         self._self_talk_texts = self._read_self_talk_texts(config.get('self_talk_texts'))
         self._self_talk_duration_seconds = max(
@@ -685,6 +718,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin, WindowPlaybackMixin):
         self._physics_timer.setTimerType(Qt.TimerType.PreciseTimer)  # 同上：抛掷/落地弹跳的位置节拍必须均匀
         self._physics_timer.timeout.connect(self._on_physics_tick)
         self._physics_mode: str | None = None  # None / 'drag' / 'throw'
+        self._floor_returning = False
         # 多屏活动区域快照（window_placement.desktop_area）：一次拖拽/抛掷取一次，
         # 物理 tick 里只读它，不重复枚举显示器；None = 单屏/几何异常，走本屏语义。
         self._interaction_area = None
@@ -2259,6 +2293,8 @@ class PetWindow(QWidget, WindowFeatureGateMixin, WindowPlaybackMixin):
         「不移动」模式下跳过移动分支，其概率并入动作。批10-A1：先尝试消费预测
         （context_anim 一致且代次未变，不符即弃），概率逻辑与预测共用 _roll_next。
         """
+        if floor_line.return_window(self):
+            return
         if not self.acts:
             # 没有随机动作素材（仅核心动画）：需要 acts 的分支与回退统一走待机。
             if self.idles:
@@ -2415,8 +2451,8 @@ class PetWindow(QWidget, WindowFeatureGateMixin, WindowPlaybackMixin):
             'start_x': sp.vp.x(),
             'target_x': int(round(target_cx - sp.sbr.width() / 2)) - sp.sbr.x(),
             'start_y': sp.vp.y(),
-            'target_y': wander_target_y(
-                sp.vp.y() + sp.sbr.y(), sp.avail.top(), sp.avail.bottom(),
+            'target_y': floor_line.target_y(
+                self.cfg, sp.avail, sp.vp.y() + sp.sbr.y(),
                 sp.sbr.height(), catalog.MOVE_MARGIN
             ) - sp.sbr.y(),
             'duration': duration,
@@ -2969,6 +3005,8 @@ class PetWindow(QWidget, WindowFeatureGateMixin, WindowPlaybackMixin):
         self._apply_effective_mouse_through()
         # 松手后重算让路闸门：左键已释放，若点击动画仍在播放则继续保持持有
         self._update_interaction_hold()
+        if was_dragging:
+            floor_line.return_window(self)
         self._effects_on_release(was_dragging)
         event.accept()
 
@@ -3108,9 +3146,11 @@ class PetWindow(QWidget, WindowFeatureGateMixin, WindowPlaybackMixin):
 
         # 在主线程解析好快照，避免后台 worker 线程改写共享配置对象
         import copy
+        from .chat.models import resolve_look_provider
         settings = self.cfg.chat_settings()
         provider = copy.copy(settings.active_config)
-        provider.api_key = self.cfg.resolve_api_key(provider)
+        if not resolve_look_provider(self.cfg, provider, self):
+            return
         system_prompt = settings.default_system_prompt
         # 自我识别提示用的角色显示名（截图里的桌宠就是它自己）；别名优先
         pet_name = self.cfg.character_display_name(
@@ -3118,8 +3158,8 @@ class PetWindow(QWidget, WindowFeatureGateMixin, WindowPlaybackMixin):
         )
 
         threading.Thread(
-            target=self._look_worker,
-            args=(provider, system_prompt, pet_name),
+            target=_look_offthread,
+            args=(provider, system_prompt, pet_name, self._look_port_for_use().port()),
             daemon=True,
             name="pet-look-screen",
         ).start()
@@ -3128,22 +3168,28 @@ class PetWindow(QWidget, WindowFeatureGateMixin, WindowPlaybackMixin):
         """公开转发：触发一次"看看屏幕"识别（等价 _on_look_screen）。"""
         self._on_look_screen()
 
-    def _look_worker(self, provider: Any, system_prompt: str, pet_name: str = "") -> None:
-        # 延迟导入：无 Chat / 不使用「看看屏幕」的实例启动时不加载 PIL
-        from . import vision as vision_mod
+    def _look_port_for_use(self):
+        """识屏结局的投递口（懒建，**GUI 线程**）：首次识屏时才 import `offthread`。
+
+        无 Chat 的构建里 `pet.assistant` 不存在（`packaging` 把整个包 `excludes` 掉），
+        而「看看屏幕」的入口在那种构建里由 `services/window_wiring` 关掉
+        （`on_look_screen = None`），所以这条路径一次都不会走到——按需导入即可。
+        """
+        port = self._look_port
+        if port is None:
+            from .assistant import offthread as offthread_mod
+
+            port = self._look_port = offthread_mod.ResultPort(self)
+            port.posted.connect(self._on_look_posted)
+        return port
+
+    def _on_look_posted(self, payload) -> None:
+        """GUI 线程：「看看屏幕」的结局到了（载荷只有纯数据），转成既有的那条信号。"""
         try:
-            # 抓屏 → 视觉模型，一条实现两个 worker 共用
-            reply, app_info = vision_mod.look_at_screen_reply(
-                provider, system_prompt, pet_name)
-            if shiboken6.isValid(self) is False:
-                return  # 窗口已销毁（退出/切角色），不再触碰信号
-            user_text = f"[看看屏幕] 前台窗口：{app_info}" if app_info else "[看看屏幕]"
-            self.look_done.emit(reply, user_text, False)
-        except Exception as exc:
-            logging.exception("看看屏幕失败")
-            if shiboken6.isValid(self) is False:
-                return
-            self.look_done.emit(str(exc), "", True)
+            text, user_text, is_error = payload
+        except (TypeError, ValueError):
+            return
+        self.look_done.emit(str(text), str(user_text), bool(is_error))
 
     def _on_look_done(self, text: str, user_text: str, is_error: bool) -> None:
         self._look_busy = False
@@ -3840,6 +3886,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin, WindowPlaybackMixin):
         was_throw = self._physics_mode == 'throw'
         self._physics_timer.stop()
         self._physics_mode = None
+        self._floor_returning = False
         self._interaction_area = None  # 物理结束：多屏活动范围快照随之释放
         getattr(self, 'movie', None) and self.movie.set_playback_speed(float(getattr(self, 'playback_speed', 1.0)))  # 飞行期动画加速复位（回用户速率，非 1.0）
         self._unpin_landing_idles()  # 飞行结束：摘掉起飞首帧保护（pin 只在飞行期存在）
@@ -3868,6 +3915,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin, WindowPlaybackMixin):
         self._cancel_move()
         self._cancel_animation_gap()
         self._physics_mode = mode
+        self._floor_returning = False
         # 多屏：拖拽/抛掷期间允许越屏。快照一次交互只取一次，物理 tick 里只读它。
         self._interaction_area = (
             window_placement.desktop_area() if mode in ('drag', 'throw') else None
@@ -4020,11 +4068,12 @@ class PetWindow(QWidget, WindowFeatureGateMixin, WindowPlaybackMixin):
         bounced_any = False
         px, py = self._phys_pos[0], self._phys_pos[1]
         vx, vy = self._phys_vel[0], self._phys_vel[1]
+        bounce_stop_vy = floor_line.bounce_stop_vy(getattr(self, '_floor_returning', False))
 
         while remaining > 1e-6:
             step_dt = min(max_sub_dt, remaining)
             px, py, vx, vy, bounced = physics_mod.throw_step(
-                px, py, vx, vy, step_dt, left, top, right, bottom,
+                px, py, vx, vy, step_dt, left, top, right, bottom, bounce_stop_vy=bounce_stop_vy,
             )
             bounced_any = bounced_any or bounced
             remaining -= step_dt

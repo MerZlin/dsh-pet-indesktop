@@ -4,7 +4,7 @@
 两个传输形态起的都是同一个子命令，真正的差别只有两处：
 
 * `--stdio`：stdio 档自己说"帧走 stdin/stdout"；管道档不说，连接由端点名决定；
-* `--profile`：管道档**必选**（端点名 = `pipe_name_for(profile)`），stdio 档可省
+* `--profile`：管道档**必选**（端点名 = `pipe_name_for(profile, root)`），stdio 档可省
   （一个 store 根只有一个服务，连的是哪个进程由进程本身标识）。
 
 其余每一条 flag 的名字、取值来源、相对顺序都只有这一份实现。以前
@@ -57,7 +57,7 @@ def serve_argv(
     * `extra` 整段在最后，逐项 `str()`（`harness_client` 的公开签名收 `Sequence[str]`，
       但调用方可以给 `Path`；合批前的管道那份一直在做这个转换，stdio 那份靠类型）。
 
-    管道档不给 `profile` 直接抬错：端点名由它派生（`pipe_name_for`），没有 profile
+    管道档不给 `profile` 直接抬错：端点名由它派生（`pipe_name_for(profile, root)`），没有 profile
     的那个进程连不回来，只会留下一个谁也连不上的孤儿。这个分支合批前到不了（两处
     调用方都必传），写成抬错是为了让它**继续到不了**。
     """

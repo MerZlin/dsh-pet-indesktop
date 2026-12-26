@@ -266,25 +266,59 @@ def test_steps_are_validated_not_silently_truncated(tmp_path):
     assert pm.snapshot(cfg, sid).steps == ()
 
 
-def test_corrupt_or_oversize_artifact_degrades_to_off(tmp_path):
+def test_a_corrupt_or_foreign_artifact_is_unreadable_not_off(tmp_path, caplog):
+    """读不懂的产物**不是** `off`：它必须 fail-closed，而且要说清是哪一种对不上。
+
+    修前的行为是"读不懂 → 当成 off"（`off` = 用户没开计划模式 = 闸门放行），于是手改
+    一份计划文件就能让 `planning` 态的只读闸失效——坏文件成了绕过闸门的一条路。
+    """
     cfg, _ = _config(tmp_path)
     session = _session(cfg)
     sid = session.session_id
     pm.enter(cfg, sid)
     path = pm.plan_mode_path(cfg, sid)
 
+    def unreadable(damage: str) -> pm.PlanSnapshot:
+        snap = pm.snapshot(cfg, sid)
+        assert snap.state == pm.STATE_UNREADABLE, f"{damage}: {snap.state!r}"
+        assert snap.damaged == damage
+        assert snap.present is False
+        assert pm.may_execute(snap) is False, f"{damage} 仍然放行了写/删/执行"
+        assert pm.may_execute(pm.gate_snapshot(cfg, sid)) is False
+        assert pm.state_of(cfg, sid) == pm.STATE_UNREADABLE
+        assert pm.denial_reason(pm.gate_snapshot(cfg, sid), "fs_write")
+        return snap
+
     path.write_text("{ 这不是 JSON", encoding="utf-8")
-    assert pm.snapshot(cfg, sid).state == pm.STATE_OFF
+    unreadable(pm.DAMAGE_CORRUPT)
 
     path.write_text("x" * (pm.MAX_FILE_BYTES + 16), encoding="utf-8")
-    assert pm.snapshot(cfg, sid).state == pm.STATE_OFF
+    unreadable(pm.DAMAGE_OVERSIZE)
 
-    # 版本号不认识也不猜字段
+    # 版本号不认识也不猜字段 —— 但也不许读成"没开计划模式"
     path.write_text('{"version": 99, "state": "executing"}', encoding="utf-8")
-    assert pm.snapshot(cfg, sid).state == pm.STATE_OFF
+    unreadable(pm.DAMAGE_VERSION)
+    assert "版本不认识" in caplog.text, caplog.text
+
+    # 会话 id 串了（另一条会话的计划被复制到了这里）
+    path.write_text('{"version": 1, "session_id": "someone-else", "state": "planning"}',
+                    encoding="utf-8")
+    unreadable(pm.DAMAGE_SESSION)
+
+    # state 词不认识
+    path.write_text('{"version": 1, "session_id": "%s", "state": "paused"}' % sid,
+                    encoding="utf-8")
+    unreadable(pm.DAMAGE_STATE)
+
+    # 读者没有被锁死：用户显式重进计划模式就写出一份合法产物，闸门按它判。
+    pm.enter(cfg, sid)
+    fresh = pm.snapshot(cfg, sid)
+    assert fresh.state == pm.STATE_PLANNING and fresh.damaged == ""
+    assert pm.may_execute(fresh) is False        # 规划态本来就不许动手
 
 
 def test_deleting_the_session_removes_the_plan_too(tmp_path):
+
     cfg, _ = _config(tmp_path)
     session = _session(cfg)
     sid = session.session_id

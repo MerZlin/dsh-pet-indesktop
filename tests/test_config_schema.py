@@ -30,6 +30,31 @@ from pet import config as config_mod
 from pet.config import Config
 from pet.island.segments import CPU, NETWORK
 
+
+@pytest.mark.parametrize("legacy", [{}, {"assistant_goal_max_continuations": 0},
+                                    {"assistant_goal_max_continuations": "invalid"}])
+def test_retired_goal_limit_does_not_change_config_read_or_save(tmp_path, legacy):
+    raw = {"version": 4, "assistant_persona": "旧人设", "unowned_setting": {"keep": True}, **legacy}
+    initial = json.dumps(raw, ensure_ascii=False).encode("utf-8")
+    path = tmp_path / config_mod.APP_DIR_NAME / "config.json"
+    path.parent.mkdir()
+    path.write_bytes(initial)
+
+    cfg = Config(base=tmp_path, instance_id="")
+    assert cfg.reload()
+    assert cfg.get("assistant_goal_max_continuations") is None
+    assert cfg.get("assistant_persona") == "旧人设"
+    assert path.read_bytes() == initial
+
+    cfg.set("assistant_persona", "新人设")
+    assert cfg.save()
+    saved = json.loads(path.read_bytes())
+    assert saved["assistant_persona"] == "新人设"
+    for key in ("assistant_goal_max_continuations", "unowned_setting"):
+        assert (key in saved) == (key in raw)
+        assert saved.get(key) == raw.get(key)
+
+
 # reload() 白名单键集合现状快照（与 pet/config.py reload() 的
 # "for key in (...)" 元组一致；任何增删必须同步更新本快照）。
 RELOAD_WHITELIST_SNAPSHOT = frozenset(
@@ -54,7 +79,7 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "assistant_harness_exec_tier",
         "assistant_harness_root",
         "assistant_harness_script",
-        "assistant_harness_timeout",
+        "assistant_harness_timeout",  # 兼容读回旧值，运行时忽略
         "assistant_harness_verify",
         "auto_hide_fullscreen",
         "autostart_wanted",
@@ -166,6 +191,7 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "network_info_menu_enabled",
         "network_probe_interval_seconds",
         "no_move",
+        "floor_line_enabled",
         "on_top",
         "pet_opacity",
         "playback_speed",
@@ -222,11 +248,12 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "voice_chime_deepseek_voice",
         "assistant_web_fetch_fallback",
         "assistant_keep_running_on_close",
-        # 2026-11-26 界面偏好：步骤折叠密度 / 忙时按 Enter 的那一档 / 步骤展开态，以及
-        # 一直漏登记白名单的思考展开态（写盘却读不回来 = 重启后回落默认的死开关）。
-        # 四键的取值真源是 `pet/assistant/ui_prefs.py`。
+        "assistant_goal_autocontinue",
+        # 2026-11-26 界面偏好：步骤折叠密度 / 步骤展开态，以及一直漏登记白名单的思考
+        # 展开态（写盘却读不回来 = 重启后回落默认的死开关）。取值真源是
+        # `pet/assistant/ui_prefs.py`。2026-11-30 A5 删掉「忙时按回车」那一档，键
+        # `assistant_busy_send` 随之退出白名单与出厂表（键集快照同批变小）。
         "assistant_step_density",
-        "assistant_busy_send",
         "assistant_steps_expanded",
         "assistant_reasoning_expanded",
         "voice_chime_enabled",
@@ -376,6 +403,14 @@ def _actual_defaults_keys(tmp_path) -> frozenset:
     """运行期默认值键集合：无配置文件时 Config.data 即默认值 dict 的键。"""
     cfg = Config(base=tmp_path)
     return frozenset(cfg.data)
+
+
+def test_legacy_harness_timeout_round_trips(tmp_path):
+    cfg = Config(base=tmp_path)
+    assert cfg.get("assistant_harness_timeout") == 1800.0
+    cfg.set("assistant_harness_timeout", 42)
+    cfg.save()
+    assert Config(base=tmp_path).get("assistant_harness_timeout") == 42
 
 
 def test_defaults_snapshot_matches_current(tmp_path):

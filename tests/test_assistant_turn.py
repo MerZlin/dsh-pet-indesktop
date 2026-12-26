@@ -48,10 +48,13 @@ def _system(plan) -> str:
 
 
 # ------------------------------------------------------------------ 人设
-def test_empty_persona_uses_the_builtin(tmp_path):
+def test_empty_persona_injects_no_builtin_persona(tmp_path):
     cfg = _config(tmp_path)
     plan = asst_turn.prepare_turn(cfg, user_text="在吗")
-    assert _system(plan).startswith(asst_persona.BUILTIN_ASSISTANT_PERSONA)
+    system = _system(plan)
+    assert asst_persona.BUILTIN_ASSISTANT_PERSONA not in system
+    assert "贱兮兮" not in system and "白饭" not in system
+    assert system.startswith(asst_prompt.SAFETY_HEAD)
 
 
 def test_custom_persona_comes_from_the_config_key(tmp_path):

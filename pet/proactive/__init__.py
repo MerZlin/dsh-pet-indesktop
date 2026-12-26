@@ -606,9 +606,12 @@ class ProactiveScreenWatcher:
         """
         import copy
 
+        from ..chat.models import resolve_provider_key_soft
+
         chat_settings = self.cfg.chat_settings()
         provider = copy.copy(chat_settings.active_config)
-        provider.api_key = self.cfg.resolve_api_key(provider)
+        resolve_provider_key_soft(self.cfg, provider)
+
         if not eff.get("prefer_free_provider", True):
             provider.vision_same_as_chat = True
         system_prompt = chat_settings.default_system_prompt

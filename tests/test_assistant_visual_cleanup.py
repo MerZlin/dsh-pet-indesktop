@@ -130,7 +130,7 @@ def test_the_three_former_placeholders_map_to_semantic_tokens():
     assert deny_hover["background"].upper() == theme.FAIL_BG.upper(), deny_hover
     # 中性叠层仍然只有 `HOVER` 这一支（同一条断言换个落点，判据没放宽）
     neutral_hover = blocks['QPushButton[decisionAction="true"]:hover']
-    assert neutral_hover["background"].upper() == "RGBA(61, 81, 146, 0.08)", neutral_hover
+    assert neutral_hover["background"].upper() == "" + theme.TOKENS["HOVER"].upper() + "", neutral_hover
     assert "QPushButton#assistant-approval-deny" not in blocks, (
         "审批按钮又长回了专属样式规则（那就是第二个例外）")
 
@@ -236,7 +236,7 @@ def test_stop_and_undo_are_not_red_at_rest():
                      "QPushButton#assistant-rewind:focus"):
         assert blocks[selector]["color"].upper() == theme.FAIL_TEXT.upper(), (selector, blocks[selector])
     failed = blocks['QLabel#assistant-step-text[kind="failed"]']
-    assert failed["color"].upper() == theme.INK.upper(), "失败行的正文仍可读（结论另说）"
+    assert failed["color"].upper() == theme.INK_2.upper(), "失败证据正文保持次级墨色（结论另说）"
 
 
 def test_a_running_service_duration_is_never_red(tmp_path):
@@ -283,6 +283,6 @@ def test_the_touched_controls_have_a_visible_focus_and_a_hover_layer():
     assert focus.get("border", "").startswith("1px solid"), focus
     assert focus["border"].upper().endswith(theme.PRIMARY.upper()), focus
     head_hover = blocks["QPushButton#assistant-activity-head:hover"]
-    assert head_hover["background"].upper() == "RGBA(61, 81, 146, 0.08)", head_hover
+    assert head_hover["background"].upper() == "" + theme.TOKENS["HOVER"].upper() + "", head_hover
     head_focus = blocks["QPushButton#assistant-activity-head:focus"]
     assert head_focus["border"].upper().endswith(theme.PRIMARY.upper()), head_focus

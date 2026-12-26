@@ -102,8 +102,8 @@ MEASURED_TEXT = "\n".join((
     "本次请求的上下文 · 主脑 · 总量实测",
     "已用 12k / 128k · 9.6%",
     "系统 4.1k · 工具 1.9k",
-    "历史 5.2k · 动态尾 1.1k",
-    "预留输出 8k · 剩余 108k",
+    "历史对话 5.2k · 当前消息 1.1k",
+    "为本轮生成预留 8k · 剩余 108k",
     "分项估算",
 ))
 
@@ -111,8 +111,8 @@ ESTIMATED_TEXT = "\n".join((
     "本次请求的上下文 · 主脑 · 估算",
     "约 12k / 128k · 9.6%",
     "系统 4.1k · 工具 1.9k",
-    "历史 5.2k · 动态尾 1.1k",
-    "预留输出 8k · 剩余 108k",
+    "历史对话 5.2k · 当前消息 1.1k",
+    "为本轮生成预留 8k · 剩余 108k",
     "估算 · 还没发出去的输入不算",
 ))
 
@@ -135,8 +135,8 @@ OVERFLOW_TEXT = "\n".join((
     "已用 141k / 128k · 110%",
     "超过窗口：按实情显示，不做截断",
     "系统 4.1k · 工具 1.9k",
-    "历史 5.2k · 动态尾 130k",
-    "预留输出 8k · 剩余 未知",
+    "历史对话 5.2k · 当前消息 130k",
+    "为本轮生成预留 8k · 剩余 未知",
 ))
 
 
@@ -321,12 +321,12 @@ def test_a_missing_segment_makes_the_number_a_lower_bound():
 def test_a_missing_remaining_is_unknown_and_never_window_minus_used():
     composition = _composition()          # 内核今天不给剩余
     lines = ring_mod.tooltip_lines(composition)
-    assert lines[4] == "预留输出 8k · 剩余 未知", lines
+    assert lines[4] == "为本轮生成预留 8k · 剩余 未知", lines
     text = "\n".join(lines)
     assert "107,655" not in text and "112,000" not in text, (
         "剩余缺报时不许拿 window - used 或 window - used - reserved 冒充")
     sheet = ring_mod.sheet_text(composition)
-    assert "剩余：模型服务没回报，不按窗口倒推" in sheet, sheet
+    assert "剩余用量暂不可知；服务未提供这一项" in sheet, sheet
 
 
 # ================================================================ 3. 两笔账、文字纪律
@@ -466,9 +466,9 @@ def test_the_widget_reads_the_same_five_states_as_the_pure_functions():
 
 def test_the_ring_is_a_28px_square_on_the_badge_band_and_never_grows():
     ring = _widget()
-    assert ring.size().width() == 28 and ring.size().height() == 28
+    assert ring.size().width() == theme.BADGE_HEIGHT and ring.size().height() == theme.BADGE_HEIGHT
     assert ring.height() == theme.BADGE_HEIGHT
-    assert ring.sizeHint().width() == 28
+    assert ring.sizeHint().width() == theme.BADGE_HEIGHT
     assert ring.objectName() == "assistantContextRing"
 
 
@@ -627,9 +627,9 @@ def test_the_model_switcher_mounts_the_ring_and_mounting_twice_is_a_no_op(tmp_pa
     try:
         ring = panel.context_ring
         assert isinstance(ring, ring_mod.ContextRingButton)
-        assert ring.parentWidget() is panel.header
-        assert ring_mod.mount(panel, panel.header) is ring, "重复挂载长出了第二枚环"
-        assert len(panel.header.findChildren(ring_mod.ContextRingButton)) == 1
+        assert ring.parentWidget() is panel.composer
+        assert ring_mod.mount(panel, panel.composer) is ring, "重复挂载长出了第二枚环"
+        assert len(panel.composer.findChildren(ring_mod.ContextRingButton)) == 1
     finally:
         _close(panel)
 
@@ -641,19 +641,15 @@ def test_the_ring_sits_in_the_model_band_immediately_left_of_the_model_pill(tmp_
         # 无读数时环是收起的（用户裁定），几何只在有读数时才存在
         ring.set_composition(_measured(remainingTokens=107655))
         _pump()
-        assert ring.isVisible(), "有读数之后环没有回到顶栏"
-        assert ring.size().width() == 28 and ring.height() == theme.BADGE_HEIGHT
+        assert ring.isVisible(), "有读数之后环没有回到输入区"
+        assert ring.size().width() == theme.BADGE_HEIGHT and ring.height() == theme.BADGE_HEIGHT
         assert ring.y() == panel.status_label.y(), "环与模型药丸不在同一条带上"
         gap = panel.status_label.x() - (ring.x() + ring.width())
-        assert gap == panel._header_row.spacing() == 10, gap
-        assert panel.workspace_button.x() + panel.workspace_button.width() < ring.x()
-        # 环在模型药丸紧左、态标/权限徽标在它右侧（收起的那几枚不计，它们没有几何）
-        band = [ring, panel.status_label] + [w for w in (panel.plan_badge_button,
-                                                        panel.exec_trust_badge)
-                                             if w.isVisible()]
+        assert gap == panel.composer_actions.spacing() == 8, gap
+        band = [panel.attach_button, ring, panel.status_label, panel.send_button]
         xs = [widget.x() for widget in band]
         assert xs == sorted(xs) and len(set(xs)) == len(xs), xs
-        assert panel.status_label.width() == 200, "环不许抢模型药丸的宽"
+        assert panel.status_label.fontMetrics().horizontalAdvance(panel.status_label.text()) <= panel.status_label.width() <= 200
     finally:
         _close(panel)
 
@@ -680,10 +676,9 @@ def test_the_ring_never_gets_squeezed_and_the_top_bar_never_overlaps(
         assert all(r.left() >= 0 and r.right() <= panel.width() for r in rects), (
             width, [r.getRect() for r in rects])
         ring = panel.context_ring
-        assert ring.isVisible() and ring.width() == 28, "窄窗里环被挤掉了"
-        # 标题让位：860 档细头**内容宽度只有 634px**（侧栏占掉其余），环那 38px（28+10）
-        # 只能从标题格来出——本树实测 66 → 28；940/1440 两档仍在 60 以上。
-        floor = 28 if width == 860 else 60
+        assert ring.isVisible() and ring.width() == theme.BADGE_HEIGHT, "窄窗里环被挤掉了"
+        # 标题让位：环宽随 theme.BADGE_HEIGHT（32+10=42px）从标题格让出；860 档仍要保留至少 14px。
+        floor = 14 if width == 860 else 60
         assert panel.title_label.width() >= floor, (width, panel.title_label.width())
     finally:
         _close(panel)
@@ -704,10 +699,10 @@ def test_the_sheet_is_268_wide_anchored_right_and_inside_the_window(tmp_path):
             assert sheet.width() <= panel.width() - 48
             offset = sheet.x() - panel.mapToGlobal(QPoint()).x()
             assert 24 <= offset <= panel.width() - 24 - sheet.width(), offset
-            assert sheet.y() == ring.mapToGlobal(QPoint(0, ring.height())).y() + 6
+            assert sheet.y() + sheet.height() == ring.mapToGlobal(QPoint()).y() - 6
             pill_right = panel.status_label.mapToGlobal(
                 QPoint(panel.status_label.width(), 0)).x()
-            assert sheet.x() + sheet.width() == pill_right, "浮层右缘没对齐模型药丸右缘"
+            assert sheet.x() == max(panel.mapToGlobal(QPoint()).x() + 24, pill_right - sheet.width())
         finally:
             sheet.close()
     finally:
@@ -746,7 +741,7 @@ def test_the_sheet_says_the_same_thing_the_reading_does(tmp_path):
             text = _sheet_labels(sheet)
             for expected in ("本次请求的上下文", "9.6%", "已用 12k / 128k", "总量实测",
                              "分项估算", "系统", "4.1k", "工具", "1.9k", "历史", "5.2k",
-                             "动态尾", "1.1k", "预留输出", "8k", "剩余", "108k"):
+                             "当前消息", "1.1k", "为本轮生成预留", "8k", "剩余", "108k"):
                 assert expected in text, (expected, text)
             assert "?" not in text and "本对话" not in text and "缓存" not in text, text
         finally:
@@ -756,7 +751,7 @@ def test_the_sheet_says_the_same_thing_the_reading_does(tmp_path):
         _pump()
         try:
             text = _sheet_labels(sheet)
-            assert "剩余：模型服务没回报，不按窗口倒推" in text, text
+            assert "剩余用量暂不可知；服务未提供这一项" in text, text
             assert "未知" in text, text
             assert "107,655" not in text and "112,000" not in text, text
         finally:
@@ -771,7 +766,7 @@ def test_the_keyboard_chain_lands_between_the_workspace_and_the_model(tmp_path):
     try:
         ring = panel.context_ring
         assert ring.focusPolicy() == Qt.FocusPolicy.StrongFocus
-        assert panel.workspace_button.nextInFocusChain() is ring
+        assert panel.attach_button.nextInFocusChain() is ring
         assert ring.nextInFocusChain() is panel.status_label
     finally:
         _close(panel)
@@ -816,7 +811,7 @@ def test_the_role_rows_are_main_plus_every_role_this_session_really_ran(tmp_path
         _pump()
         ring = panel.context_ring
         assert ring.state() == "measured"
-        assert "本对话" in panel.usage_label.text()
+        assert "本对话" in panel.usage_label.toolTip()
         texts = [text for _key, text in ring.role_rows()]
         assert len(texts) == 3, texts
         assert texts[0].startswith("主脑"), texts
@@ -948,7 +943,7 @@ def test_the_ring_refreshes_in_the_same_beat_as_the_usage_line(tmp_path, monkeyp
         panel.refresh_usage()
         _pump()
         assert panel.context_ring.state() == "measured"
-        assert "本对话" in panel.usage_label.text(), "用量行与环同拍刷新"
+        assert "本对话" in panel.usage_label.toolTip(), "用量行与环同拍刷新"
         calls = len(client.calls)
         panel.refresh_usage()
         _pump()
@@ -1379,8 +1374,8 @@ RECEIPT_TEXT = "\n".join((
     "已用 140k / 128k · 109%",
     "超过窗口：按实情显示，不做截断",
     "分项估算 · 系统 4.1k · 工具 1.9k",
-    "历史 5.2k · 动态尾 130k",
-    "预留输出 8k · 剩余 未知",
+    "历史对话 5.2k · 当前消息 130k",
+    "为本轮生成预留 8k · 剩余 未知",
 ))
 
 
@@ -1467,7 +1462,7 @@ def test_an_assembly_charge_is_named_on_the_tool_segment():
     lines = ring_mod.tooltip_lines(charged)
     assert "工具 1.9k（计入）" in lines[2], lines
     assert len(lines) <= 6, lines
-    assert "工具定义按整份计入" in ring_mod.split_note_text(charged), (
+    assert "工具说明按完整内容计入" in ring_mod.split_note_text(charged), (
         ring_mod.split_note_text(charged))
     # 定义式否定（"不是真随请求发出的部分"）已经在文案层删掉：只留能用上的那半句
     assert "不是真随请求发出" not in ring_mod.split_note_text(charged)
@@ -1482,7 +1477,7 @@ def test_an_assembly_charge_is_named_on_the_tool_segment():
     try:
         labels = [label.text() for label in sheet.findChildren(QLabel) if label.text()]
         assert "1.9k" in labels, labels
-        assert any("工具定义按整份计入" in text for text in labels), labels
+        assert any("工具说明按完整内容计入" in text for text in labels), labels
     finally:
         sheet.close()
 

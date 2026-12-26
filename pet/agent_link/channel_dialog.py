@@ -29,7 +29,7 @@ import logging
 import threading
 
 import shiboken6
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QDialog,
@@ -45,6 +45,29 @@ from PySide6.QtWidgets import (
 from . import dsh_channel
 
 logger = logging.getLogger(__name__)
+
+#: 「结局落点」（`ResultPort` + `deliver`）的实现住在 `pet/assistant/offthread.py`，
+#: 本模块**不复制**第二份。但它是助手包里的模块，而 no-chat 变体
+#: （`--exclude-module pet.assistant`）整包不带：模块层 import 会让设置进程一进来就
+#: `ModuleNotFoundError`（2026-12-11 打包冒烟：`--settings` 直接崩，traceback 落在
+#: 本文件第 46 行）。所以只在**用到时**取，取不到就走下面那条既有降级路径。
+_ASSISTANT_PACKAGE = "pet.assistant"
+
+
+def _offthread():
+    """→ `pet.assistant.offthread`，或 None（本变体不含助手）。**只在 GUI 线程调用**。
+
+    只吞「这个变体没有助手」这一件事：模块名必须**精确**等于 `pet.assistant`。
+    `pet.assistant` 在而 `offthread` 不在（改名 / 拆分 / 内部导入失败）是真缺陷，
+    必须原样抛出去——把它当成变体差异吞掉，就变成静默少一个功能。
+    """
+    try:
+        from ..assistant import offthread
+    except ModuleNotFoundError as exc:
+        if str(getattr(exc, "name", "") or "") != _ASSISTANT_PACKAGE:
+            raise
+        return None
+    return offthread
 
 #: 投影区最多显示多少条（有界：弹窗开着放一天也不会涨）。
 _VIEW_LIMIT = 200
@@ -158,11 +181,86 @@ def frame_line(item: dict) -> str:
 
 
 # ------------------------------------------------------------------ 订阅线程
-class _FrameBridge(QObject):
-    """后台 SSE 线程 → GUI 线程的唯一通道（queued 信号）。"""
+#: 投递载荷的三种结局：状态、一帧投影、客户端本身（GUI 侧回填/关窗要用它）。
+KIND_STATE = "state"
+KIND_FRAME = "frame"
+KIND_CLIENT = "client"
 
-    frame = Signal(object)
-    state = Signal(str)
+
+def _poster(offthread, port):
+    """GUI 线程：把「落点 + 记号句柄」绑成 worker 侧唯一的投递口 ``post(payload, what=)``。
+
+    这样线程帧里仍然是**一个纯函数**（无绑定属主、无 QObject），而 ``offthread`` 这个模块
+    只在 GUI 线程被摸一次——worker 自己一次 import 都不做(`pet/assistant/heavy_imports.py`
+    记的那族崩溃就是"导入发生在快线程"导致的)。
+
+    本变体不含助手（`_offthread()` → None）时返回 None：落点根本不存在，投递口也就没有，
+    订阅线程不会起（见 :meth:`DshChannelDialog._maybe_start_stream`）。
+    """
+    if offthread is None or port is None:
+        return None
+
+    def post(payload, *, what: str) -> bool:
+        return offthread.deliver(port, payload, what=what)
+
+    return post
+
+
+def _post(post, kind: str, value, what: str) -> bool:
+    """worker：把一种结局投回 GUI 线程（载荷只有纯数据）；投不出去就说明没人听了。
+
+    ``post`` 是 :func:`_poster` 建好的投递口；本变体不含助手时它是 None——第一次投递就
+    返回 False，订阅线程按既有语义「接收方没了」收线（不会去 import 任何东西）。
+    """
+    if post is None:
+        logger.info("%s：本变体不含助手组件，没有投递落点，结果丢弃", what)
+        return False
+    return post((kind, value), what=what)
+
+
+def _stream_offthread(profile, client_factory, stop, post) -> None:
+    """worker：订阅一个 profile 的事件流，把状态 / 帧 / 客户端三样投回 GUI 线程。
+
+    线程帧里只有 profile（从配置文件派生的纯数据）、工厂、一个 `Event` 和一个投递口——
+    **弹窗一个字节都不进线程**。旧形状是 `Thread(target=self._stream_worker)`：弹窗在订阅
+    在飞时被拆掉，Python 壳仍挂在 worker 帧上，最后一次释放（C++ 析构）就落在非 GUI 线程
+    （`pet/qt_delivery.py` 记的那族 `0xC0000005` / `0xC0000374`）。
+
+    「投不出去」是终态：接收方没了，再订阅下去只是空转，所以直接收线。
+    """
+    client = None
+    try:
+        client = client_factory(profile, timeout=4.0)
+        # 客户端自己不是 QObject（`dsh_channel.DshChannelClient` 是纯 Python），
+        # 随载荷过线程是安全的；GUI 侧的回填与关窗收线都要它。
+        if not _post(post, KIND_CLIENT, client, "外部对话客户端"):
+            return
+        if not _post(post, KIND_STATE, "connected", "外部对话状态"):
+            return
+        for frame in client.events(stop, idle_sleep=0.5):
+            if stop.is_set():
+                return
+            if frame.get("kind") == "connection":
+                if not frame.get("ok"):
+                    reason = str(frame.get("reason") or "disconnected")
+                    if not _post(post, KIND_STATE, reason, "外部对话状态"):
+                        return
+                    if reason in ("auth", "not_running", "protocol"):
+                        return
+                continue
+            if not _post(post, KIND_FRAME, frame, "外部对话帧"):
+                return
+    except dsh_channel.ChannelError as exc:
+        _post(post, KIND_STATE, exc.reason, "外部对话状态")
+    except Exception:  # noqa: BLE001 - 后台异常只影响这个视图
+        logger.debug("外部对话：订阅中断", exc_info=True)
+        _post(post, KIND_STATE, "network", "外部对话状态")
+    finally:
+        if client is not None:
+            try:
+                client.close_active()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 class DshChannelDialog(QDialog):
@@ -177,9 +275,17 @@ class DshChannelDialog(QDialog):
         super().__init__(parent)
         self._profiles_provider = profiles
         self._client_factory = client_factory or dsh_channel.DshChannelClient
-        self._bridge = _FrameBridge()
-        self._bridge.frame.connect(self._apply_frame, Qt.ConnectionType.QueuedConnection)
-        self._bridge.state.connect(self._apply_stream_state, Qt.ConnectionType.QueuedConnection)
+        #: 订阅结局的落点：worker 只拿它的记号句柄（强引用在 GUI 侧登记表），
+        #: 弹窗被拆掉时那一投由 `offthread.deliver` 记一句再丢。
+        #: no-chat 变体没有 `pet.assistant`（`_offthread()` → None）：落点与投递口都不
+        #: 存在，于是不订阅、没有实时投影——窗口本身照常可用（profile、启用/停用、
+        #: 状态刷新都不依赖助手）。这是既有语义里「投不出去就是终态」那条的静态版。
+        offthread = _offthread()
+        self._port = None if offthread is None else offthread.ResultPort(self)
+        if self._port is not None:
+            self._port.posted.connect(self._on_posted)
+        #: worker 侧唯一的投递口（本变体没有助手时是 None，见 `_poster`）。
+        self._post = _poster(offthread, None if self._port is None else self._port.port())
         self._projection = dsh_channel.DshProjection(capacity=_VIEW_LIMIT)
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
@@ -367,6 +473,11 @@ class DshChannelDialog(QDialog):
         """有可用 profile 且还没在订阅 → 起一个；否则保持安静（不弹错）。"""
         if self._worker is not None and self._worker.is_alive():
             return
+        if self._port is None:
+            # 本变体不含助手组件：没有投递落点，订阅起来也无处汇报 → 不起线程，
+            # 投影区停在「不可用」那一句话上（状态与启停照常可用）。
+            self._apply_stream_state("no_projection")
+            return
         target = None
         for row in self.rows():
             if row["status"].available:
@@ -379,49 +490,23 @@ class DshChannelDialog(QDialog):
         self._streaming_profile = str(profile.name)
         self._stop.clear()
         self._worker = threading.Thread(
-            target=self._stream_worker, args=(profile,), daemon=True,
-            name="pet-dsh-channel-view")
+            target=_stream_offthread,
+            args=(profile, self._client_factory, self._stop, self._post),
+            daemon=True, name="pet-dsh-channel-view")
         self._worker.start()
 
-    def _stream_worker(self, profile) -> None:
-        client = None
+    def _on_posted(self, payload) -> None:
+        """GUI 线程：后台订阅的一种结局到了（载荷只有纯数据）。"""
         try:
-            client = self._client_factory(profile, timeout=4.0)
-            self._client = client
-            self._emit_state("connected")
-            for frame in client.events(self._stop, idle_sleep=0.5):
-                if self._stop.is_set():
-                    return
-                if frame.get("kind") == "connection":
-                    if not frame.get("ok"):
-                        self._emit_state(str(frame.get("reason") or "disconnected"))
-                        if str(frame.get("reason")) in ("auth", "not_running", "protocol"):
-                            return
-                    continue
-                self._emit_frame(frame)
-        except dsh_channel.ChannelError as exc:
-            self._emit_state(exc.reason)
-        except Exception:  # noqa: BLE001 - 后台异常只影响这个视图
-            logger.debug("外部对话：订阅中断", exc_info=True)
-            self._emit_state("network")
-        finally:
-            if client is not None:
-                try:
-                    client.close_active()
-                except Exception:  # noqa: BLE001
-                    pass
-
-    def _emit_state(self, state: str) -> None:
-        try:
-            self._bridge.state.emit(state)
-        except RuntimeError:  # 对话框已销毁
-            pass
-
-    def _emit_frame(self, frame: dict) -> None:
-        try:
-            self._bridge.frame.emit(frame)
-        except RuntimeError:  # 对话框已销毁
-            pass
+            kind, value = payload
+        except (TypeError, ValueError):
+            return
+        if kind == KIND_CLIENT:
+            self._client = value
+        elif kind == KIND_FRAME:
+            self._apply_frame(value)
+        elif kind == KIND_STATE:
+            self._apply_stream_state(str(value))
 
     def _apply_frame(self, frame) -> None:
         if not shiboken6.isValid(self):
@@ -443,6 +528,10 @@ class DshChannelDialog(QDialog):
         elif state == "idle":
             self.transcript_label.setText(
                 "外部对话（只读）· 当前没有可用的通道（先在上面启用，再重启一次 DSH）")
+        elif state == "no_projection":
+            self.transcript_label.setText(
+                "外部对话 · 这个版本不含肥鱼助手，实时投影不可用；"
+                "启用/停用与通道状态照常")
 
     def _render_projection(self) -> None:
         if not shiboken6.isValid(self):

@@ -112,6 +112,8 @@ ARTIFACT_EXPECT_KEYS = ("exists", "sha256", "sizeMin")
 #: 宿主注册表的位置与形状（`service.rs` 读 `<store>/goal-judges.json`，
 #: 每一条由 `goals/process_judge.rs::ProcessRubricJudge` 反序列化）。
 JUDGE_REGISTRY_NAME = "goal-judges.json"
+#: 与 Rust `goals/process_judge.rs` 同一条边界（绝对值/1～120000 ms/1～1048576 B）。
+#: 若未来放开 judge 超时，两侧必须同改并保留跨语言一致性测试。
 JUDGE_TIMEOUT_MS_MAX = 120_000
 JUDGE_MAX_OUTPUT_BYTES_MAX = 1_048_576
 

@@ -125,10 +125,17 @@ class _FakeMemoryStore:
         return {"kind": "memoryMutation", "outcome": "applied", "entry": dict(entry)}
 
 
+def _wait(widget, budget: float = 5.0):
+    assert widget.wait_for_idle(budget), (
+        f"记忆页后台任务没有收口（pending={widget.pending_text()!r}）")
+
+
 def _widget(store):
     _qapp()
     module = _module()
-    return module.MemoryWidget(module.MemoryPage(store))
+    widget = module.MemoryWidget(module.MemoryPage(store))
+    _wait(widget)
+    return widget
 
 
 def _table_texts(list_widget) -> list[str]:
@@ -159,6 +166,7 @@ def test_clicking_delete_sends_the_contract_frame():
     assert button is not None, "能删的行没有按钮"
     assert button.text() == "移入回收站"
     button.click()
+    _wait(widget)
 
     frames = _mutate_frames(store)
     assert len(frames) == 1, store.calls
@@ -187,6 +195,7 @@ def test_a_deleted_row_moves_to_the_collapsed_recycle_table_and_offers_restore()
         "不带 includeArchived 就看不见删掉的那些，用户也就没地方点恢复"
 
     _action_button(widget.rows_list, entry["text"]).click()
+    _wait(widget)
 
     assert _table_texts(widget.rows_list) == [kept["text"]]
     assert widget.trash_group.title_label.text() == "已删除 1 条"
@@ -221,11 +230,13 @@ def test_restoring_brings_the_row_back_to_active():
     store = _FakeMemoryStore([entry])
     widget = _widget(store)
     _action_button(widget.rows_list, entry["text"]).click()
+    _wait(widget)
 
     widget.trash_group.set_detail_open(True)
     restore = _action_button(widget.trash_list, entry["text"])
     assert restore is not None and restore.text() == "恢复"
     restore.click()
+    _wait(widget)
 
     assert _table_texts(widget.rows_list) == [entry["text"]]
     assert _table_texts(widget.trash_list) == []
@@ -251,6 +262,7 @@ def test_a_refused_delete_is_visible_and_the_row_stays_in_the_main_table():
     store = _FakeMemoryStore([entry], refuse="credential")
     widget = _widget(store)
     _action_button(widget.rows_list, entry["text"]).click()
+    _wait(widget)
 
     note = widget.note.text()
     assert "移入回收站没有成功" in note, note
@@ -267,6 +279,7 @@ def test_a_transport_failure_is_visible_and_the_row_stays_active():
     store = _FakeMemoryStore([entry], explode="connection reset by peer")
     widget = _widget(store)
     _action_button(widget.rows_list, entry["text"]).click()
+    _wait(widget)
 
     note = widget.note.text()
     assert "移入回收站没有成功" in note, note
@@ -308,6 +321,7 @@ def test_a_reload_shows_the_state_the_backend_really_holds():
     store = _FakeMemoryStore([entry])
     widget = _widget(store)
     _action_button(widget.rows_list, entry["text"]).click()
+    _wait(widget)
     assert _table_texts(widget.rows_list) == []
     widget.trash_group.set_detail_open(True)
     assert widget.trash_list.isVisibleTo(widget.widget)
@@ -317,6 +331,7 @@ def test_a_reload_shows_the_state_the_backend_really_holds():
     # 而不是继续显示自己上次那张脸。
     store.entries[entry["id"]].update(status="active", retainUntil=None, revision=9)
     widget.reload()
+    _wait(widget)
 
     assert _table_texts(widget.rows_list) == [entry["text"]]
     assert _table_texts(widget.trash_list) == []
@@ -491,11 +506,12 @@ def test_the_undo_row_gives_the_list_group_height_back():
     built = module.MemoryWidget(
         module.MemoryPage(_FakeMemoryStore([_entry(), _entry("mem:2", text="二")]),
                           clock=clock))
+    _wait(built)
     with _shown(widget=built) as widget:
         app = _qapp()
         group = widget.list_group
         widget._act("mem:1")                       # 删一条 → 反悔行出现、撤销量上膛
-        app.processEvents()
+        _wait(widget)
         assert widget.undo_button.isVisibleTo(widget.widget)
         clock.advance(11.0)
         widget.tick_undo()                         # 窗口过去 → 那一枚「撤销」收起来

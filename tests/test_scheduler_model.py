@@ -282,7 +282,9 @@ def test_limits_are_code_constants_not_config_keys():
     assert model.FAIL_STREAK_PAUSE == 5
     assert model.MAX_OCCURRENCE_RECORDS == 50
     assert model.MAX_SCHEDULE_CONFIRMS_PER_TURN == 3
-    assert model.SCHEDULE_CONFIRM_TIMEOUT_S == 40
+    # 用户确认窗口只有一份预算：任务卡与写确认条共用它（`USER_CONFIRM_TIMEOUT_S`）。
+    assert model.USER_CONFIRM_TIMEOUT_S == 120
+    assert model.SCHEDULE_CONFIRM_TIMEOUT_S == model.USER_CONFIRM_TIMEOUT_S
     assert model.MAX_BUBBLES_PER_REPLAN == 1
     assert model.MAX_CHARACTER_ID_CHARS == 128
     from pet import config as config_mod

@@ -7,6 +7,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QFontMetrics
 from PySide6.QtTest import QTest
 
+from pet.assistant import cards as cards_mod
 from pet.assistant import theme
 from pet.assistant.task_tree import ChildRow
 from pet.assistant.task_tree_view import SubtaskPanel
@@ -20,14 +21,14 @@ def test_background_does_not_repeat_age_or_state(background_card):
     card, row = background_card()
     text = background._visible_background_text(card)
     ages = re.findall(r"(?:已运行|已跑|已)\s*65\s*秒", text)
-    print(f"background: ages={len(ages)}, running={text.count('正在运行')}")
+    print(f"background: ages={len(ages)}, running={text.count('进行中')}")
     assert not ages, text
     # 2026-11-21：行右侧**允许**把运行状态说成一句话（图形 + 一个词），但只许出现一次，
     # 而且不许多出一句"已运行 65 秒"那种把秒数重复一遍的句子。
-    assert text.count("正在运行") == 1, text
+    assert text.count("进行中") == 1, text
     assert row.lifetime_label.text() == "65 秒"
     assert "状态" not in text, text
-    assert row.log.font().pixelSize() == 12
+    assert row.log.font().pixelSize() == theme.AUX_PX
     metrics = QFontMetrics(row.log.font())
     assert metrics.horizontalAdvance("iiii") == metrics.horizontalAdvance("WWWW") > 0
     assert row.log.palette().text().color() != row.detail_label.palette().windowText().color()
@@ -70,7 +71,7 @@ def test_empty_content_is_centered_without_clipping(tmp_path, width, height):
         delta = abs(holder.mapTo(viewport, holder.rect().center()).y() - viewport.rect().center().y())
         print(f"empty {width}x{height}: center delta={delta}px, width={holder.width()}px")
         assert delta <= 24
-        assert holder.width() <= 520
+        assert holder.width() <= cards_mod.SUGGESTION_COLUMN_WIDTH
         assert holder.mapTo(viewport, QPoint()).y() >= 0
         assert holder.mapTo(viewport, holder.rect().bottomRight()).y() < viewport.height()
         assert panel.empty_page.verticalScrollBar().maximum() == 0
@@ -82,7 +83,7 @@ def test_empty_content_is_centered_without_clipping(tmp_path, width, height):
 
 @pytest.mark.parametrize(("service", "state", "token", "color"), [
     ({"state": "exited", "exitCode": 0}, "done", "SUCCESS", theme.SUCCESS),
-    ({"state": "exited", "exitCode": 1}, "failed", "INLINE_FAILURE", "#A33A34"),
+    ({"state": "exited", "exitCode": 1}, "failed", "INLINE_FAILURE", "#A33D43"),
     ({"state": "unknown"}, "stopped", "INK_3", theme.INK_3),
 ])
 def test_status_tokens_reach_the_visible_palette(background_card, service, state, token, color):
@@ -426,7 +427,65 @@ def test_approval_diff_is_in_card_layout_below_question_without_covering_shield(
         _pump_deferred()
 
 
-def test_a_summary_approval_never_inherits_the_previous_diff_mode(tmp_path):
+@pytest.fixture
+def approval_clipboard():
+    from PySide6.QtWidgets import QApplication
+
+    application = QApplication.instance()
+    assert application.platformName() == "offscreen"
+    clipboard = application.clipboard()
+    clipboard.setText("synthetic clipboard sentinel")
+    yield clipboard
+    clipboard.clear()
+
+
+@pytest.mark.parametrize(("field", "eol", "final_eol"), [
+    ("diff", "\n", ""), ("patch", "\r\n", "\r\n"),
+])
+def test_approval_diff_selection_copies_the_original_patch(
+        pending_approval, approval_clipboard, field, eol, final_eol):
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QApplication
+
+    application = QApplication.instance()
+    assert application.platformName() == "offscreen"
+    card = pending_approval
+    removed = "-\t旧🐟  "
+    added = "+\t新🐟 " + "长行" * 200
+    patch = eol.join([
+        "--- a/notes.txt", "+++ b/notes.txt", "@@ -1,2 +1,2 @@", removed, added,
+        r"\ No newline at end of file", " ",
+    ]) + final_eol
+    card.show_request(SimpleNamespace(
+        request_id="request:patch", summary="写入 notes.txt", options=("allow", "deny"),
+        raw={field: patch, "changeSummary": "并非补丁的摘要"},
+    ))
+    assert card.view_changes.text() == "查看改动"
+    QTest.mouseClick(card.view_changes, Qt.MouseButton.LeftButton)
+    _pump_deferred()
+    view = card._diff_display
+    window = card.window()
+    window.activateWindow()
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton)
+    _pump_deferred()
+    assert application.focusWidget() is view
+    assert view.document().findBlockByNumber(4).layout().lineCount() > 1
+
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    QTest.keyClick(view, Qt.Key.Key_A, ctrl)
+    QTest.keyClick(view, Qt.Key.Key_C, ctrl)
+    assert approval_clipboard.text() == patch
+
+    cursor = view.textCursor()
+    cursor.setPosition(view.document().findBlockByNumber(3).position())
+    cursor.setPosition(view.document().findBlockByNumber(5).position(), cursor.MoveMode.KeepAnchor)
+    view.setTextCursor(cursor)
+    QTest.keyClick(view, Qt.Key.Key_C, ctrl)
+    assert approval_clipboard.text() == removed + eol + added + eol
+
+
+def test_a_summary_approval_never_inherits_the_previous_diff_mode(tmp_path, approval_clipboard):
     """真实 diff 之后跟一条只有 `changeSummary` 的审批：必须回到「详情」档。
 
     两处都要防：卡被换掉（lane 会为新 requestId 建新卡）与**同一张卡被复用**
@@ -487,6 +546,19 @@ def test_a_summary_approval_never_inherits_the_previous_diff_mode(tmp_path):
         assert second._diff_display.isVisible(), "一行摘要预览应默认展示"
         assert second._diff_display.height() <= 56, second._diff_display.height()
         assert "monospace" not in second._diff_display.styleSheet()
+        from PySide6.QtWidgets import QApplication
+
+        application = QApplication.instance()
+        assert application.platformName() == "offscreen"
+        view = second._diff_display
+        panel.activateWindow()
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton)
+        _pump_deferred()
+        assert application.focusWidget() is view
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        QTest.keyClick(view, Qt.Key.Key_A, ctrl)
+        QTest.keyClick(view, Qt.Key.Key_C, ctrl)
+        assert approval_clipboard.text() == shown
     finally:
         panel.close()
         panel.deleteLater()

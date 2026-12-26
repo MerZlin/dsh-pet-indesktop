@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import datetime as _datetime
+import inspect
 import math
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Optional
@@ -81,6 +82,10 @@ def wrapped_lines(text: str, font, width: int) -> list[str]:
     body = str(text or "")
     if width <= 0 or not body:
         return [body]
+    if "\n" in body:
+        return [line for part in body.split("\n") for line in wrapped_lines(part, font, width)]
+    # QTextLine 的位置以 UTF-16 码元计，直接切 Python 字符串会在非 BMP 字符后错位。
+    encoded = body.encode("utf-16-le")
     layout = QTextLayout(body, font)
     option = QTextOption()
     option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
@@ -94,10 +99,20 @@ def wrapped_lines(text: str, font, width: int) -> list[str]:
                 break
             line.setLineWidth(int(width))
             start = line.textStart()
-            lines.append(body[start:start + line.textLength()])
+            end = start + line.textLength()
+            lines.append(encoded[2 * start:2 * end].decode("utf-16-le"))
     finally:
         layout.endLayout()
     return lines or [body]
+
+
+def wrap_option(button: QPushButton, width: int) -> None:
+    """两种问题卡共用整宽选项。Qt 把单个 & 当快捷键，显示层须转义。"""
+    inner = max(STACKED_MIN_INNER, width - 2 * (STACKED_PAD_X + STACKED_BORDER))
+    lines = wrapped_lines(button.property("optionText"), button.font(), inner)
+    button.setText("\n".join(lines).replace("&", "&&"))
+    height = len(lines) * button.fontMetrics().lineSpacing() + 2 * (STACKED_PAD_Y + STACKED_BORDER)
+    button.setFixedHeight(max(ACTION_HEIGHT, height))
 
 #: 小类目：还在等 / 已经答过 / 已经结束（收口之后仍留在原处，供回看）
 #: 等待中那一格与决策坞另外三张卡同一套词：小类目一律「需要 X」。
@@ -185,8 +200,8 @@ class QuestionPrompt:
             return None
         options: list[str] = []
         for option in params.get("options") or ():
-            text = str(option or "").strip()
-            if text and text not in options:
+            text = str(option or "")
+            if text.strip() and text not in options:
                 options.append(text)
         identity = params.get("identity")
         return cls(
@@ -226,6 +241,21 @@ class QuestionPrompt:
         return len(self.question) > QUESTION_MAX_CHARS
 
 
+@dataclass(frozen=True)
+class AnswerOrigin:
+    """一次答复的来源与提交现场：卡片选项（card）或输入框（input）。
+
+    输入框来源携带提交时的文档 revision、编辑归属 owner 与 composer epoch，
+    成功回执只在现场未变时清输入框；卡片来源一律不碰输入框/草稿。
+    """
+
+    source: str = "card"
+    revision: Optional[int] = None
+    owner: Any = None
+    epoch: Optional[int] = None
+    raw_text: str = ""
+
+
 class QuestionCard(DecisionCard):
     """一张"需要回答"的卡（**决策面骨架**）：小类目 → 16/500 问句 → 提示 → 右端动作。
 
@@ -251,6 +281,9 @@ class QuestionCard(DecisionCard):
         self._status = ""
         self._answered_text = ""
         self._send_failed = False
+        self._send_failure_note = ""
+        self._pending = False
+        self._answer_origin: Optional[AnswerOrigin] = None
         # 卡面走统一骨架的 objectName（QSS 只认 `#assistant-decision-card` 一处）；
         # 旧名 `harness-question-card` 保留成常量与动态属性，外部按它找卡的老路径不破。
         self.setProperty("legacyObjectName", CARD_OBJECT)
@@ -264,7 +297,8 @@ class QuestionCard(DecisionCard):
         self._options = []
         for option in prompt.options:
             primary = bool(prompt.default_answer) and option == prompt.default_answer
-            button = action_button(option, primary=primary, parent=self)
+            button = action_button(option.replace("&", "&&"), primary=primary, parent=self)
+            button.setAccessibleName(option)
             button.setObjectName(OPTION_OBJECT)
             button.setProperty("primary", primary)
             #: 选项原文（竖排折行会把按钮的显示文字拆成多行，原文存这里：
@@ -315,7 +349,7 @@ class QuestionCard(DecisionCard):
         for button in self._options:
             # 只给选项回填"全文即提示"；次动作那句是解释（跳过等到期 / 按默认继续），
             # 用按钮自己的文字覆盖它，等于把唯一的说明擦掉。
-            button.setToolTip(button.text())
+            button.setToolTip(self._full_text(button))
         self._relayout_options()
         self.refresh_wait_hint()
 
@@ -346,30 +380,9 @@ class QuestionCard(DecisionCard):
             return 0
         return sum(self._row_width(button) for button in buttons) + ROW_GAP * len(buttons)
 
-    def _stacked_inner_width(self, width: int) -> int:
-        """竖排那一行里文字真正能用的宽度（扣掉 QSS 的左右内距与 1px 描边）。"""
-        return max(STACKED_MIN_INNER,
-                   int(width) - 2 * (STACKED_PAD_X + STACKED_BORDER))
-
-    def _wrap_stacked(self, button: QPushButton, width: int) -> None:
-        """竖排：文字**完整折行**，按钮按内容增高（不 elide、不缩字号、不裁字）。
-
-        改前竖排只是"换个容器 + `Ignored` 宽度"：`QPushButton` 自己不折行，超宽的那一
-        句被按钮边缘硬切（860 档实测 33 个汉字的选项只剩半句）。现在按文字度量折成几行、
-        把行高一次算清写进 `setFixedHeight`，全文一眼读完，不需要悬浮提示。
-        """
-        text = self._full_text(button)
-        lines = wrapped_lines(text, button.font(), self._stacked_inner_width(width))
-        wrapped = "\n".join(lines)
-        if button.text() != wrapped:
-            button.setText(wrapped)
-        line_height = QFontMetrics(button.font()).lineSpacing()
-        height = len(lines) * line_height + 2 * (STACKED_PAD_Y + STACKED_BORDER)
-        button.setFixedHeight(max(ACTION_HEIGHT, int(height)))
-
     def _unwrap_stacked(self, button: QPushButton) -> None:
         """摊回一行：显示文字复原成原文，高度回到 28（既有字段阶梯）。"""
-        text = self._full_text(button)
+        text = self._full_text(button).replace("&", "&&")
         if button.text() != text:
             button.setText(text)
         button.setFixedHeight(ACTION_HEIGHT)
@@ -382,10 +395,10 @@ class QuestionCard(DecisionCard):
         与「默认那一项是 primary」都不变，折行按内容增高，全文不需要悬浮提示就能读完。
         """
         margins = self.layout().contentsMargins()
-        available = self.width() - margins.left() - margins.right()
+        available = self.contentsRect().width() - margins.left() - margins.right()
         if available <= 0 or not self._options:
             return
-        stacked = self._row_needs_width() > available
+        stacked = self._row_needs_width() > available or any("\n" in s for s in self._prompt.options)
         if (stacked == self._stacked
                 and self._options_layout.count() == (len(self._options) if stacked else 0)
                 and (not stacked or self._stacked_width == available)):
@@ -398,7 +411,6 @@ class QuestionCard(DecisionCard):
                 self._options_layout.addWidget(button)
                 # `Ignored`：极长文案不许把卡片（乃至窗口）横向顶宽；全文由折行给。
                 button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-                self._wrap_stacked(button, available)
             else:
                 self._options_layout.removeWidget(button)
                 self.actions.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -407,7 +419,11 @@ class QuestionCard(DecisionCard):
             button.setProperty("stacked", stacked)
             button.style().unpolish(button)
             button.style().polish(button)
+            if stacked:
+                wrap_option(button, available)
             button.updateGeometry()
+            if self.can_answer:
+                button.show()
         self._options_box.setVisible(bool(stacked) and not self._status)
         self.updateGeometry()
 
@@ -431,8 +447,13 @@ class QuestionCard(DecisionCard):
 
     @property
     def can_answer(self) -> bool:
-        """还能不能回答。已经收口的卡**不许**再发答复（对着死回合说话）。"""
-        return self._status == ""
+        """还能不能回答。已收口或正在发送回执的卡都不许再发（对着死回合/重复点击说话）。"""
+        return self._status == "" and not self._pending
+
+    @property
+    def is_pending(self) -> bool:
+        """答复已经交给后台 RPC、回执还没回来（按钮已锁，重复点击不会重发）。"""
+        return self._pending
 
     def answer_text(self) -> str:
         return self._answered_text
@@ -479,47 +500,111 @@ class QuestionCard(DecisionCard):
             self.set_glyph(STATE_DONE)
         else:
             line = reason or UNANSWERED_TEXTS.get(status, "")
-            if status == STATUS_EXPIRED and not reason and self._prompt.default_answer:
-                line += f"：{self._prompt.default_answer}"
+            if not reason and status in (STATUS_EXPIRED, STATUS_UNAVAILABLE):
+                if self._prompt.default_answer:
+                    line += f"：{self._prompt.default_answer}"
+                elif status == STATUS_EXPIRED:
+                    line = "没等到回答（时间到了），这一问已结束"
+                else:
+                    line = "这一轮没人能回答（没有界面或已经断开）"
             self.set_kicker(KICKER_CLOSED)
             self.set_glyph(STATE_STOPPED)
         self.set_hint(line)
         self.setToolTip(chr(10).join((self.question_label.text(), line)))
         self.setAccessibleDescription(line)
+        self._pending = False
         for button in (*self._options, self._skip):
             button.setEnabled(False)
             button.hide()
         self._options_box.hide()
+        self.live_changed.emit()
+
+    def reopen(self) -> None:
+        """权威重投同一问：把先前按未受理/过期收口的卡恢复成等待态。
+
+        只由 :class:`QuestionCardHost` 在收到同一 ``questionId`` 的权威
+        ``question.request`` 时调用；旧答复文字不保留，提示按当前期限重算。
+        """
+        self._status = ""
+        self._answered_text = ""
+        self._send_failed = False
+        self._send_failure_note = ""
+        self._pending = False
+        self.set_kicker(KICKER_WAITING)
+        self.set_glyph(STATE_RUNNING)
+        for button in (*self._options, self._skip):
+            button.setEnabled(True)
+            button.show()
+        self._options_box.setVisible(self._stacked)
+        self.refresh_wait_hint()
+        self.updateGeometry()
+        self.live_changed.emit()
 
     # ---------------------------------------------------------------- 内部
-    def _answer(self, text: str) -> None:
+    def _answer(self, text: str, *, origin: Optional[AnswerOrigin] = None) -> None:
         text = str(text or "")
-        if not self.can_answer or not text.strip():
+        if not self.can_answer or self._pending or not text.strip():
             return
-        self.answered.emit(
-            self._prompt.question_id, self._prompt.question_revision, text)
+        self._answer_origin = origin if origin is not None else AnswerOrigin(source="card")
+        try:
+            self.answered.emit(
+                self._prompt.question_id, self._prompt.question_revision, text)
+        finally:
+            self._answer_origin = None
+
+    def _take_answer_origin(self) -> AnswerOrigin:
+        origin, self._answer_origin = self._answer_origin, None
+        return origin if origin is not None else AnswerOrigin(source="card")
 
     def _continue_with_default(self) -> None:
         """按预定答案继续（只在默认答案**不在选项里**时才挂在这枚次动作上）。"""
-        if not self.can_answer:
+        if not self.can_answer or self._pending:
             return
-        default = str(self._prompt.default_answer or "").strip()
-        if not default:
+        default = self._prompt.default_answer
+        if not default.strip():
             self._dismiss()
             return
         self._answer(default)
 
     def _dismiss(self) -> None:
-        if not self.can_answer:
+        if not self.can_answer or self._pending:
             return
         self.dismissed.emit(self._prompt.question_id)
+
+    def begin_pending(self, answer: str = "") -> bool:
+        """答复已进入后台 RPC：锁住按钮并显示 pending，直到回执落卡。"""
+        if not self.can_answer or self._pending:
+            return False
+        self._pending = True
+        self._send_failed = False
+        for button in (*self._options, self._skip):
+            button.setEnabled(False)
+        self._set_pending_hint()
+        self.live_changed.emit()
+        return True
+
+    def _set_pending_hint(self) -> None:
+        wait = "正在发送答复…"
+        if wait != self.hint_label.text():
+            self.set_hint(wait)
+            self.setToolTip(chr(10).join((self.question_label.text(), wait)))
+            self.setAccessibleDescription(wait)
+
+    def set_composer_target(self, current: bool) -> None:
+        if self.property("otherQuestionFirst") != (not current):
+            self.setProperty("otherQuestionFirst", not current)
+            self.refresh_wait_hint()
 
     def refresh_wait_hint(self) -> None:
         if not self.can_answer:
             return
+        if self._pending:
+            self._set_pending_hint()
+            return
         left = self.wait_seconds()
+        other_first = self.property("otherQuestionFirst")
         if left is None:
-            wait = "也可以直接在输入框回答"
+            wait = "输入框仍回答第一问" if other_first else "也可以直接在输入框回答"
         elif left > 0:
             wait = f"最多等 {math.ceil(left)} 秒"
         else:
@@ -533,15 +618,27 @@ class QuestionCard(DecisionCard):
                 wait += " · 未答时按默认答案继续"
             else:
                 wait += f" · 未答时按「{self._prompt.default_answer}」继续"
+        elif left is not None and not other_first:
+            wait += " · 可在输入框作答，截止后不再等候"
+        if left is not None and other_first:
+            wait += " · 输入框仍回答第一问"
         if self._send_failed:
-            wait = "答复没发出去（连接断了），重新连接后再答一次。" + wait
+            note = (self._send_failure_note
+                    or "答复没发出去（连接断了），重新连接后再答一次。")
+            wait = note + wait
         if wait != self.hint_label.text():
             self.set_hint(wait)
             self.setToolTip(chr(10).join((self.question_label.text(), wait)))
             self.setAccessibleDescription(wait)
 
-    def show_send_failure(self) -> None:
+    def show_send_failure(self, note: str = "") -> None:
+        self._pending = False
         self._send_failed = True
+        self._send_failure_note = str(note or "")
+        if self.can_answer:
+            for button in (*self._options, self._skip):
+                button.setEnabled(True)
+            self._options_box.setVisible(self._stacked)
         self.refresh_wait_hint()
 
 
@@ -550,15 +647,25 @@ class QuestionCardHost:
 
     不是一个 `QWidget`：它只拥有卡与索引，放在哪个布局里由调用方决定（面板的骨架文件
     没有行数余量，卡自己必须在独立模块里）。
+
+    `dispatch` 存在时，`question.respond` 在后台 worker 执行（`dispatch(method, params, done)`，
+    `done(result, error)` 必须在 GUI 线程回调）；不给 `dispatch` 时保持同步调用，供只测
+    卡片合同的直接调用方使用。无论哪条路，同一张卡在回执回来前都进入 pending，重复点击
+    不会发第二次。
     """
 
-    def __init__(self, send: Any) -> None:
+    def __init__(self, send: Any, *, dispatch: Any = None, on_settled: Any = None) -> None:
         """`send(method, params)` 是发 RPC 的那个函数（`HarnessClient.call` 的形状）。"""
         self._send = send
+        self._dispatch = dispatch
+        self._on_settled = on_settled
         #: `questionId` → 卡。重连重投同一 id 时复用，不新建。
         self._cards: dict[str, QuestionCard] = {}
-        #: 已经收口过的答案（幂等）：同一 id 的迟到通知不再把卡变回等待态。
+        #: 已经在本地收口过的状态：答复/跳过保持幂等；过期与未受理可由权威重投纠正。
         self._concluded: dict[str, str] = {}
+        #: `questionId` → 当前在飞答复的令牌；迟到/被替换的回执对不上号就丢弃。
+        self._attempts: dict[str, int] = {}
+        self._serial = 0
 
     # ---------------------------------------------------------------- 接
     def card_for(self, params: Mapping[str, Any], *, parent: Optional[QWidget] = None) -> Optional[QuestionCard]:
@@ -568,9 +675,15 @@ class QuestionCardHost:
             return None
         existing = self._cards.get(prompt.question_id)
         if existing is not None:
-            if prompt.question_id in self._concluded and existing.can_answer:
+            conclusion = self._concluded.get(prompt.question_id)
+            if (conclusion in (STATUS_EXPIRED, STATUS_UNAVAILABLE)
+                    and not existing.can_answer):
+                # 上一次只是本地按失败/过期收口；权威重投说这一问还在等，纠正回等待态。
+                existing.reopen()
+                self._concluded.pop(prompt.question_id, None)
+            elif conclusion is not None and existing.can_answer:
                 # 收口之后又来一条旧通知：它说的是过去的事，不许把卡重新打开。
-                existing.conclude(self._concluded[prompt.question_id])
+                existing.conclude(conclusion)
             return existing
         card = QuestionCard(prompt, parent)
         card.answered.connect(self._on_answered)
@@ -584,26 +697,129 @@ class QuestionCardHost:
     def cards(self) -> tuple[QuestionCard, ...]:
         return tuple(self._cards.values())
 
+    def close(self) -> None:
+        """宿主收口：摘掉索引，迟到的回执不再碰任何卡。"""
+        self._cards.clear()
+        self._attempts.clear()
+        self._concluded.clear()
+
     # ---------------------------------------------------------------- 发
     def _on_answered(self, question_id: str, revision: int, text: str) -> None:
         card = self._cards.get(question_id)
-        if card is None:
+        if card is None or card.is_pending or not card.can_answer:
             return
+        origin = card._take_answer_origin()
         params = card.prompt.respond_params(text)
         # revision 以卡为准；信号里那一个是同一份事实的第二份拼写，核对一下再用。
         params["questionRevision"] = int(revision)
+        token = self._serial + 1
+        self._serial = token
+        self._attempts[question_id] = token
+        if not card.begin_pending(text):
+            self._attempts.pop(question_id, None)
+            return
+
+        def done(result, error) -> None:
+            if self._attempts.get(question_id) != token:
+                return
+            if self._cards.get(question_id) is not card:
+                return
+            self._attempts.pop(question_id, None)
+            self._finish(card, question_id, text, result, error)
+
+        if self._dispatch is not None:
+            try:
+                self._dispatch_respond(params, done, origin)
+            except Exception as exc:  # noqa: BLE001 - 派发失败按发送失败呈现
+                done(None, exc)
+            return
         try:
-            self._send(METHOD_RESPOND, params)
-        except Exception:  # noqa: BLE001 - 发不出去就**不**把卡写成已答
-            card.show_send_failure()
+            result = self._send(METHOD_RESPOND, params)
+        except Exception as exc:  # noqa: BLE001 - 发不出去就**不**把卡写成已答
+            done(None, exc)
+            return
+        done(result, None)
+
+    def _dispatch_respond(self, params, done, origin: AnswerOrigin) -> None:
+        dispatch = self._dispatch
+        try:
+            parameters = inspect.signature(dispatch).parameters.values()
+            accepts = any(
+                parameter.name == "origin"
+                or parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters)
+        except (TypeError, ValueError):
+            accepts = False
+        if accepts:
+            dispatch(METHOD_RESPOND, params, done, origin=origin)
+        else:
+            dispatch(METHOD_RESPOND, params, done)
+
+    def _finish(self, card: QuestionCard, question_id: str, text: str,
+                result, error) -> None:
+        if error is not None:
+            self._finish_error(card, question_id, text, error)
+            return
+        resolved = bool(getattr(result, "resolved", True))
+        late = bool(getattr(result, "late", False))
+        if not resolved or late:
+            if late:
+                # 服务端已按过期处理：不记用户原文为已答，后续权威重投可纠正。
+                card.conclude(STATUS_EXPIRED)
+                self._concluded[question_id] = STATUS_EXPIRED
+                self._notify(question_id, STATUS_EXPIRED, "")
+            else:
+                card.conclude(
+                    STATUS_UNAVAILABLE,
+                    reason="答复没有被受理，模型没有收到这个答案",
+                )
+                self._concluded[question_id] = STATUS_UNAVAILABLE
+                self._notify(question_id, STATUS_UNAVAILABLE, "")
             return
         card.conclude(STATUS_ANSWERED, text)
         self._concluded[question_id] = STATUS_ANSWERED
+        self._notify(question_id, STATUS_ANSWERED, text)
+
+    def _finish_error(self, card: QuestionCard, question_id: str, text: str,
+                      error) -> None:
+        from ..harness_client import HarnessRpcError, HarnessTimeout
+        from ..harness_client.errors import RpcCode
+
+        code = getattr(error, "rpc_code", None) if isinstance(error, HarnessRpcError) else None
+        if code in (RpcCode.APPROVAL_EXPIRED, RpcCode.APPROVAL_ALREADY_RESOLVED):
+            reason = "这一问已经结束或过期，服务端没有受理这次答复；模型按它自己的判断继续"
+            card.conclude(STATUS_EXPIRED, reason=reason)
+            self._concluded[question_id] = STATUS_EXPIRED
+            self._notify(question_id, STATUS_EXPIRED, "")
+            return
+        if code in (RpcCode.NOT_ATTACHED, RpcCode.UNAUTHORIZED, RpcCode.PROTOCOL_VIOLATION):
+            reason = "这次答复没有送到这一问（身份或版本对不上），服务端没有受理"
+            card.conclude(STATUS_UNAVAILABLE, reason=reason)
+            self._concluded[question_id] = STATUS_UNAVAILABLE
+            self._notify(question_id, STATUS_UNAVAILABLE, "")
+            return
+        note = ""
+        if isinstance(error, HarnessTimeout):
+            note = "答复没发出去（等回执超时），可以再答一次。"
+        card.show_send_failure(note)
+        self._notify(question_id, "", text)
+
+    def _notify(self, question_id: str, status: str, answer: str) -> None:
+        callback = self._on_settled
+        if callback is None:
+            return
+        try:
+            callback(question_id, status, answer)
+        except Exception:  # noqa: BLE001 - 旁路回调坏了不影响卡片状态
+            pass
 
     def _on_dismissed(self, question_id: str) -> None:
         card = self._cards.get(question_id)
-        if card is None:
+        if card is None or card.is_pending:
             return
         # 跳过不是"替用户答一句"：不发答复，等截止时间到、模型按声明默认继续。
-        card.conclude(STATUS_CANCELLED, reason="这一问跳过了，模型会按它声明的默认继续")
+        reason = "这一问跳过了，未发送回答"
+        if card.prompt.default_answer:
+            reason += f"，到期后按「{card.prompt.default_answer}」继续"
+        card.conclude(STATUS_CANCELLED, reason=reason)
         self._concluded[question_id] = STATUS_CANCELLED

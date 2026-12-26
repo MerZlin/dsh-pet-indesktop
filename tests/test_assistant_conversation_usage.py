@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -24,6 +25,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from pet.assistant import conversation_usage as conv_mod  # noqa: E402
 from pet.assistant import harness_usage as usage_mod  # noqa: E402
+from pet.harness_client import client as client_mod  # noqa: E402
 
 
 # ---------------------------------------------------------------- 工具
@@ -57,6 +59,17 @@ def _terminal(turn_id: str, sequence: int, usage=None, state="completed"):
         payload["usage"] = usage
     return _event("turn_terminal", turn_id, sequence, payload)
 
+
+
+def _settled(panel, *, timeout: float = 6.0):
+    """冷子任务查询现在在后台线程：等它收口后取已提交的视图（不阻塞调用线程）。"""
+    conv_mod.snapshot(panel)
+    deadline = time.monotonic() + timeout
+    while not conv_mod._background_idle():
+        if time.monotonic() > deadline:
+            raise AssertionError("子任务用量后台刷新没有收口")
+        time.sleep(0.005)
+    return conv_mod.snapshot(panel, schedule=False)
 
 # ================================================================ 1. 纯聚合
 def test_turn_totals_never_turns_a_missing_cache_report_into_zero():
@@ -242,7 +255,7 @@ def test_main_brain_turns_and_child_roles_are_added_up():
         children=[_FakeChild("task:1")],
         child_usage={"session:child1": _usage(_row(300, 30, 120))},
     )
-    view = conv_mod.snapshot(_panel_with(client))
+    view = _settled(_panel_with(client))
     assert view.totals.input == 1800 and view.totals.output == 180
     line = view.text()
     assert "本对话 2k tokens" in line, line
@@ -260,7 +273,7 @@ def test_a_child_that_cannot_be_read_is_unknown_not_zero():
         children=[_FakeChild("task:x")],
         child_usage={},           # usage.query 会抛
     )
-    view = conv_mod.snapshot(_panel_with(client))
+    view = _settled(_panel_with(client))
     assert view.totals.input == 100, "读不到的角色不许把主脑的数改掉"
     assert view.roles_unknown == 1
     assert "1 个角色的用量读不到" in view.detail()
@@ -275,7 +288,7 @@ def test_task_list_failure_does_not_turn_into_no_roles_silently():
         parent_events=[_terminal("turn:a", 1, _usage(_row(100, 10, 60)))],
         list_error=RuntimeError("读不到"),
     )
-    view = conv_mod.snapshot(_panel_with(client))
+    view = _settled(_panel_with(client))
     assert view.roles == (), "问不到 child 时不许编出角色"
     assert view.totals.input == 100
 
@@ -291,7 +304,7 @@ def test_a_resumed_child_counts_every_real_turn_it_has_attached():
             _terminal("turn:r2", 2, _usage(_row(200, 20, 120))),
         ]},
     )
-    view = conv_mod.snapshot(_panel_with(client))
+    view = _settled(_panel_with(client))
     assert view.totals.input == 400, view.totals
     assert view.roles_latest_only == 0, "有投影就别退到最近一回合"
 
@@ -304,7 +317,7 @@ def test_a_child_read_only_through_usage_query_is_flagged_as_latest_only():
         children=[_FakeChild("task:l")],
         child_usage={"session:childl": _usage(_row(50, 5, 25))},
     )
-    view = conv_mod.snapshot(_panel_with(client))
+    view = _settled(_panel_with(client))
     assert view.roles_latest_only == 1
     assert "按最近一回合合计" in view.detail()
     assert view.totals.input == 150
@@ -322,9 +335,9 @@ def test_a_second_refresh_asks_the_engine_nothing_new():
             _terminal("turn:c1", 1, _usage(_row(50, 5, 25)))]},
     )
     panel = _panel_with(client)
-    first = conv_mod.snapshot(panel)
+    first = _settled(panel)
     calls_first = len(client.calls)
-    second = conv_mod.snapshot(panel)
+    second = _settled(panel)
     assert len(client.calls) == calls_first, (
         f"第二次刷新又发了 {len(client.calls) - calls_first} 条请求：{client.calls}")
     assert second.text() == first.text()
@@ -342,7 +355,7 @@ def test_without_an_attached_engine_there_is_nothing_to_show():
     conv_mod.reset_cache()
     panel = SimpleNamespace(_harness_lane=SimpleNamespace(_assistant=None,
                                                          harness_session_id=lambda: "s"))
-    assert conv_mod.snapshot(panel).text() == ""
+    assert _settled(panel).text() == ""
 
 
 # ================================================================ 4. 面板那一格
@@ -497,12 +510,208 @@ def test_switching_sessions_reads_each_conversations_own_ledger():
             return SimpleNamespace(children=())
 
     client = _PerSession()
-    first = conv_mod.snapshot(_panel_with(client, "session:one"))
-    second = conv_mod.snapshot(_panel_with(client, "session:two"))
-    back = conv_mod.snapshot(_panel_with(client, "session:one"))
+    first = _settled(_panel_with(client, "session:one"))
+    second = _settled(_panel_with(client, "session:two"))
+    back = _settled(_panel_with(client, "session:one"))
     assert "110 tokens" in first.text(), first.text()
     assert "990 tokens" in second.text(), second.text()
     assert back.text() == first.text(), "换回来还是那条会话自己的数"
+
+
+# ================================================================ 7b. 鱼群请求池摘要（task.list 快照）
+class _PoolClient:
+    """只读替身：投影有一轮终态，`task.list` 返回一份服务端形状的快照。"""
+
+    profile_id = "profile:test"
+    backend_id = "backend:test"
+
+    def __init__(self, listing):
+        self.listing = listing
+        self.calls: list[tuple] = []
+
+    def projection(self, identity):
+        if str(identity.session_id).startswith("session:parent"):
+            return SimpleNamespace(events=(_terminal("turn:a", 1, _usage(_row(100, 10, 60))),))
+        return SimpleNamespace(events=())
+
+    def list_tasks(self, identity, *, turn_id=""):
+        self.calls.append(("task.list", turn_id))
+        return self.listing
+
+    def read_child(self, identity, task_id, *, turn_id=""):
+        self.calls.append(("task.read", task_id))
+        return SimpleNamespace(child_identity=None)
+
+
+def _pool_child(task_id, phase, reserved):
+    return {
+        "taskId": task_id, "parentTurnId": "turn:a",
+        "childSessionId": f"session:{task_id}", "workspaceMode": "read_only",
+        "phase": phase, "reservedRequests": reserved,
+    }
+
+
+def _pool_listing(*, children=(), **fields):
+    payload = {
+        "kind": "taskList", "parentTurnId": "turn:a", "maxChildren": 4,
+        "workRequestLimit": 31, "poolRequestLimit": 32,
+        "children": list(children),
+    }
+    payload.update(fields)
+    return client_mod.TaskList.from_wire(payload)
+
+
+def test_children_usage_counts_the_server_total_once_and_shows_each_role():
+    conv_mod.reset_cache()
+    usage = dict(inputTokens=300, outputTokens=30, cachedInputTokens=120, reasoningTokens=10)
+    child = dict(_pool_child("task:1", "settled", 4), role={"name": "力工"}, usage=usage)
+    listing = _pool_listing(children=[child], childrenUsage=usage)
+    client = _PoolClient(listing)
+    panel = _panel_with(client)
+    view = _settled(panel)
+    assert "主任务 110 + 子任务 330 = 合计 440 tokens" in view.detail()
+    assert "力工：输入 300 · 输出 30" in view.detail()
+    assert "本对话 440 tokens" in view.text() and "缓存 45%" in view.text()
+    before = list(client.calls)
+    assert _settled(panel).detail() == view.detail()
+    assert client.calls == before
+
+
+def test_children_usage_missing_never_sums_partial_rows_or_fakes_zero():
+    for fields in ({}, {"childrenUsage": None}):
+        conv_mod.reset_cache()
+        children = [_pool_child("task:1", "settled", 2), _pool_child("task:2", "settled", 2)]
+        if fields:
+            children[0].update(usage=dict(inputTokens=300, outputTokens=30))
+            children[1].update(usage=None, usageUnavailableReason="missing_usage")
+        view = _settled(_panel_with(_PoolClient(_pool_listing(children=children, **fields))))
+        assert "= 合计" not in view.detail() and "子任务 0" not in view.detail()
+        assert "missing_usage" not in view.detail() and "childrenUsage" not in view.detail()
+        assert "未提供" in view.text()
+        if fields:
+            assert "子任务合计未提供" in view.detail()
+            assert "本对话 440" not in view.text()
+
+
+def test_children_usage_needs_matching_complete_main_turn():
+    usage = dict(inputTokens=300, outputTokens=30, cachedInputTokens=None, reasoningTokens=None)
+    for main in (None, _usage(_row(), truncated=True), _usage(_row(), complete=False),
+                 _usage({"inputTokens": 12}), _usage(_row(source="provider_missing"))):
+        conv_mod.reset_cache()
+        child = dict(_pool_child("task:1", "settled", 4), usage=usage)
+        client = _PoolClient(_pool_listing(children=[child], childrenUsage=usage))
+        client.projection = lambda identity: SimpleNamespace(events=(_terminal("turn:a", 1, main),))
+        view = _settled(_panel_with(client))
+        assert "子任务合计 330 tokens" in view.detail() and "主任务用量不完整" in view.detail()
+        assert "= 合计" not in view.detail() and "本对话 440" not in view.text()
+        assert view.text() and "缓存 0%" not in view.text()
+
+
+def test_children_usage_keeps_turn_numbers_when_a_parent_has_no_usage():
+    conv_mod.reset_cache()
+    client = _FakeClient([_terminal("turn:x", 1), _terminal("turn:a", 2, _usage(_row()))])
+    child = dict(_pool_child("task:1", "settled", 4), usage=dict(inputTokens=10, outputTokens=5))
+    listings = {
+        "turn:x": _pool_listing(parentTurnId="turn:x", childrenUsage=None),
+        "turn:a": _pool_listing(children=[child], childrenUsage=dict(inputTokens=70, outputTokens=8)),
+    }
+    client.list_tasks = lambda identity, turn_id: listings[turn_id]
+    view = _settled(_panel_with(client))
+    assert "第 2 轮：主任务 110 + 子任务 78 = 合计 188 tokens" in view.detail()
+    assert "第 2 轮：输入 100" in view.detail()
+    assert "本对话 188 tokens" in view.text()
+
+
+def test_children_usage_names_the_bounded_window_in_long_conversations():
+    conv_mod.reset_cache()
+    limit = conv_mod.MAX_PARENT_TURNS
+    client = _FakeClient([_terminal(f"turn:{i}", i, _usage(_row())) for i in range(1, limit + 2)])
+    usage = dict(inputTokens=10, outputTokens=5)
+
+    def listing(identity, turn_id):
+        client.calls.append(turn_id)
+        child = dict(_pool_child(f"task:{turn_id}", "settled", 1), parentTurnId=turn_id, usage=usage)
+        return _pool_listing(parentTurnId=turn_id, children=[child], childrenUsage=usage)
+
+    client.list_tasks = listing
+    view = _settled(_panel_with(client))
+    assert "turn:1" not in client.calls
+    assert f"子任务仅计最近 {limit} 轮" in view.text()
+    assert f"子任务仅计最近 {limit} 轮" in view.detail()
+
+
+def test_children_usage_from_another_parent_is_not_added():
+    conv_mod.reset_cache()
+    listing = _pool_listing(parentTurnId="turn:other", childrenUsage=dict(inputTokens=77, outputTokens=8))
+    view = _settled(_panel_with(_PoolClient(listing)))
+    assert "= 合计" not in view.detail() and "本对话 110 tokens" in view.text()
+
+
+def test_the_pool_summary_shows_used_reserved_available_pending_and_queued():
+    """有限池：已用/上限、预留、可用、未收尾、排队都来自 task.list 快照。"""
+    conv_mod.reset_cache()
+    listing = _pool_listing(
+        children=(_pool_child("task:1", "running", 4),
+                  _pool_child("task:2", "queued", 0)),
+        budgetMode="finite", available=16, pendingChildren=2, queuedChildren=1,
+        reservedRequestsTotal=4,
+        ledger={"spent": 12, "reservedByChild": {"task:1": 4}},
+    )
+    view = _settled(_panel_with(_PoolClient(listing)))
+    assert view.pool_budget.budget_mode == "finite"
+    assert view.pool_budget.reserved_total == 4
+    line = view.budget_line()
+    assert line == (
+        "本轮请求次数：12/32 · 为子任务预留 4 · 可用 16 · 进行中 2 · 排队中 1"
+    ), line
+    assert line in view.detail(), view.detail()
+
+
+def test_an_unbounded_pool_is_not_written_as_zero_over_zero():
+    """无上限：写「不限」+ 已用/预留，不摆 0/0，也不把 available 的空值写成 0。"""
+    conv_mod.reset_cache()
+    listing = _pool_listing(
+        children=(_pool_child("task:1", "running", 4),),
+        budgetMode="unbounded", available=None, poolRequestLimit=None,
+        pendingChildren=1, queuedChildren=0, reservedRequestsTotal=4,
+        ledger={"spent": 12, "reservedByChild": {"task:1": 4}},
+    )
+    view = _settled(_panel_with(_PoolClient(listing)))
+    line = view.budget_line()
+    assert line == (
+        "本轮请求次数：12 · 不限 · 为子任务预留 4 · 进行中 1 · 排队中 0"
+    ), line
+    assert "0/0" not in line and "可用" not in line
+
+
+def test_missing_pool_facts_are_unknown_and_reserved_is_not_recomputed_by_the_client():
+    """缺字段写未知：老服务端（无预算字段）与只有 ledger 没有 reservedRequestsTotal 都不填假数。"""
+    conv_mod.reset_cache()
+    legacy = _pool_listing(children=())
+    view = _settled(_panel_with(_PoolClient(legacy)))
+    assert view.budget_line() == "子任务用量：未知（预算信息未提供）"
+    assert "未知" in view.detail()
+
+    conv_mod.reset_cache()
+    partial = _pool_listing(
+        budgetMode="finite", available=16, poolRequestLimit=32,
+        pendingChildren=0, queuedChildren=0, reservedRequestsTotal=None,
+        ledger={"spent": 12, "reservedByChild": {"task:1": 4}},
+    )
+    view = _settled(_panel_with(_PoolClient(partial)))
+    line = view.budget_line()
+    assert line == (
+        "本轮请求次数：12/32 · 为子任务预留 未知 · 可用 16 · 进行中 0 · 排队中 0"
+    ), "产品不许自己从 ledger.reservedByChild 重算预留: " + line
+
+    conv_mod.reset_cache()
+    no_counts = _pool_listing(
+        budgetMode="finite", available=16, poolRequestLimit=32, reservedRequestsTotal=4,
+        pendingChildren=None, queuedChildren=None,
+        ledger={"spent": 12, "reservedByChild": {}},
+    )
+    view = _settled(_panel_with(_PoolClient(no_counts)))
+    assert "进行中 未知 · 排队中 未知" in view.budget_line()
 
 
 # ================================================================ 8. Astra P1（缓存隔离 / 升级 / 文案）
@@ -561,8 +770,8 @@ def test_the_child_cache_is_keyed_by_branch_not_just_the_session():
         children=[_FakeChild("task:x")],
         usage_by_child={"session:chxbranchde": _usage(_row(500, 50, 300)),
                         "session:chxbranchne": _usage(_row(7, 1, 0))})
-    left = conv_mod.snapshot(_branch_panel(client, branch="branch:default"))
-    right = conv_mod.snapshot(_branch_panel(client, branch="branch:new"))
+    left = _settled(_branch_panel(client, branch="branch:default"))
+    right = _settled(_branch_panel(client, branch="branch:new"))
     assert left.totals.input == 100 + 500, left.totals
     assert right.totals.input == 100 + 7, (
         f"分支 B 拿到的是分支 A 的角色用量：{right.totals}")
@@ -579,7 +788,7 @@ def test_a_settled_child_upgrades_from_latest_to_its_full_projection():
         children=[_FakeChild("task:u", phase="settled")],
         usage_by_child={"session:chubranchde": _usage(_row(50, 5, 25))})
     panel = _branch_panel(client)
-    first = conv_mod.snapshot(panel)
+    first = _settled(panel)
     assert first.roles_latest_only == 1, first
     assert first.totals.input == 150
 
@@ -587,13 +796,13 @@ def test_a_settled_child_upgrades_from_latest_to_its_full_projection():
     client.by_branch[("session:chubranchde", "branch:chubranchde")] = [
         _terminal("turn:u1", 1, _usage(_row(200, 20, 120))),
         _terminal("turn:u2", 2, _usage(_row(300, 30, 180)))]
-    second = conv_mod.snapshot(panel)
+    second = _settled(panel)
     assert second.roles_latest_only == 0, "升级之后不许再宣称「最近一回合」"
     assert second.totals.input == 100 + 500, second.totals
 
     # 升级成功之后不再重复探（有界）
     calls = len(client.calls)
-    third = conv_mod.snapshot(panel)
+    third = _settled(panel)
     assert len(client.calls) == calls, "已升级的 child 不许再轮询"
     assert third.text() == second.text()
 
@@ -608,7 +817,7 @@ def test_an_upgrade_that_stays_unavailable_is_reported_honestly_and_bounded():
         usage_by_child={"session:chvbranchde": _usage(_row(50, 5, 25))})
     panel = _branch_panel(client)
     for _ in range(conv_mod.MAX_UPGRADE_TRIES + 3):
-        view = conv_mod.snapshot(panel)
+        view = _settled(panel)
     assert view.roles_latest_only == 1, "读不到就照实说「最近一回合」"
     assert "按最近一回合合计" in view.detail()
     probes = [call for call in client.calls if call[0] == "usage.query"]
@@ -643,12 +852,12 @@ def test_a_failed_upgrade_keeps_the_last_real_latest_totals_and_stays_bounded():
         children=[_FakeChild("task:k", phase="settled")],
         usage_by_child={"session:chkbranchde": _usage(_row(50, 5, 25))})
     panel = _branch_panel(client)
-    first = conv_mod.snapshot(panel)
+    first = _settled(panel)
     assert first.roles_latest_only == 1 and first.totals.input == 150
 
     # 投影仍不可读 + usage.query 开始失败
     client.usage_by_child.clear()
-    second = conv_mod.snapshot(panel)
+    second = _settled(panel)
     assert second.totals.input == 150, (
         f"一次读失败把已知的 latest 数字降成了没有账：{second.totals}")
     assert second.roles_latest_only == 1 and "按最近一回合" in second.detail()
@@ -656,9 +865,9 @@ def test_a_failed_upgrade_keeps_the_last_real_latest_totals_and_stays_bounded():
 
     # 有界：最多再探 MAX_UPGRADE_TRIES 次，之后一条都不发
     for _ in range(conv_mod.MAX_UPGRADE_TRIES + 3):
-        conv_mod.snapshot(panel)
+        _settled(panel)
     calls = len([c for c in client.calls if c[0] == "usage.query"])
-    conv_mod.snapshot(panel)
+    _settled(panel)
     assert len([c for c in client.calls if c[0] == "usage.query"]) == calls, (
         "尝试次数已经到上限，还在无限重探")
 
@@ -672,14 +881,14 @@ def test_a_recovered_projection_still_upgrades_within_the_remaining_quota():
         children=[_FakeChild("task:m", phase="settled")],
         usage_by_child={"session:chmbranchde": _usage(_row(50, 5, 25))})
     panel = _branch_panel(client)
-    assert conv_mod.snapshot(panel).roles_latest_only == 1
+    assert _settled(panel).roles_latest_only == 1
     client.usage_by_child.clear()
-    assert conv_mod.snapshot(panel).totals.input == 150      # 失败一次，账不变
+    assert _settled(panel).totals.input == 150      # 失败一次，账不变
 
     client.by_branch[("session:chmbranchde", "branch:chmbranchde")] = [
         _terminal("turn:m1", 1, _usage(_row(200, 20, 120))),
         _terminal("turn:m2", 2, _usage(_row(300, 30, 180)))]
-    upgraded = conv_mod.snapshot(panel)
+    upgraded = _settled(panel)
     assert upgraded.roles_latest_only == 0, "还在配额内，投影恢复后必须升级"
     assert upgraded.totals.input == 600, upgraded.totals
 
@@ -694,7 +903,7 @@ def test_a_child_that_never_has_a_ledger_is_bounded_too():
         usage_by_child={})                                  # usage.query 直接抛
     panel = _branch_panel(client)
     for _ in range(conv_mod.MAX_UPGRADE_TRIES + 3):
-        view = conv_mod.snapshot(panel)
+        view = _settled(panel)
     assert view.roles_unknown == 1, view
     probes = len([c for c in client.calls if c[0] == "usage.query"])
     assert probes <= conv_mod.MAX_UPGRADE_TRIES + 1, probes
@@ -734,7 +943,7 @@ def test_an_unsettled_child_is_not_probed_on_every_refresh():
     client = _unsettled_client(phase="running")
     panel = _branch_panel(client)
     for _ in range(12):
-        view = conv_mod.snapshot(panel)
+        view = _settled(panel)
     probes = len([c for c in client.calls if c[0] == "usage.query"])
     assert probes <= conv_mod.MAX_UPGRADE_TRIES + 1, probes
     assert len([c for c in client.calls if c[0] == "task.read"]) <= \
@@ -748,7 +957,7 @@ def test_the_final_read_after_settling_is_not_consumed_by_early_retries():
     client = _unsettled_client(phase="running")
     panel = _branch_panel(client)
     for _ in range(conv_mod.MAX_UPGRADE_TRIES + 3):
-        conv_mod.snapshot(panel)                      # 把配额在 running 上耗光
+        _settled(panel)                      # 把配额在 running 上耗光
     pre = len([c for c in client.calls if c[0] == "usage.query"])
 
     # 任务收口 + 投影可读（两个真实回合）
@@ -757,7 +966,7 @@ def test_the_final_read_after_settling_is_not_consumed_by_early_retries():
         _terminal("turn:z1", 1, _usage(_row(200, 20, 120))),
         _terminal("turn:z2", 2, _usage(_row(300, 30, 180)))]
 
-    view = conv_mod.snapshot(panel)
+    view = _settled(panel)
     assert len([c for c in client.calls if c[0] == "usage.query"]) >= pre, "要有一次新读"
     assert view.roles_latest_only == 0, "新事实到达后必须升级，不许被早期重试冻死"
     assert view.totals.input == 100 + 500, view.totals
@@ -768,11 +977,11 @@ def test_a_growing_projection_is_also_a_new_fact_worth_one_read():
     conv_mod.reset_cache()
     client = _unsettled_client(phase="running")
     panel = _branch_panel(client)
-    conv_mod.snapshot(panel)
+    _settled(panel)
     before = len([c for c in client.calls if c[0] == "usage.query"])
     client.by_branch[("session:chzbranchde", "branch:chzbranchde")] = [
         _terminal("turn:z1", 1, _usage(_row(200, 20, 120)))]
-    view = conv_mod.snapshot(panel)
+    view = _settled(panel)
     assert view.roles_latest_only == 0, "投影有了真实回合就该升级"
     assert view.totals.input == 300, view.totals
     assert len([c for c in client.calls if c[0] == "usage.query"]) >= before

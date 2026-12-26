@@ -599,3 +599,22 @@ def test_projecting_the_text_never_re_serialises_a_collapsed_fold(monkeypatch):
         assert built == [], f"投影为 {len(built)} 段折叠重新序列化了正文"
     finally:
         edit.close()
+
+
+def test_plain_cursor_position_maps_both_utf16_prefix_and_fold_content():
+    from pet.chat.paste_fold import plain_cursor_position
+
+    edit = _edit()
+    try:
+        edit.insertPlainText("甲🐟")
+        body = "abc" * 1100
+        _paste(edit, body)
+        assert edit.textCursor().position() == 4  # 甲(1) + 🐟(2) + 折叠对象(1)
+
+        assert plain_cursor_position(edit, 0) == 0
+        assert plain_cursor_position(edit, 3) == 3, "折叠前的前缀也按 UTF-16 计"
+        assert plain_cursor_position(edit, 4) == 3 + len(body)
+        assert plain_cursor_position(edit) == 3 + len(body)
+        assert edit.plain_cursor_position(4) == 3 + len(body)
+    finally:
+        edit.close()

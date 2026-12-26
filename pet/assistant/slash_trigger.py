@@ -18,6 +18,8 @@
 2. **字**（:func:`trigger_query` + :func:`canonical_text`）：字符已经落进文档了（有的
    输入法只发 `QInputMethodEvent` 的 commitString，按键根本不到控件），就按同一组触发符
    再判一次，并把那一个标点换回半角——框里显示的字必须与将要执行的命令对得上。
+   顿号只在后面确实对得上声明的命令名 / 标题 / 别名时才规范化；`、今天开会` 这类
+   普通行首顿号保留原文，绝不换成 `/今天开会` 变成未知命令。
 
 ## 为什么触发符比解析器宽一格
 
@@ -25,7 +27,8 @@
 开头的正文"当成一条认不出的命令，用户那句话就再也发不出去了（`没执行：没有这个命令`）。
 所以这里是刻意的一份更宽的表，两侧各有守卫：`test_the_command_parser_still_only_accepts_
 the_two_slash_characters` 钉住内核那一侧，`test_a_comma_or_a_slash_inside_the_text_is_
-still_just_text` 钉住"正文不许被误判"。
+still_just_text` 钉住"正文不许被误判"；顿号路径另有命令名的命中闸
+（`_matches_declared_command`），对不上声明的正文连触发都不算。
 """
 
 from __future__ import annotations
@@ -48,17 +51,51 @@ _BUSY_MODIFIERS = (
 )
 
 
-def trigger_query(text) -> str | None:
+def _matches_declared_command(word, registry=None) -> bool:
+    """IME 顿号后面的词能不能对上实际声明的命令名 / 标题 / 别名（前缀或全等）。
+
+    只认声明表里真实存在的词，**不是**"以顿号开头一律当命令"：`、今天开会` 必须原样
+    留在正文里，否则换成 `/今天开会` 会被内核当成未知命令吃掉。也不为单场景造中文
+    别名（那只是把同一个坑挪到另一个词上）。
+    """
+    folded = str(word or "").casefold()
+    if not folded:
+        return True
+    target = commands_mod.DEFAULT_REGISTRY if registry is None else registry
+    for spec in target.commands():
+        for declared in spec.words:
+            if declared.casefold().startswith(folded):
+                return True
+    return False
+
+
+def _ideographic_rest(text):
+    """→ (顿号之后剩下的原文, 前导空白长度)；不是顿号开头返回 None。"""
+    raw = str(text or "")
+    head = raw.lstrip()
+    if not head or head[0] != IDEOGRAPHIC_COMMA:
+        return None
+    return head[1:], len(raw) - len(head)
+
+
+def trigger_query(text, registry=None) -> str | None:
     """"现在在挑命令名吗"——不是就返回 None（普通文本连一次过滤都不跑）。
 
     判据：**去掉前导空白后第一个字符是触发符**。命令名后面一旦出现空白就进入参数段
     （`/attach C:/a`），那一刻用户在写参数、不在挑命令，候选该收起。所以正文里的斜杠
     （`今天/明天`、`D:/a/b`）一律不是触发——它不在开头。
+
+    中文输入法的顿号只在后面确实能对上声明的命令名 / 别名时才算触发；`、今天开会`
+    是普通正文（与 :func:`canonical_text` 同一判据）。
     """
     stripped = str(text or "").lstrip()
     if not stripped or stripped[0] not in TRIGGER_CHARS:
         return None
     rest = stripped[1:].strip()
+    if stripped[0] == IDEOGRAPHIC_COMMA and rest:
+        word = rest.split(None, 1)[0]
+        if not _matches_declared_command(word, registry):
+            return None
     if not rest:
         return ""
     if any(char.isspace() for char in rest):
@@ -66,17 +103,28 @@ def trigger_query(text) -> str | None:
     return rest
 
 
-def canonical_text(text) -> str:
+def canonical_text(text, registry=None) -> str:
     """把开头那个**输入法标点**换成半角斜杠，其余逐字不动（已经规范 → 原样返回）。
 
     只改第一个非空白字符：`、new` → `/new`。不 wholesale 改写、不 trim、不动参数段，
     因为"用户打的那句话"除了这一个符号之外必须原样留着。
+
+    **只在命中声明的命令名 / 标题 / 别名时规范化**（`、new`、`、ne`、`、新对话`、
+    `、attach C:/a`）；普通行首顿号句子（`、今天开会`）原文保留，不会被换成斜杠后
+    当成未知命令吃掉。只有顿号本身（`、`）照样换成 `/` 用来弹候选。
     """
     raw = str(text or "")
     head = raw.lstrip()
-    if not head or head[0] not in TRIGGER_CHARS or head[0] in commands_mod.SLASHES:
+    if not head or head[0] != IDEOGRAPHIC_COMMA:
         return raw
-    return raw[: len(raw) - len(head)] + commands_mod.SLASH + head[1:]
+    leading = len(raw) - len(head)
+    rest = head[1:]
+    body = rest.strip()
+    if body:
+        word = body.split(None, 1)[0]
+        if not _matches_declared_command(word, registry):
+            return raw
+    return raw[:leading] + commands_mod.SLASH + rest
 
 
 def apply_canonical(panel) -> str:
@@ -87,7 +135,9 @@ def apply_canonical(panel) -> str:
     有行数预算守卫，这段"改字 + 挪光标"属于本模块。
     """
     text = panel.input_text()
-    fixed = canonical_text(text)
+    command_registry = getattr(panel, "command_registry", None)
+    registry = command_registry() if callable(command_registry) else None
+    fixed = canonical_text(text, registry=registry)
     if fixed != text:
         panel.set_input_text(fixed)
         panel._set_composer_cursor(len(fixed))

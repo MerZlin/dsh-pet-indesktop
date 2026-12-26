@@ -22,9 +22,8 @@
    :data:`WRITE_CONFIRM_TIMEOUT_S` 秒。超时 / 条子被摘掉 / 条子建不出来 / 面板正在收尾，
    一律回答 ``False``——**没有第二个答案**：本模块不提供"以后都允许"，也不缓存上一次
    的选择（授权档位是设置页的事，这里只回答这一次）。
-4. **默认方向是不许**：初始焦点、`Esc`、直接回车全部落在"不允许"上；「只允许这一次」不是
-   默认按钮、键盘也够不到，而且必须一次**真实鼠标按下**才算数（程序化 `click()` 不产生
-   授权，键盘误触回车不会写盘）。
+4. **默认方向是不许**：焦点初始在「不允许」，直接回车和 Esc 均拒绝。允许须在按钮内完成
+   左键点击，或明确聚焦允许键后按回车或空格。程序化 `click()` 不产生授权。
 5. **取消要能打断等待**：面板停止/关窗时调 :meth:`WriteConfirmBridge.cancel`，等待方
    立刻拿到 ``False``（不用等满超时），条子同时收掉。
 
@@ -58,6 +57,8 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QSizePolicy, QW
 
 from .inline_surface import InlineConfirmStrip
 from . import theme
+from .. import qt_delivery
+from ..scheduler.model import USER_CONFIRM_TIMEOUT_S
 from .decision_dock import HEAD_GLYPH_PX
 from .status_glyph import STATE_PENDING, StatusGlyph
 from .theme import mono_family
@@ -75,9 +76,12 @@ __all__ = [
     "write_confirm_copy",
 ]
 
-#: 一次确认最多等多久（秒）。到点按"不允许"处理：界面宁可让用户重说一次，也不许把
-#: 一个回合无限期挂在"等你点一下"上（那条等待是在工具线程里的）。
-WRITE_CONFIRM_TIMEOUT_S = 120.0
+#: 一次确认最多等多久（秒）：与定时任务创建/取消卡**同一份**预算
+#: （`pet.scheduler.model.USER_CONFIRM_TIMEOUT_S`），两处不各写一个字面量。到点按
+#: "不允许"处理：界面宁可让用户重说一次，也不许把一个回合无限期挂在"等你点一下"上
+#: （那条等待是在工具线程里的）。这个长度也正好是一个 RPC 等得起的
+#: （`pet.harness_client.client.DEFAULT_REQUEST_TIMEOUT_MS` = 它 + 5 s 传输余量）。
+WRITE_CONFIRM_TIMEOUT_S = float(USER_CONFIRM_TIMEOUT_S)
 
 #: 危险类 → 标题里那个动词（"要让肥鱼**新建** 归档清单.md 吗？"）。与
 #: `agent_write._WRITE_KIND_TEXT` 同一个意思，但这里只留动词：主语是用户能看懂的文件名，
@@ -88,7 +92,7 @@ WRITE_KIND_VERBS = {
     "move": "移走",
 }
 
-#: 两个出口的措辞（与 `inline_surface` 那族确认条同一套：左边做、右边不做）。
+#: 两个出口的措辞（安全侧在左，主动作在右）。
 #: 「只」字是说给"这一次"用的：这条授权一次就到期，与审批卡那句「允许并记住 30 分钟」
 #: 是两个不同范围，不许共用一个"允许"（用户点完得知道自己同意了多大一片）。
 ALLOW_TEXT = "只允许这一次"
@@ -173,7 +177,13 @@ def write_confirm_copy(kind: str, *, tier: str = "", path: str = "") -> tuple[st
 
 @dataclass
 class _Pending:
-    """一次提问的簿记（工具线程与 GUI 线程之间唯一共享的可变结构）。"""
+    """一次提问的簿记（工具线程与 GUI 线程之间唯一共享的可变结构）。
+
+    **纯 Python**：一个 QWidget 都不许挂。工具线程正阻塞在 `ask()` 上，这份载荷就活在那
+    根线程的帧里；条子另存在 `WriteConfirmBridge._surfaces`（GUI 线程侧按 `token` 找回）。
+    条子一旦进了这里，工具线程的帧就是它的最后持有者之一：最后一次 Python 释放落在工具
+    线程上，QWidget 的 C++ 析构就随之落在那里（`pet/qt_delivery.py` 记的那族）。
+    """
 
     token: str
     tool: str
@@ -182,7 +192,6 @@ class _Pending:
     done: threading.Event = field(default_factory=threading.Event)
     answer: bool = False
     reason: str = ""
-    surface: object = None
 
 
 class WriteConfirmStrip(InlineConfirmStrip):
@@ -213,6 +222,7 @@ class WriteConfirmStrip(InlineConfirmStrip):
         self._gone = False
         self._allow_pressed = False
         self._host_layout = None
+        self._dock = None
 
         layout = self.layout()
         # 决策面**同一副骨架的同一份几何**（2026-11-22）：16/12 内距 + 8 行距，与
@@ -261,6 +271,7 @@ class WriteConfirmStrip(InlineConfirmStrip):
             self.path_label.setTextFormat(Qt.TextFormat.PlainText)
             self.path_label.setFont(_mono_font())
             self.path_label.setWordWrap(True)
+            self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             # 一段没有空格可断的路径在 `wordWrap` 下仍会报到 `minimumSizeHint`，把页面
             # 撑宽；横向策略取 `Ignored`：正文按**页面给的宽度**折行，不决定页面多宽。
             self.path_label.setSizePolicy(
@@ -287,6 +298,7 @@ class WriteConfirmStrip(InlineConfirmStrip):
         # 而审批卡上同一类按钮一直是键盘可达的——同一件事两套做法。
         self.confirm_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.confirm_button.installEventFilter(self)
+        self.setTabOrder(self.cancel_button, self.confirm_button)
 
         self.ask(str(title_text or ""))
 
@@ -302,17 +314,24 @@ class WriteConfirmStrip(InlineConfirmStrip):
         """
         if obj is self.confirm_button:
             if event.type() == QEvent.Type.MouseButtonPress:
-                if event.button() == Qt.MouseButton.LeftButton:
-                    self._allow_pressed = True
+                self._allow_pressed = (event.button() == Qt.MouseButton.LeftButton
+                                       and obj.rect().contains(event.position().toPoint()))
+            elif event.type() == QEvent.Type.MouseButtonRelease:
+                pressed, self._allow_pressed = self._allow_pressed, False
+                if (pressed and obj.isDown() and event.button() == Qt.MouseButton.LeftButton
+                        and obj.rect().contains(event.position().toPoint()) and self._on_page()):
+                    self._settle(True, "allowed")
+                    return True
+            elif event.type() in (QEvent.Type.Hide, QEvent.Type.UngrabMouse):
+                self._allow_pressed = False
             elif event.type() == QEvent.Type.KeyPress and event.key() in (
                     Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
                 # 键盘路径同一条判据：只有**焦点真的在这一颗上**时的按键才算，程序化
                 # `click()`（不经过事件）仍然骗不过去。按键在这里**消费掉**：否则回车会
                 # 继续冒泡到条子上，被当成"安全侧"的快捷键答成不允许。
-                if self.confirm_button.hasFocus():
-                    self._allow_pressed = True
-                    self.confirm()
-                    return True
+                if obj.hasFocus() and self._on_page() and not event.isAutoRepeat():
+                    self._settle(True, "allowed")
+                return True
         return False
 
     def _on_page(self) -> bool:
@@ -322,10 +341,7 @@ class WriteConfirmStrip(InlineConfirmStrip):
     # ---- 两个出口 --------------------------------------------------------
 
     def confirm(self) -> None:
-        """「只允许这一次」：必须一次真实鼠标按下，而且条还得真的在页上。"""
-        if not self._allow_pressed or not self._on_page():
-            return
-        self._settle(True, "allowed")
+        """基类的 clicked 也会由程序发出。只有 eventFilter 的完整输入手势可以授权。"""
 
     def cancel(self) -> None:
         """「不允许」/ `Esc` / 直接回车：一律回答不允许（默认方向永远是它）。"""
@@ -375,6 +391,9 @@ class WriteConfirmStrip(InlineConfirmStrip):
         if self._gone:
             return
         self._gone = True
+        if self._dock is not None:
+            self._dock.unmount("write-confirm", self)
+            self._dock = None
         self.dismiss()
         layout = self._host_layout
         if layout is not None:
@@ -414,6 +433,7 @@ def mount(panel, copy, confirm_text, on_decision, on_dismiss):
     watch_host = getattr(getattr(panel, "_pet_voice_watch", None), "watch_host", None)
     if callable(watch_host):
         watch_host(body)
+    previous_focus = body.window().focusWidget()
     strip = WriteConfirmStrip(copy, confirm_text=confirm_text, parent=body)
 
     def decided(allow, reason):
@@ -426,12 +446,17 @@ def mount(panel, copy, confirm_text, on_decision, on_dismiss):
 
     strip.settled.connect(decided)
     strip.taken_down.connect(gone)
-    strip.attach_to(layout)
-    if dock is not None:
+    if dock is None:
+        strip.attach_to(layout)
+    else:
+        strip._dock = dock
         # 决策宿主：条子站在输入框上方那一格（屏上永远看得见，不用把消息流拽到底）。
         # 建条时它已经 `ask()` 过了（`_open=True`），所以这里按"它现在开没开"同步，
         # 而不是硬把它藏起来——硬藏会让 `_on_page()` 判成"不在页上"，真实点击也不算数。
         dock.mount("write-confirm", strip, show=strip.is_open())
+        # ask() 在构造期间聚焦了取消键。新条被折叠时，焦点留在原来的可见操作上。
+        if not strip.isVisible() and previous_focus is not None and previous_focus.isVisible():
+            previous_focus.setFocus()
     _resync(panel)
     if dock is None:
         # 老路径（会话区最底部）：不滚过去，用户就看不见"有一条在等你点头"。
@@ -470,7 +495,9 @@ class WriteConfirmBridge(QObject):
         self._closed = False
         self._last_reason = ""
         self._asked_count = 0
-        self._surface = None
+        #: 这一次摆出来的条（GUI 线程侧唯一的持有者，键是 `_Pending.token`）。
+        self._surfaces = qt_delivery.SurfaceRegistry("write-confirm")
+        self._surface_token = ""
         # 线程亲和性：只有 GUI 线程上的实例才摆得出条（见模块文档第 2 条）。
         app = QApplication.instance()
         self._usable = bool(app is not None and app.thread() is QThread.currentThread())
@@ -536,9 +563,9 @@ class WriteConfirmBridge(QObject):
         """正在展示的确认面（页内条；没有就是 None；测试与探针读它）。
 
         名字沿用改前那一版（`dialog()`）：对外只是"这一次的确认面在哪"，形制换成页内条
-        之后调用点的语义没变。
+        之后调用点的语义没变。条子被销毁后 `destroyed` 会自动摘登记，这里拿到 `None`。
         """
-        return self._surface
+        return self._surfaces.get(self._surface_token)
 
     def last_reason(self) -> str:
         """上一次回答的原因码（``allowed`` / ``denied`` / ``escape`` / ``timeout`` / …）。"""
@@ -613,8 +640,9 @@ class WriteConfirmBridge(QObject):
             log.warning("写确认条建不出来（按不允许处理）", exc_info=True)
             self._finish(pending, False, "no_surface")
             return
-        pending.surface = strip
-        self._surface = strip
+        # 条只在 GUI 线程手里（`_surfaces`）；工具线程那份 `_Pending` 里一个引用都不留。
+        self._surfaces.track(pending.token, strip)
+        self._surface_token = pending.token
 
     def _on_decided(self, pending: _Pending, allow: bool, reason: str) -> None:
         if allow and not self._policy_allows():
@@ -645,7 +673,7 @@ class WriteConfirmBridge(QObject):
         self._forget_surface(pending)
 
     def _on_dismissed(self, pending: _Pending) -> None:
-        strip = pending.surface
+        strip = self._surfaces.get(pending.token)
         if strip is not None:
             try:
                 strip.take_down(pending.reason or "closed")
@@ -654,8 +682,9 @@ class WriteConfirmBridge(QObject):
         self._forget_surface(pending)
 
     def _forget_surface(self, pending: _Pending) -> None:
-        if self._surface is pending.surface:
-            self._surface = None
+        """只摘"当前展示"这一格；登记本身由条子的 `destroyed` 摘（GUI 线程）。"""
+        if self._surface_token == pending.token:
+            self._surface_token = ""
 
     # ---- 内部 ------------------------------------------------------------
 

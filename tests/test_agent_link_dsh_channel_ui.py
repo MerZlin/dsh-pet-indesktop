@@ -244,7 +244,11 @@ def test_port_in_use_reason_is_shown(qapp, profile):
 def test_disable_removes_endpoint_marker(qapp, profile):
     _write_endpoint(profile, 4321)
     assert (profile / dsh_channel.INFO_NAME).exists()
-    dialog = DshChannelDialog(profiles=lambda: [profile])
+    # 这一条只看"停用会不会擦掉端点描述"，不该真去连一个没人监听的端口：真客户端
+    # 的 connect 上限是 4s，而关窗收线只有 2s，等不到时会给同进程后面的用例留一根
+    # 同名线程（`test_close_stops_the_stream` 那条全局线程扫描就是这么偶尔红的）。
+    dialog = DshChannelDialog(profiles=lambda: [profile],
+                              client_factory=lambda *a, **k: _FakeClient([]))
     try:
         dialog._on_disable(profile)
         assert not (profile / dsh_channel.INFO_NAME).exists()

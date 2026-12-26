@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """一次性入场动效（P1）：**只动 opacity，不动 geometry**。
 
-## 为什么只有这一个函数，而且只有一处调用
+## 一次性表面过渡与事件光影分家
 
-这一层是 ops5.5 动效规范里唯一获准新增的运动：用户**刚发出**的那条气泡做一次
-120ms 的 opacity 0→1（`QEasingCurve.OutCubic`），结束即摘掉 `QGraphicsEffect`。
-其余表面一律不动，理由都不是审美取舍：
+这个函数只负责 120ms opacity 过渡：刚发出的用户气泡、页面、会话库、活动坞，以及首次揭示的交付收束和旁路问答。
+`QEasingCurve.OutCubic` 结束后立即摘掉 `QGraphicsEffect`。局部事件光影不住在这里，
+由 `impression.ImpressionClock` 直接 QPainter 绘制，并自动停表。以下表面仍不动：
 
 * 助手正文按 `chat.activity_view.STREAM_TEXT_INTERVAL_MS` 一拍重排一次（`_on_delta` /
   `on_view` → `append_text`），任何入场动画都会被每一拍重启，出现重影；
@@ -23,7 +23,7 @@
    opacity≈0 的空白气泡）。平台判据只有一个：`theme.system_animations_enabled()`。
 2. **时长只许写成 `theme.motion_ms(theme.MOTION_ENTER_MS)`**：不写字面量、不在这里
    再存一份常量，也不新增"退场/打断"档位（退场一律即时）。
-3. **结束即摘**：`finished` 里 `setGraphicsEffect(None)` 并丢引用，稳态零开销
+3. **结束即摘**：进入 `Stopped` 时 `setGraphicsEffect(None)` 并丢引用，稳态零开销
    （`QGraphicsOpacityEffect` 会让子树每帧走离屏合成，本仓量过外壳挂阴影的代价：
    0.26ms → 7.2ms，所以这种效果只许短时、小表面、用完即摘）。
 
@@ -51,28 +51,22 @@ def _still_alive(widget) -> bool:
 def fade_in(widget: QWidget, *, default_ms: int | None = None):
     """给一个控件做一次 opacity 0→1 的入场；返回动画对象（没做则 ``None``）。
 
-    没做的情况有三种，都返回 ``None``：控件被显式隐藏、系统要求减少动画（时长 0）、
-    或者同一控件上已有一次淡入在进行（那一次会被立刻置 1.0 收尾，不再叠加新的）。
+    控件已销毁、显式隐藏、时长为零或已有其他效果时返回 ``None``。
+    同一控件正在淡入时，立即撤下旧效果并返回 ``None``。
     """
     # 判据用 `isHidden()`（**显式**隐藏）而不是 `isVisible()`：刚插进布局的气泡在第一次
     # 布局结算之前 `isVisible()` 还是 False，用它当闸就等于"刚发出的那条永远不淡入"。
-    if widget is None or widget.isHidden():
-        return None
-    ms = theme.motion_ms(theme.MOTION_ENTER_MS if default_ms is None else default_ms)
-    if ms <= 0:
-        # 减少动画：连 effect 都不创建（否则第一帧会是一个几乎空白的气泡）。
+    if widget is None or not _still_alive(widget):
         return None
     running = getattr(widget, "_motion_fade", None)
     if running is not None:
-        try:
+        # 先结清旧效果。此时控件可能已隐藏，平台也可能刚切到减少动画。
+        if _still_alive(running):
             running.stop()
-        except RuntimeError:
-            pass
-        effect = widget.graphicsEffect()
-        if isinstance(effect, QGraphicsOpacityEffect):
-            effect.setOpacity(1.0)
-        widget.setGraphicsEffect(None)
         widget._motion_fade = None
+        return None
+    ms = fade_ms(default_ms)
+    if widget.isHidden() or ms <= 0 or widget.graphicsEffect() is not None:
         return None
     effect = QGraphicsOpacityEffect(widget)
     effect.setOpacity(0.0)
@@ -83,18 +77,16 @@ def fade_in(widget: QWidget, *, default_ms: int | None = None):
     animation.setEndValue(1.0)
     animation.setEasingCurve(QEasingCurve.Type.OutCubic)
 
-    def _settle(*_args) -> None:
-        # 先判活：动画中被隐藏 / 销毁时，控件可能已经没有 C++ 那一半了。
-        holder = widget
-        if not _still_alive(holder):
+    def _settle(state, _previous) -> None:
+        # stop() 不发 finished。自然结束和打断都经过 Stopped，只摘自己挂的效果。
+        if state != QPropertyAnimation.State.Stopped or not _still_alive(widget):
             return
-        try:
-            holder.setGraphicsEffect(None)
-        except RuntimeError:
-            return
-        holder._motion_fade = None
+        if getattr(widget, "_motion_fade", None) is animation:
+            widget._motion_fade = None
+            if widget.graphicsEffect() is effect:
+                widget.setGraphicsEffect(None)
 
-    animation.finished.connect(_settle)
+    animation.stateChanged.connect(_settle)
     widget._motion_fade = animation
     animation.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
     return animation

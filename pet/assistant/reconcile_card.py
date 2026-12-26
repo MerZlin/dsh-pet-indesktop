@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
+from .readonly_fact import WrappingFact
 
 #: 三种回答的线上值与中文说法（顺序就是下拉框顺序，默认最后一项=最保守）。
 RESOLVED_CHOICES = (
@@ -47,7 +48,8 @@ def _item_label(item: dict) -> str:
     target = str(item.get("target") or "")
     operation = str(item.get("operationId") or "")
     text = tool + (f" · {target}" if target else "")
-    return text + (f" · {operation}" if operation else "")
+    turn = str(item.get("turnId") or "")
+    return " · ".join(part for part in (text, operation, turn) if part)
 
 
 class ReconcileCard(QFrame):
@@ -60,6 +62,7 @@ class ReconcileCard(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._pending = tuple(dict(item) for item in pending)
         self._on_reconcile = on_reconcile
+        self._submitted_note = ""
         self._on_dismiss = on_dismiss
         #: P2 附项 A-⑤：核对之前先能**看到**这一轮到底做了什么（任务记录里那几条）。
         #: 没有这个入口时，卡片只能让用户自己去"看真实产物"——而产品手上就有那份记录。
@@ -69,13 +72,14 @@ class ReconcileCard(QFrame):
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(8)
 
-        self.title_label = QLabel(title or "这几步的结果还没核对", self)
+        self.title_label = WrappingFact(title or "请核对上次操作的结果", self)
         self.title_label.setObjectName("assistant-reconcile-title")
         self.title_label.setFont(theme.sans_font(theme.BODY_PX, QFont.Weight.DemiBold))
         self.title_label.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.title_label)
 
-        self.detail_label = QLabel(detail or self._default_detail(), self)
+        self.detail_label = WrappingFact(detail, self)
+        self.detail_label.setVisible(bool(detail))
         self.detail_label.setObjectName("assistant-reconcile-detail")
         self.detail_label.setWordWrap(True)
         self.detail_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -86,15 +90,21 @@ class ReconcileCard(QFrame):
 
         #: 每一件待核对的操作一行：用户要能看见"到底是哪几件"。
         self.item_labels: list[QLabel] = []
-        for item in self._pending:
-            label = QLabel("· " + _item_label(item), self)
+        for index, item in enumerate(self._pending):
+            prefix = "本次核对：" if index == 0 else "稍后核对："
+            label = WrappingFact(prefix + _item_label(item), self)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             label.setObjectName("assistant-reconcile-item")
             label.setWordWrap(True)
             label.setTextFormat(Qt.TextFormat.PlainText)
             layout.addWidget(label)
             self.item_labels.append(label)
 
+        self.guide = WrappingFact(
+            "请先查看实际结果。这里只记录你的说明，不会重放操作，也不算机器核验。", self)
+        layout.addWidget(self.guide)
         self.choice = QComboBox(self)
+        self.choice.setAccessibleName("本次操作的核对结果")
         self.choice.setObjectName("assistant-reconcile-choice")
         for value, text in RESOLVED_CHOICES:
             self.choice.addItem(text, value)
@@ -103,7 +113,12 @@ class ReconcileCard(QFrame):
             "你核对到的外部状态。产品只记录你的说法，不会替你验证，也不会因此重放这一步。")
         layout.addWidget(self.choice)
 
+        self.note_label = WrappingFact("核对说明（必填）", self)
+        layout.addWidget(self.note_label)
         self.note_edit = QLineEdit(self)
+        self.note_label.setBuddy(self.note_edit)
+        self.note_edit.setAccessibleName(self.note_label.text())
+        self.note_edit.setAccessibleDescription(self.guide.text())
         self.note_edit.setObjectName("assistant-reconcile-note")
         self.note_edit.setPlaceholderText("你核对到了什么（例如：输出文件在，大小 1.2 KB）")
         self.note_edit.setToolTip("没有说明的确认等于没有核对，所以这里必须写点什么。")
@@ -132,27 +147,22 @@ class ReconcileCard(QFrame):
         self.dismiss_button.setObjectName("assistant-reconcile-dismiss")
         self.dismiss_button.setAccessibleName("稍后再说")
         self.dismiss_button.clicked.connect(self._dismiss)
-        row.addWidget(self.confirm_button)
+        row.addStretch(1)
         row.addWidget(self.dismiss_button)
+        row.addWidget(self.confirm_button)
+        self.setTabOrder(self.note_edit, self.open_log_button)
+        self.setTabOrder(self.open_log_button, self.dismiss_button)
+        self.setTabOrder(self.dismiss_button, self.confirm_button)
         layout.addLayout(row)
-        self._actions_row = row
         self._refresh_actions()
 
     # ------------------------------------------------------------ 内部
-    def _default_detail(self) -> str:
-        count = len(self._pending)
-        return (
-            f"有 {count} 次调用在上一次结束时结果未知：它们**可能**已经动了外面的世界。"
-            "请先去看真实产物，再在这里记录你核对到的状态。"
-            "记录不会重放这些调用，也不会把它们算成「已验证」。"
-        )
-
     def _refresh_actions(self) -> None:
         has_note = bool(self.note_edit.text().strip())
         self.confirm_button.setEnabled(bool(self._pending) and has_note)
-        if not has_note:
-            self.confirm_button.setToolTip(
-                "请先写下你核对到了什么：没有说明的确认无法作为证据。")
+        hint = self.guide.text() if has_note else "请先写下你核对到了什么。"
+        self.confirm_button.setToolTip(hint)
+        self.confirm_button.setAccessibleDescription(hint)
 
     def _open_log(self) -> None:
         """跳任务记录（只读入口；核对本身仍然要用户自己写说明再提交）。"""
@@ -167,7 +177,9 @@ class ReconcileCard(QFrame):
         state = str(self.choice.currentData() or DEFAULT_RESOLVED)
         reconcile = self._on_reconcile
         if callable(reconcile):
-            reconcile(item, state, note)
+            self._submitted_note = note
+            if reconcile(item, state, note) is False:
+                self._submitted_note = ""
 
     def _dismiss(self) -> None:
         dismiss = self._on_dismiss
@@ -177,12 +189,19 @@ class ReconcileCard(QFrame):
     # ------------------------------------------------------------ 结果
     def show_result(self, text: str) -> None:
         """把卡换成结果行：记了什么、还剩什么。动作行整体撤掉。"""
+        self._pending = ()
         self.title_label.setText("核对已记录")
         self.detail_label.setText(str(text))
-        for label in self.item_labels:
-            label.setVisible(False)
+        self.detail_label.show()
+        self.guide.hide()
+        note = self._submitted_note
+        self.note_label.setVisible(bool(note))
+        self.note_label.setText(f"人工说明：{note}")
+        for label in self.item_labels[1:]:
+            label.hide()
         self.choice.setVisible(False)
         self.note_edit.setVisible(False)
         self.confirm_button.setVisible(False)
         self.dismiss_button.setText("知道了")
+        self.dismiss_button.setAccessibleName(self.dismiss_button.text())
         self._refresh_actions()

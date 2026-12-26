@@ -425,6 +425,15 @@ def test_a_declared_image_capability_puts_the_real_bytes_on_the_wire(tmp_path):
     assert base64.b64decode(url.split(",", 1)[1]) == PNG
     assert "没有**发给模型" not in "\n".join(
         event.get("text") or "" for event in _lines(proc))
+    statuses = [event.get("text") or "" for event in _lines(proc)
+                if event.get("type") == "status"]
+    planned = [text for text in statuses if "计划" in text]
+    assert planned, statuses
+    assert all("没有作为图片送出" not in text and "OCR" not in text
+               for text in planned), planned
+    accepted = [text for text in statuses if "已随本次请求提交" in text]
+    assert accepted, statuses
+    assert all("没有作为图片送出" not in text for text in accepted), accepted
 
 
 def test_an_undeclared_image_capability_keeps_every_image_byte_out(tmp_path):
@@ -453,3 +462,15 @@ def test_the_unsent_sentence_says_where_to_change_the_setting():
     assert sent != unsent
     assert "视觉路由" in unsent
     assert "没有" in unsent
+    from pet.assistant import image_degrade as degrade_mod
+
+    facts = {"count": 2, "refused": 0, "degraded": degrade_mod.DEGRADE_UNAVAILABLE,
+             "engine_note": "本机没有 OCR 模型"}
+    planned = agent_headless._image_transport_text(True, facts)
+    assert "计划" in planned and "没有作为图片送出" not in planned
+    assert planned == lane_mod.image_transport_notice(
+        2, True, degraded=degrade_mod.DEGRADE_UNAVAILABLE, engine_note="本机没有 OCR 模型")
+    submitted = agent_headless._image_transport_text(True, facts, submitted=True)
+    assert "已随本次请求提交" in submitted and "没有作为图片送出" not in submitted
+    failed = agent_headless._image_transport_text(True, facts, submitted=False)
+    assert "没有作为图片送出" in failed and "OCR" in failed

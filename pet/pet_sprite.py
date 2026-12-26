@@ -495,6 +495,7 @@ class PetSprite(QObject):
         # 见模块顶部 INTERACTION_* 常量：跨模块协调协议的唯一权威字段
         self.interaction_state = INTERACTION_NORMAL
         self.user_throw = False
+        self.floor_returning = False
         # 逐只显隐（M14 / PHASE4_DESIGN 4.1b）：False = 不绘制、不命中、不进
         # 位置 fanout（隐藏是"整只退出合成与交互面"，不是"变透明"）。默认 True。
         self._visible = True
@@ -2253,6 +2254,7 @@ class PetSprite(QObject):
         self._drag_spring_vel = QPointF(0.0, 0.0)
         self._spring_active = False
         self.user_throw = False
+        self.floor_returning = False
         self.interaction_state = INTERACTION_DRAG
 
     def on_move(self, pos: QPointF) -> None:

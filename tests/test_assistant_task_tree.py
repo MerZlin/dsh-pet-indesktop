@@ -32,6 +32,7 @@ import pytest  # noqa: E402
 pytest.importorskip("PySide6")
 
 _APP: list = []
+_PRODUCT_TURN_ID = "4129a7e1c8b34f6d9a0e2c7b8d1f5a63"
 
 
 def _qapp():
@@ -153,7 +154,7 @@ def test_a_refused_spawn_is_a_row_with_its_reason_not_a_silent_drop():
                            outcome="not_started", operation="op-refused")])
     assert len(rows) == 1, "被拒也要有一行：模型试过派出去这件事本身是事实"
     assert rows[0].status == "refused"
-    assert rows[0].status_text == "没能派出"
+    assert rows[0].status_text == "未派出"
     assert "already running" in rows[0].refusal
 
 
@@ -197,7 +198,7 @@ def test_two_children_are_ordered_by_the_row_that_made_them():
     assert tree.live_count(rows) == 1
     # 按「收尾」断言：终态词与展开区共用同一个说法（`STATUS_TEXT` 的注释里写了理由），
     # 这里钉的是用户读到的那一句，换词必须同步换这里。
-    assert tree.tree_line(rows) == "2 个子任务 · 1 进行中 · 1 已收尾"
+    assert tree.tree_line(rows) == "2 个子任务 · 1 进行中 · 1 已完成"
 
 
 def test_no_children_is_an_empty_tree_and_an_empty_line():
@@ -249,6 +250,47 @@ def _panel(rows=None, *, reader=None, on_cancel=None, parent_terminal=False, ref
     return host, panel
 
 
+@pytest.mark.parametrize("source", ["list", "read", "unknown", "legacy", "invalid"])
+def test_fish_tokens_in_activity_row_and_details(source):
+    from pet.harness_client.client import ChildTaskView, TaskInfo
+
+    usage = dict(inputTokens=12000, cachedInputTokens=9000, outputTokens=1200, reasoningTokens=800)
+    wire = dict(taskId="task:7-0001", parentTurnId="turn:t1", phase="settled",
+                result={"status": "committed"}, role={"roleId": "worker", "name": "力工"})
+    if source == "list":
+        wire.update(usage=usage, requestsUsed=4)
+    elif source == "unknown":
+        wire.update(usage=None, usageUnavailableReason="missing_usage")
+    elif source == "invalid":
+        wire.update(usage=dict(usage, outputTokens=False))
+    tree = _tree()
+    structured = tree.reconcile([TaskInfo.from_wire(wire)])
+    rows = tree.supplement(tree.fold([_spawn()]), structured=structured)
+    host, panel = _panel(rows)
+    try:
+        widget, = panel.row_widgets()
+        text = "输入 12k · 输出 1.2k"
+        if source == "list":
+            assert text not in widget.state_label.text()
+        reply = ChildTaskView.from_wire(dict(wire, usage=usage) if source == "read" else wire)
+        widget.bind_child_reader(lambda task_id: reply)
+        widget.toggle()
+        assert _wait(lambda: widget.child_view() is reply and
+                     (source != "read" or text in widget.detail_text()))
+        detail = widget.detail_text()
+        if source in ("list", "read"):
+            assert text in detail
+            assert reply.usage.cached_input_tokens == 9000 and reply.usage.reasoning_tokens == 800
+        else:
+            assert "输入" not in detail and "输出" not in detail
+            assert "missing_usage" not in detail and "inputTokens" not in detail
+            if source == "unknown":
+                assert reply.usage_unavailable_reason == "missing_usage"
+    finally:
+        host.close()
+        host.deleteLater()
+
+
 def test_the_panel_lists_one_row_per_child_and_carries_the_tree_line():
     tree = _tree()
     rows = tree.fold([_spawn(), _spawn("task:7-0002", operation="op-b")])
@@ -257,7 +299,7 @@ def test_the_panel_lists_one_row_per_child_and_carries_the_tree_line():
     assert len(panel.row_widgets()) == 2
     # 标题只有「子任务」+ 真实数量/运行数：不再把任务名全部枚举进标题
     assert panel.header_title() == "子任务"
-    assert panel.header_meta() == "2 个 · 2 个在跑", panel.header_meta()
+    assert panel.header_meta() == "2 个，2 个在跑", panel.header_meta()
     assert "最长 10 分" in panel.header.toolTip()
     row = panel.row_widgets()[0]
     # 行文字就是任务名本身：不再套一层「子任务(...)」
@@ -349,7 +391,7 @@ def test_a_child_that_has_not_reported_says_so_instead_of_showing_no_artifacts()
     widget = panel.row_widgets()[0]
     widget.toggle()
     # 整句一起钉：`child` / `收口` 是内部词，用户读的是「子任务」「收尾」。
-    assert "结果：还没回报（子任务还在跑，产物等它收尾后才存在）" in widget.detail_text(), (
+    assert "结果：等待子任务完成" in widget.detail_text(), (
         widget.detail_text())
 
 
@@ -363,7 +405,7 @@ def test_expand_without_a_reader_says_the_reader_is_missing():
     # 「未回报」是这一行的**必要状态**：写在行右侧的状态格里，不再拼进任务名
     assert "未回报" in widget.state_text(), widget.state_text()
     assert "子任务(" not in widget.text_label.text()
-    assert "没有读口" in detail or "还没回报" in detail
+    assert "暂时无法读取产物" in detail and "暂时无法查看工具调用" in detail
 
 
 # ---------------------------------------------------------------------------
@@ -467,7 +509,7 @@ def test_the_unreported_line_survives_a_terminal_parent():
     tree = _tree()
     rows = tree.fold([_spawn()], parent_terminal=True)
     host, panel = _panel(rows, parent_terminal=True)
-    assert "未回报" in panel.header_meta(), panel.header_meta()
+    assert "结果待确认" in panel.header_meta(), panel.header_meta()
     assert "未回报" in panel.row_widgets()[0].state_text()
     assert not panel.row_widgets()[0].cancel_button.isVisibleTo(panel), (
         "父回合都结束了，行上不许留一个停不掉的按钮")
@@ -567,7 +609,8 @@ def test_cancelling_from_a_row_stops_that_one_child_and_never_the_turn():
     stopped = []
 
     class _Turn:
-        turn_id = "turn:t1"
+        turn_id = _PRODUCT_TURN_ID
+        harness_turn_id = "turn:t1"
         identity = "identity"
 
         def cancel(self, **kwargs):            # pragma: no cover - 它不该被调用
@@ -645,14 +688,18 @@ def test_a_childs_approval_names_the_child_on_the_same_card_channel():
     # 是哪个 child 在问，写在卡上那一行来源里（同一个应答通道，不是第二套）
     assert card.info_label.text() == "来自子任务 task:7-0001", card.info_label.text()
     assert "task:7-0001" not in card.question_label.text(), card.question_label.text()
-    # 同一个通道 = 同一个应答出口：child 的审批也走父回合那条 `answer_detail`
-    from pet.assistant import harness_session as session_mod
-
+    # 同一个通道 = 同一个应答出口：child 的审批也走父回合那条异步应答（worker 调 turn.approve）
     answered = []
-    lane.answer_detail = lambda request_id, decision: (
-        answered.append((request_id, decision))
-        or session_mod.ApprovalAck(session_mod.APPROVAL_ACK_CONFIRMED))
+
+    class _Turn:
+        def approve(self, request_id, decision):
+            answered.append((request_id, decision))
+            return types.SimpleNamespace(resolved=True, late=False, audit_only=False)
+
+    lane.turn = _Turn()
     card.allow_button.click()
+    assert card.is_pending() and not card.is_resolved()
+    assert _wait(lambda: card.is_resolved()), card.hint_text()
     assert answered == [("req-1", "allow")], answered
     # 答完的卡**留在原处当证据**（`_sync_approval_card` 的"收尾的卡不摘"），所以这里判
     # "它已经收尾、不再是能再答一次的卡"，而不是"卡没了"：同一请求不会被摆出第二张。
@@ -740,3 +787,325 @@ def test_subtask_disclosure_has_one_summary_line_and_no_repeated_quota():
         assert all(not row.isVisible() and not row.is_expanded() for row in panel.row_widgets())
     finally:
         host.close()
+
+
+# ---------------------------------------------------------------------------
+# 7. 跨回合：后台（detached）child 留在坞里，并按**原父回合**续读
+# ---------------------------------------------------------------------------
+
+def _detached_info(task_id="task:7-0001", *, phase="running", result=None,
+                   detached=True):
+    """一行 `task.list` 的结构化事实（走真的 `TaskInfo.from_wire`）。"""
+    from pet.harness_client.client import TaskInfo
+
+    payload = {
+        "taskId": task_id,
+        "parentTurnId": "turn:t1",
+        "childSessionId": "session:child",
+        "workspaceMode": "shared",
+        "phase": phase,
+        "reservedRequests": 3,
+        "lastProgress": None,
+        "result": result,
+        "detached": detached,
+    }
+    return TaskInfo.from_wire(payload)
+
+
+class _OwnedClient:
+    """`task.list` / `task.read` 的最小服务端：**按父回合核对所有权**，越权就拒。
+
+    真服务端起这棵树（`task.list` 拿 parentTurnId + parentSessionId 核所有权）也是这条
+    规矩：拿新回合的身份去读老回合的 child，一律 `-32042 not_your_child`。
+    """
+
+    def __init__(self, children, identity_of):
+        self.children = {turn: list(rows) for turn, rows in children.items()}
+        self.identity_of = identity_of
+        self.lists: list = []
+        self.reads: list = []
+
+    def _owns(self, identity, turn_id):
+        if self.identity_of(turn_id) != identity:
+            raise RuntimeError("not_your_child（-32042）")
+
+    def list_tasks(self, identity, *, turn_id=""):
+        from types import SimpleNamespace
+
+        self.lists.append((identity, turn_id))
+        self._owns(identity, turn_id)
+        return SimpleNamespace(children=tuple(self.children.get(turn_id, ())))
+
+    def read_child(self, identity, task_id, *, turn_id=""):
+        from types import SimpleNamespace
+
+        self.reads.append((identity, task_id, turn_id))
+        self._owns(identity, turn_id)
+        return SimpleNamespace(task_id=task_id, parent_turn_id=turn_id)
+
+
+class _Turn:
+    def __init__(self, turn_id, identity):
+        self.turn_id = _PRODUCT_TURN_ID
+        self.harness_turn_id = turn_id
+        self.identity = identity
+
+
+def _wait(predicate, budget=10.0):
+    """真事件循环 + 宽预算轮询：列表读取是**后台**的，答案要等它回来。"""
+    from tests.assistant_qt_support import wait_for_qt
+
+    return wait_for_qt(predicate, budget)
+
+
+def _wait_task_read(lane, turn_id):
+    """等到这一回合的后台列表读取落地（缓存里有它、并且没有在飞的读取）。"""
+    return _wait(lambda: turn_id in lane._task_lists and not lane._task_read_busy)
+
+
+def test_a_detached_child_stays_in_the_dock_and_is_read_by_its_original_parent():
+    """父回合结束后，后台 child 仍在坞里、状态跟着引擎走，并且**按原父身份**续读。
+
+    修前两处断在这里：`_task_list_rows` 只问当前回合，老回合的 child 再也不刷新（行上永远
+    停在"在跑"）；`_child_parent` 又用**当前回合**把原父身份覆盖掉，于是这一行连读都读不
+    到（服务端按所有权拒）。普通 child 不享受这条例外，仍按终态规则收口。
+    """
+    import types
+
+    _qapp()
+    panel, _body, _layout = _fake_panel()
+    lane = _lane(panel)
+    # 列表读取现在走后台（帧里不再有同步 RPC）。这条用例要观察"每一帧都真的换了答案"，
+    # 把合并窗收紧到 0：帧一来就允许再问一次，与修前"每帧一次"的观测口径一致。
+    lane._task_read_interval = 0.0
+    owners = {"turn:t1": "id1", "turn:t2": "id2"}
+    client = _OwnedClient(
+        {"turn:t1": [_detached_info(),
+                     _detached_info("task:7-0002", detached=False)],
+         "turn:t2": []},
+        owners.get)
+    lane.assistant = lambda: types.SimpleNamespace(client=lambda: client)
+
+    lane.turn = _Turn("turn:t1", "id1")
+    lane._sync_task_tree(types.SimpleNamespace(
+        tools=(_spawn(), _spawn("task:7-0002", operation="op-spawn-2")),
+        turn_id="turn:t1", is_terminal=False))
+    assert _wait_task_read(lane, "turn:t1"), client.lists
+    assert sorted(row.task_id for row in lane._task_rows.values()) == [
+        "task:7-0001", "task:7-0002"]
+
+    # 父回合收尾：后台活照旧在跑，普通 child 按既有规则变成「未回报」。
+    lane._sync_task_tree(types.SimpleNamespace(
+        tools=(_spawn(), _spawn("task:7-0002", operation="op-spawn-2")),
+        turn_id="turn:t1", is_terminal=True))
+    assert _wait(lambda: not lane._task_read_busy)
+    by_id = {row.task_id: row for row in lane._task_rows.values()}
+    assert by_id["task:7-0001"].status == "running"
+    assert by_id["task:7-0002"].status == "unreported"
+
+    # 下一回合开始。
+    lane.turn = _Turn("turn:t2", "id2")
+    lane._sync_task_tree(types.SimpleNamespace(
+        tools=(), turn_id="turn:t2", is_terminal=False))
+    assert _wait_task_read(lane, "turn:t1"), client.lists
+
+    block = lane._task_tree
+    assert block is not None, "跨回合之后整块被收起了"
+    rows = {row.task_id: row for row in block.rows()}
+    assert "task:7-0001" in rows, "后台 child 跨回合后从坞里消失了"
+    assert rows["task:7-0001"].detached and rows["task:7-0001"].status == "running"
+    assert "后台" in rows["task:7-0001"].line_text
+
+    # 读：拿**原父回合**问，不拿当前回合去撞服务端的所有权检查。
+    view = lane._read_child_task("task:7-0001")
+    assert view.parent_turn_id == "turn:t1", view
+    assert client.reads[-1] == ("id1", "task:7-0001", "turn:t1"), client.reads
+
+    # 引擎那边它收尾了：下一帧就该读到这个结局（不是永远停在"在跑"）。
+    client.children["turn:t1"] = [_detached_info(
+        phase="settled", result={"status": "committed", "resultRevision": 4})]
+    lane._sync_task_tree(types.SimpleNamespace(
+        tools=(), turn_id="turn:t2", is_terminal=False))
+    assert _wait(lambda: "task:7-0001" in {
+        row.task_id for row in lane._task_tree.rows()
+        if row.status == "committed"}), [row.status for row in lane._task_tree.rows()]
+    settled = {row.task_id: row for row in lane._task_tree.rows()}["task:7-0001"]
+    assert settled.status == "committed", settled.status
+    _ = panel
+
+
+def test_a_list_that_cannot_be_read_keeps_the_known_rows_offthread():
+    """读不到列表 ≠ 没有子任务：后台那次读取失败，这一帧照旧显示已知行、坞不许收起。"""
+    import types
+
+    _qapp()
+    panel, _body, _layout = _fake_panel()
+    lane = _lane(panel)
+
+    class _Client:
+        def list_tasks(self, *args, **kwargs):
+            raise RuntimeError("not_your_child（-32042）")
+
+    lane.turn = _Turn("turn:t1", "id1")
+    lane.assistant = lambda: types.SimpleNamespace(client=lambda: _Client())
+    lane._sync_task_tree(types.SimpleNamespace(
+        tools=(_spawn(),), turn_id="turn:t1", is_terminal=False))
+    assert _wait(lambda: lane._task_read_retry), "失败要被记下来（下一帧重试），不许静默"
+    rows = {row.task_id: row for row in lane._task_rows.values()}
+    assert rows["task:7-0001"].status in ("spawned", "running"), rows
+    assert lane._task_tree is not None, "读不到列表被当成了「没有 child」"
+    _ = panel
+
+
+def test_a_list_read_in_flight_cannot_roll_back_a_newer_frame_fact():
+    """读取在飞期间父回合又报了一条 `task.read`：那一条以**当前帧**为准。
+
+    修前是帧内同步 RPC，列表永远不旧于这一帧；改后台读取之后，答案可能在派发之后才回来，
+    那一条 child 的"在跑"就不许盖掉这一帧刚说过的"已交付"。
+    """
+    import threading
+    import types
+
+    _qapp()
+    panel, _body, _layout = _fake_panel()
+    lane = _lane(panel)
+    lane._task_read_interval = 0.0
+    entered, release = threading.Event(), threading.Event()
+
+    class _Client:
+        def __init__(self):
+            self.calls = 0
+
+        def list_tasks(self, identity, *, turn_id=""):
+            self.calls += 1
+            if self.calls == 1:
+                entered.set()
+                assert release.wait(10)
+                return types.SimpleNamespace(children=(_detached_info(),))
+            raise RuntimeError("连接断了")
+
+    client = _Client()
+    lane.turn = _Turn("turn:t1", "id1")
+    lane.assistant = lambda: types.SimpleNamespace(client=lambda: client)
+    spawn = _spawn()
+    lane._sync_task_tree(types.SimpleNamespace(
+        tools=(spawn,), turn_id="turn:t1", is_terminal=False))
+    assert entered.wait(10), "后台读取没有进 `task.list`"
+    lane._sync_task_tree(types.SimpleNamespace(
+        tools=(spawn, _row("task.read", "task task:7-0001: committed",
+                           operation="op-read")),
+        turn_id="turn:t1", is_terminal=False))
+    assert {row.status for row in lane._task_rows.values()} == {"committed"}
+
+    release.set()
+    assert _wait(lambda: "turn:t1" in lane._task_lists and not lane._task_read_busy)
+    assert {row.status for row in lane._task_rows.values()} == {"committed"}, (
+        "迟到的列表把这一帧的事实改口了")
+    _ = panel
+
+
+def test_a_child_known_only_from_the_list_keeps_its_birth_turn_identity():
+    """没有逐项 `task.spawn` 的 child（重启前派的 / 批量派出）只从列表里认识：
+
+    它的原父回合是**那份列表自己那一回合**，不是当前视图的回合——拿当前回合去顶，换回合
+    之后这条后台活就再也读不到（服务端按所有权拒 `-32042`）。
+    """
+    import types
+
+    _qapp()
+    panel, _body, _layout = _fake_panel()
+    lane = _lane(panel)
+    lane._task_read_interval = 0.0
+    owners = {"turn:t1": "id1", "turn:t2": "id2"}
+    client = _OwnedClient(
+        {"turn:t1": [_detached_info("task:7-0009")], "turn:t2": []}, owners.get)
+    lane.assistant = lambda: types.SimpleNamespace(client=lambda: client)
+
+    lane.turn = _Turn("turn:t1", "id1")
+    lane._sync_task_tree(types.SimpleNamespace(tools=(), turn_id="turn:t1", is_terminal=False))
+    assert _wait(lambda: lane._task_tree is not None and lane._task_tree.rows()), client.lists
+    assert lane._child_parents["task:7-0009"] == ("id1", "turn:t1"), lane._child_parents
+
+    lane.turn = _Turn("turn:t2", "id2")
+    lane._sync_task_tree(types.SimpleNamespace(tools=(), turn_id="turn:t2", is_terminal=False))
+    assert _wait(lambda: ("id1", "turn:t1") in client.lists), client.lists
+    assert "task:7-0009" in {row.task_id for row in lane._task_tree.rows()}
+    _ = panel
+
+
+def test_a_late_view_of_an_older_turn_reads_with_that_turns_identity():
+    """view 是旧回合 T1、当前活回合已经是 T2：T1 的 spawn-only child 仍要按 T1 的身份读。
+
+    修前 `_child_parent` 拿**当前回合**（T2）的身份当出生身份，`parent_of` 只能记下
+    `(None, T1)`；`_task_read_turns` 随后永远跳过身份为空的回合，这条后台活再也不会刷新。
+    身份只能来自 T1 自己（这里是 view 的 session/branch），不许拿 T2 顶。
+    """
+    import types
+
+    _qapp()
+    panel, _body, _layout = _fake_panel()
+    lane = _lane(panel)
+    lane._task_read_interval = 0.0
+    from pet.harness_client import SessionIdentity
+
+    panel.config = None
+    old = SessionIdentity('profile:test', 'backend:test', 'session:old', 'branch:main')
+    live = SessionIdentity('profile:test', 'backend:test', 'session:live', 'branch:fork')
+    owners = {'turn:t1': old, 'turn:t2': live}
+    client = _OwnedClient({'turn:t1': [], 'turn:t2': []}, owners.get)
+    asked_identities = []
+    lane._assistant = types.SimpleNamespace(
+        _client=client, client=lambda: client, profile_id=old.profile_id, backend_id=old.backend_id,
+        identity=lambda *args, **kwargs: asked_identities.append((args, kwargs)))
+    lane.turn = _Turn('turn:t2', live)
+    view = types.SimpleNamespace(
+        tools=(_spawn(),), turn_id="turn:t1",
+        session_id="session:old", branch_id="branch:main", is_terminal=False)
+    lane._sync_task_tree(view)
+
+    assert _wait(lambda: (old, 'turn:t1') in client.lists), client.lists
+    assert asked_identities == []
+    assert lane._child_parents['task:7-0001'] == (old, 'turn:t1'), lane._child_parents
+    _ = panel
+
+
+def test_a_new_child_shows_on_the_same_frame_even_with_an_older_turns_list_cached():
+    """老回合的列表已经在缓存里时，这一帧刚派出的 child 也要**当帧**出现（不等列表）。"""
+    import types
+
+    _qapp()
+    panel, _body, _layout = _fake_panel()
+    lane = _lane(panel)
+    lane._task_read_interval = 0.0
+    owners = {"turn:t1": "id1", "turn:t2": "id2"}
+    client = _OwnedClient(
+        {"turn:t1": [_detached_info()], "turn:t2": []}, owners.get)
+    lane.assistant = lambda: types.SimpleNamespace(client=lambda: client)
+
+    lane.turn = _Turn("turn:t1", "id1")
+    lane._sync_task_tree(types.SimpleNamespace(
+        tools=(_spawn(),), turn_id="turn:t1", is_terminal=False))
+    assert _wait_task_read(lane, "turn:t1"), client.lists
+
+    lane.turn = _Turn("turn:t2", "id2")
+    lane._sync_task_tree(types.SimpleNamespace(tools=(), turn_id="turn:t2", is_terminal=False))
+    assert _wait_task_read(lane, "turn:t2"), client.lists
+
+    lane._sync_task_tree(types.SimpleNamespace(
+        tools=(_row(
+            "task.spawn",
+            "child task:7-0002 is spawned (3 request(s) reserved, 600000 ms wall clock, "
+            "300000 ms tool time)",
+            operation="op-spawn-2", turn="turn:t2"),),
+        turn_id="turn:t2", is_terminal=False))
+    ids = {row.task_id for row in lane._task_tree.rows()}
+    assert {"task:7-0001", "task:7-0002"} <= ids, ids
+    _ = panel
+
+
+def test_shared_status_words_use_the_same_running_and_completed_labels():
+    from pet.assistant import jobs_ui, task_tree
+    from pet.assistant.status_words import status_word
+
+    assert jobs_ui.STATUS_LABELS["running"] == status_word("running") == "进行中"
+    assert task_tree.STATUS_TEXT["settled"] == status_word("settled") == "已完成"

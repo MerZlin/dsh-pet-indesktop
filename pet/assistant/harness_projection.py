@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Mapping
 
 from . import artifacts as artifacts_mod
@@ -85,7 +85,8 @@ PROGRESS_RUNNING = "running"
 PROGRESS_ENDED = "ended"
 
 # ---------------------------------------------------------------- 交付 / 核验
-#: 交付口径（W9-UX / Astra 裁决 6）：`terminal_state` 只说四态，界面要说"交出了什么"。
+#: 交付口径（W9-UX / Astra 裁决 6）：`terminal_state` 说的是五态之一（`TERMINAL_STATES`，
+#: 含第五态 `delivered_unverified`），界面要说"交出了什么"。
 DELIVERY_ANSWERED = "answered"
 DELIVERY_DELIVERED = "delivered"
 DELIVERY_FAILED = "failed"
@@ -161,8 +162,9 @@ PLAN_STATUS_PENDING = "pending"
 PLAN_STATUS_IN_PROGRESS = "in_progress"
 PLAN_STATUS_COMPLETED = "completed"
 PLAN_STATUSES = (PLAN_STATUS_PENDING, PLAN_STATUS_IN_PROGRESS, PLAN_STATUS_COMPLETED)
-PLAN_MAX_ITEMS = 50
-PLAN_ITEM_MAX_CHARS = 400
+#: 计划的界**不在这里**：`plan.update` 的答案带 `limits`（maxItems / maxItemChars /
+#: maxIdChars），由引擎声明、产品照读（见 `parse_plan_snapshot`）。抄一份 50/400 到产品里，
+#: H 一改界这里就按旧界拒（或接受）计划，而且两边都不会红。
 
 LINE_BREAK = "\n"
 
@@ -207,6 +209,10 @@ class PlanSnapshot:
     event_id: str = ""
     sequence: int = 0
     error: str = ""
+    #: 引擎在这份快照里声明的界（原样，引擎拼写：maxItems / maxItemChars / maxIdChars）。
+    #: `None` = 旧引擎没声明——**不是**"用当前数字"，读的人不许替它补。
+    limits: dict | None = None
+    turn_id: str = ""
 
     @property
     def ok(self) -> bool:
@@ -267,10 +273,30 @@ class PlanSnapshot:
             "counts": self.counts(),
             "completion": self.completion(),
             "completionBasis": self.basis(),
+            "limits": self.limits,
             "eventId": self.event_id,
             "sequence": int(self.sequence or 0),
             "error": self.error,
         }
+
+
+def _plan_limits(raw):
+    """引擎声明的界 → `(dict | None, 问题)`；`(None, "")` = 旧引擎没声明（**不猜**）。
+
+    形状与 H 的 `PlanLimits` 逐字对齐（camelCase 三整数）。声明了却读不懂是**坏快照**，
+    不是"没声明"——把前者当后者，坏数据就会被当成一份没有界的计划画出来。
+    """
+    if raw is None:
+        return None, ""
+    if not isinstance(raw, dict):
+        return None, "这份计划的 limits 不是对象"
+    limits = {}
+    for wire in ("maxItems", "maxItemChars", "maxIdChars"):
+        value = raw.get(wire)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            return None, f"这份计划的 limits.{wire} 不是正整数"
+        limits[wire] = value
+    return limits, ""
 
 
 def parse_plan_snapshot(text, *, event_id: str = "", sequence: int = 0):
@@ -296,8 +322,11 @@ def parse_plan_snapshot(text, *, event_id: str = "", sequence: int = 0):
     if not isinstance(value, dict) or not isinstance(value.get("items"), list):
         return fail("这条计划记录的输出没有 items 数组")
     items = []
-    if len(value["items"]) > PLAN_MAX_ITEMS:
-        return fail(f"计划项超过 {PLAN_MAX_ITEMS} 条")
+    limits, problem = _plan_limits(value.get("limits"))
+    if problem:
+        return fail(problem)
+    if limits is not None and len(value["items"]) > limits["maxItems"]:
+        return fail(f"计划项超过引擎声明的 {limits['maxItems']} 条")
     for position, entry in enumerate(value["items"]):
         if not isinstance(entry, dict):
             return fail(f"第 {position + 1} 项不是对象")
@@ -307,8 +336,8 @@ def parse_plan_snapshot(text, *, event_id: str = "", sequence: int = 0):
         text_value = str(entry.get("text") or "").strip()
         if not text_value:
             return fail(f"第 {position + 1} 项没有文本")
-        if len(text_value) > PLAN_ITEM_MAX_CHARS:
-            return fail(f"第 {position + 1} 项文本超过 {PLAN_ITEM_MAX_CHARS} 字")
+        if limits is not None and len(text_value) > limits["maxItemChars"]:
+            return fail(f"第 {position + 1} 项文本超过引擎声明的 {limits['maxItemChars']} 字")
         items.append(PlanItem(
             id=str(entry.get("id") or position + 1),
             text=text_value,
@@ -319,6 +348,7 @@ def parse_plan_snapshot(text, *, event_id: str = "", sequence: int = 0):
         event_id=str(event_id or ""),
         sequence=int(sequence or 0),
         error="",
+        limits=limits,
     )
 
 
@@ -387,7 +417,7 @@ HARNESS_REASON_MAP = {
     # 只有思考没有正文、又撞上输出上限：用户看到的现象与"被截断"是同一件事
     # （没有可读的答案），产品侧最近的档就是 `turn_output_truncated`。
     "reasoning_only_no_text": reason.REASON_OUTPUT_TRUNCATED,
-    # 收尾阶段超时：这一轮**没有**交出答案，说"按已有资料收尾"是假话。
+    # 产品码保留既有失败分类；Harness 的可见细分由 _summary 读取原始原因。
     "finalization_timeout": reason.REASON_FAILED,
     "provider_error": reason.REASON_FAILED,
     "empty_response": reason.REASON_FAILED,
@@ -396,10 +426,13 @@ HARNESS_REASON_MAP = {
     # 判据判过、不成立 ≠ 没人判过（D4.5-A8）。后者落到"这一轮没做成"就是假失败：
     # 用户的回答从没被检查过，说它失败等于替一个不存在的判据下结论。
     "verification_inconclusive": reason.REASON_VERIFICATION_INCONCLUSIVE,
-    # 第五终态的唯一允许码（W30-N07）：**没人判过**这一族的产品码就是它。终态本身是
-    # 独立的第五值（`delivered_unverified`），产品四值里没有诚实的一档可落，所以原因码
-    # 走"没人判定过"，措辞与配色由终态另给（`terminal_report.delivered_unverified_*`）。
-    "delivered_without_criteria": reason.REASON_VERIFICATION_INCONCLUSIVE,
+    # 第五终态的唯一允许码（W30-N07）：**提交里没有判据**——不是"判据给不出结论"，
+    # 是一开始就没有判据，所以它有自己的产品码。与上面那一格共用一个码的后果是
+    # 落盘的 `reasonCodes` 解释不了终态（同一个码一会儿 `failed`、一会儿
+    # `delivered_unverified`），而这两档用户要做的事不同：那一档该去查验证器/环境，
+    # 这一档就是"这一轮没人判过"。措辞只有一句（`terminal_report._TEXTS`，与第五态
+    # 的状态行同一个常量），终端口径仍由 `delivered_unverified_*` 给。
+    "delivered_without_criteria": reason.REASON_DELIVERED_WITHOUT_CRITERIA,
     "tool_policy_denied": reason.REASON_TOOL_DENIED,
     # 超窗装不下（D4.5-A9）：与"这一轮没做成"分开说——用户要改的是窗口/任务长度/附件，
     # 而且这一轮**真的交付了**已经成立的部分（`partialResultsRef`）。
@@ -422,15 +455,32 @@ HARNESS_REASON_MAP = {
     # 没人能证明静止），映射成"用户停下"会把"进程被杀"说成"你要我停的"，
     # 所以只保留"还有未完成项"这一档；谁按的停止由 `user_cancelled` 自己说。
     "quiescence_pending": reason.REASON_PENDING_PLAN,
-    "budget_tokens": reason.REASON_FAILED,
+    "budget_tokens": reason.REASON_SPEND_EXHAUSTED,
     "budget_wall_clock": reason.REASON_TIME_EXHAUSTED,
-    "budget_cost": reason.REASON_FAILED,
-    "budget_user_limit": reason.REASON_FAILED,
-    "budget_repeat_fingerprint": reason.REASON_ROUNDS_EXHAUSTED,
-    "budget_consecutive_failures": reason.REASON_TOOL_FAILED,
-    "budget_no_effective_progress": reason.REASON_PENDING_PLAN,
-    "budget_tool_resources": reason.REASON_TIME_EXHAUSTED,
+    "budget_cost": reason.REASON_SPEND_EXHAUSTED,
+    "budget_user_limit": reason.REASON_SPEND_EXHAUSTED,
+    "budget_parent_exhausted": reason.REASON_PARENT_BUDGET_EXHAUSTED,
+    # 形状上限那三个原始码（`crates/pet-loop/src/progress.rs`）各走自己那一格。修前它们
+    # 折叠进「轮数上限」/「还有未完成项」/「N 个工具失败」，三条都不是 Harness 判停的
+    # 理由：`contracts/budget.md` §7 写明没有轮数硬线（`productRoundCap` 结构上只能是
+    # null），§2 写明 `effective_progress` 数的是**停滞**不是成功，§5 的连续失败是
+    # **按分类**计的。一句话说错，用户就会去改一个不存在的设置。
+    "budget_repeat_fingerprint": reason.REASON_REPEAT_FINGERPRINT,
+    "budget_consecutive_failures": reason.REASON_CONSECUTIVE_FAILURES,
+    "budget_no_effective_progress": reason.REASON_NO_PROGRESS,
+    # 并发上界（契约 §6.5）：表现为"排队/拒绝新调用"，一秒墙钟都没花，不能说"到时间了"。
+    "budget_tool_resources": reason.REASON_TOOL_RESOURCES,
 }
+
+HARNESS_TERMINAL_SUMMARIES = {
+    "finalization_timeout": "最后一步超时，没能说完",
+    "system_timeout": "等待超时，这一轮已停下",
+    "provider_error": "模型服务商未能正常响应",
+    "budget_user_limit": "这一轮的请求次数已达上限",
+    "budget_tokens": "这一轮的 token 已达上限",
+}
+HARNESS_TIMEOUT_CODES = ("finalization_timeout", "provider_error")
+ARTIFACTS_VERIFIED_NOTE = "产物已核对"
 
 #: 终态 → 产品四值 `OUTCOMES`（`pet.assistant.turn_journal`）。预算耗尽在产品
 #: 侧没有独立一档：它是"没做成"，用原因码说清是哪一种预算，而不是新造结局。
@@ -451,6 +501,10 @@ OUTCOME_BY_TERMINAL = {
 #:
 #: 第五态映射成 **job 自己的中性终止状态**（不是 `done`、不是 `failed`）：漏映射会
 #: 落到 `job_view()` 的缺省 `STATUS_FAILED`，界面随即把"已答复、未核验"染成失败红。
+#:
+#: 这张表只说**终态**这一格；"`failed` 终态里有一档不是失败"的那个例外在
+#: :meth:`Projection._job_status`（`failed · verification_inconclusive` 借同一个中性
+#: 状态），不在这里按终态另开一行——那样会让 `failed` 这一格自相矛盾。
 JOB_STATUS_BY_TERMINAL = {
     TERMINAL_COMPLETED: jobs_mod.STATUS_DONE,
     TERMINAL_FAILED: jobs_mod.STATUS_FAILED,
@@ -586,11 +640,78 @@ def _as_int(value):
     return None
 
 
+def specific_terminal_summary(terminal: str, primary: str, entries, verification: str = "", *,
+                              body: str | None = None) -> str:
+    """Precise Harness conclusion; empty when the shared product wording is sufficient."""
+    if terminal == TERMINAL_BUDGET:
+        limit = terminal_report.budget_limit_for(primary)
+        if not limit:
+            return ""
+        if primary == reason.REASON_SPEND_EXHAUSTED:
+            for entry in entries:
+                if entry.get("code") in ("budget_user_limit", "budget_tokens"):
+                    limit = HARNESS_TERMINAL_SUMMARIES[entry["code"]]
+                    break
+        return terminal_report.budget_summary(limit, has_answer=body is None or bool(body.strip()))
+    if terminal == TERMINAL_CANCELLED:
+        eligible = ("system_timeout",)
+    elif terminal == TERMINAL_FAILED and primary in (
+        reason.REASON_FAILED, reason.REASON_OUTPUT_TRUNCATED,
+    ):
+        eligible = HARNESS_TIMEOUT_CODES
+    else:
+        return ""
+    for entry in entries:
+        code = entry.get("code")
+        if code not in eligible:
+            continue
+        text = HARNESS_TERMINAL_SUMMARIES[code]
+        if code == "provider_error":
+            detail = str(entry.get("detail") or "").lower()
+            if any(hint in detail for hint in ("timeout", "timed out", "request cap")):
+                text += "，请求超时"
+            elif detail and verification != VERIFICATION_VERIFIED:
+                continue  # Non-timeout provider errors keep their existing recovery behavior.
+        if code in HARNESS_TIMEOUT_CODES and verification == VERIFICATION_VERIFIED:
+            text += f" · {ARTIFACTS_VERIFIED_NOTE}"
+        return text
+    return ""
+
+
+def delivery_has_empty_body(events, turn_id: str, terminal_sequence: int) -> bool:
+    for event in reversed(events):
+        if (event.category == CATEGORY_DELIVERY and event.identity.turn_id == turn_id
+                and event.sequence < terminal_sequence):
+            ref = event.payload.get("contentRef")
+            return isinstance(ref, Mapping) and _as_int(ref.get("totalBytes")) == 0
+    return False
+
+
+def terminal_reason_details(entries) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(str(entry["detail"]) for entry in entries if entry.get("detail")))
+
+
+def terminal_independently_verified(events, turn_id: str, sequence: int, verification_id) -> bool:
+    """Trust only evidence for the terminal's own verification, before settlement."""
+    if not verification_id:
+        return False
+    for event in reversed(events):
+        if (event.category == CATEGORY_VERIFICATION
+                and event.identity.turn_id == turn_id
+                and event.sequence < sequence
+                and event.payload.get("verificationId") == verification_id):
+            return (event.payload.get("verdict") == VERIFICATION_VERIFIED
+                    and event.payload.get("verifierIndependence") in {"separate_process", "separate_host"})
+    return False
+
+
 def product_reason_codes(harness_codes) -> tuple[str, ...]:
     """Harness 原因码数组 → 产品原因码（主码在前，其余按首次出现去重保序）。
 
     主码用 `terminal_reason.pick()` 挑（那是产品唯一的裁决顺序），因此面板、
     job、气泡不会对"这一轮主要是被哪件事定性的"给出两种答案。
+    修复前录下的回合只认 `provider_error` 下的完整父预算拒绝原文；新回合直接走
+    `budget_parent_exhausted`。这只改变产品码，不改变原封套或终态。
     """
     raw = []
     mapped = []
@@ -598,6 +719,10 @@ def product_reason_codes(harness_codes) -> tuple[str, ...]:
         code = str((entry or {}).get("code") or "") if isinstance(entry, dict) else str(entry or "")
         if code:
             raw.append(code)
+        if (code == "provider_error" and isinstance(entry, dict)
+                and entry.get("detail") == "RequestRejected: parent budget: the task budget is spent: "
+                "1 more request(s) were wanted, 0 left in the pool"):
+            code = "budget_parent_exhausted"
         product = HARNESS_REASON_MAP.get(code)
         if product and product not in mapped:
             mapped.append(product)
@@ -923,6 +1048,9 @@ class ToolRow:
     #: 来源只有 durable 事实（`pet-tool-artifacts-v1` 的 added+modified，或写类工具那次
     #: 调用自己的 `target.normalizedTarget`），判据在 `artifacts.facts_for`，**不扫工作区**。
     artifacts: tuple[artifacts_mod.ArtifactFact, ...] = ()
+    #: `payloadToolCall.argumentsRef.preview` 的截断预览（有界文本，非完整参数体）：
+    #: `task.spawn` 的 `normalizedTarget` 是会话地址，任务原话只在参数预览里。
+    arguments_preview: str = ""
 
     @property
     def label(self) -> str:
@@ -1167,7 +1295,8 @@ class RecoveryOffer:
     弹恢复卡，而卡的标题写死「这一轮没有做成」——同一屏上状态行说"完成"、卡说"没做成"。
 
     现在标题按终态与原因码分档，且 `completed` 一档 `show=False`（成功不给失败恢复卡）。
-    四值仍是四个（契约封闭），这里只决定"怎么称呼"，不新造终态。
+    产品四值仍是四个（`OUTCOME_BY_TERMINAL`，契约封闭；第五终态刻意不落四值，落空串），
+    这里只决定"怎么称呼"，不新造终态。
     """
 
     show: bool = False
@@ -1179,7 +1308,7 @@ class RecoveryOffer:
 
 #: 各档恢复卡的标题（**唯一**出处；同一份终态下状态行/气泡/卡不许互相否定）。
 RECOVERY_TITLE_STOPPED = "这一轮按你的要求停下了"
-RECOVERY_TITLE_INCONCLUSIVE = "这一轮没有独立判据判定过"
+RECOVERY_TITLE_INCONCLUSIVE = "这一轮的结果还没有确认"
 RECOVERY_TITLE_FAILED = "这一轮没有做成"
 RECOVERY_TITLE_BUDGET = "这一轮的预算用完了"
 RECOVERY_TITLE_UNKNOWN = "这一轮结束了，但结论未知"
@@ -1227,6 +1356,8 @@ class Projection:
     finalization_attempts: int | None = None
     percent: int | None = None
     note: str = ""
+    #: 完整诊断原文（`note` 在诊断路径上是界面短预览）；供 JSONL `status` 与结构化消费。
+    note_full: str = ""
     #: 计划快照的读取器（`HarnessProjection.plan_snapshot`），由活的投影在
     #: :meth:`HarnessProjection.snapshot` 里填进来；`None` = 这份快照回答不了"计划是什么"。
     #:
@@ -1236,9 +1367,10 @@ class Projection:
     #: 不成"是两件事：前者是"这一分支没有计划"，不许伪造成后者。
     plan_reader: object = field(default=None, repr=False, compare=False)
     summary: str = ""
-    #: 结论行那句的**依据**（tooltip）：目前装的是"原因码认不出时的可操作提示"，
-    #: 将来若有更多依据也走这一格。空串 = 没有额外可说的。
+    #: 结论行的悬停依据：引擎原始 detail 与适用的产品提示。
     summary_detail: str = ""
+    specific_terminal_summary: bool = False
+    token_top_up_block: str | None = None
     reason_codes: tuple[str, ...] = ()
     harness_reason_codes: tuple[dict, ...] = ()
     projection_digest: str = ""
@@ -1269,6 +1401,10 @@ class Projection:
     #: 状态行该配哪种颜色/形状：`""`（常态）/ `inconclusive` / `failed` / `stopped`。
     #: 面板不再自己从原因码推一遍——推一遍就是第二个真相。
     summary_kind: str = ""
+    terminal_turn_id: str = ""
+    turn_generation: int = 0
+    applied_sequence: int = -1
+    accepted_frames: int = -1
 
     # ------------------------------------------------------------ 派生事实
     @property
@@ -1339,6 +1475,8 @@ class Projection:
             return "unknown"
         if terminal_report.is_inconclusive(code):
             return "inconclusive"
+        if code == reason.REASON_PARENT_BUDGET_EXHAUSTED:
+            return "budget"
         return "failed"
 
     def recovery_offer(self) -> RecoveryOffer:
@@ -1355,7 +1493,9 @@ class Projection:
         }[kind]
         parts: list[str] = []
         # 第一行永远是**投影自己那句结论**：卡与状态行说的是同一件事。
-        if self.summary:
+        if self.specific_terminal_summary:
+            title = self.summary
+        elif self.summary:
             parts.append(self.summary)
         if self.reason_codes:
             parts.append("原因码：" + "、".join(self.reason_codes))
@@ -1391,6 +1531,26 @@ class Projection:
             "tools_window": self.tools_window(),
         }
 
+    def _job_status(self) -> str:
+        """终态 → job 记录状态；`failed · verification_inconclusive` 例外。
+
+        四值里这一档仍是 `failed`（契约封闭，`terminal_state` 字段照旧写 `failed`），
+        但 job 状态是**产品分类**：记成 `failed` 会让任务卡片、后台通知、历史行把
+        "已交付、没有判据确认过"渲染成「失败」——用户在自己的工作从没被判据检查过一次时
+        读到「失败」，正是这一族文案要消灭的那句假话。
+
+        所以它借第五态的中性终止状态（`delivered_unverified`）：不是 `done`（伪称做成）、
+        也不是 `failed`（假失败）。判据与状态行同源（`terminal_report.is_inconclusive`），
+        且**只**在这一格生效：别的 `failed` 终态一个字都不动。
+        """
+        status = JOB_STATUS_BY_TERMINAL.get(self.terminal_state, jobs_mod.STATUS_FAILED)
+        if status != jobs_mod.STATUS_FAILED:
+            return status
+        codes = self.reason_codes or ()
+        if codes and terminal_report.is_inconclusive(codes[0]):
+            return jobs_mod.STATUS_DELIVERED_UNVERIFIED
+        return status
+
     def job_view(self) -> dict:
         """job 记录的**补丁**（`pet.assistant.jobs` 的字段名，不含 job_id）。
 
@@ -1399,7 +1559,7 @@ class Projection:
         没给就是 ``None``（未知就是未知，不伪造 0/100）。
         """
         if self.is_terminal:
-            status = JOB_STATUS_BY_TERMINAL.get(self.terminal_state, jobs_mod.STATUS_FAILED)
+            status = self._job_status()
         elif self.phase == PHASE_RUNNING:
             status = jobs_mod.STATUS_RUNNING
         else:
@@ -1515,6 +1675,7 @@ class HarnessProjection:
                     "exit_code": None,
                     "truncated": False,
                     "arguments_digest": "",
+                    "arguments_preview": "",
                     "output_digest": "",
                     "output_ref": {},
                     "media": (),
@@ -1537,6 +1698,9 @@ class HarnessProjection:
                 row["tool_name"] = str(payload.get("toolName") or "")[:128]
                 row["effect_class"] = str(payload.get("effectClass") or "")
                 row["arguments_digest"] = str(payload.get("argumentsDigest") or "")[:128]
+                args_ref = payload.get("argumentsRef")
+                if isinstance(args_ref, dict):
+                    row["arguments_preview"] = str(args_ref.get("preview") or "")[:512]
                 target = payload.get("target")
                 if isinstance(target, dict):
                     row["target"] = str(target.get("normalizedTarget") or "")[:512]
@@ -1598,6 +1762,19 @@ class HarnessProjection:
                 if not operation_id:
                     continue
                 row = slot(operation_id)
+                # 被拒绝/参数非法的调用可能没有 tool_call 事件：结果载荷自带工具身份时
+                # 补进这一行，旧事件没有这两格就保持空（不猜）。
+                if not row["tool_name"] and payload.get("toolName"):
+                    row["tool_name"] = str(payload.get("toolName") or "")[:128]
+                if not row["target"]:
+                    target = payload.get("target")
+                    if isinstance(target, dict):
+                        normalized = str(target.get("normalizedTarget") or "")[:512]
+                        if normalized:
+                            row["target"] = normalized
+                            kind = str(target.get("targetKind") or "")[:32]
+                            if kind:
+                                row["target_kind"] = kind
                 outcome = str(payload.get("outcome") or "")
                 if outcome:
                     row["outcome"] = outcome
@@ -1679,6 +1856,7 @@ class HarnessProjection:
                 exit_code=slots[operation_id]["exit_code"],
                 truncated=slots[operation_id]["truncated"],
                 arguments_digest=slots[operation_id]["arguments_digest"],
+                arguments_preview=slots[operation_id]["arguments_preview"],
                 output_digest=slots[operation_id]["output_digest"],
                 output_ref=dict(slots[operation_id]["output_ref"]),
                 media=slots[operation_id]["media"],
@@ -1841,8 +2019,8 @@ class HarnessProjection:
         codes = payload.get("reasonCodes") or ()
         return tuple(dict(entry) for entry in codes if isinstance(entry, dict))
 
-    def _summary(self, tools) -> str:
-        """**唯一**的结论行：终态走 `terminal_report` 措辞，运行期是活动行。"""
+    def _summary(self, tools, primary: str, specific: str) -> str:
+        """**唯一**的实时结论行：终态先说具体原因，运行期是活动行。"""
         if not self.projection.terminal_state:
             return self._phase_note(
                 terminal=False,
@@ -1850,11 +2028,7 @@ class HarnessProjection:
                 rows=tools,
                 approvals=self.projection.pending_approvals(),
             )
-        codes = self._reason_codes()
-        # 兜底也走"状态未知"：`_reason_codes()` 在终态下不会返回空元组，这一行因此只在
-        # 结构性意外时生效，而那时编一个 `REASON_FAILED`（"这一轮没做成"）同样是替未知
-        # 下结论（D4.5-A8 开口-1）。
-        primary = codes[0] if codes else reason.REASON_STATE_UNKNOWN
+        primary = primary or reason.REASON_STATE_UNKNOWN
         if self.projection.terminal_state == TERMINAL_DELIVERED_UNVERIFIED:
             # 第五态（W30-N07）：一句话只说一件事——**答复已经交付，没人核验过**。
             # 它既不与「完成」、也不与「这一轮没做成」「已交付 · 未独立核验」共用措辞。
@@ -1862,6 +2036,10 @@ class HarnessProjection:
         if terminal_report.is_inconclusive(primary):
             # 裁决 6：主状态说交付（已交付 / 已回复），徽标说没独立核验。
             return terminal_report.inconclusive_state(delivered=self._delivered(tools))
+        if self.projection.terminal_state == TERMINAL_BUDGET and primary == reason.REASON_FAILED:
+            return terminal_report.BUDGET_EXHAUSTED_STATE
+        if specific:
+            return specific
         counts = _tool_counts(tools)
         return terminal_report.state_text_for(primary, **counts)
 
@@ -1910,6 +2088,7 @@ class HarnessProjection:
         * 第五态 `delivered_unverified` 按定义就是 `unverified`（裁决 §3 第 8 行）；
           它的原因码是 `delivered_without_criteria`，不会命中下面两条原始码分支，
           所以必须显式在这里回答；
+        * 请求/收尾失败也可以带本轮匹配的独立证据，核验通过不等于答复交付；
         * `verification_inconclusive` = **没人判过**（`unverified`）；
         * `verification_failed` 映射成产品 `turn_failed`，但原始码仍在
           `harness_reason_codes` 里，所以这里能如实分出 `failed`。
@@ -1920,7 +2099,15 @@ class HarnessProjection:
             return VERIFICATION_VERIFIED
         if terminal == TERMINAL_DELIVERED_UNVERIFIED:
             return VERIFICATION_UNVERIFIED
-        raw = {str(dict(entry).get("code") or "") for entry in self._harness_codes()}
+        entries = self._harness_codes()
+        raw = {str(entry.get("code") or "") for entry in entries}
+        if raw.intersection(HARNESS_TIMEOUT_CODES):
+            projection = self.projection
+            if terminal_independently_verified(
+                projection.events, projection.terminal_turn_id, projection.terminal_sequence,
+                (projection.terminal_payload or {}).get("verificationId"),
+            ):
+                return VERIFICATION_VERIFIED
         if "verification_inconclusive" in raw:
             return VERIFICATION_UNVERIFIED
         if "verification_failed" in raw:
@@ -1947,20 +2134,25 @@ class HarnessProjection:
         primary = codes[0] if codes else ""
         return terminal_report.kind_for(primary)
 
-    def _summary_detail(self) -> str:
-        """结论行的依据（tooltip）：第五态的"缺什么"与"认不出的码"两种事实。
-
-        第五态（W30-N07）必须在**同一句结论下面**说清缺的是什么——只写「已答复，未独立
-        核验。」会让用户以为这是失败或部分完成；`delivered_without_criteria` 的原文
-        （Harness 自己那句）原样排在后面只做排查。
-        """
+    def _summary_detail(self, codes: tuple[str, ...]) -> str:
+        """展示引擎原始原因；保留未核验、父预算、未知码的专用释义。"""
         if not self.projection.terminal_state:
             return ""
         if self.projection.terminal_state == TERMINAL_DELIVERED_UNVERIFIED:
             return terminal_report.delivered_unverified_detail(self._harness_codes())
-        if reason.REASON_STATE_UNKNOWN not in self._reason_codes():
+        primary = codes[0] if codes else ""
+        if primary == reason.REASON_PARENT_BUDGET_EXHAUSTED:
+            return terminal_report.parent_budget_detail(self._harness_codes())
+        entries = self._harness_codes()
+        if reason.REASON_STATE_UNKNOWN in codes:
+            return terminal_report.unknown_code_detail(entries)
+        details = terminal_reason_details(entries)
+        if self.projection.terminal_state == TERMINAL_BUDGET and primary:
+            if primary != reason.REASON_SPEND_EXHAUSTED or not details:
+                details = (terminal_report.headline_for(primary), *details)
+        elif self.projection.terminal_state != TERMINAL_FAILED:
             return ""
-        return terminal_report.unknown_code_detail(self._harness_codes())
+        return LINE_BREAK.join(dict.fromkeys(filter(None, details)))
 
     def _projection_digest(self) -> str:
         """`{turnId, terminalState, reasonCodes}` 的规范摘要（L4/L5）。"""
@@ -2078,6 +2270,7 @@ class HarnessProjection:
                 else:
                     snapshot = parse_plan_snapshot(
                         text, event_id=event_id, sequence=sequence)
+            snapshot = replace(snapshot, turn_id=event.identity.turn_id or "")
         self._plan_key = key
         self._plan = snapshot
         return snapshot
@@ -2154,6 +2347,10 @@ class HarnessProjection:
 
     def snapshot(self) -> Projection:
         """→ 一份不可变投影快照（面板/气泡/job 都从这个对象取同一份摘要）。"""
+        with self.projection.read_lock():
+            return self._snapshot()
+
+    def _snapshot(self) -> Projection:
         projection = self.projection
         streams = {state.stream: state for state in projection.streams()}
         rows, fold_audit = self._fold_tools()
@@ -2181,12 +2378,26 @@ class HarnessProjection:
         usage_block = getattr(projection, "terminal_payload", None)
         usage_block = (usage_block.get("usage")
                        if isinstance(usage_block, Mapping) else None)
+        verification = self._verification_status(terminal)
+        codes = self._reason_codes()
+        primary = codes[0] if codes else ""
+        answer_body = body
+        if terminal == TERMINAL_BUDGET and body and delivery_has_empty_body(
+            projection.events, projection.terminal_turn_id, projection.terminal_sequence,
+        ):
+            answer_body = ""
+        specific = specific_terminal_summary(
+            terminal, primary, self._harness_codes(), verification, body=answer_body)
         return Projection(
             session_id=identity.session_id if identity is not None else "",
             branch_id=identity.branch_id if identity is not None else "",
             turn_id=self._turn_id or str(projection.turn_id or ""),
             phase=phase,
             terminal_state=terminal,
+            terminal_turn_id=str(projection.terminal_turn_id or ""),
+            turn_generation=projection.turn_generation,
+            applied_sequence=projection.applied_sequence,
+            accepted_frames=projection.accepted_frames,
             usage=dict(usage_block) if isinstance(usage_block, Mapping) else {},
             outcome=OUTCOME_BY_TERMINAL.get(terminal, ""),
             progress_state=PROGRESS_ENDED if terminal else PROGRESS_RUNNING,
@@ -2233,12 +2444,13 @@ class HarnessProjection:
             # 计划读取器跟着快照走：调用方（`harness_lane.last_view`）拿到的通常是快照，
             # 而"计划是什么"只有活投影能回答。见 `Projection.plan_reader` 的注释。
             plan_reader=self.plan_snapshot,
-            summary=self._summary(facts),
-            summary_detail=self._summary_detail(),
+            summary=self._summary(facts, primary, specific),
+            summary_detail=self._summary_detail(codes),
+            specific_terminal_summary=bool(specific),
             delivery_status=self._delivery_status(terminal, facts),
-            verification_status=self._verification_status(terminal),
+            verification_status=verification,
             summary_kind=self._summary_kind(terminal),
-            reason_codes=self._reason_codes(),
+            reason_codes=codes,
             harness_reason_codes=self._harness_codes(),
             projection_digest=self._projection_digest(),
             stale=self._stale_now(streams, facts),

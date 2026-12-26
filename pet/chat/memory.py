@@ -185,6 +185,8 @@ INJECT_CHAR_LIMIT = 1200
 #: 顶部 re-export 的是**同一个函数对象**，公开 API 与口径都没变（不是第二套口径）。
 #: 凭据闸拒绝时写进 ``ChatMemory.last_reject`` 的代码（UI/工具据此说人话）。
 REJECT_CREDENTIAL = "credential"
+REJECT_SERVICE_UNAVAILABLE = "memory_service_unavailable"
+SERVICE_UNAVAILABLE_NOTICE = "记忆服务暂不可用，本次未确认保存，请在重连后查看或重试。"
 
 
 
@@ -221,7 +223,7 @@ def _reject_code(reason: str) -> str:
 
 
 def reject_notice(last_reject: str, *, fallback: str) -> str:
-    """拒绝码 → 用户可见文案；不是凭据拒写就原样回 ``fallback``。
+    """拒绝码 → 用户可见文案；没有对应文案就原样回 ``fallback``。
 
     v2d B7 的**说人话**开关：``add``/``apply_ops`` 只负责把拒绝码放进
     ``last_reject``，文案在各 UI 出口现拼（四个调用点共用这一句，避免各写一版）。
@@ -233,6 +235,8 @@ def reject_notice(last_reject: str, *, fallback: str) -> str:
         return AUTHORIZATION_REJECT_NOTICE
     if code == REJECT_AUTOMATIC_PROMOTION:
         return AUTOMATIC_PROMOTION_REJECT_NOTICE
+    if code == REJECT_SERVICE_UNAVAILABLE:
+        return SERVICE_UNAVAILABLE_NOTICE
     return fallback
 
 
@@ -826,10 +830,7 @@ class ChatMemory:
         legacy_stopped: bool = False,
     ) -> None:
         self.path = _resolved(path)
-        #: 记忆服务客户端。给了它就是**唯一**的持久读写通道（GUI / 角色聊天 /
-        #: Harness / headless 走同一个写者，`pet-store` 的三张 memory 表）；
-        #: 不给则退回既有 `memory.json`（迁移之前的行为、以及服务起不来时的只读面）。
-        #: 迁移之后**不许**再往旧文件写：服务不可用时写入明确失败，不静默双写。
+        #: 服务在场时是唯一持久读写通道。没有服务时，仅未绑定、未迁移的根可用旧文件。
         self._service = service
         #: 角色私有作用域的身份（服务端按 scope=persona + 这个 id 隔离）。
         #: 缺省取 `<角色目录>/memory.json` 的目录名；显式给就以显式给的为准。
@@ -839,9 +840,6 @@ class ChatMemory:
         #: 命中时间在服务模式下的进程内缓存：命中次数是**本地排序启发式**，
         #: 不是权威事实，所以它不落服务（见 `note_recalled`）。
         self._hits_local: dict[str, datetime] = {}
-        #: 迁移已完成（服务里已经是权威、旧 JSON 只剩回滚用途）⇒ **旧读路径停止**：
-        #: 读返回"读不到"、写明确失败，绝不拿一份过期副本当记忆继续用。
-        #: 判据只有一个：`memory_migration.legacy_stopped_for(path)` 读到的回执。
         self._legacy_stopped = bool(legacy_stopped)
         self._clock = clock or (lambda: datetime.now().astimezone())
         self.max_entries = max(1, int(max_entries))
@@ -859,6 +857,11 @@ class ChatMemory:
         #: **只当提示用**：它是实例属性而非线程局部状态，多线程共享同一实例时可能
         #: 读到别的写者的码（模块 docstring「并发口径」）。别据此改数据。
         self.last_reject = ""
+
+    def _legacy_blocked(self) -> bool:
+        from . import memory_binding
+
+        return self._legacy_stopped or memory_binding.legacy_blocked(self.path)
 
     # ------------------------------------------------------------ 读
     def _retry_with_narrow_lock(self, step: Callable[[], Any], *, attempts: int) -> Any:
@@ -1012,6 +1015,7 @@ class ChatMemory:
         try:
             reply = service.mutate(operation="add", draft=draft)
         except MemoryServiceError as exc:
+            self.last_reject = REJECT_SERVICE_UNAVAILABLE
             log.warning("对话记忆写入失败（服务不可用）: %s (%s)", self.path, exc)
             return None
         if reply.outcome == "refused":
@@ -1143,8 +1147,8 @@ class ChatMemory:
         """
         if self._service is not None:
             return self._service_entries_strict()
-        if self._legacy_stopped:
-            log.warning("对话记忆已迁移到记忆服务，旧 %s 不再作为读写来源", self.path)
+        if self._legacy_blocked():
+            log.warning("对话记忆以 Harness 为准，旧 %s 不再作为读写来源", self.path)
             return None
         try:
             if not self.path.is_file():
@@ -1245,8 +1249,7 @@ class ChatMemory:
         ``layer`` 缺省时从 ``RememberCommand`` 或完整「记住…：」文本里取；再缺省
         按 ``fact``。返回 ``(entry, created)``：``created=False`` 表示同一文本已
         在记忆里（去重：updated_at 刷新 + hits+1，不新增条目）。返回 None：文本
-        为空、**命中凭据闸**、读失败或拿不到跨进程锁——后三种情况盘上**一个字节
-        都没动**（凭据闸在读盘之前返回，所以老数据一个也不会被删）。
+        为空、被拒绝，或无法确认写入（包括服务不可用、读写失败或锁冲突）。
 
         v2d B7：``credential_kind(raw)`` 命中即拒写，并把模式名留在日志里（不含
         原文）、把 ``last_reject`` 置成 ``REJECT_CREDENTIAL``；调用方据此说人话，
@@ -1270,6 +1273,9 @@ class ChatMemory:
                 "记忆写入被凭据闸拒绝（未落盘、未回显原文）: pattern=%s source=%s path=%s",
                 kind, str(source or "manual"), self.path)
             return None
+        if self._service is None and self._legacy_blocked():
+            self.last_reject = REJECT_SERVICE_UNAVAILABLE
+            return None
         explicit_layer = normalize_layer(layer_hint) if layer_hint else None
         keywords = extract_keywords(raw)
         if self._service is not None:
@@ -1282,6 +1288,8 @@ class ChatMemory:
             try:
                 entries = self._read_entries_strict()
                 if entries is None:
+                    if self._legacy_blocked():
+                        self.last_reject = REJECT_SERVICE_UNAVAILABLE
                     log.warning("对话记忆读取失败，本次不修改记忆: %s", self.path)
                     return None
                 now = self._clock().isoformat()
@@ -1318,8 +1326,7 @@ class ChatMemory:
                         # v2f L5：去重刷新也要走限额，否则盘上超预算的老条目
                         # 会一直停在超限状态（旧实现直接 return 跳过了淘汰）。
                         self._enforce_limits(entries, protected=(entry,))
-                        self._write(entries)
-                        return entry, False
+                        return (entry, False) if self._write(entries) else None
                 entry_layer = explicit_layer or DEFAULT_LAYER
                 entry = {
                     "id": uuid.uuid4().hex,
@@ -1335,8 +1342,7 @@ class ChatMemory:
                     entry["last_hit_at"] = now
                 entries.insert(0, entry)
                 self._enforce_limits(entries, protected=(entry,))
-                self._write(entries)
-                return entry, True
+                return (entry, True) if self._write(entries) else None
             finally:
                 qlock.unlock()
 
@@ -1784,8 +1790,9 @@ class ChatMemory:
         """写入记忆。服务模式下一次次 mutation；否则同目录唯一临时文件 + fsync + 原子替换。"""
         if self._service is not None:
             return self._write_via_service(entries)
-        if self._legacy_stopped:
-            log.warning("对话记忆已迁移到记忆服务，本次不写旧 %s", self.path)
+        if self._legacy_blocked():
+            self.last_reject = REJECT_SERVICE_UNAVAILABLE
+            log.warning("对话记忆以 Harness 为准，本次不写旧 %s", self.path)
             return False
         payload = json.dumps({"version": 1, "entries": entries}, ensure_ascii=False, indent=2)
         try:
@@ -1845,6 +1852,9 @@ class ChatMemory:
         self.last_clear_detail = ""
         if self._service is not None:
             return self._service_clear()
+        if self._legacy_blocked():
+            self.last_clear_detail = SERVICE_UNAVAILABLE_NOTICE
+            return False
         with self._lock:
             qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):

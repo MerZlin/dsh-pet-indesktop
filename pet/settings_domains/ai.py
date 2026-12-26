@@ -85,7 +85,6 @@ def build_ai_domain(
                         "web_search_enabled",
                         "web_search_engine",
                         "web_search_key",
-                        "web_search_max_results",
                         "web_search_fetch_pages",
                     ),
                 ),
@@ -99,7 +98,9 @@ def build_ai_domain(
                     "生成参数（高级）",
                     claim(
                         "timeout",
-                        "temperature",
+                        # Temperature 那一行已删（2026-11-30）：温度是产品固定值
+                        # （`pet/chat/models.CHAT_TEMPERATURE`），这里不再 claim 一个
+                        # 不存在的行。
                         "max_tokens",
                         # 模型能力事实（上下文窗口 / 最大输出）：不 claim 就会掉进
                         # 「待分类（开发期）」，用户看到的组里也不会有它们。

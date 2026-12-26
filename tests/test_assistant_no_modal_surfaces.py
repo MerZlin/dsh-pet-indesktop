@@ -476,6 +476,8 @@ def test_confirming_in_place_writes_both_knobs(tmp_path, qapp, monkeypatch):
     host.open_mode_menu()
     assert host.choose_mode("host-auto") is False
     host.mode_menu().confirm_strip.confirm_button.click()
+    assert host.wait_for_mode(5.0), host.mode_notice()
+    assert host.mode_outcome() is True, host.mode_notice()
 
     assert config.get("assistant_harness_exec_tier") == "host-auto"
     assert config.get("assistant_harness_approval") == "allow"
@@ -629,7 +631,9 @@ def test_the_settings_page_has_no_confirm_strip_because_the_knob_moved_to_the_to
         assert "chat_agent_exec_trust_mode" not in drawer.rows
         before = set(QApplication.topLevelWidgets())
         drawer.show()
-        for key in ("chat_agent_tools", "assistant_harness_engine"):
+        # 2026-11-30：`assistant_harness_engine` 那一行删了（键保留读取），所以这里只点
+        # 仍在页上的工具总开关；再点已删行会 KeyError，而不是验到"不许开窗"。
+        for key in ("chat_agent_tools",):
             drawer.rows[key].click()
             drawer.rows[key].click()
         drawer.groups[2].set_detail_open(True)

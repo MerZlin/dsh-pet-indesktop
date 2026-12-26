@@ -1,19 +1,20 @@
 # -*- coding: utf-8 -*-
-"""「AI 与助手」六页窗口 + 两个弹层的**样式与选中态**守卫（W61）。
+"""「AI 与助手」五页窗口 + 两个弹层的**样式与选中态**守卫（W61）。
 
 H0-W60 的 UI 审查（`evidence/45/H0-W60-UI-REVIEW-2026-11-17.md`）把三件事量在了屏幕上：
 
 1. 三份 qss 对 `ai-settings*` / `assistant-mode-chip` / `assistant-mode-menu` /
-   `assistantGoal*` **命中 0 处**，而 `open_window` 又不给 parent ⇒ 六页窗口没有继承面板
-   样式表，它和同产品的抽屉是两套视觉语言（裸 Qt 原生控件 vs 卡片/开关/风险条）。
+   （当时还包括目标卡那两个 `assistantGoal*` 标签）**命中 0 处**，而 `open_window` 又不给
+   parent ⇒ 窗口没有继承面板样式表，它和同产品的抽屉是两套视觉语言（裸 Qt 原生控件 vs
+   卡片/开关/风险条）。
 2. 模式位弹层里**当前那一档**实测 1.11 : 1（未选中 15.68 : 1）——用户看不出现在停在哪一档。
-3. 入口文案写「五页」而窗口已经是六页；点回同一档既不写盘也不说话。
+3. 点回同一档既不写盘也不说话。
 
 第 4 条是最关键的：这些 objectName 在 `tests/` 里 **0 命中**，所以上面三条过门禁不会红。
 本文件就是那条缺失的守卫，按"规则存在 → 真的落到控件上 → 真的够读"三层钉住：
 
 - 静态：每个 surface 有自己的规则（反向：样式表里也不许出现没有控件在用的孤规则）。
-- 运行时：六页窗口拿到的样式表**与面板逐字同一份**（不是第二套皮）。
+- 运行时：五页窗口拿到的样式表**与面板逐字同一份**（不是第二套皮）。
 - 对比度：选中行的字色/底色按 WCAG 相对亮度实算 ≥ 4.5（正文档），并且从**控件重绘出来的
   像素**上复核一次——只 grep 样式表文本等于把"规则存在"当成"控件真的用了它"。
 """
@@ -39,7 +40,7 @@ app = QApplication.instance() or QApplication([])
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_PATH = ROOT / "pet" / "assistant" / "settings.py"
 
-#: 六页窗口的**壳**（窗口 / 页签 / 状态行 / 两个自建页的滚动区）：这四层都没有样式，
+#: 五页窗口的**壳**（窗口 / 页签 / 状态行 / 两个自建页的滚动区）：这四层都没有样式，
 #: 用户看到的就是一块裸 Qt 面板——所以它们逐个点名，不许靠"某个祖先规则"蒙对。
 #: 页名按 `ai_settings.py::_page()` 的真实结果写：模型与连接那页的 namespace 是
 #: `harness.connections`，滚动区叫 `ai-settings-page-connections`。
@@ -52,8 +53,8 @@ WINDOW_SURFACES = (
     "ai-settings-memory-page",
     # B5：`ai-settings-memory-table` 整条删掉（记忆页不再有表格）。行结构的样式住在
     # `memory_list` 的局部表里（与 `model_list` 同一做法），B7 再收进 qss。
-    "ai-settings-goal-page",
-    "ai-settings-goal-cards",
+    # 2026-11-30：「后台目标」页撤掉，`ai-settings-goal-page` / `-goal-cards` 两个
+    # surface 与它们那几条规则一起删了（规则留着就是死规则，`WINDOW_LIVE` 正是这么报的）。
 )
 
 WINDOW_CONTROLS = ("ai-settings-save-key",)
@@ -73,15 +74,6 @@ WINDOW_FIELDS = (
     "assistantWebSearchEngine",
 )
 
-#: 第六页那两件用户真的会读/按的东西（审查里它们连 enabled/disabled 都区分得出来，
-#: 但那只是原生渲染；这里要的是它们自己有一份规则）。
-#: 开关本身（`assistantGoalScheduleToggle` 是 QCheckBox）由窗口那层按类型规则覆盖，
-#: 所以不在这里点名字——它按数据长出来，改名/换控件的代价不该落在这份守卫上。
-GOAL_CONTROLS = (
-    "assistantGoalScheduleCaption",
-    "assistantGoalAttestBtn",
-)
-
 #: 输入区那枚模式位与它的弹层（defect ②：选中行 1.11 : 1）。
 MODE_SURFACES = (
     "assistant-mode-chip",
@@ -91,12 +83,12 @@ MODE_SURFACES = (
     "assistant-mode-menu-hint",
 )
 
-#: 六页窗口里**一定会被建出来**的那些 surface（另加生存守卫用）：规则存在还不够——
+#: 五页窗口里**一定会被建出来**的那些 surface（另加生存守卫用）：规则存在还不够——
 #: 控件改名字之后规则会变成"死规则"，屏上照样是裸控件。所以这一份必须能在真窗口里
-#: 找到，改名即红。（第六页的开关/核对按钮是按数据长出来的，不在此列。）
+#: 找到，改名即红。（第五页的开关/核对按钮是按数据长出来的，不在此列。）
 WINDOW_LIVE = WINDOW_SURFACES + WINDOW_CONTROLS + WINDOW_FIELDS
 
-#: **页内宿主**（W63）：六页不再是一扇窗，而是设置页左列的分类（`settings_host.py`）。
+#: **页内宿主**（W63）：五页不再是一扇窗，而是设置页左列的分类（`settings_host.py`）。
 #: 这几层是用户进门看到的第一屏——导航栏、分类行、当前项、组标题、以及第 7 类正文的容器。
 #: 和上面那条同一条纪律：规则存在 + 控件真的在 + 选中态够读，三层都要。
 HOST_SURFACES = (
@@ -107,7 +99,7 @@ HOST_SURFACES = (
     "assistant-settings-page-drawer",
 )
 
-REQUIRED = WINDOW_SURFACES + WINDOW_CONTROLS + GOAL_CONTROLS + MODE_SURFACES + HOST_SURFACES
+REQUIRED = WINDOW_SURFACES + WINDOW_CONTROLS + MODE_SURFACES + HOST_SURFACES
 
 #: WCAG AA 的正文准入线（12–13px 的中文不属于"大字号"，不吃 3.0 那一档）。
 AA_NORMAL = 4.5
@@ -175,7 +167,7 @@ def _ratio(foreground: str, background: str) -> float:
 
 
 def test_every_surface_of_the_six_page_window_has_its_own_rule():
-    """六页窗口、两个弹层、第六页那三枚控件：逐个点名要有自己的规则。"""
+    """五页窗口与两个弹层：逐个点名要有自己的规则。"""
     missing = [name for name in REQUIRED if not _rules_for(name)]
     assert not missing, f"这些 objectName 一条样式规则都没有（裸控件）：{missing}"
 
@@ -254,7 +246,7 @@ def test_the_mode_chip_text_sits_inside_a_28px_chip():
 
 
 def test_the_window_carries_the_same_stylesheet_as_the_panel(tmp_path):
-    """开出来的六页窗口拿到的就是面板那一份 qss（同一份字符串，不是第二套皮）。"""
+    """开出来的五页窗口拿到的就是面板那一份 qss（同一份字符串，不是第二套皮）。"""
     from pet.assistant import ai_settings_entry
 
     cfg = Config(base=tmp_path / "cfgroot")
@@ -263,7 +255,7 @@ def test_the_window_carries_the_same_stylesheet_as_the_panel(tmp_path):
     window = ai_settings_entry.open_window(owner, config=cfg)
     try:
         sheet = window.styleSheet()
-        assert sheet, "六页窗口的样式表是空的（裸 Qt 控件）"
+        assert sheet, "五页窗口的样式表是空的（裸 Qt 控件）"
         assert sheet == theme.stylesheet(cfg), "窗口挂的不是面板那一份样式表"
         assert "#ai-settings-window" in sheet
         assert "#assistant-mode-menu-item:checked" in sheet
@@ -322,7 +314,8 @@ def test_the_in_page_nav_marks_the_current_category_and_it_is_readable(tmp_path)
         panel.open_settings()
         app.processEvents()
         host = panel.settings_host
-        assert host.nav.width() == theme.SETTINGS_NAV_WIDTH
+        assert host.nav.height() == 48
+        assert host._nav_width() == 0
         next(button for button in host.nav.findChildren(QPushButton)
              if button.text() == "记忆").click()
         app.processEvents()
@@ -446,9 +439,6 @@ def test_the_selected_row_is_readable_on_screen_in_the_real_panel(tmp_path):
 # 4. 「五页」文案（defect ③）
 # ---------------------------------------------------------------------------
 
-#: 窗口里真的有的六页（`ai_settings_entry` 装出来的顺序；第六页是「后台目标」）。
-SIX_PAGES = ("模型与连接", "工作区与执行", "记忆", "技能", "MCP", "后台目标")
-
 
 def test_redundant_advanced_explanations_are_gone(tmp_path):
     """B3 改写：冗余的"这是什么"说明墙不许回来。
@@ -564,7 +554,9 @@ def test_changing_the_mode_clears_the_already_notice(tmp_path):
     try:
         assert host.choose_mode("workspace") is False
         assert "已经是这一档" in host.mode_notice()
-        assert host.choose_mode("read-only") is True
+        host.choose_mode("read-only")
+        assert host.wait_for_mode(5.0), host.mode_notice()
+        assert host.mode_outcome() is True, host.mode_notice()
         assert host.mode_notice() == "", f"改完档还留着旧提示：{host.mode_notice()!r}"
     finally:
         host.deleteLater()

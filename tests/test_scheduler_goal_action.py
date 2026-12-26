@@ -96,15 +96,67 @@ def test_a_refused_delivery_is_a_failure_not_a_silent_success():
     assert report.detail == "goal_paused"
 
 
-def test_a_submit_that_raises_does_not_escape_the_action():
+def test_a_submit_that_raises_without_write_evidence_is_conservative_unknown():
     def boom(goal_id, window, timeout_s):
         raise RuntimeError("the pipe closed")
 
     action = harness_action.HarnessGoalAction(boom, spawn=Spawn())
     report = report_of(action, {"goal_id": "goal:one"}, Decision(PLANNED))
+    assert report.status == engine.END_UNKNOWN
+    assert report.code == engine.GOAL_OUTCOME_UNKNOWN
+    assert report.detail == "RuntimeError"
+
+
+def test_a_structured_prewrite_failure_is_failed_not_unknown():
+    from pet.harness_client.client import SubmitNotSent
+
+    def not_sent(goal_id, window, timeout_s):
+        raise SubmitNotSent("client is closed before transport.write")
+
+    action = harness_action.HarnessGoalAction(not_sent, spawn=Spawn())
+    report = report_of(action, {"goal_id": "goal:one"}, Decision(PLANNED))
     assert report.status == engine.END_FAILED
     assert report.code == "goal_submit_error"
-    assert report.detail == "RuntimeError"
+    assert report.detail == "SubmitNotSent"
+
+
+def test_an_explicit_rpc_rejection_is_failed_not_unknown():
+    from pet.harness_client.errors import HarnessRpcError
+
+    def rejected(goal_id, window, timeout_s):
+        raise HarnessRpcError(-32602, "invalid_params", "goal is not active")
+
+    action = harness_action.HarnessGoalAction(rejected, spawn=Spawn())
+    report = report_of(action, {"goal_id": "goal:one"}, Decision(PLANNED))
+    assert report.status == engine.END_FAILED
+    assert report.code == "goal_submit_error"
+    assert report.detail == "HarnessRpcError"
+
+
+def test_a_post_write_timeout_is_outcome_unknown_with_a_goal_only_code():
+    from pet.harness_client.errors import HarnessTimeout
+
+    def timeout(goal_id, window, timeout_s):
+        raise HarnessTimeout("goal.submitWindow did not answer in time")
+
+    action = harness_action.HarnessGoalAction(timeout, spawn=Spawn())
+    report = report_of(action, {"goal_id": "goal:one"}, Decision(PLANNED))
+    assert report.status == engine.END_UNKNOWN
+    assert report.code == engine.GOAL_OUTCOME_UNKNOWN
+    assert report.detail == "HarnessTimeout"
+
+
+def test_a_post_write_transport_close_is_outcome_unknown_with_a_goal_only_code():
+    from pet.harness_client.errors import HarnessTransportClosed
+
+    def closed(goal_id, window, timeout_s):
+        raise HarnessTransportClosed("the harness closed the connection")
+
+    action = harness_action.HarnessGoalAction(closed, spawn=Spawn())
+    report = report_of(action, {"goal_id": "goal:one"}, Decision(PLANNED))
+    assert report.status == engine.END_UNKNOWN
+    assert report.code == engine.GOAL_OUTCOME_UNKNOWN
+    assert report.detail == "HarnessTransportClosed"
 
 
 def test_a_task_without_a_goal_is_refused_before_any_rpc():

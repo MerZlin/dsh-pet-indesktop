@@ -59,6 +59,12 @@ def set_service(service: SchedulerService | None) -> None:
         _SERVICE = service
 
 
+def harness_connected(client) -> None:
+    service = peek_service()
+    if service is not None and service.started:
+        service.receipt_connection_ready.emit(client)
+
+
 def clear_service() -> None:
     set_service(None)
 
@@ -106,6 +112,25 @@ def presence_provider(app):
         return engine.presence_snapshot(quiet=quiet, idle_s=idle_s, surface=surface)
 
     return _snapshot
+
+
+def host_surface_available(app) -> bool:
+    """Confirm only while the desktop can actually present the card."""
+    try:
+        if getattr(app, "_scheduler_suspended", False):
+            return False
+        shell = getattr(app, "shell", None)
+        if getattr(getattr(shell, "driver", None), "suspended", False):
+            return False
+        proxy = getattr(getattr(shell, "_shared", None), "proxy", None)
+        if proxy is not None:
+            return bool(proxy.has_presentation_target())
+        win = getattr(app, "win", None)
+        return bool(win is not None and win.isVisible()
+                    and not getattr(win, "isMinimized", lambda: False)())
+    except Exception:  # noqa: BLE001 - confirmation requires positive evidence
+        log.debug("定时任务确认面不可用", exc_info=True)
+        return False
 
 
 def _key_digest(value) -> str:
@@ -484,6 +509,7 @@ def build_service(app) -> SchedulerService | None:
     config_dir = getattr(config, "dir", None)
     if config_dir is None:
         return None
+    from ..assistant.harness_schedule_memory import memory_lease
     from .service import SchedulerService, ServiceDelivery
 
     instance_id = str(getattr(config, "instance_id", "") or "")
@@ -505,6 +531,8 @@ def build_service(app) -> SchedulerService | None:
         enabled_provider=lambda: bool(config.get("scheduler_enabled", False)),
         coordinator_provider=_peek_coordinator,
         tool_runner=make_tool_runner(config),
+        memory_lease=memory_lease(config),
+        receipt_lease=memory_lease(config, receipt_only=True),
         goal_submit=__import__("pet.scheduler.goal_submit", fromlist=["make_goal_submit"]).make_goal_submit(app),
         confirmed_by=confirmer,
         # 开关变化要通知装配层：关 → 交还待办 tick，开 → 重新接管（单一内核）。

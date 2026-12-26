@@ -111,6 +111,26 @@ def test_the_page_and_the_harness_share_one_switch_file(tmp_path):
     assert agent_pages.catalog_for(config).rows()[0].status == "ready"
 
 
+def test_a_workspace_only_skill_uses_the_shared_file_before_the_first_toggle(tmp_path, monkeypatch):
+    config = _cfg(tmp_path)
+    monkeypatch.setattr(harness_session, "__file__", str(tmp_path / "pet/assistant/harness_session.py"))
+    workspace = tmp_path / "workspace"
+    (workspace / ".agents" / "skills").mkdir(parents=True)
+    env = harness_session.host_tools_env(config, workspace=workspace)
+    skills = json.loads(env[harness_session.HOST_TOOLS_ENV])["skills"]
+    assert skills == {"sources": [], "disabled": [], "stateFile": str(agent_pages.catalog_for(config).store_path)}
+
+
+def test_a_corrupt_skill_state_reaches_the_harness_as_a_file_not_an_empty_list(tmp_path):
+    config = _cfg(tmp_path)
+    store = agent_pages.catalog_for(config).store_path
+    store.parent.mkdir(parents=True)
+    store.write_bytes(b"\xff")
+    skills = harness_session.host_tools_declaration(config)["skills"]
+    assert skills["stateFile"] == str(store)
+    assert "disabled" not in skills
+
+
 def test_declared_servers_reach_the_declaration_and_stay_off_by_default(tmp_path):
     config = _cfg(tmp_path)
     settings = agent_pages.settings_for(config)

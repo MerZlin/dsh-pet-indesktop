@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
     QVBoxLayout, QWidget, QWidgetAction,
@@ -23,6 +23,125 @@ from . import human_error, theme
 from .ai_settings_client import AiSettingsClient, Draft, PAGE_EXECUTION
 from .harness_config import workspace_display_path
 from .workspace_registry import workspace_after_path_edit
+
+
+def model_pill_display(panel, fallback=""):
+    """模型药丸的（是否已配置, 显示文案, 悬停/朗读文案）。"""
+    configured = str(getattr(panel, "_model_name", "") or "")
+    model = configured or fallback or "选择模型"
+    effort = getattr(panel, "_reasoning_effort_label", "")
+    summary = getattr(panel, "_model_status_text", "") or ""
+    rest = summary[len(model):] if summary.startswith(model) else ""
+    base = f"{model} · {effort}" if effort else model
+    display = f"{base}{rest}" if rest else base
+    accessible = (f"模型：{model} · {effort}（点击切换）" if effort
+                  else f"模型：{model}（点击切换）")
+    return bool(configured), display, accessible
+
+
+def set_model_pill_tooltip(button, configured, accessible):
+    """空模型时保留 `status_facts` 的「尚未配置模型」诊断，不让 fit 覆盖掉。"""
+    if configured:
+        button.setToolTip(accessible)
+        return
+    button.setToolTip(str(button.toolTip() or "").strip() or "尚未配置模型")
+
+
+def model_pill_suffix(text):
+    head = str(text or "").split(" · ", 1)[0]
+    if "-" not in head:
+        return ""
+    return "-".join(head.split("-")[-2:])
+
+
+class _HeaderFit(QObject):
+    """Keep the original readings across resizes. The title gets all spare space."""
+
+    def __init__(self, panel, header):
+        super().__init__(header)
+        self.panel = panel
+        self.title = panel.title_label
+        self.workspace = panel.workspace_button
+        self.names = None
+        header.installEventFilter(self)
+
+    @property
+    def model(self):
+        return self.panel.status_label
+
+    def refresh(self, workspace):
+        configured, display, accessible = model_pill_display(self.panel, self.model.text())
+        self.model.setText(display)
+        set_model_pill_tooltip(self.model, configured, accessible)
+        self.model.setAccessibleName(accessible)
+        self.names = (workspace, display)
+        self.fit()
+
+    def eventFilter(self, obj, event):  # noqa: N802 - Qt API
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            self.fit()
+        return False
+
+    @staticmethod
+    def _padding(button):
+        return button.sizeHint().width() - button.fontMetrics().horizontalAdvance(button.text())
+
+    def fit(self):
+        if self.names is None or not self.parent().isVisible():
+            return
+        row = self.parent().layout()
+        left, _, right, _ = row.getContentsMargins()
+        available = self.parent().width() - left - right
+        for index in range(row.count()):
+            item = row.itemAt(index)
+            if item.isEmpty() or item.widget() is self.title:
+                continue
+            available -= row.spacing()
+            if item.widget() not in (self.workspace, self.model):
+                available -= item.sizeHint().width()
+        workspace, model = self.names
+        wp = self._padding(self.workspace) if workspace else 0
+        mp = self._padding(self.model)
+        wf = self.workspace.fontMetrics()
+        mf = self.model.fontMetrics()
+        # chrome.fit_header_title 在槽内留 2px，Qt 截断时也要给字形取整留余量。
+        tf = self.title.fontMetrics()
+        title_min = tf.horizontalAdvance('会话…') + 2
+        budget = available - title_min
+        from .model_switcher import MODEL_PILL_MAX_WIDTH
+        model_width = min(MODEL_PILL_MAX_WIDTH, mp + mf.horizontalAdvance(model) + 2)
+        raster_slack = 2 if self.workspace.devicePixelRatioF() > 1.0 else 0
+        workspace_width = max(0, min(wp + wf.horizontalAdvance(workspace) + raster_slack,
+                                     budget, 240))
+        for button, text, width, padding in (
+                (self.workspace, workspace, workspace_width, wp),
+                (self.model, model, model_width, mp)):
+            if not text:
+                continue
+            metrics = button.fontMetrics()
+            limit = max(0, width - padding)
+            shown = metrics.elidedText(text, Qt.TextElideMode.ElideMiddle, limit)
+            if shown != text:
+                # 等字符数的中段省略在等宽字体下容易丢掉型号后缀。
+                if button is self.model and model_pill_suffix(text):
+                    suffix = model_pill_suffix(text)
+                    head_text, _, tail_text = text.rpartition(suffix)
+                    remaining = limit - metrics.horizontalAdvance(suffix + tail_text)
+                    if head_text and remaining >= metrics.horizontalAdvance(head_text[:3] + '…'):
+                        shown = (metrics.elidedText(head_text, Qt.TextElideMode.ElideRight,
+                                                    remaining) + suffix + tail_text)
+                elif button is self.workspace and text.startswith('工作区 '):
+                    shown = metrics.elidedText(text, Qt.TextElideMode.ElideLeft, limit)
+                    if limit >= metrics.horizontalAdvance('工作区…目录'):
+                        shown = '工作区' + metrics.elidedText(
+                            text[4:], Qt.TextElideMode.ElideLeft, limit - metrics.horizontalAdvance('工作区'))
+            # 瞬态窄预算会把 limit 压到 0：保留上一版文案，否则下一次 _padding 会把
+            # 空串的最小宽度当成内边距，按钮从此一直画不出字。
+            if shown or not text:
+                if button.text() != shown:
+                    button.setText(shown)
+            if button.maximumWidth() != width:
+                button.setFixedWidth(width)
 
 
 class WorkspaceMenu(QMenu):
@@ -73,8 +192,14 @@ class WorkspaceMenu(QMenu):
         self.browse_button.clicked.connect(self._browse)
 
     def _browse(self):
+        # Native Windows dialogs must be owned by the top-level window.  A QMenu
+        # popup as owner is hidden as soon as the dialog opens, so the dialog can
+        # be dismissed or never appear.  Close the popup first and parent the
+        # dialog to the owning window instead.
+        owner = self.parentWidget().window() if self.parentWidget() is not None else None
+        self.hide()
         selected = QFileDialog.getExistingDirectory(
-            self, "选择工作目录", self.path_edit.text().strip(),
+            owner, "选择工作目录", self.path_edit.text().strip(),
             QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks,
         )
         if selected:
@@ -90,6 +215,10 @@ class WorkspaceMenu(QMenu):
 
 def build(panel, parent) -> WorkspaceMenu:
     menu = WorkspaceMenu(parent)
+    menu.setAccessibleName("切换工作区")
+    menu.aboutToShow.connect(menu.path_edit.setFocus)
+    if hasattr(panel, "workspace_button"):
+        menu.header_fit = _HeaderFit(panel, parent)
     panel.workspace_path_edit = menu.path_edit
     panel.workspace_fact_label = menu.fact_label
     panel.workspace_holder = menu.holder

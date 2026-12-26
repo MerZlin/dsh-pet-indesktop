@@ -26,7 +26,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QThread  # noqa: E402
+from PySide6.QtCore import QThread, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pet.assistant import cards as asst_cards  # noqa: E402
@@ -877,4 +877,46 @@ def test_hidden_auto_release_stashes_settings_draft(tmp_path, monkeypatch):
         assert _pump_until(lambda: not _valid_window(panel), 15.0)
         assert stashed == [1]
     finally:
+        _close_real(panel, service)
+
+
+def test_deferred_release_resumes_after_new_work_inside_the_grace_window(tmp_path, monkeypatch):
+    """忙→闲宽限期内又变忙：隐藏释放意图不许丢，忙完只释放一次。"""
+    provider = _Scripted(answer="第一轮答完")
+    provider.answer_gate = True
+    panel, service, cfg, _ws = _panel_with_workspace(tmp_path, provider)
+    releases: list = []
+    real_release = lifecycle_mod._release_now
+
+    def counting_release(window, svc):
+        releases.append(window)
+        return real_release(window, svc)
+
+    monkeypatch.setattr(lifecycle_mod, "_release_now", counting_release)
+    try:
+        panel.show()
+        panel.set_input_text("第一件事")
+        panel.send_message()
+        assert _pump_until(provider.answer_started.is_set)
+        _put_away(panel)
+        app.processEvents()
+        provider.answer_release.set()
+        assert _pump_until(lambda: panel._deferred_release), "终态后没有排上延迟释放"
+        assert panel._hidden_while_busy is False
+        assert _valid_window(panel)
+
+        # 宽限期内又来新工作（第二轮真实回合），并持续忙过 250ms 复核点。
+        provider.answer_release.clear()
+        panel.set_input_text("第二件事")
+        panel.send_message()
+        assert _pump_until(lambda: panel._busy and provider.answer_count >= 2), (
+            "第二轮没有真正忙起来")
+        QTimer.singleShot(400, provider.answer_release.set)
+        assert _pump_until(lambda: not panel._busy, 20.0)
+
+        assert _pump_until(lambda: not _valid_window(panel), 15.0), (
+            "宽限期内再忙一次之后，隐藏释放意图丢了，窗口永不释放")
+        assert releases == [panel], f"恢复空闲后只许释放一次：{len(releases)}"
+    finally:
+        provider.answer_release.set()
         _close_real(panel, service)

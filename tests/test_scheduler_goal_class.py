@@ -235,3 +235,59 @@ def test_the_audit_accepts_the_fourth_dispatch_kind():
     from pet.scheduler import audit
 
     assert engine.DECISION_DISPATCH_GOAL in audit.DISPATCH_KINDS
+
+
+def test_every_goal_failure_report_is_a_valid_audit_terminal():
+    """动作层真实产出的每种目标失败结局都必须能落 `occurrence_end` 审计。"""
+    from pet.scheduler import audit
+
+    seen = {}
+
+    def run(submit=None, task=None):
+        action = harness_action.HarnessGoalAction(
+            submit or (lambda goal_id, window, timeout_s: (True, "ok", "")),
+            spawn=lambda name, target: target(),
+        )
+        action.dispatch(
+            task if task is not None else {"goal_id": "goal-abc123"},
+            _decision(),
+            on_done=lambda report: seen.setdefault("report", report),
+        )
+        return seen.pop("report")
+
+    from pet.harness_client.errors import HarnessRpcError, HarnessTimeout, HarnessTransportClosed
+
+    def reject(goal_id, window, timeout_s):
+        raise HarnessRpcError(-32602, "invalid_params", "goal is not active")
+
+    def timeout(goal_id, window, timeout_s):
+        raise HarnessTimeout("goal.submitWindow did not answer in time")
+
+    def closed(goal_id, window, timeout_s):
+        raise HarnessTransportClosed("the harness closed the connection")
+
+    reports = [
+        run(task={}),
+        run(submit=lambda goal_id, window, timeout_s: (False, "goal_not_active", "")),
+        run(submit=reject),
+        run(submit=timeout),
+        run(submit=closed),
+        run(),
+    ]
+    assert {(report.status, report.code) for report in reports} == {
+        (engine.END_FAILED, "goal_unavailable"),
+        (engine.END_FAILED, "goal_submit_failed"),
+        (engine.END_FAILED, "goal_submit_error"),
+        (engine.END_UNKNOWN, "goal_outcome_unknown"),
+        (engine.END_DELIVERED, "ok"),
+    }
+    for report in reports:
+        assert engine.is_valid_terminal(report.status, report.code)
+        record = audit.build_event(
+            audit.EVENT_OCCURRENCE_END,
+            occurrence_key="occ-1",
+            status=report.status,
+            code=report.code,
+            detail=report.detail or None,
+        )
+        assert (record["status"], record["code"]) == (report.status, report.code)

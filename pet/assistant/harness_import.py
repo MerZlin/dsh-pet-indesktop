@@ -112,16 +112,29 @@ def harness_store(config) -> Path:
     return root / "store"
 
 
+def _configured_store_root(config) -> Path:
+    """这条配置上执行引擎实际使用的 store 根（显式覆盖优先，否则产品默认）。"""
+    try:
+        raw = str(config.get("assistant_harness_root", "") or "").strip()
+    except Exception:  # noqa: BLE001 - 配置替身读不出这一键时退回默认
+        raw = ""
+    return Path(raw).expanduser() if raw else harness_store(config)
+
+
 def service_running(config) -> str:
     """这条 profile 上是不是执行引擎正在运行（有的话返回原因，空串 = 干净）。
 
-    判据只有一条：**端点连得上**（`NamedPipeTransport` 探测，`wait_for_server=False`）。
-    不去读别人的 pid 文件、不杀进程——"先停掉再迁移"是用户/界面该做的决定。
+    判据只有一条：**端点连得上**（`NamedPipeTransport` 探测，`wait_for_server=False`，
+    端点名按 (profile, store 根) 派生）。不去读别人的 pid 文件、不杀进程——
+    "先停掉再迁移"是用户/界面该做的决定。
     """
     from ..harness_client.transport import NamedPipeTransport
 
     profile = _profile(config)
-    transport = NamedPipeTransport(profile, connect_timeout=0.4, wait_for_server=False)
+    transport = NamedPipeTransport(
+        profile, store_root=_configured_store_root(config),
+        connect_timeout=0.4, wait_for_server=False,
+    )
     try:
         transport.start()
     except Exception:  # noqa: BLE001 - 连不上就是没有服务

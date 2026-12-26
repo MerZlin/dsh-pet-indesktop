@@ -5,7 +5,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPalette
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import (
-    QAbstractButton, QAbstractScrollArea, QComboBox, QDoubleSpinBox, QFrame, QLabel,
+    QAbstractButton, QAbstractScrollArea, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QScrollArea, QStyle, QStyleOptionComboBox, QStyleOptionSpinBox, QWidget,
 )
 
@@ -48,11 +48,6 @@ def _models(panel):
     return host, window
 
 
-def page_group_detail(window):
-    """「模型」组展开之后露出来的那块（能力声明那一行）。"""
-    return window._facts_row
-
-
 
 def test_model_field_sizes_and_bounds(visual_panel):
     """B4 改写（原文把那个可编辑的模型下拉算进"短控件"那一档）。
@@ -63,13 +58,15 @@ def test_model_field_sizes_and_bounds(visual_panel):
     panel = visual_panel
     host, window = _models(panel)
     body = host._body.viewport()
+    window._connection_group.set_detail_open(True)
+    app.processEvents()
     fields = (window.provider_combo, window.protocol_combo,
-              window.base_url_edit, window.api_key_edit)
+              window.base_url_edit, window.auth_combo, window.api_key_edit)
     assert all(field.isVisible() for field in fields)
     heights = [field.height() for field in fields]
-    short_widths = [field.width() for field in fields[:2]]
-    long_widths = [field.width() for field in fields[2:]]
-    assert all(abs(height - 28) <= 1 for height in heights), heights
+    short_widths = [fields[index].width() for index in (0, 1, 3)]
+    long_widths = [fields[2].width()]
+    assert all(abs(height - 32) <= 1 for height in heights), heights
     assert max(short_widths) <= 280, short_widths
     assert max(long_widths) <= 720, long_widths
     assert window.width() <= 720
@@ -79,37 +76,43 @@ def test_model_field_sizes_and_bounds(visual_panel):
     assert controls
     assert all(left <= _rect(control, body).left() and _rect(control, body).right() < left + 720
                for control in controls)
-    assert host.nav.width() == theme.SETTINGS_NAV_WIDTH
-    assert {button.height() for button in host._buttons.values()} == {32}
+    assert isinstance(host.nav.layout(), QHBoxLayout)
+    assert host.nav.height() == 48
+    assert {button.height() for button in host._buttons.values()} == {36}
 
 
 
 def test_model_groups_hug_content_and_carry_the_spec_titles(visual_panel):
-    """B4 改写（原文读三张 `assistant-settings-card` 的标题与卡内 field label）。
+    """详情列三个组：贴内容、左右缘一致、组间距统一，标题与行序同源。"""
+    from pet.assistant.ai_settings import MODEL_LAYOUT
 
-    组标题从「连接 / 模型 / 访问密钥」变成规格 §1.2 的「连接 / 模型 / 密钥与验证」，组间
-    间距从 16 变成 `theme.SETTINGS_GROUP_GAP`（24）；每张组面仍然贴着自己的内容（不撑满
-    视口），每行仍然"标题 + 说明 + 控件"三件套（说明就是这一行的可访问描述）。
-    """
     panel = visual_panel
     host, window = _models(panel)
     body = host._body.viewport()
     groups = [group for group in window.model_page.groups if group.isVisible()]
-    # 2026-11-24：组 1 改名「服务商」、组 3 改名「密钥与测试」，断言跟单一文案源走。
-    assert [group.title_text for group in groups] == [
-        settings_copy.MODEL_GROUP_CONNECTION, settings_copy.MODEL_GROUP_MODELS,
-        settings_copy.MODEL_GROUP_KEYS]
-    assert all(group.height() < body.height() * 0.9 for group in groups)
-    assert [_rect(b, body).top() - _rect(a, body).bottom() - 1
-            for a, b in zip(groups, groups[1:], strict=False)] == [theme.SETTINGS_GROUP_GAP] * 2
-    for row in groups[0].rows:
-        assert row.desc_label.wordWrap() is True
-        assert row.accessibleDescription() == row.description_text
-        assert _rect(row, body).right() <= _rect(window, body).right()
-    # 「已保存连接」那一行是整宽控件行（下拉 + 添加连接）：控件在文案下面，宽度跟着列走
-    picker = groups[0].rows[0].control
-    assert picker is not None and _rect(picker, body).width() > 280
-
+    assert [group.title_text for group in groups] == [title for title, _rows in MODEL_LAYOUT]
+    for group in groups:
+        assert group.height() <= group.sizeHint().height() + 2, (
+            group.title_text, group.height(), group.sizeHint().height())
+        assert group.height() < body.height() * 2
+    first_left = _rect(groups[0], body).left()
+    first_right = _rect(groups[0], body).right()
+    for prev, nxt in zip(groups, groups[1:], strict=False):
+        assert abs(_rect(nxt, body).left() - first_left) <= 1
+        assert abs(_rect(nxt, body).right() - first_right) <= 1
+        assert (_rect(nxt, body).top() - _rect(prev, body).top() - prev.height()
+                == theme.SETTINGS_GROUP_GAP), (
+            window.model_flow.layout().spacing(), window.model_page.column.spacing(),
+            [window.model_flow.layout().itemAt(i).geometry()
+             for i in range(window.model_flow.layout().count())])
+    assert all(group.disclosure is None for group in groups)
+    for group in groups:
+        for row in group.rows:
+            assert row.desc_label.wordWrap() is True
+            assert row.accessibleDescription() == row.description_text
+            assert _rect(row, body).right() <= _rect(window.model_page, body).right() + 1
+    assert window.model_list.width() > 200
+    assert window.provider_rail.mapTo(body, QPoint(0, 0)).x() < first_left
 
 
 def test_model_type_scale_and_row_level_danger_action(visual_panel):
@@ -132,14 +135,17 @@ def test_model_type_scale_and_row_level_danger_action(visual_panel):
     host, window = _models(panel)
     text_widgets = [w for w in host.findChildren(QWidget) if w.isVisible()
                     and isinstance(w, (QLabel, QAbstractButton, QLineEdit, QComboBox))]
-    assert {w.font().pixelSize() for w in text_widgets} <= {14, 13, 12}
+    # 主从标杆取消「22px 模型 ID 大字报」：当前模型名收敛为紧凑 15px，字阶仍只在 {13,14,15,16} 内。
+    assert {w.font().pixelSize() for w in text_widgets} <= {16, 15, 14, 13}
+    assert window.model_list.active_label.font().pixelSize() == 15
     assert not any(w.font().italic() for w in text_widgets)
     page_title = panel._aux_chrome[panel.current_page()]["title"]
-    assert page_title.isVisible() and page_title.font().pixelSize() == 16
+    assert page_title.isVisible() and page_title.font().pixelSize() == 18
     group = window.model_page.groups[0]
     assert group.styleSheet() == "", "组/页自己不许再挂局部样式表（B7 收进 qss）"
     rule = _settings_rule('QFrame#settings-group')
-    assert rule.get("border-radius") == f"{theme.RADIUS_CARD}px" and rule.get("border") == "none"
+    assert rule.get("border-radius") == "0px" and rule.get("background") == "transparent"
+    assert rule.get("border-bottom") == f"1px solid {theme.SURFACE_RULE}"
     assert "box-shadow" not in rule and "drop-shadow" not in rule
 
     # 一个非在用的模型：它的行上有删除按钮，且是红字（与 B3 之前那枚同一档色）
@@ -162,6 +168,7 @@ def test_model_type_scale_and_row_level_danger_action(visual_panel):
     app.processEvents()
     save = window.save_key_button
     assert save.isVisible(), "填了密钥之后「保存密钥」必须出现"
+    assert window.key_status.text() == settings_copy.MODEL_KEY_PENDING
     assert _rect(save, body).right() <= _rect(window, body).right()
     assert save.width() < window.width() / 2
     window.api_key_edit.clear()
@@ -239,6 +246,57 @@ def test_a_successful_write_is_reported_once_in_the_page_header(visual_panel):
 
 
 
+@pytest.mark.parametrize("size", [(860, 580), (940, 680)])
+def test_model_key_field_fits_first_screen(visual_panel, size):
+    visual_panel.resize(*size)
+    app.processEvents()
+    _, window = _models(visual_panel)
+    scroll = window.model_scroll
+    viewport = scroll.viewport()
+    assert visual_panel.size().toTuple() == size
+    assert window.model_list.rows and window.api_key_edit.isVisible()
+    assert scroll.verticalScrollBar().value() == 0
+    # 首屏优先看到模型列表与能力组标题；密钥框在下方密钥组，滚到即完整入视口且不横滚。
+    assert viewport.rect().contains(_rect(window.model_list.rows[0], viewport))
+    assert window.capabilities_group.title_label.isVisibleTo(window)
+    assert window._models_group.rows[0].line.isHidden()
+    assert scroll.horizontalScrollBar().maximum() == 0
+    window.model_scroll.ensureWidgetVisible(window.api_key_edit)
+    app.processEvents()
+    field = _rect(window.api_key_edit, viewport)
+    assert viewport.rect().contains(field), (viewport.rect(), field)
+    assert field.width() <= 280
+    window.model_scroll.ensureWidgetVisible(window._connection_group)
+    app.processEvents()
+    assert viewport.rect().intersects(_rect(window._connection_group, viewport))
+    visual_panel.resize(1440, 900)
+    app.processEvents()
+    for group in window.model_page.groups:
+        row = group.rows[0]
+        assert row.title_label.isVisible() == row.line.isVisible()
+        assert row.desc_label.parentWidget() is row.copy
+
+
+def test_embedded_model_meta_is_not_clipped_at_940(visual_panel):
+    visual_panel.resize(940, 680)
+    app.processEvents()
+    _, window = _models(visual_panel)
+    for row in window.model_list.rows:
+        if not row.meta_label.text():
+            assert not row.meta_label.isVisibleTo(visual_panel)
+            continue
+        assert row.meta_label.isVisibleTo(visual_panel)
+        assert row.meta_label.mapTo(row, row.meta_label.rect().bottomLeft()).y() <= row.height()
+        ancestor = row.meta_label.parentWidget()
+        while ancestor is not None and ancestor is not visual_panel:
+            assert ancestor.rect().contains(_rect(row.meta_label, ancestor)), (
+                ancestor.objectName(), ancestor.rect(), _rect(row.meta_label, ancestor))
+            ancestor = ancestor.parentWidget()
+    assert row.height() >= row.sizeHint().height()
+    assert window.model_list.height() >= window.model_list.sizeHint().height()
+    assert window._models_group.height() >= window._models_group.sizeHint().height()
+
+
 def test_model_page_keeps_one_scroll_region_and_reaches_its_actions(visual_panel):
     """这一页只有一个活的纵向滚动面，横向一处都没有，正文里那三枚动作都能滚到。
 
@@ -259,23 +317,71 @@ def test_model_page_keeps_one_scroll_region_and_reaches_its_actions(visual_panel
     areas = tab.findChildren(QScrollArea)
     assert areas == [scroll], [area.objectName() for area in areas]
     nested = [widget for widget in tab.findChildren(QAbstractScrollArea)
-              if widget is not scroll and widget.verticalScrollBar().maximum() > 0]
+              if widget is not scroll and widget.isVisibleTo(tab)
+              and widget.verticalScrollBar().maximum() > 0]
     assert nested == [], [widget.objectName() for widget in nested]
-    assert scroll.verticalScrollBar().maximum() > 0, "页比视口高，这条判据才有内容"
     # 首屏（不滚）就看得见模型列表——包括标着「在用」的那一行
     viewport = scroll.viewport()
     assert window.model_list.rows
-    assert scroll.verticalScrollBar().value() == 0
-    assert _rect(window.model_list.rows[-1], viewport).bottom() <= viewport.height()
-    # 三枚正文动作都在这一页里，滚到各自位置时可见
     bar = scroll.verticalScrollBar()
-    for widget in (window.model_list.fetch_button, window.model_list.add_button,
-                   window.test_button):
-        target = _rect(widget, scroll.widget())
-        bar.setValue(max(0, min(bar.maximum(), target.top() - 40)))
-        app.processEvents()
+    assert bar.value() == 0
+    assert _rect(window.model_list.rows[-1], viewport).bottom() <= viewport.height()
+    # 三枚正文动作都在这一页里：页比视口高时滚到各自位置可见；收紧行距后一行模型
+    # 在 940×680 一屏放得下（bar.maximum() == 0），此时三枚应都在首屏里。
+    for widget in (window.model_list.fetch_button, window.model_list.add_button):
+        if bar.maximum() > 0:
+            target = _rect(widget, scroll.widget())
+            bar.setValue(max(0, min(bar.maximum(), target.top() - 40)))
+            app.processEvents()
         assert viewport.rect().intersects(_rect(widget, viewport)), widget.objectName()
+    # 「测试连接」钉在滚动区外的详情头：正文怎么滚它都在原位可见。
+    bar.setValue(bar.maximum())
+    app.processEvents()
+    assert window.detail_header.isAncestorOf(window.test_button)
+    panel_rect = visual_panel.rect()
+    tb_rect = window.test_button.rect().translated(window.test_button.mapTo(visual_panel, QPoint()))
+    assert panel_rect.contains(tb_rect) and window.test_button.isVisibleTo(visual_panel)
 
+
+
+@pytest.mark.parametrize("size", [(860, 580), (940, 680), (1440, 900)])
+def test_model_status_never_clips_key_actions(visual_panel, size):
+    panel = visual_panel
+    panel.resize(*size)
+    app.processEvents()
+    assert panel.size().toTuple() == size
+    _, window = _models(panel)
+    window._clear_probe_retry()
+    window.status.setText("连上了，模型列表已更新", tone="ok")
+    assert window.model_footer.isHidden(), [
+        (widget.objectName(), widget.isHidden()) for widget in (
+            window.unsaved_mark, window.retry_button, window.rebase_button, window.save_key_button)]
+    scroll = window.model_scroll
+    scroll.verticalScrollBar().setValue(0)
+    app.processEvents()
+
+    viewport = scroll.viewport()
+    assert window.status.isVisible() and window.feedback_bar.isVisible()
+    win_rect = window.rect()
+    sr0 = window.status.rect().translated(window.status.mapTo(window, QPoint()))
+    assert win_rect.contains(sr0) and window.test_button.isVisibleTo(window)
+    assert viewport.rect().contains(_rect(window.model_list.rows[0], viewport))
+    scroll.ensureWidgetVisible(window.api_key_edit)
+    app.processEvents()
+    assert viewport.rect().contains(_rect(window.api_key_edit, viewport)), (
+        size, _rect(window.api_key_edit, viewport), viewport.rect())
+    assert scroll.verticalScrollBar().maximum() > 0 or size != (860, 580)
+
+    assert not scroll.isAncestorOf(window.status)
+    sr1 = window.status.rect().translated(window.status.mapTo(window, QPoint()))
+    assert win_rect.contains(sr1) and window.status.isVisible()
+
+    window.api_key_edit.setText("sk-footer-geometry-only")
+    app.processEvents()
+    assert window.model_footer.isVisible()
+    window.api_key_edit.clear()
+    app.processEvents()
+    assert window.model_footer.isHidden()
 
 
 # ------------------------------------------------ 页脚钉在底部（B7b 修的那处可用性缺陷）
@@ -288,12 +394,12 @@ PINNED_FOOTER_EXTRA_MODELS = 6
 @pytest.mark.parametrize("width", [940, 1440])
 def test_the_footer_actions_stay_in_the_first_screen_and_never_move_with_the_scroll(
         visual_panel, width):
-    """页脚（状态行 + 待写密钥标记 + 那枚「保存密钥」）钉在底部：滚到底 y 逐像素不变。
+    """动作页脚（待写密钥标记 + 那枚「保存密钥」）钉在底部：滚到底 y 逐像素不变。
 
-    修的是什么（B7b）：页脚原来是页面里的最后一块，模型一多就落在滚动区之外，用户要
+    修的是什么（B7b）：动作页脚原来是页面里的最后一块，模型一多就落在滚动区之外，用户要
     滚下去才找得到那枚按钮。判据六条，全部量真控件：①那一枚按钮在正文视口内
     （`0 <= y` 且 `y + height <= 视口高`）；②滚动条拉到 0 与拉到最大时它的窗口 y 相同；
-    ③整条页脚（待写标记 + 状态行 + 冲突时的「以我的为准再存」+「保存密钥」）都搬到了
+    ③整条动作页脚（待写标记 + 冲突时的「以我的为准再存」+「保存密钥」）都搬到了
     滚动区外面；④页内只有一个竖向滚动区（外层 `maximum` 为 0，不许嵌套第二层）；
     ⑤滚动条最大值仍然 > 0——没有靠砍行、缩字号或压行高把它塞进首屏。⑥与滚动内容之间
     那条 `theme.LINE` 发丝线就在滚动区下沿。
@@ -321,8 +427,13 @@ def test_the_footer_actions_stay_in_the_first_screen_and_never_move_with_the_scr
 
     # ③ 整条页脚都在滚动区外面
     assert not scroll.isAncestorOf(save), "「保存密钥」还在页内滚动区里"
-    for widget in (window.unsaved_mark, window.status, window.rebase_button, save):
+    for widget in (window.unsaved_mark, save):
         assert window.model_footer.isAncestorOf(widget), widget.objectName()
+    for widget in (window.retry_button, window.rebase_button):
+        assert window.feedback_bar.isAncestorOf(widget), widget.objectName()
+    assert window.feedback_bar.isAncestorOf(window.status)
+    assert not scroll.isAncestorOf(window.status)
+    assert not window.model_footer.isAncestorOf(window.status)
 
     # ① 首屏可见
     bar.setValue(0)
@@ -339,24 +450,26 @@ def test_the_footer_actions_stay_in_the_first_screen_and_never_move_with_the_scr
         viewport, QPoint(0, 0)).y())
     assert window.model_footer.mapTo(viewport, QPoint(0, 0)).y() == footer_top
     assert top + save.height() <= viewport.height()
-    window.api_key_edit.clear()
-    app.processEvents()
 
-    # ④ 页内恰好一个竖向滚动区
-    tab = window.tabs.currentWidget()
-    areas = tab.findChildren(QScrollArea)
-    assert areas == [scroll], [area.objectName() for area in areas]
-    nested = [widget for widget in tab.findChildren(QAbstractScrollArea)
-              if widget is not scroll and widget.verticalScrollBar().maximum() > 0]
-    assert nested == [], [widget.objectName() for widget in nested]
-
-    # ⑥ 发丝线就在滚动区下沿（页脚条与滚动内容之间那一条）
+    # ⑥ 页脚可见时，发丝线就在滚动区下沿（页脚条与滚动内容之间那一条）
     rule = window.model_footer.findChild(QFrame, "settings-pinned-rule")
     assert rule is not None and rule.height() == 1, rule
     rule_top = _rect(rule, panel).top()
     assert abs(rule_top - _rect(scroll, panel).bottom() - 1) <= 1, (
         rule_top, _rect(scroll, panel).bottom())
     assert rule_top < _rect(save, panel).top()
+
+    # 清空待写密钥后页脚收起，页内仍恰好一个竖向滚动区
+    window.api_key_edit.clear()
+    app.processEvents()
+    assert window.model_footer.isHidden()
+    tab = window.tabs.currentWidget()
+    areas = tab.findChildren(QScrollArea)
+    assert areas == [scroll], [area.objectName() for area in areas]
+    nested = [widget for widget in tab.findChildren(QAbstractScrollArea)
+              if widget is not scroll and widget.isVisibleTo(tab)
+              and widget.verticalScrollBar().maximum() > 0]
+    assert nested == [], [widget.objectName() for widget in nested]
 
 
 def test_canvas_reaches_all_edges_below_the_model_groups(visual_panel):
@@ -377,24 +490,25 @@ def test_canvas_reaches_all_edges_below_the_model_groups(visual_panel):
 
     image = viewport.grab().toImage()
     dpr = image.devicePixelRatio()
-    page_rect = _rect(window.model_page, viewport)
-    # 页内滚动条画在内容列的右缘，是界面 chrome 而不是这一页的面：整段右边距排除
+    page_rect = _rect(groups[0], viewport)
+    # 扫描右列详情区（不含左侧供应商列表与滚动槽位）：组间与组底只应是画布色。
     left = max(0, int(page_rect.left() * dpr))
-    right = min(image.width(), int((page_rect.right() - 12) * dpr))
+    right = min(image.width(), int((page_rect.right() - 4) * dpr))
 
     def strip(y):
         return [image.pixelColor(x, y).name() for x in range(left, right)]
 
     bottom_row = strip(image.height() - 1)
     assert bottom_row
-    assert set(bottom_row) == {"#fbfaf7"}, {c: bottom_row.count(c) for c in set(bottom_row)}
+    assert set(bottom_row) == {theme.SURFACE_PAGE.lower()}, {c: bottom_row.count(c) for c in set(bottom_row)}
     assert _rect(groups[-1], viewport).bottom() < viewport.height()
-    # 组与组之间那条空白：整行都是画布色（没有通栏线、没有第二块面）
-    gap_top = _rect(groups[0], viewport).bottom() + 1
-    gap_bottom = _rect(groups[1], viewport).top() - 1
+    # 单列流：滚到底时最底部两组（服务商与 API 密钥）都在视口内，它们之间只有画布间隔。
+    last_a, last_b = groups[-2], groups[-1]
+    gap_top = _rect(last_a, viewport).top() + last_a.height()
+    gap_bottom = _rect(last_b, viewport).top() - 1
     assert gap_bottom > gap_top
     gap_row = strip((gap_top + gap_bottom) // 2)
-    assert set(gap_row) == {"#fbfaf7"}, {c: gap_row.count(c) for c in set(gap_row)}
+    assert set(gap_row) == {theme.SURFACE_PAGE.lower()}, {c: gap_row.count(c) for c in set(gap_row)}
 
 
 def test_workspace_commits_once_on_editing_finished_without_saving_model_draft(
@@ -492,7 +606,7 @@ def test_other_pages_visible_settings_fit_control_and_type_scale(visual_panel, c
     left = _rect(host._content_column, root).left()
     widgets = [w for w in host.findChildren(QWidget) if w.isVisible()]
     text_widgets = [w for w in widgets if isinstance(w, (QLabel, QAbstractButton, QComboBox, QLineEdit))]
-    assert {w.font().pixelSize() for w in text_widgets} <= {16, 14, 13, 12}
+    assert {w.font().pixelSize() for w in text_widgets} <= {18, 16, 15, 14, 13}
     assert not any(w.font().italic() for w in text_widgets)
     fields = [w for w in widgets if isinstance(w, (QLineEdit, QComboBox, QDoubleSpinBox))
               and not isinstance(w.parentWidget(), (QComboBox, QDoubleSpinBox))]
@@ -502,7 +616,7 @@ def test_other_pages_visible_settings_fit_control_and_type_scale(visual_panel, c
         assert category == "skills", (category, [w.objectName() for w in widgets])
     for widget in fields:
         bounds = _rect(widget, root)
-        assert abs(widget.height() - 28) <= 1, (widget.objectName(), widget.height())
+        assert abs(widget.height() - 32) <= 1, (widget.objectName(), widget.height())
         assert bounds.right() < left + 720
         if isinstance(widget, (QComboBox, QDoubleSpinBox)):
             assert widget.width() <= 280
@@ -522,20 +636,29 @@ def test_model_page_uses_distinct_chinese_labels_in_both_disclosure_states(visua
     """
     _, window = _models(visual_panel)
     page = window.model_page
-    group = window._models_group
+    group = window._connection_group
     assert not group.detail_open()
+    assert window._models_group.disclosure is None
     for expanded in (False, True):
         group.set_detail_open(expanded)
         app.processEvents()
-        assert group.detail_open() == expanded
+        assert group.disclosure is None and group.detail_open() is False
+        # 无论服务商组开合，能力组与它的三态都保持常显。
+        assert window.capabilities_group.title_label.isVisibleTo(window)
+        assert all(combo.isVisibleTo(window)
+                   for combo in window.model_facts.tristate_combos.values())
         labels = [label for label in page.findChildren(QLabel)
                   if label.isVisible() and label.text()]
         titles = {w.text() for w in labels if w.objectName() == "settings-group-title"}
         descriptions = {w.text() for w in labels if w.objectName() == "settings-row-desc"}
-        model_ids = {w.text() for w in labels if w.objectName().startswith("model-row-id-")}
+        model_ids = {w.text() for w in labels
+                     if w.objectName().startswith("model-row-id-")
+                     or w.objectName() in ("ai-settings-current-name", "ai-settings-facts-target")}
         other_labels = {w.text() for w in labels
                         if w.objectName() not in ("settings-group-title", "settings-row-desc")
-                        and not w.objectName().startswith("model-row-id-")}
+                        and not w.objectName().startswith("model-row-id-")
+                        and w.objectName() not in ("ai-settings-current-name",
+                                                   "ai-settings-facts-target")}
         assert descriptions, "行说明必须真的画出来（否则下面的排除等于没扫）"
         assert model_ids, "模型 ID 行必须真的画出来"
         assert titles.isdisjoint(other_labels), titles & other_labels
@@ -554,7 +677,7 @@ def test_model_page_uses_distinct_chinese_labels_in_both_disclosure_states(visua
         unit_pattern = re.compile(r"^\d+(?:\.\d+)?[kMB]$")
         english = []
         for text in other_labels | titles | set(buttons) | set(choices):
-            if unit_pattern.match(str(text)):
+            if unit_pattern.match(str(text)) or text == "API 密钥":
                 continue
             if re.search(r"[A-Za-z]+", text) and text not in allowed:
                 # Skip if it looks like a connection title with hostname (domain pattern)
@@ -585,7 +708,7 @@ def test_every_page_group_title_beats_the_host_generic_label_rule(visual_panel):
                         if isinstance(group, SettingsGroup) and group.title_label is not None]
         assert group_titles, f"{label} 页一组都没建出来"
         for title in group_titles:
-            assert title.font().pixelSize() == 14, (label, title.text(), title.font().pixelSize())
+            assert title.font().pixelSize() == 16, (label, title.text(), title.font().pixelSize())
             # 2026-11-21 设置批：组标题 14/**500**（层级靠字号与位置，不靠 600/700 撑）
             assert title.font().weight() == QFont.Weight.Medium, (
                 label, title.text(), title.font().weight())
@@ -605,49 +728,82 @@ def test_every_page_group_title_beats_the_host_generic_label_rule(visual_panel):
     check(panel.settings_drawer, "高级")
     assert len(titles) >= 10, titles
 
-    # 行标题 13/500、说明 12/400：同一类"被泛化规则压平"的缺陷，一起钉住
+    # 行标题 14/500、说明 13/400：同一类"被泛化规则压平"的缺陷，一起钉住
     for row in panel.settings_drawer.groups[0].rows:
-        assert row.title_label.font().pixelSize() == 13
-        assert row.desc_label.font().pixelSize() == 12
+        assert row.title_label.font().pixelSize() == 14
+        assert row.desc_label.font().pixelSize() == 13
         assert row.title_label.font().pixelSize() > row.desc_label.font().pixelSize()
 
 
 def test_key_row_lives_in_the_keys_group_ahead_of_the_two_checks(visual_panel):
-    """「密钥」在**第三组**的首行，组名与内容对上（B7 裁定）。
+    """密钥与真实请求验证在「连接与密钥」组末尾，「测试连接」钉在详情头。"""
+    _, window = _models(visual_panel)
+    group = window._connection_group
+    assert group.title_text == "连接与密钥"
+    assert group.rows[-2:] == [window.key_row, window.verify_row]
+    assert [row.title_text for row in group.rows[-2:]] == [
+        settings_copy.MODEL_KEY_TITLE, settings_copy.MODEL_VERIFY_TITLE]
+    key_row = window.key_row
+    status = key_row.control.findChild(QLabel, "ai-settings-key-status")
+    assert status is not None
+    assert status.text() == settings_copy.MODEL_KEY_MISSING
+    window._credential_ref = "provider/test"
+    window._sync_key_status()
+    assert status.text() == settings_copy.MODEL_KEY_SAVED
+    assert window.provider_key_badge.text() == "密钥已保存"
+    window._credential_ref = ""
+    window._sync_key_status()
+    assert status.text() == settings_copy.MODEL_KEY_MISSING
+    assert window.api_key_edit.placeholderText() == settings_copy.MODEL_KEY_PLACEHOLDER
+    assert window.verify_row.control is window.inference_probe_check
+    assert window.detail_header.isAncestorOf(window.test_button)
+    # 组内相邻行发丝线（7 行含隐藏协议行时可见相邻行之间才有线）：
+    expected_lines = sum(1 for a, b in zip(group.rows, group.rows[1:], strict=False)
+                         if not a.isHidden() and not b.isHidden())
+    assert len(group.findChildren(QFrame, "settings-row-separator")) == len(group.rows) - 1
+    assert expected_lines == sum(1 for line in group.separators if line.isVisibleTo(group))
 
-    改前的样子：组 3 叫「密钥与验证」，里面却只有验证两行；密钥落在组 1「连接」的第 5 行
-    ——组名与内容对不上。现在组 3 的三行就是用户实际的动作顺序：填密钥 → 验推理 → 试连接。
-    判据同时钉住"组 1 不再有它"（一个概念一个入口）。
+
+def test_delete_model_uses_state_color_and_inline_disabled_reason(visual_panel):
+    """在用那一行不给删除入口、并把原因写在次行；换一个默认之后两者对调。
+
+    B4 改写（原文量那枚全局删除按钮的可见性与禁用态）：行级之后"不可用"不再用一个禁用
+    按钮表达，而是**不给按钮** + 次行一句原因（规格 §3.1）。红字仍只在非在用那一行的
+    `删除` 上出现。
     """
     _, window = _models(visual_panel)
-    page = window.model_page
-    keys_group = page.groups[2]
-    assert keys_group.title_text == settings_copy.MODEL_GROUP_KEYS
-    assert [row.title_text for row in keys_group.rows] == [
-        settings_copy.MODEL_KEY_TITLE, settings_copy.MODEL_VERIFY_TITLE,
-        settings_copy.MODEL_TEST_TITLE]
-    key_row, verify_row, test_row = keys_group.rows
-    assert key_row.control is window.api_key_edit
-    assert verify_row.control is window.inference_probe_check
-    assert test_row.action is window.test_button
-    # 组 1 常显只剩"现在用哪一家"一行：预设 / 地址 / 格式三行收进**组级折叠区**
-    # （2026-11-24 首屏不再四个下拉），那三行的控件仍在，展开即见。
-    assert [row.title_text for row in page.groups[0].rows] == [
-        settings_copy.MODEL_CONNECTION_TITLE]
-    detail_texts = [row.title_text for row in page.groups[0].findChildren(
-        QWidget) if isinstance(row, type(page.groups[0].rows[0]))]
-    assert settings_copy.MODEL_PROVIDER_TITLE in detail_texts, detail_texts
-    assert settings_copy.MODEL_BASE_URL_TITLE in detail_texts, detail_texts
-    assert settings_copy.MODEL_PROTOCOL_TITLE in detail_texts, detail_texts
-    # 组内相邻行之间有发丝线（3 行 → 2 条），且它不再是"跨组"的间距
-    assert len(keys_group.findChildren(QFrame, "settings-row-separator")) == 2
-    gap = (_rect(verify_row, visual_panel).top()
-           - _rect(key_row, visual_panel).bottom() - 1)
-    assert 0 <= gap < theme.SETTINGS_GROUP_GAP, gap
-    switch = window.inference_probe_check
-    assert switch.isVisible() and switch.height() >= 32
-    assert switch.accessibleName() == verify_row.title_text
-    assert switch.accessibleDescription() == verify_row.description_text
+    from tests.test_assistant_ai_window_entry import add_model
+
+    add_model(window, "another-model")
+    app.processEvents()
+
+    def row_of(model_id):
+        return next(row for row in window.model_list.rows if row.model_id == model_id)
+
+    in_use = window.model_list.in_use
+    assert in_use
+    used = row_of(in_use)
+    assert used.delete_button is None
+    assert used.badge is not None and used.badge.isVisible()
+    # 原因放到徽标/行悬停提示，不占行内次行
+    assert "在用模型不能删除" not in used.meta_label.text()
+    assert "在用模型不能删除" in used.badge.toolTip()
+    other = row_of("another-model")
+    assert other.delete_button is not None and other.delete_button.isVisible()
+    assert other.badge is None
+    assert "在用模型不能删除" not in other.meta_label.text()
+    assert "在用模型不能删除" not in other.toolTip()
+    assert other.delete_button.palette().color(QPalette.ColorRole.ButtonText) == QColor(FAIL_TEXT)
+
+    # 把默认换到另一个：角色对调（旧的在用行重新长出两个按钮，新的在用行只剩徽标）
+    assert window.set_default_model("another-model") is True
+    app.processEvents()
+    assert row_of("another-model").delete_button is None
+    assert row_of(in_use).delete_button is not None
+    assert "在用模型不能删除" not in row_of("another-model").meta_label.text()
+    assert "在用模型不能删除" in row_of("another-model").badge.toolTip()
+    assert "在用模型不能删除" not in row_of(in_use).toolTip()
+
 
 
 def test_settings_back_and_title_share_vertical_center(visual_panel):
@@ -689,79 +845,24 @@ def test_settings_back_and_title_share_vertical_center(visual_panel):
     assert visual_panel.current_page() == PAGE_CONVERSATION
 
 
-
-def test_delete_model_uses_state_color_and_inline_disabled_reason(visual_panel):
-    """在用那一行不给删除入口、并把原因写在次行；换一个默认之后两者对调。
-
-    B4 改写（原文量那枚全局删除按钮的可见性与禁用态）：行级之后"不可用"不再用一个禁用
-    按钮表达，而是**不给按钮** + 次行一句原因（规格 §3.1）。红字仍只在非在用那一行的
-    `删除` 上出现。
-    """
-    _, window = _models(visual_panel)
-    from tests.test_assistant_ai_window_entry import add_model
-
-    add_model(window, "another-model")
-    app.processEvents()
-
-    def row_of(model_id):
-        return next(row for row in window.model_list.rows if row.model_id == model_id)
-
-    in_use = window.model_list.in_use
-    assert in_use
-    used = row_of(in_use)
-    assert used.delete_button is None
-    assert used.badge is not None and used.badge.isVisible()
-    assert "在用模型不能删除" in used.meta_label.text()
-    other = row_of("another-model")
-    assert other.delete_button is not None and other.delete_button.isVisible()
-    assert other.badge is None
-    assert "在用模型不能删除" not in other.meta_label.text()
-    assert other.delete_button.palette().color(QPalette.ColorRole.ButtonText) == QColor(FAIL_TEXT)
-
-    # 把默认换到另一个：角色对调（旧的在用行重新长出两个按钮，新的在用行只剩徽标）
-    assert window.set_default_model("another-model") is True
-    app.processEvents()
-    assert row_of("another-model").delete_button is None
-    assert row_of(in_use).delete_button is not None
-    assert "在用模型不能删除" in row_of("another-model").meta_label.text()
-    assert "在用模型不能删除" not in row_of(in_use).meta_label.text()
-
-
-
 def test_settings_dropdowns_and_group_disclosure_use_centered_drawn_chevrons(visual_panel):
-    """下拉与**组级**折叠箭头都用画出来的折角，不用字体里的箭头字符。
-
-    B4 改写（原文读 `ai-settings-model-more` 与卡标题的距离）：行内「更多」随能力声明一起
-    收进组级折叠，折叠入口变成组标题右端那枚——判据不变：角度 90→270、文字里没有
-    `∨▼⌄▾▽`、下拉的折角左右等距。
-    """
+    """页面上真实可见的 QComboBox 箭头必须是居中画出的 Chevron（非空集自检）。"""
     host, window = _models(visual_panel)
     glyphs = set("∨▼⌄▾▽")
-    assert glyphs.isdisjoint(host.styleSheet())
-    group = window._models_group
-    toggle = group.disclosure
-    assert toggle is not None and toggle.isVisible()
-    assert toggle.isCheckable() and not toggle.isChecked()
-    assert glyphs.isdisjoint(toggle.text())
-    assert toggle.width() <= 24, "折叠箭头按钮不该占掉标题行"
-    arrow = toggle.findChild(Chevron)
-    assert arrow.isVisible() and arrow.angle() == 90
-    height_before = group.height()
-    detail = page_group_detail(window)
-    assert detail.isVisibleTo(group) is False
-    toggle.click()
-    app.processEvents()
-    assert arrow.angle() == 270
-    assert group.height() > height_before, "展开之后组必须长高"
-    assert detail.isVisibleTo(group) is True
+    assert glyphs.isdisjoint(window.tabs.widget(0).styleSheet())
+    assert window._models_group.disclosure is None
+    assert window.capabilities_group.disclosure is None
+    assert window._connection_group.disclosure is None
+    assert window._facts_row.isVisibleTo(window)
     page = window.model_page
-    for combo in page.findChildren(QComboBox):
-        if not combo.isVisible():
-            continue
+    visible_combos = [combo for combo in page.findChildren(QComboBox) if combo.isVisibleTo(window)]
+    assert len(visible_combos) >= 3, [c.objectName() for c in visible_combos]
+    for combo in visible_combos:
         assert all(glyphs.isdisjoint(combo.itemText(i)) for i in range(combo.count()))
         assert glyphs.isdisjoint(combo.currentText())
         icon = combo.findChild(Chevron)
-        assert icon.isVisible() and icon.angle() == 90
+        assert icon is not None and icon.isVisible(), (combo.objectName(), icon)
+        assert icon.angle() == 90, (combo.objectName(), icon.angle())
         option = QStyleOptionComboBox()
         combo.initStyleOption(option)
         slot = combo.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
@@ -807,14 +908,8 @@ def test_only_the_diagnostics_group_carries_a_group_level_disclosure(visual_pane
 
 
 # ---------------------------------------------------------------- 整页宽（B7 第 7 项）
-def test_settings_take_the_full_width_by_hiding_the_rail(tmp_path):
-    """940 面板下设置页拿到整幅主区：会话栏收起、内容列 ≥ 700、退出后侧栏原样回来。
-
-    设置页是**整页替换主区**（Kimi Code 的做法）。会话栏还占着 200 时，940 窗口下正文列
-    只有约 482——一个组面放不下"标题 + 一句说明 + 右侧控件"。判据四条：进页会话栏不可见、
-    内容列（`CONTENT_WIDTH` 那一列）≥ 700、正文没有横向滚动条、退回对话后会话栏可见且
-    选中行与搜索词一字不变（只动可见性，不动状态）。
-    """
+def test_settings_keep_the_brand_rail_without_losing_the_content_axis(tmp_path):
+    """设置页保留 96px 品牌栏，同时给正文 ≥700px；会话选中与搜索词不切页丢失。"""
     from pet.config import Config
     from pet.assistant.panel import AssistantPanel
     from pet.assistant.harness_config import HarnessConfigLink
@@ -831,7 +926,8 @@ def test_settings_take_the_full_width_by_hiding_the_rail(tmp_path):
         panel.open_settings()
         app.processEvents()
         host = panel.settings_host
-        assert not panel.sidebar.isVisible(), "设置页没有让出会话栏那一列"
+        assert panel.sidebar.isVisible()
+        main_width = panel.main_frame.width()
         assert host._body.viewport().width() >= 700, host._body.viewport().width()
         assert host._content.parentWidget().width() >= 700, (
             host._content.parentWidget().width())
@@ -839,7 +935,7 @@ def test_settings_take_the_full_width_by_hiding_the_rail(tmp_path):
             host.select(key)
             app.processEvents()
             assert not host._body.horizontalScrollBar().isVisible(), key
-            assert host.width() >= 900, (key, host.width())
+            assert host.width() == main_width, (key, host.width(), main_width)
 
         # 出去再回来：会话栏回来，选中行与搜索词一个字都不许丢
         panel.session_search.setText("复盘")
@@ -849,10 +945,10 @@ def test_settings_take_the_full_width_by_hiding_the_rail(tmp_path):
         assert panel.sidebar.isVisible()
         assert panel.session_list.currentRow() == row_before
         assert panel.session_search.text() == "复盘"
-        assert panel.main_frame.width() < 914, "会话栏回来后主区没有缩回去"
+        assert panel.main_frame.width() == main_width
         panel.open_settings()
         app.processEvents()
-        assert not panel.sidebar.isVisible()
+        assert panel.sidebar.isVisible()
     finally:
         panel.close()
         panel.deleteLater()
@@ -869,7 +965,7 @@ def _dark_pixels(image, rect):
 
 
 def test_the_advanced_timeouts_use_the_drawn_chevron_and_hide_the_native_spin_buttons(visual_panel):
-    """「单回合最长」与「外部工具超时」不再画平台原生箭头（B7 之后的收口）。
+    """「外部工具超时」不再画平台原生箭头（B7 之后的收口）。
 
     两枚控件本来就走设置页那一套原语——`SettingsCombo` 自带 `settings_chevron()`、
     `SettingsSpinBox` 是统一字段——但 `settings_visual.qss` 里 `::drop-down` /
@@ -888,7 +984,16 @@ def test_the_advanced_timeouts_use_the_drawn_chevron_and_hide_the_native_spin_bu
     host.select("drawer")
     app.processEvents()
     timing = panel.settings_drawer.timing
-    combo, spin = timing.turn, timing.timeout
+    from pet.assistant.settings_sections import mcp_settings_of
+
+    assert mcp_settings_of(timing.mcp).upsert({
+        "serverId": "local", "label": "本机",
+        "transport": {"kind": "stdio", "command": ["local"]},
+        "limits": {"timeoutMs": 10000},
+    }) is None
+    timing.refresh()
+    app.processEvents()
+    combo, spin = timing.server, timing.timeout
     assert combo.isVisible() and spin.isVisible()
 
     glyphs = set("∨▼⌄▾▽")
@@ -931,7 +1036,7 @@ def test_the_advanced_timeouts_use_the_drawn_chevron_and_hide_the_native_spin_bu
         combo.currentText(), field.width())
 
     # 选择器覆盖范围就是这条缺陷的根因：这四条声明必须落在「高级」页这一层前缀下，才同时
-    # 覆盖本页**两个**下拉与那一枚数字框（「外部工具」在没有 MCP 服务器时不摆出来，只在
+    # 覆盖本页的下拉与数字框（「外部工具」在没有 MCP 服务器时不摆出来，只在
     # 运行时看不见，规则仍得在）。
     assert _settings_rule("assistant-settings-page-drawer QComboBox::down-arrow")["width"] == "0px"
     for sub in ("QDoubleSpinBox::up-button", "QDoubleSpinBox::down-button"):
@@ -980,6 +1085,10 @@ def _header_band(host, category):
     header = host.header.layout().itemAt(0).widget()
     page = host._axis_page()
     assert page is not None, category
+    outer_band = page.findChild(QWidget, "modelProviderWorkspace")
+    if outer_band is not None:
+        band = _x_edges(outer_band, host)
+        return _x_edges(header, host), band, page
     faces = [group for group in page.groups if group.isVisible()]
     assert faces, (category, "这一页没有可见组面，无法判页头对齐")
     band_left = min(_x_edges(group, host)[0] for group in faces)
@@ -1073,6 +1182,9 @@ def _faces(page, root):
     用 `findChildren(SettingsGroup)` 而不是 `page.groups`：二级页（高级 › 工具管理）
     给回来的那一块不是 `SettingsPage`，但它下面同样是组面。
     """
+    outer_band = page.findChild(QWidget, "modelProviderWorkspace")
+    if outer_band is not None:
+        return _x_edges(outer_band, root)
     faces = [group for group in page.findChildren(SettingsGroup) if group.isVisible()]
     assert faces, "这一页没有可见组面，量不到内容列"
     return (min(_x_edges(group, root)[0] for group in faces),
@@ -1083,25 +1195,17 @@ def _scroll_around(widget):
     """`widget` 所住的那层滚动区（记忆页与三页各住一个 `settings_scroll`）。"""
     node = widget.parentWidget()
     while node is not None:
-        if isinstance(node, QScrollArea):
+        if isinstance(node, QAbstractScrollArea):
             return node
         node = node.parentWidget()
     return None
 
 
-def test_the_nav_and_the_content_column_are_centred_as_one_block(tmp_path):
-    """**导航 + 内容列作为一整块**在宿主里居中（2026-11-22 设计 §2）；窄档列宽不变。
+def test_horizontal_nav_and_content_column_share_a_centred_axis(tmp_path):
+    """横向分类占满一行，正文列在宿主里居中；窄档列宽规则不变。
 
-    改前导航贴死宿主左缘、内容列在"导航右侧"那一段里单独居中：1440 下中间空出 298px，
-    读起来是两块互不相干的版面。现在的判据是两条：
-
-    * 整块居中——导航左缘到宿主左缘的空白 == 内容列右缘到宿主右缘的空白（容差 ±1，
-      `//2` 在奇数额度上只能落在一侧）；
-    * 中间只剩**页面自己的页边距**——组面左缘到导航右缘恒等于 `SETTINGS_PAGE_PAD`，
-      不再是一段可以塞进另一列的空白。
-
-    改的是"块摆在哪儿"，不是"列有多宽"：860 档放不下 720，块撑满（偏移 0），列宽仍是
-    「页宽 − 2×`SETTINGS_PAGE_PAD`」，与居中之前逐像素一致。
+    各档正文左右空白相等（容差 ±1），组面右侧保留页边距与滚动槽位；
+    内容列封顶 720，组面宽仍是「页宽 − 2×`SETTINGS_PAGE_PAD`」。
     """
     panel = _open_settings_panel(tmp_path, 1440, 900)
     try:
@@ -1112,9 +1216,8 @@ def test_the_nav_and_the_content_column_are_centred_as_one_block(tmp_path):
             # 只跑一次 processEvents 会量到"页头还是旧宽"的中间帧（8px 假红）。
             for _ in range(3):
                 app.processEvents()
-            # 可用区域 = 导航右缘 → 窗口右缘。右缘取**宿主**的右缘：窗口外壳两侧各有
-            # 13px 内缩（阴影），算进来只是把外壳的留白混进内容轴，两侧一样多。
-            nav_left, nav_right = _x_edges(host.nav, panel)
+            # 右缘取**宿主**的右缘：窗口外壳两侧各有 13px 内缩（阴影），
+            # 算进来只是把外壳的留白混进内容轴，两侧一样多。
             host_left, area_right = _x_edges(host, panel)
             column_left, column_right = _x_edges(host._content_column, panel)
             for category in AXIS_CATEGORIES:
@@ -1125,18 +1228,14 @@ def test_the_nav_and_the_content_column_are_centred_as_one_block(tmp_path):
                 left, right = _faces(page, panel)
                 if category == AXIS_CATEGORIES[0]:
                     band = (left, right)
+                assert abs((column_left - host_left) - (area_right - column_right)) <= 1, (
+                    width, category, column_left - host_left, area_right - column_right)
                 if width == 1440:
-                    # 整块居中：导航左边那段 == 内容列（720 那个外框）右边那段
-                    assert abs((nav_left - host_left) - (area_right - column_right)) <= 1, (
-                        category, nav_left - host_left, area_right - column_right)
-                    # 中间只剩页面自己的页边距（不再是能塞进另一列的空洞）
-                    assert left - nav_right == theme.SETTINGS_PAGE_PAD, (
-                        category, left - nav_right)
                     # 内容列右缘与组面之间的那一小段 = 页边距 + 常驻滚动槽位
                     assert column_right - right == theme.SETTINGS_PAGE_PAD + SETTINGS_SCROLL_SLOT, (
                         category, column_right - right)
-                    assert column_left == nav_right, (category, column_left, nav_right)
-                    assert nav_left - host_left > 200, (category, nav_left - host_left, "整块没有居中")
+                    assert column_left - host_left > 200, (
+                        category, column_left - host_left, "内容列没有居中")
                 assert right - left == page.width() - 2 * theme.SETTINGS_PAGE_PAD, (
                     width, category, right - left, page.width())
                 scroll = _scroll_around(page)
@@ -1154,9 +1253,6 @@ def test_the_nav_and_the_content_column_are_centred_as_one_block(tmp_path):
                 app.processEvents()
             header = host.header.layout().itemAt(0).widget()
             assert _x_edges(header, panel) == band, (width, host.subpage())
-            if width == 860:
-                # 撑不住 720 时块左缘就是导航右缘：与居中之前一致，没有把内容压窄
-                assert _x_edges(host._content_column, panel)[0] == nav_right, width
     finally:
         panel.close()
         panel.deleteLater()
@@ -1180,6 +1276,8 @@ def test_the_pinned_save_footer_keeps_the_page_outer_edges_after_centring(tmp_pa
             host.select("models")
             app.processEvents()
             window = host.ai_window()
+            window.api_key_edit.setText("sk-footer-geometry-only")
+            app.processEvents()
             footer = window.model_footer
             assert footer.isVisible(), (width, "页脚条没上屏，量不到")
             assert _x_edges(footer.footer, panel) == _faces(window.model_page, panel), (
@@ -1211,6 +1309,7 @@ def test_the_memory_scope_note_lives_in_the_scope_row_instead_of_the_page_top(tm
             app.processEvents()
             window = host.ai_window()
             widget = window.memory_widget
+            assert widget.wait_for_idle(5.0), widget.pending_text()
             page = host._axis_page()
             # 页面列里因此只剩三组，没有"没有标题的占位项"
             assert all(getattr(group, "title_label", None) is not None
@@ -1262,8 +1361,8 @@ def test_the_twelve_px_settings_copy_is_readable_on_white():
         rule = _settings_rule(selector)
         assert rule["color"].upper() == theme.INK_3.upper(), (selector, rule)
         assert _contrast(rule["color"], theme.FIELD) >= 4.5, (selector, rule)
-    assert _contrast(theme.INK_4, theme.FIELD) < 4.5, "INK_4 确实达不到这条线"
     assert _contrast(theme.INK_3, theme.FIELD) >= 4.5
+    assert _contrast(theme.INK_4, theme.FIELD) >= 4.5
 
 
 def test_the_switch_off_state_reads_as_off_and_not_as_disabled():
@@ -1316,6 +1415,8 @@ def test_the_pinned_footer_has_a_solid_page_floor_and_a_visible_rule(tmp_path):
         host.select("models")
         app.processEvents()
         window = host.ai_window()
+        window.api_key_edit.setText("sk-footer-geometry-only")
+        app.processEvents()
         footer = window.model_footer
         assert footer.isVisible(), "页脚条没上屏"
         image = panel.grab().toImage().convertToFormat(QImage.Format.Format_RGB32)
@@ -1323,7 +1424,7 @@ def test_the_pinned_footer_has_a_solid_page_floor_and_a_visible_rule(tmp_path):
         mid_x = origin.x() + footer.width() // 3
         rule = QColor(image.pixelColor(mid_x, origin.y())).name().upper()
         floor = QColor(image.pixelColor(mid_x, origin.y() + 2)).name().upper()
-        assert rule == theme.LINE.upper(), rule
+        assert rule == theme.LINE_STRONG.upper(), rule
         assert floor == theme.SURFACE_PAGE.upper(), floor
         # 页脚那枚动作仍在视口里（钉底页脚的整条理由）：敲一笔密钥它才出现
         window.api_key_edit.setText("sk-footer-floor-only")

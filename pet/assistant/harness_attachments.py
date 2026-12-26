@@ -28,7 +28,8 @@
    所以被改过的副本就是**用户要的交付物**：`_prune()` 先按目录 mtime/条数选候选，再看
    它自己的副本身份记录（`<附件根>/.stage-state.json`）——被改过/多出/少了文件的目录
    转为产物保留，**没有身份记录的目录一律不删**（别的版本、别的进程、被搬过来的树都
-   可能在那儿），被 `pin()` 的回合目录也不删。删不掉时如实进 `PruneOutcome.problems`，
+   可能在那儿），被 `pin()` 的回合目录也不删。pin 记着**声明者**（哪本账声明的），
+   撤销只撤自己声明过的那几条：同一个工作区里另一个会话的副本不归本会话管。删不掉时如实进 `PruneOutcome.problems`，
    不再用 `ignore_errors=True` 冒充"上界已经成立"。
 6. **名字的比较键跟着目标文件系统走**（H0-B02）。Windows 上 `A.csv` 与 `a.csv` 是同一个
    文件，所以去重按 `_name_key()`（`normcase` + casefold）比；返回前再把每一份的
@@ -47,7 +48,9 @@ import mimetypes
 import os
 import shutil
 import stat
+import threading
 import time
+from functools import wraps
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -55,6 +58,17 @@ from .. import platform_facts
 from .. import video_input as video_mod
 
 log = logging.getLogger(__name__)
+_WORKSPACE_LOCKS = tuple(threading.RLock() for _ in range(32))
+
+
+def _workspace_operation(operation):
+    @wraps(operation)
+    def locked(*args, **kwargs):
+        workspace = args[0] if args else kwargs.get('workspace', kwargs.get('root'))
+        key = os.path.normcase(os.path.realpath(os.fspath(workspace or "")))
+        with _WORKSPACE_LOCKS[hash(key) % len(_WORKSPACE_LOCKS)]:
+            return operation(*args, **kwargs)
+    return locked
 
 #: 工作区里的附件目录名（隐藏目录：不属于用户的工程结构）。
 ATTACHMENTS_DIR_NAME = ".dsh-attachments"
@@ -77,6 +91,8 @@ _STATE_VERSION = 1
 _ALLOWED_PUNCTUATION = "-_"
 _COMPONENT_MAX_CHARS = 64
 _NAME_MAX_CHARS = 120
+#: `pin_owner` 那一格的上限（账本键 = 会话 id，只拿来比较，不进路径也不进正文）。
+_OWNER_MAX_CHARS = 128
 
 
 #: 副本里哪些后缀算"图片"（**只用来挑候选**，真正的格式由 Rust 侧按魔数判定）。
@@ -349,6 +365,7 @@ def tree_size(path) -> tuple[int, int]:
     return files, total
 
 
+@_workspace_operation
 def discard(root, turn_ids) -> DiscardOutcome:
     """收走 ``root/.dsh-attachments/<turn>``（只这几个回合、只在这个根下）。
 
@@ -438,13 +455,19 @@ def stage_dir(workspace, turn_id) -> Path | None:
     return Path(text).expanduser() / ATTACHMENTS_DIR_NAME / _safe_component(turn_id)
 
 
+@_workspace_operation
 def stage(workspace, turn_id, paths, *, cancel=None,
-          deadline: float | None = None) -> StageResult:
+          deadline: float | None = None, protect=False, collect=True,
+          pin_owner: str = "") -> StageResult:
     """把 `paths` 复制进 `<工作区>/.dsh-attachments/<turn>/`（**这一轮**的一份）。
 
     没有附件时返回 `ok=True` 的空结果（纯文字轮不建目录）。工作区不可用、目录建不出来、
     任一份复制失败或超预算、返回前核验不上 → `ok=False` + `problems`，调用方必须据此
     **不发送**。`cancel`/`deadline` 透传到复制循环（长复制要能被取消，H0-B08）。
+
+    `protect=True` 把这一轮当场 pin 上（`pin()` 的同一条声明）；`pin_owner` 是那条声明
+    的**声明者**（见 `pin()`）——不传就落成一条认不出归属的 pin，清理时照样保留，但
+    只能由 `discard()` 这类点名动作收回。
     """
     sources = [Path(str(path)) for path in (paths or ()) if str(path or "").strip()]
     if not sources:
@@ -534,8 +557,14 @@ def stage(workspace, turn_id, paths, *, cancel=None,
             _discard(path)
         _drop_if_empty(turn_dir)
         return StageResult(False, turn_dir=str(turn_dir), problems=tuple(problems))
-    _record_staged(base, turn, staged)
-    outcome = _prune(base, keep=turn)
+    known = _record_staged(base, turn, staged, protect=protect, pin_owner=pin_owner)
+    outcome = (_prune(base, keep=turn) if known and collect else
+               PruneOutcome(known, problems=() if known else ("附件副本身份未确认，本次不清理。",)))
+    if protect and not known:
+        for item in staged:
+            _discard(Path(item.path))
+        _drop_if_empty(turn_dir)
+        return StageResult(False, problems=outcome.problems)
     return StageResult(True, turn_dir=str(turn_dir), files=tuple(staged),
                        root=str(root), prune=outcome)
 
@@ -603,11 +632,19 @@ def _write_state(base: Path, turns: dict) -> bool:
         return False
 
 
-def _record_staged(base: Path, turn: str, staged) -> None:
+def _record_staged(base: Path, turn: str, staged, *, protect=False,
+                   pin_owner: str = "") -> bool:
     """把这一轮**我们写下的**那些副本记成身份（同一回合再发一次就接着累加）。"""
     if not staged:
-        return
+        return True
     turns = _read_state(base)
+    if not turns and _state_path(base).exists():
+        try:
+            raw = json.loads(_state_path(base).read_text(encoding="utf-8"))
+            if raw.get("version") != _STATE_VERSION or raw.get("turns") != {}:
+                return False
+        except (OSError, ValueError, AttributeError):
+            return False
     record = turns.get(turn)
     record = dict(record) if isinstance(record, dict) else {}
     files = [item for item in (record.get("files") or []) if isinstance(item, dict)]
@@ -620,8 +657,13 @@ def _record_staged(base: Path, turn: str, staged) -> None:
     record.update({"files": files, "staged_at": time.time()})
     record.setdefault("product", False)
     record.setdefault("pinned", False)
+    if protect:
+        record['pinned'] = True
+        owner = _owner_name(pin_owner)
+        if owner:               # 空串 = 没说是谁的：不覆盖已有的声明者
+            record['pin_owner'] = owner
     turns[turn] = record
-    _write_state(base, turns)
+    return _write_state(base, turns)
 
 
 def _forget(base: Path, turn_names) -> None:
@@ -631,6 +673,15 @@ def _forget(base: Path, turn_names) -> None:
     left = {name: record for name, record in turns.items() if name not in wanted}
     if len(left) != len(turns):
         _write_state(base, left)
+
+
+def _owner_name(raw) -> str:
+    """一条 pin 的**声明者**（那本附件账的键 = 会话 id）→ 归一后的名字（空串 = 认不出）。
+
+    与 `_turn_name()` 不同，这里**不做**白名单：它只用来比较"是不是同一本账声明的"，
+    不进路径、不进正文，也不需要兜底——去掉首尾空白再截断就够了。
+    """
+    return str(raw or "").strip()[:_OWNER_MAX_CHARS]
 
 
 def _turn_name(raw) -> str:
@@ -646,11 +697,17 @@ def _turn_name(raw) -> str:
     return text[:_COMPONENT_MAX_CHARS]
 
 
-def pin(workspace, turn_id, *, reason: str = "") -> bool:
+@_workspace_operation
+def pin(workspace, turn_id, *, owner: str = "", reason: str = "") -> bool:
     """宣告"这一轮的副本仍被引用"：清理时**永不**收它 → 是否记下了。
 
     这是本模块对"引用关系"的显式入口：知道某个回合还活着（用户正在看它、账本里还有
     它、产物待交付）的一方应当 pin 它。`discard()`（点名收走）会顺带取消 pin。
+
+    `owner` 是**声明者**（那本附件账的键 = 会话 id）。同一个工作区里可以同时开着好几个
+    会话，而 pin 只有工作区一份，所以"这一条是谁声明的"必须记下来：`release_stale_pins()`
+    只撤**自己**声明过的那几条。旧记录没有这一格（读成认不出），按"宁可多留"处理——
+    认不出归属的 pin 谁也不撤，但下一次同一条被本账 re-pin 时自然补上 owner。
     """
     base = _base_of(workspace)
     name = _turn_name(turn_id)
@@ -660,9 +717,60 @@ def pin(workspace, turn_id, *, reason: str = "") -> bool:
     record = turns.get(name)
     record = dict(record) if isinstance(record, dict) else {"files": []}
     record["pinned"] = True
+    record["pin_owner"] = _owner_name(owner)
     record["pin_reason"] = str(reason or "")[:200]
     turns[name] = record
     return _write_state(base, turns)
+
+
+@_workspace_operation
+def release_stale_pins(workspace, live_turns, *,
+                       owner: str = "") -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """按账本重算 pin：账本**已经不要**的回合撤掉 pin → `(撤掉的, 撤不掉的说明)`。
+
+    为什么必须有这一步：`pin` 的语义是"这一轮仍被引用"，而账本是那个说"引用还在"的人。
+    只加不撤，账本淘汰掉的回合就永远 pin 着，它那份副本也就永远收不回来（修前面板那条
+    路径就是这样，`test_a_pin_the_ledger_no_longer_holds_is_released` 钉的就是它）。
+    读不出已 pin 的清单时**只补不撤**（宁可多留一份，也不撤一个可能还在用的）。
+
+    `owner` 是**声明者**（账本键 = 会话 id），这里**只撤 `owner` 自己声明过的那几条**。
+    同一个工作区里的另一个会话有它自己的一本账，它 pin 的回合是它自己的引用声明：本会话
+    既读不到那本账、也不该替它决定。修前这里是"工作区 pin 集合 − 本会话 live"，于是 A
+    跑一次清理就把 B 还引用着的副本全撤了，再过 `MAX_STAGED_TURNS` 轮 B 的副本就被当
+    旧副本收走（`test_a_pruning_session_keeps_the_other_sessions_pinned_turn` 钉它）。
+    没有声明者身份（`owner` 为空）时一条都不撤：说不清是谁的，就不动。
+    认不出声明者的旧 pin 同样不撤——下一次本账 re-pin 同一条时会把 owner 补上。
+    """
+    me = _owner_name(owner)
+    if not me:
+        return (), ()
+    live = {name for name in (_turn_name(turn) for turn in (live_turns or ())) if name}
+    base = _base_of(workspace)
+    if base is None:
+        return (), ()
+    try:
+        turns = _read_state(base)
+    except Exception:  # noqa: BLE001 - 读不出清单就只补不撤
+        log.warning("已 pin 的回合读不出来（这一次只补不撤）", exc_info=True)
+        return (), ()
+    mine = sorted(
+        name for name, record in turns.items()
+        if isinstance(record, dict) and record.get("pinned")
+        and _owner_name(record.get("pin_owner")) == me)
+    released: list[str] = []
+    problems: list[str] = []
+    for name in mine:
+        if name in live:
+            continue
+        try:
+            if unpin(workspace, name):
+                released.append(name)
+            else:
+                problems.append(f"附件回合 {name} 的旧引用没能撤销（副本会多留一份）")
+        except Exception:  # noqa: BLE001 - 撤不掉只会多留一份，不拦这一轮
+            log.warning("附件副本的旧引用没能撤销（%s）", name, exc_info=True)
+            problems.append(f"附件回合 {name} 的旧引用没能撤销（副本会多留一份）")
+    return tuple(released), tuple(problems)
 
 
 def unpin(workspace, turn_id) -> bool:
@@ -682,6 +790,7 @@ def unpin(workspace, turn_id) -> bool:
     return True
 
 
+@_workspace_operation
 def pinned_turns(workspace) -> tuple:
     """→ 这个工作区里被 pin 的回合名（读不懂记录就是空：清理会因此更保守）。"""
     base = _base_of(workspace)
@@ -783,6 +892,7 @@ def _prune_verdict(path: Path, record) -> tuple:
     return "unmodified", ""
 
 
+@_workspace_operation
 def prune(workspace, *, keep=(), live_turns=()) -> PruneOutcome:
     """按条数收回旧回合目录 → 删了什么、留着什么、哪几个删不掉。
 

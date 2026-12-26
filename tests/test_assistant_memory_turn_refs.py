@@ -114,7 +114,7 @@ def test_absent_is_never_reported_as_zero_injection(tmp_path):
     ])
     injected = refs.read_injected(str(tmp_path), session_id="s1", turn_id="t1")
     assert injected.state == refs.STATE_ABSENT
-    assert "暂无可核验记录" in injected.describe(), injected.describe()
+    assert "暂无记录" in injected.describe(), injected.describe()
     assert "不等于本轮" in injected.describe(), injected.describe()
 
 

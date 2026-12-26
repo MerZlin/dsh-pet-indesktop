@@ -69,7 +69,9 @@ def test_the_ledger_records_the_staged_copy_beside_the_source(tmp_path):
         assert panel.attachments.add_attachments([source]) == [source]
         _send(panel, lane)
 
-        ledger = store_mod.AttachmentLedger(panel.config, panel._current_session_id())
+        # 账本按**这一轮记账的身份**读（Harness 回合是 `session:<token>`），不是另算的
+        # 产品会话 id——那个分裂正是这条用例原来红的原因（写在这里、读在另一本）。
+        ledger = panel._attachment_ledger()
         records = ledger.turns()
         assert records, "这一轮必须落一条记录"
         refs = records[-1].refs

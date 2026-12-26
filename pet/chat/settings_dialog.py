@@ -1,15 +1,16 @@
 from __future__ import annotations
 import threading
+from functools import partial
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
-from . import agent_progress
+from ..assistant import offthread
 from .models import ChatSettings, ProviderConfig, SecretStore
 from .providers import test_connection
 from .themes import CHAT_UI_STYLE_LABELS, CHAT_UI_VIEW_ASPECT, theme_names
-from .utils import _safe_emit
+from .utils import probe_offthread
 
 # 本对话框只读写经典风格的 chat_background 键（肥鱼版 DeepSeek 走主设置窗的
 # modern_chat_background），所以裁切入口按单一风格标注名称；名字取自 themes 的
@@ -39,6 +40,9 @@ class ChatSettingsDialog(QDialog):
         self._deleted_provider_ids: set[str] = set()
         self._loading_provider = False
         self._test_done.connect(self._on_test_done)
+        #: 连接测试的结局落点（线程帧里只有它的记号句柄，强引用在 GUI 侧登记表）。
+        self._test_port = offthread.ResultPort(self)
+        self._test_port.posted.connect(self._on_test_posted)
         self.setWindowTitle('AI 对话设置')
 
         # API 列表：管理多套 Provider，快速切换当前 API
@@ -76,10 +80,8 @@ class ChatSettingsDialog(QDialog):
         self.timeout = QSpinBox()
         self.timeout.setRange(1, 600)
         self.timeout.setValue(int(p.timeout))
-        self.temp = QDoubleSpinBox()
-        self.temp.setRange(0, 2)
-        self.temp.setSingleStep(.1)
-        self.temp.setValue(p.temperature)
+        # Temperature 不再有控件（2026-11-30）：温度是产品固定值
+        # （`pet.chat.models.CHAT_TEMPERATURE`），模型层读口已经收口。
         self.tokens = QSpinBox()
         self.tokens.setRange(1, 32768)
         self.tokens.setValue(p.max_tokens)
@@ -141,7 +143,7 @@ class ChatSettingsDialog(QDialog):
                          ('系统通知', self.system_notify_check),
                          ('System Prompt', self.prompt),
                          ('聊天背景', bgmode_row), ('', bg_row),
-                         ('超时（秒）', self.timeout), ('Temperature', self.temp),
+                         ('超时（秒）', self.timeout),
                          ('Max Tokens', self.tokens)]:
             form.addRow(label, w)
         form.addRow(self.skip_ssl)
@@ -188,7 +190,6 @@ class ChatSettingsDialog(QDialog):
             # 否则 _load_provider_ui() 清空输入框后会把草稿 Key 覆盖成空。
             'key': key_text if key_text else existing.get('key', ''),
             'timeout': float(self.timeout.value()),
-            'temperature': float(self.temp.value()),
             'max_tokens': int(self.tokens.value()),
             'vision_model': self.vmodel.text().strip(),
             'vision_same_as_chat': self.vsame.isChecked(),
@@ -209,7 +210,6 @@ class ChatSettingsDialog(QDialog):
         self.key.clear()
         self.key_hint.setText(self._key_status(p))
         self.timeout.setValue(int(draft.get('timeout', p.timeout)))
-        self.temp.setValue(float(draft.get('temperature', p.temperature)))
         self.tokens.setValue(int(draft.get('max_tokens', p.max_tokens)))
         self.vmodel.setText(draft.get('vision_model', p.vision_model))
         self.vsame.setChecked(bool(draft.get('vision_same_as_chat', p.vision_same_as_chat)))
@@ -265,7 +265,6 @@ class ChatSettingsDialog(QDialog):
             'model': new.model,
             'key': '',
             'timeout': new.timeout,
-            'temperature': new.temperature,
             'max_tokens': new.max_tokens,
             'vision_model': new.vision_model,
             'vision_same_as_chat': new.vision_same_as_chat,
@@ -361,7 +360,7 @@ class ChatSettingsDialog(QDialog):
             # 表单未填时回退钥匙串：凭据默认存系统钥匙串，直接读 api_key 为空
             self.key.text() or p.api_key or SecretStore().get(p.api_key_ref),
             float(self.timeout.value()),
-            float(self.temp.value()),
+            p.temperature,                  # 产品固定值（`models.CHAT_TEMPERATURE`），无控件
             int(self.tokens.value()),
             # 这张表单没有协议控件（协议只在设置页改），但临时配置仍是它描述的那一份：
             # 沿用它已保存的协议，不让测试连接与保存后的那一份说两套话。
@@ -376,25 +375,24 @@ class ChatSettingsDialog(QDialog):
         self.test.setText('测试中…')
         self.result.setText('')
         self.result.setStyleSheet('color: #666666;')
+        # 线程里只跑模块级函数 + 纯数据（临时配置已在 GUI 线程读好）；结局落到
+        # `ResultPort` 的记号句柄上——对话框可能在测试在飞时被关闭销毁
+        # （WA_DeleteOnClose），那一投由跳板记一句再丢，worker 不碰任何 QObject。
+        call = partial(test_connection, self._provisional_config(), timeout=10.0)
         self._test_thread = threading.Thread(
-            target=self._run_test_worker,
-            args=(self._provisional_config(),),
+            target=partial(probe_offthread, call, self._test_port.port()),
             daemon=True,
             name='pet-chat-connection-test',
         )
         self._test_thread.start()
 
-    def _run_test_worker(self, provider_config: ProviderConfig):
-        # 与主设置页同款：后台线程里的意外异常必须落成可见失败结果，否则按钮
-        # 永远停在"测试中…"；错误文本过凭据闸，key 明文不上屏。
+    def _on_test_posted(self, payload):
+        """GUI 线程：连接测试的结局到了（载荷只有纯数据）。"""
         try:
-            ok, message = test_connection(provider_config, timeout=10.0)
-        except Exception as exc:  # noqa: BLE001 - worker 必须有失败出口
-            detail = agent_progress.safe_error_text(exc) or '连接测试失败'
-            ok, message = False, f'测试连接失败：{detail}'
-        # 对话框可能在测试在飞时被关闭销毁（WA_DeleteOnClose）：直接
-        # self._test_done.emit 会对已删 C++ 对象 RuntimeError。
-        _safe_emit(self, "_test_done", ok, message)
+            ok, message = payload
+        except (TypeError, ValueError):
+            return
+        self._test_done.emit(bool(ok), str(message))
 
     def _on_test_done(self, ok: bool, message: str):
         self.test.setEnabled(True)
@@ -413,7 +411,6 @@ class ChatSettingsDialog(QDialog):
         p.base_url = draft.get('base_url') or p.base_url
         p.model = draft.get('model') or p.model
         p.timeout = float(draft.get('timeout', p.timeout))
-        p.temperature = float(draft.get('temperature', p.temperature))
         p.max_tokens = int(draft.get('max_tokens', p.max_tokens))
         p.vision_model = draft.get('vision_model', p.vision_model)
         p.vision_same_as_chat = bool(draft.get('vision_same_as_chat', p.vision_same_as_chat))

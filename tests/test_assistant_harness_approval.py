@@ -390,7 +390,7 @@ def test_the_approval_card_allows_the_tool_from_the_ui(tmp_path):
             assert _pump(lambda: lane._approval_card is not None), "审批没有画成卡"
             card = lane._approval_card
             # 检查卡片展示正确的问句
-            assert "fs.write" in card.question_label.text() or "write" in card.question_label.text(), (
+            assert "写入" in card.question_label.text() and "approved-from-card.txt" in card.question_label.text(), (
                 f"question_label 内容不正确：{card.question_label.text()!r}")
             assert card.allow_button.isEnabled() and card.deny_button.isEnabled()
             card.allow_button.click()

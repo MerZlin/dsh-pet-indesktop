@@ -659,6 +659,11 @@ def test_p2b_turning_todo_reminders_off_retires_the_scheduler_source(qt_app, tmp
     service.replan_now()
     assert host.win.bubbles == [], "关掉待办提醒后仍然收到提醒（旧快照还在发）"
     assert host.notifies == []
+    # 迟到的一拍：`stop()` 不会撤回已经排进事件循环的 timeout，那一拍仍会摸到这个
+    # 对象。退役不能只摘调度器的源——对象自己的偏好快照也必须是"关着"的。
+    assert stale._prefs["enabled"] is False, "退役后服务自己的偏好快照也要关掉"  # noqa: SLF001
+    stale._on_tick(due + timedelta(seconds=2))  # noqa: SLF001 - 迟到的那一拍
+    assert host.win.bubbles == [], "退役之后迟到的 tick 也不许发提醒"
     assert stale.items()[0]["fired_due_slot"] is None, "关掉期间不许推进条目（戳没落）"
 
     # 调度器自己的同步路径也不许把旧源捡回来（配置里调度器仍开着）
@@ -716,6 +721,9 @@ def test_p2b_the_panel_open_door_also_retires_the_source(qt_app, tmp_path):
     clock.moment = due + timedelta(seconds=2)
     service.replan_now()
     assert host.win.bubbles == []
+    assert retained._prefs["enabled"] is False, "对象留着也要把偏好快照关掉"  # noqa: SLF001
+    retained._on_tick(due + timedelta(seconds=2))  # noqa: SLF001 - 迟到的那一拍
+    assert host.win.bubbles == [], "退役之后迟到的 tick 也不许发提醒"
     assert retained.items()[0]["fired_due_slot"] is None
 
 

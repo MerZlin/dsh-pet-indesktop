@@ -14,6 +14,8 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+import shiboken6
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication
 
 from pet import network_info as ni
@@ -152,6 +154,10 @@ def test_dialog_survives_close_before_result_arrives(monkeypatch):
 
     背景线程里的异常默认只打到 stderr、不会让用例变红——所以这里挂
     ``threading.excepthook`` 把它变成断言（否则"没炸"是假绿）。
+
+    另外钉住析构线程（P0-3）：投递跳板 `_FetchResult` 必须随弹窗在 GUI 线程析构，
+    而且 worker 手里不许有它的最后一份引用——关窗之后、放行之前，跳板的 C++ 对象
+    就该已经没了。
     """
     errors: list = []
     monkeypatch.setattr(threading, "excepthook", lambda args: errors.append(args))
@@ -167,9 +173,26 @@ def test_dialog_survives_close_before_result_arrives(monkeypatch):
     dialog = NetworkInfoDialog(None, probe_factory=BlockingProbe)
     dialog.show()
     assert started.wait(5.0)
+    bridge = dialog._bridge
+    destroyed: list = []
+    bridge.destroyed.connect(
+        lambda *_args: destroyed.append(threading.current_thread().name))
+    worker = next(
+        (t for t in threading.enumerate() if t.name == "pet-network-info"), None)
+    assert worker is not None and worker.is_alive(), "取数线程没有停在探针里"
+
     dialog.close()
     dialog.deleteLater()
+    QCoreApplication.sendPostedEvents(dialog, QEvent.Type.DeferredDelete)
     app.processEvents()
+
+    assert shiboken6.isValid(bridge) is False, (
+        "弹窗销毁之后投递跳板的 C++ 对象还在：它没有挂在弹窗上")
+    assert destroyed == [threading.main_thread().name], (
+        f"投递跳板不是在 GUI 线程随弹窗析构的（实际 {destroyed}）："
+        "worker 收尾时会成为它的最后一个持有者")
+    assert worker.is_alive(), "worker 此时仍应在跑（否则证明不了是 GUI 侧先放手）"
+
     release.set()
     assert _wait_until(
         lambda: not [t for t in threading.enumerate() if t.name == "pet-network-info"],

@@ -763,6 +763,17 @@ def _join_inline(blocks: Iterable[TextBlock]) -> str:
     return text
 
 
+def render_text(lines: Iterable[Iterable[TextBlock]]) -> str:
+    """行列表 → 一段纯文本（同一视觉行的块接成一句，行间换行）。
+
+    这是 :func:`recognize` 与批量调用方（`OcrEngine.recognize_many` 的消费侧，
+    如文档 worker 与图片降级）共用的**唯一**拼法：谁要文本视图都走这里，别各自按块
+    拼字符串——按块拼会把一句拆成逐词碎片（见 :func:`recognize` 的说明）。
+    """
+    rendered = [_join_inline(line) for line in lines]
+    return "\n".join(chunk for chunk in rendered if chunk)
+
+
 def recognize(image: QImage) -> str:
     """模块级入口：``recognize(QImage) -> str``——切片的接入点。
 
@@ -778,5 +789,4 @@ def recognize(image: QImage) -> str:
     要**结构化**结果（每块的置信度与框坐标）请用 :meth:`OcrEngine.recognize`：
     那一层是契约测试钉死的主接口，本函数只是它的文本视图。
     """
-    rendered = [_join_inline(line) for line in shared_engine().recognize_lines(image)]
-    return "\n".join(chunk for chunk in rendered if chunk)
+    return render_text(shared_engine().recognize_lines(image))

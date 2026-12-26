@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
-"""「混合缩放跨屏（试验）」设置行：默认关、重启级、实测提示、自动回退说明。
+"""「混合缩放跨屏」这一项已从设置页撤除（4.5 收口，2026-11-30）：能力恒开。
 
-这一行是混合 DPI 跨屏（issue #360/#361）的**唯一**入口，契约见
-``docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md``。本文件只管设置面的行为
-契约（几何与回退行为在 ``tests/test_screen_host_mixed_cross_screen.py``）：
+它在 4.5 前半程是一个**试验**开关（``allow_cross_screen_mixed_dpr``，默认关）；
+用户在自己的双屏 + 混合 DPI 上实测通过后裁定「这个设置没必要留了」，于是设置行
+连同它的复位标记、作用域标注、分组归属、写盘分支一起删掉，能力改为常开。几何与
+回退行为（拿不到可信坐标就收回启动屏）在
+``tests/test_screen_host_mixed_cross_screen.py``；本文件只管设置面与配置面：
 
-1. 默认关：出厂默认 False，行初值跟着配置；
-2. 保存 round trip：勾选 → ``_write_config`` 落盘 → 重开对话框读回；
-3. 文案必须写明「试验」「默认关闭」「重启后生效」以及"算不准就自动收回"；
-4. 作用域是全局键（行内标注走 ``GLOBAL_SCOPE_ROWS`` 同一套）；
-5. 非 overlay 拓扑置灰 + 说明（legacy 没有第二个读点）；
-6. 默认值标记与单项重置可用（登记在 ``settings_default_marks``）；
-7. 归一化：手写字符串 ``"false"`` 不许被当成开。
+1. 设置页不再有这一行（控件也不构造，不留"隐藏的活开关"）；
+2. 复位标记表 / 作用域标注表 / 分组建言里都没有它；
+3. 配置键仍在 schema 里（旧用户的值不丢），但它是**兼容键**：没有任何读点，
+   不再冒充模块的配置面；
+4. 说明文案 ``MIXED_CROSS_SCREEN_HINT`` 随行一起删除（不再有第二个消费者）。
 """
 from __future__ import annotations
 
@@ -19,15 +19,14 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import pet.modern_settings_dialog as settings_mod  # noqa: E402
 import pet.settings_pet_controls as pet_controls  # noqa: E402
 from pet import settings_default_marks  # noqa: E402
 from pet.config import Config  # noqa: E402
+from pet.features import FEATURES  # noqa: E402
 from pet.modern_settings_dialog import SettingRow  # noqa: E402
-from pet.settings_pet_controls import GLOBAL_SCOPE_NOTE  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -41,101 +40,45 @@ def _dialog(tmp_path, monkeypatch, *, overlay=True):
     return settings_mod.ModernSettingsDialog(Config(base=tmp_path), include_ai=True)
 
 
-def _row(dialog) -> SettingRow:
-    row = dialog.findChild(SettingRow, f"settingRow_{ROW_KEY}")
-    assert row is not None, "常规域「窗口与系统」必须有这一行"
-    return row
-
-
-def test_row_defaults_to_off_and_saves_round_trip(tmp_path, monkeypatch):
-    """默认关是这次交付的安全边界：不可验证的路径不许变成默认。"""
-    cfg = Config(base=tmp_path)
-    assert cfg.get(CONFIG_KEY) is False, "出厂默认必须是关"
+def test_the_row_is_gone_from_the_settings_page(tmp_path, monkeypatch):
+    """设置页不再出现这一行——用户裁定它没有留下来的意义。"""
     dialog = _dialog(tmp_path, monkeypatch)
     try:
-        row = _row(dialog)
-        assert row.control.isChecked() is False, "行初值跟着配置（默认关）"
-        row.control.setChecked(True)
-        assert dialog._write_config() is True
+        assert dialog.findChild(SettingRow, f"settingRow_{ROW_KEY}") is None, (
+            "「混合缩放跨屏（试验）」这一行必须整个消失")
+        assert not hasattr(dialog, "mixed_cross_screen_check"), (
+            "控件也不许再构造（不留隐藏的活开关）")
     finally:
         dialog.close()
 
-    assert Config(base=tmp_path).get(CONFIG_KEY) is True, "勾选必须落盘"
-    reopened = _dialog(tmp_path, monkeypatch)
+
+def test_the_parent_cross_screen_rows_are_untouched(tmp_path, monkeypatch):
+    """父开关与它的尺寸策略二级行照旧在——删的是一个子项，不是整组。"""
+    dialog = _dialog(tmp_path, monkeypatch)
     try:
-        assert _row(reopened).control.isChecked() is True
-        _row(reopened).control.setChecked(False)
-        assert reopened._write_config() is True
+        assert dialog.findChild(SettingRow, "settingRow_cross_screen") is not None
+        assert dialog.findChild(SettingRow, "settingRow_cross_screen_size_mode") is not None
     finally:
-        reopened.close()
-    assert Config(base=tmp_path).get(CONFIG_KEY) is False
+        dialog.close()
 
 
-def test_row_copy_states_the_experimental_boundary(tmp_path, monkeypatch):
-    """文案四件事缺一不可：试验 / 默认关闭 / 重启后生效 / 算不准就自动收回。
+def test_no_row_registrations_survive_the_removal():
+    """复位标记表 / 作用域标注表 / 说明常量都不许留下孤儿条目。"""
+    assert ROW_KEY not in settings_default_marks._ROW_DEFAULT_PATHS
+    assert ROW_KEY not in [row_key for row_key, _note in pet_controls.GLOBAL_SCOPE_ROWS]
+    assert not hasattr(pet_controls, "MIXED_CROSS_SCREEN_HINT"), (
+        "行都删了，说明文案不该再留一个没人读的常量")
 
-    最后一条是诚实边界：本机没有混合缩放的物理双屏，真实可见/可点没验过；用户
-    必须能在点之前知道"这台机器可能不生效，而且不生效时会自己收回去"。
+
+def test_the_config_key_is_a_compat_key_without_any_authority():
+    """键与出厂默认值保留（不丢旧用户的值），但它是兼容键：零读点、不再管能力。
+
+    ``pet/features.py`` 与 ``pet/cross_screen/module.toml`` 把它登记在
+    ``legacy_config_keys``，``pet/config.py`` 的出厂表与归一化照旧——旧配置里的
+    ``false`` 原样留在盘上，下一次保存也不会被吃掉。
     """
-    dialog = _dialog(tmp_path, monkeypatch)
-    try:
-        row = _row(dialog)
-        hint = row.label.text() + row.hint_label.text()
-        assert "试验" in row.label.text(), "标题里必须标出试验（默认关时更要标）"
-        assert "默认关闭" in hint
-        assert "重启后生效" in hint
-        assert "只留在启动那块屏" in hint, "回退表现要写出来，不能只说“可能不支持”"
-        assert "缩放不一致" in hint, "必须写清它只在缩放不一致时有用"
-    finally:
-        dialog.close()
-
-
-def test_row_declares_the_global_scope_note(tmp_path, monkeypatch):
-    dialog = _dialog(tmp_path, monkeypatch)
-    try:
-        row = _row(dialog)
-        assert row.scope_note.text() == GLOBAL_SCOPE_NOTE
-        assert GLOBAL_SCOPE_NOTE not in row.hint_label.text(), "同一句不许出现两遍"
-        assert (ROW_KEY, GLOBAL_SCOPE_NOTE) in pet_controls.GLOBAL_SCOPE_ROWS
-        assert GLOBAL_SCOPE_NOTE in row.control.accessibleDescription()
-        assert pet_controls.MIXED_CROSS_SCREEN_HINT.endswith(GLOBAL_SCOPE_NOTE)
-    finally:
-        dialog.close()
-
-
-def test_row_is_greyed_out_in_the_legacy_topology(tmp_path, monkeypatch):
-    """legacy 单窗自己就是一个真窗口、本来就能被拖到别的显示器：置灰 + 说明。"""
-    dialog = _dialog(tmp_path, monkeypatch, overlay=False)
-    try:
-        row = _row(dialog)
-        assert row.control.isEnabled() is False
-        assert row.control.toolTip() == "仅单合成窗（overlay）拓扑生效"
-        assert row.hint_label.text(), "置灰不等于隐藏：说明照旧在"
-    finally:
-        dialog.close()
-
-
-def test_row_has_a_comparable_default(tmp_path, monkeypatch):
-    assert settings_default_marks._ROW_DEFAULT_PATHS[ROW_KEY] == CONFIG_KEY
-    dialog = _dialog(tmp_path, monkeypatch)
-    try:
-        row = _row(dialog)
-        assert row.default_reset_button.isHidden(), "默认态不出「已修改」入口"
-        row.control.setChecked(True)
-        app.processEvents()
-        assert not row.default_reset_button.isHidden(), (
-            "勾上之后要出「已修改」标记与单项重置入口")
-    finally:
-        dialog.close()
-
-
-@pytest.mark.parametrize("raw,expected", [
-    ("false", False), ("0", False), ("", False), (None, False),
-    (False, False), (True, True),
-])
-def test_config_normalizes_hand_written_values(tmp_path, raw, expected):
-    """手写配置：字符串 "false" 不许被当成开（同其它布尔键的归一化口径）。"""
-    cfg = Config(base=tmp_path)
-    cfg.data[CONFIG_KEY] = raw
-    cfg._normalize_pet_settings()
-    assert cfg.data[CONFIG_KEY] is expected
+    spec = FEATURES["cross_screen"]
+    assert spec.legacy_config_keys == (CONFIG_KEY,)
+    assert CONFIG_KEY not in spec.config_keys
+    defaults = Config._initial_data()
+    assert defaults[CONFIG_KEY] is False, "出厂默认值必须在（兼容键判据见活键测试）"

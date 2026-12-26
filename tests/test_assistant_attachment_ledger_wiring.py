@@ -98,13 +98,16 @@ def test_prune_is_told_which_turns_the_ledger_still_holds(tmp_path, monkeypatch)
 
 
 def test_a_pin_the_ledger_no_longer_holds_is_released(tmp_path):
-    """pin 的语义是"还引用着"：账本淘汰掉的回合必须**松手**，否则那份副本永不回收。"""
+    """pin 的语义是"还引用着"：**这本账**淘汰掉的回合必须松手，否则那份副本永不回收。"""
     panel, lane, fake, workspace = _panel(tmp_path)
     try:
         source = _attachment(tmp_path)
         stale = "0123456789abcdef0123456789abcdef"
         assert stage_mod.stage(workspace, stale, [source]).ok
-        assert stage_mod.pin(workspace, stale, reason="这一轮曾经在账本里")
+        # 声明者必须是这块面板自己的那本账：pin 只有工作区一份，撤的时候只看声明者
+        # （另一个会话的声明这里既读不到、也不该替它决定）。
+        owner = panel._attachment_ledger().session_id
+        assert stage_mod.pin(workspace, stale, owner=owner, reason="这一轮曾经在账本里")
         assert stale in stage_mod.pinned_turns(workspace)
 
         assert panel.attachments.add_attachments([source]) == [source]
@@ -114,6 +117,29 @@ def test_a_pin_the_ledger_no_longer_holds_is_released(tmp_path):
         pinned = stage_mod.pinned_turns(workspace)
         assert turn_id in pinned, "账本里这一轮必须 pin 着"
         assert stale not in pinned, f"账本已经不引用它了，pin 必须释放：{pinned}"
+    finally:
+        _release(panel)
+
+
+def test_the_ledger_is_the_pins_declared_owner(tmp_path):
+    """消费方要按**自己的账本键**声明 pin：别的会话松手时撤不到它（跨会话误撤的根）。"""
+    panel, lane, fake, workspace = _panel(tmp_path)
+    try:
+        source = _attachment(tmp_path)
+        assert panel.attachments.add_attachments([source]) == [source]
+        _send(panel, lane)
+
+        turn_id = fake.turns[-1].kwargs["turn_id"]
+        owner = panel._attachment_ledger().session_id
+        base = workspace / stage_mod.ATTACHMENTS_DIR_NAME
+        assert stage_mod._read_state(base)[turn_id].get("pin_owner") == owner, (
+            f"pin 没有记下声明者：{stage_mod._read_state(base).get(turn_id)}")
+
+        released, problems = stage_mod.release_stale_pins(
+            workspace, (), owner="session:another-session")
+        assert (released, problems) == ((), ())
+        assert turn_id in stage_mod.pinned_turns(workspace), (
+            "另一个会话的松手把这一轮的 pin 撤掉了")
     finally:
         _release(panel)
 

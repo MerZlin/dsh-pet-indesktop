@@ -522,7 +522,14 @@ def _default_chat_data():
                 "api_key_ref": "provider/openai-main",
                 "api_key": "",
                 "timeout": 60.0,
+                # 温度自 2026-11-30 起是**产品固定值**（`pet/chat/models.CHAT_TEMPERATURE`）：
+                # 两处 Temperature 设置行都删了，`ProviderConfig.from_dict` 也不再读它。
+                # 留在这里只为不丢旧用户盘上那个数。
                 "temperature": 0.7,
+                # 旧引擎的出厂回答长度（`ProviderConfig` 的默认值）。这一格**不是**用户
+                # 偏好：`ProviderConfig.from_dict` 只在值与出厂值不同时才算"用户设过"，
+                # Harness 因此不会因为这里带着 2048 就收到 `--max-tokens`（见
+                # `pet/chat/models.py` 的 `DEFAULT_MAX_TOKENS` 与 `max_tokens_explicit`）。
                 "max_tokens": 2048,
             }
         },
@@ -530,6 +537,9 @@ def _default_chat_data():
         # 默认值快照比对按这里的字面量走，不要再抄进 settings_default_marks）。
         # 不写 api_key：保存路径会做密钥卫生（pop 掉 api_key），写了反而让
         # 「重置→保存→重载」与出厂初始数据产生结构性差异。
+        # `max_results` 自 2026-11-30 起是**产品固定值**（`models.WEB_SEARCH_RESULT_LIMIT`）：
+        # 设置页那一行删了，`WebSearchSettings.from_dict` 也不再读它。这里保留 5 只为不丢
+        # 旧用户盘上那个数（键登记纪律同 `allow_cross_screen_mixed_dpr`）。
         "web_search": {
             "enabled": False,
             "engine": "baidu",
@@ -554,8 +564,13 @@ def _merge_chat_data(raw):
                 # 非 openai-main provider 未显式写 api_key_ref 时按自身归位，
                 # 避免沿用 openai-main 的钥匙串条目（密钥串用/查错 key）。
                 # 必须看用户原始输入：base 已被 openai-main 默认值预填，判 base 永远非空。
+                # 显式写了空引用 = 这份配置不引用钥匙串（自带明文或本来就没有 key），
+                # 保留空引用，不把它改写成钥匙串引用。
                 if not str(provider.get("api_key_ref") or "").strip():
-                    base["api_key_ref"] = f"provider/{provider_id}"
+                    if "api_key_ref" in provider:
+                        base["api_key_ref"] = ""
+                    else:
+                        base["api_key_ref"] = f"provider/{provider_id}"
                 # 历史 bug 迁移：旧版本曾把 openai-main 的钥匙串引用继承给自定义 provider，
                 # UI 从不暴露该字段，非主 provider 挂着主引用一定是继承错的。
                 if provider_id != "openai-main" and base.get("api_key_ref") == "provider/openai-main":
@@ -684,6 +699,10 @@ def _bool_or_default(value, default):
         if normalized in {"false", "0", "no", "off"}:
             return False
     return bool(default)
+
+
+def floor_line_enabled(config) -> bool:
+    return config is not None and config.get("floor_line_enabled") is True
 
 
 def _clean_roleplay_text(value, maximum: int) -> str:
@@ -1463,6 +1482,7 @@ class Config:
             "on_top": True,
             "show_dock_icon": True,
             "no_move": False,
+            "floor_line_enabled": False,
             "character": catalog.DEFAULT_CHARACTER,
             "playback_speed": 1.0,
             "animation_gap_seconds": DEFAULT_ANIMATION_GAP_SECONDS,
@@ -1678,17 +1698,23 @@ class Config:
             "assistant_harness_root": "",         # 空 = <配置目录>/harness
             "assistant_harness_script": "",       # 空 = 用设置里的真实 provider
             "assistant_harness_approval": "ask",  # 与 APPROVAL_DEFAULT 同一取值
-            "assistant_harness_timeout": 1800.0,  # 与 TERMINAL_TIMEOUT_DEFAULT 同一取值
+            # 运行时零读点：产品侧没有默认回合墙钟/空闲超时（只有显式配置或传输失联才
+            # 收口），这个值不参与任何判定。键与默认值留着只为不丢旧用户盘上的值。
+            # 守卫：tests/test_assistant_harness_timeout_is_not_consumed.py——任何模块把它
+            # 当参数/下标读走都会红；别把它接回生产路径。
+            "assistant_harness_timeout": 1800.0,
             # 关窗是否保留当前 Harness 回合；模块已声明，出厂表也必须收，否则 reload 丢键。
             "assistant_keep_running_on_close": False,
-            # 助手的三条**界面偏好**（`pet/assistant/ui_prefs.py` 是它们唯一的取值真源，
-            # 这里的三行与那里的默认档必须同值，守卫是
-            # `tests/test_assistant_chat_prefs.py::test_config_defaults_match_the_prefs_module`）：
-            # 步骤折叠密度（紧凑 / 标准 / 宽松）、忙时按 Enter 的那一档（排队 / 立即插话）、
-            # 以及用户亲手展开过工具步骤没有。出厂值 = 引入它们**之前**的行为（标准 8 行、
-            # 排队、收起），所以"从未设置"与"升级前"逐字一致，不需要迁移。
-            "assistant_step_density": "standard",
-            "assistant_busy_send": "queue",
+            "assistant_goal_autocontinue": True,
+            # 助手的界面偏好的取值真源是 `pet/assistant/ui_prefs.py`：
+            # 步骤展开态（`assistant_steps_expanded`）仍是偏好，出厂收起。
+            # 2026-11-30（设置瘦身第一批）：`assistant_step_density` 不再是偏好——折叠行数
+            # 固定 4 行（`ui_prefs.STEP_LINES`），卡片直接取常量、零读点。键与默认值留在这里
+            # 只为不丢旧用户盘上那个值（登记在 `pet/features.py` 的 `legacy_config_keys`），
+            # 与 `allow_cross_screen_mixed_dpr` 同一条纪律：撤掉可见承诺，不删数据。
+            # 同批 A5 删掉「忙时按回车」那一档与它的键 `assistant_busy_send`：Enter 恒
+            # 排队、Ctrl+Enter 恒插话是口径不是偏好，留一个没人读的键就是死开关。
+            "assistant_step_density": "compact",
             "assistant_steps_expanded": False,
             # 思考面板的展开偏好（`harness_session.set_reasoning_preference` 写它）。它一直
             # 被写进盘却没进白名单 ⇒ 重启后读不回来，"用户设过"就成了一句假话；本批把
@@ -1698,7 +1724,7 @@ class Config:
             # （假话），后又被改成"空 = 产物档"（当时是真的，现在也不是了）。产品侧已
             # **删掉"缺省就补一份产物 spec"这条默认**：`harness_session
             # .verification_default()` 对空串返回 `None` —— 这一轮**不声明独立判据**，
-            # Harness 按第五终态 `delivered_unverified` 收口（已答复、未独立核验），
+            # Harness 按第五终态 `delivered_unverified` 收口（答复照常交付、界面静默标签），
             # 答复照常交付。为什么不替用户补：补出来的 artifacts 与用户自己声明的
             # artifacts 在提交里长得一模一样，那个区别就再也找不回来。
             # 显式写 off / none / false / 0 / no 是**另一件事**：用户明说不要判据，读数
@@ -1989,6 +2015,7 @@ class Config:
             "on_top",
             "show_dock_icon",
             "no_move",
+            "floor_line_enabled",
             "character",
             "spawn_inherit_size",
             "spawn_scale",
@@ -2102,10 +2129,13 @@ class Config:
             "assistant_harness_timeout",
             "assistant_harness_verify",
             "assistant_keep_running_on_close",
-            # 界面偏好三键 + 思考展开态（同一个 `ui_prefs` 家族）：写盘却读不回来 = 死
+            "assistant_goal_autocontinue",
+            # 界面偏好两键 + 思考展开态（同一个 `ui_prefs` 家族）：写盘却读不回来 = 死
             # 开关，重启后回落默认而用户以为自己设过（同 `assistant_harness_args` 的教训）。
+            # `assistant_step_density` 已经零读点（2026-11-30 固定 4 行），仍留在白名单里，
+            # 理由与 `assistant_harness_timeout` / `allow_cross_screen_mixed_dpr` 相同：
+            # 不进白名单，旧用户盘上那个值下一次 reload 就被当未知键丢掉。
             "assistant_step_density",
-            "assistant_busy_send",
             "assistant_steps_expanded",
             "assistant_reasoning_expanded",
             # W9-EXEC-TIER：可见执行档必须能被读回来；漏掉它这一档就是死开关（同下面那句
@@ -2472,7 +2502,7 @@ class Config:
         if not isinstance(providers, dict):
             return
         try:
-            from .chat.models import SecretStore  # 惰性导入，且只实例化一次
+            from .chat.models import SecretStore, credential_store_usable  # 惰性导入，且只实例化一次
         except ModuleNotFoundError as exc:
             # 无聊天功能的独立打包会明确排除 pet.chat；配置仍可被
             # 通用入口加载，因此不能让一次迁移检查阻止桌宠启动。
@@ -2490,16 +2520,23 @@ class Config:
                 plaintext = str(provider.get(key_field) or "")
                 if not plaintext.strip():
                     continue
+                ref = str(provider.get(ref_field) or "").strip()
+                if not ref and ref_field in provider:
+                    # 显式空引用 + 明文 = 配置自带的明文凭据：不迁移、不构造
+                    # SecretStore（无凭据后端也能直接用这把明文）。
+                    continue
                 if store is None:
                     # 只在真的要迁移时才付这笔钱（本机实测 import keyring ≈320ms）。
                     # 升级后绝大多数用户的盘上早已没有明文 Key，拿不到节省的开销
                     # 却落在每一次 Config() 上——主宠启动与设置窗开窗都要等它。
                     store = SecretStore()
-                ref = str(provider.get(ref_field) or "").strip()
-                if not ref:
-                    ref = default_ref
-                    provider[ref_field] = ref
-                if store.get(ref) or store.set(ref, plaintext):
+                if not credential_store_usable(store):
+                    # 后端不可用时保留内存明文，也不写入一个并未真正存进钥匙串的引用。
+                    continue
+                target_ref = ref or default_ref
+                if store.get(target_ref) or store.set(target_ref, plaintext):
+                    if not ref:
+                        provider[ref_field] = target_ref
                     provider.pop(key_field, None)
 
     def _migrate_agent_write_defaults(self) -> tuple[str, ...]:
@@ -2716,6 +2753,7 @@ class Config:
         self.data["animation_gap_seconds"] = _float_or_default(self.data.get("animation_gap_seconds"), DEFAULT_ANIMATION_GAP_SECONDS, 0.0, 3600.0)
         self.data["self_talk_voice_precache_enabled"] = _bool_or_default(self.data.get("self_talk_voice_precache_enabled"), False)
         self.data["cursor_hidden_passthrough"] = _bool_or_default(self.data.get("cursor_hidden_passthrough"), True)
+        self.data["floor_line_enabled"] = floor_line_enabled(self.data)
         self.data["allow_cross_screen"] = _bool_or_default(self.data.get("allow_cross_screen"), False)
         self.data["allow_cross_screen_mixed_dpr"] = _bool_or_default(
             self.data.get("allow_cross_screen_mixed_dpr"), False)
@@ -3105,6 +3143,7 @@ class Config:
             "slingshot_enabled",
             "throw_strength",
             "drop_gravity",
+            "floor_line_enabled",
             "agent_link",
             "file_interpret",
             "idle_low_fps_enabled",
@@ -3187,9 +3226,12 @@ class Config:
         self.data["chat"] = settings.to_dict(include_secrets=True)
 
     def resolve_api_key(self, provider):
-        from .chat.models import SecretStore
+        from .chat.models import resolve_api_key_value
 
-        return SecretStore().get(provider.api_key_ref) or provider.api_key
+        return resolve_api_key_value(
+            getattr(provider, "api_key_ref", ""),
+            getattr(provider, "api_key", ""),
+        )
 
     def _redacted_data(self) -> dict:
         """深拷贝待写盘数据，并剔除 chat.providers 下的明文 API Key。
