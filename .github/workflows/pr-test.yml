@@ -193,12 +193,11 @@ jobs:
           node --test tests/test_bridge_exit_flush.js tests/test_bridge_hardfailure.js tests/test_bridge_instance_scope.js tests/test_bridge_interaction_dedup.js tests/test_bridge_manifest.js tests/test_bridge_question_callid.js tests/test_bridge_retry.js tests/test_bridge_root_control.js tests/test_bridge_user_action_guard.js tests/test_bridge_channel_isolation.js
           node integrations/dsh-pet-bridge/verify_import.mjs
 
-      # 三端主套件统一走 scripts/ci_shards.py：收集序切成 4 个独立 pytest 进程受控并行
-      # （macOS 2 并发、Win/Linux 4 并发），故意崩族每节点单独进程。webm 生命周期与低优
-      # 预热 4 个 IGNORES 文件由下方独立步骤照跑（覆盖面不缩）。单进程整跑在当前套件
-      # 规模下实测 90-110 分钟，且 macOS 两轮在 15% 同一位置段错误（前序失败用例的后台
-      # 线程/状态跨用例累积）；分片让每个进程的堆状态有界，同时把墙钟压回约 25-40 分钟。
-      # Linux 子进程在 ci_shards._run 内加 `--capture=tee-sys`（保留 fd 原生崩溃文本）。
+      # 三端主套件统一走 scripts/ci_shards.py：收集序切成 4 个独立 pytest 进程顺序执行，
+      # 故意崩族每节点单独进程。webm 生命周期与低优预热 4 个 IGNORES 文件由下方独立步骤
+      # 照跑（覆盖面不缩）。单进程整跑在当前规模下实测 90-110 分钟，且 macOS 两轮在 15%
+      # 同一点段错误（跨用例线程/状态累积）；并行 4 片实测又会打满 CPU 使微秒/毫秒预算
+      # 用例失败并引入跨进程干扰，故取顺序独立分片。Linux 子进程内加 --capture=tee-sys。
       # id 供下面那条诊断步骤按 `steps.main_suite.outcome` 判定「红的正是主套件」。
       - name: Pytest (main suite)
         id: main_suite

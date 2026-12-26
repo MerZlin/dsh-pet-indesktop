@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""CI 主套件分片执行器（三端统一，见 .github/workflows/pr-test.yml；4 个独立主分片受控并行）。
+"""CI 主套件分片执行器（三端统一顺序 4 分片，见 .github/workflows/pr-test.yml）。
 
 为什么存在：Windows CI（hosted runner，Python 3.11.9 toolcache + PySide6 6.12.0）上
 整套件单进程跑到 ~2/3 处会偶发 access violation（崩点漂移、堆腐蚀签名，mac/Linux
@@ -49,7 +49,6 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -330,16 +329,15 @@ def main(shard_index: int | None = None) -> int:
             continue
         selected.append((index, shard))
 
-    # 主分片之间不共享进程与 Qt 堆；受控并发（macOS 2、其余 4）压缩串行墙钟。
-    # 父进程 import 任何 Qt/产品代码仍为零；身份核对与账目汇总全在父线程按分片号结算。
-    workers = min(len(selected) or 1, 2 if sys.platform == "darwin" else 4)
+    # 主分片顺序执行：每片独立进程重置 Qt 堆状态，且避免并行 CPU 打满打挂微秒/毫秒
+    # 性能预算用例（CI 并行轮实测 7us/5ms 预算与跨进程调度失败，顺序轮未出现）。
     results = []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for result in pool.map(_run_main_shard, selected):
-            results.append(result)
-            index, shard, code = result[0], result[1], result[2]
-            print(f"\n[shard {index}/{SHARDS} finished] files={len(shard)} exit={code} "
-                  f"first={shard[0] if shard else ''} last={shard[-1] if shard else ''}", flush=True)
+    for item in selected:
+        result = _run_main_shard(item)
+        results.append(result)
+        index, shard, code = result[0], result[1], result[2]
+        print(f"\n===== shard {index}/{SHARDS} 完成（{len(shard)} 个文件 exit={code}："
+              f"{shard[0] if shard else ''} … {shard[-1] if shard else ''}）=====", flush=True)
 
     totals: Counter[str] = Counter()
     missing_reports = 0

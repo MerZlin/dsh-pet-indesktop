@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import sys
-
 import threading
 import time
 
@@ -89,6 +88,7 @@ def test_only_one_sampling_thread_is_started(monkeypatch):
     assert len(after - before) == 1
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="输出音频峰值采样仅 Windows")
 def test_peak_and_audio_rows_share_the_tick(monkeypatch):
     """同一拍里两个缓存都刷新：诊断拿到的峰值与会话行属于同一时刻。"""
     calls: list[float] = []

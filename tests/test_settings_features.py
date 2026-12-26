@@ -354,7 +354,7 @@ def test_every_card_offers_a_module_reset_button(dialog):
     assert len(page._cards) == 17, "清单变了（本用例按 17 模块钉住，变了请同步）"
     no_resettable_rows = {"quick_launch", "assistant", "vision"}
     if sys.platform != "win32":
-        no_resettable_rows.add("proactive")
+        no_resettable_rows.update({"proactive", "stream_capture"})
     for fid, card in page._cards.items():
         assert card.reset_button.objectName() == f"featureReset_{fid}"
         assert FEATURES[fid].name in card.reset_button.toolTip(), fid

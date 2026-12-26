@@ -27,6 +27,9 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import sys
+
+import pytest
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -181,6 +184,7 @@ def test_bring_to_front_reasserts_native_topmost(monkeypatch):
         _drop(window)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="原生置顶重申走 Windows HWND 原语")
 def test_native_reassert_uses_platform_primitive(monkeypatch):
     """原生路径落到 ``platform_win._set_windows_topmost``（不自己拼 Win32）。"""
     from pet import platform_win

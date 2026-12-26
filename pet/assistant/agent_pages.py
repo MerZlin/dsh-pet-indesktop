@@ -1505,13 +1505,7 @@ class AddServerForm:
         self.fields.setVisible(mode != self.MODE_JSON)
         self.command_edit.parentWidget().setVisible(mode == self.MODE_COMMAND)
         self.url_edit.parentWidget().setVisible(mode == self.MODE_URL)
-        # 显式钉住键盘 Tab 链：Qt 6.12 起默认 Tab 顺序会随布局顺序而非创建顺序变化。
-        fields = ([self.json_text] if mode == self.MODE_JSON else
-                  [self.server_id_edit, self.label_edit,
-                   self.command_edit if mode == self.MODE_COMMAND else self.url_edit])
-        chain = [self.mode, *fields, self.save_button, self.cancel_button]
-        for first, second in zip(chain, chain[1:]):
-            self.form.setTabOrder(first, second)
+        self._set_tab_order()
 
     def open_add(self):
         self.original = None
@@ -1522,6 +1516,7 @@ class AddServerForm:
         self.command_edit.setPlaceholderText("python -m some_server --flag 1")
         self.url_edit.setPlaceholderText("https://example.com/mcp")
         self.form.open_surface()
+        self._set_tab_order()
         self.focus_first()
 
     def open_edit(self, record):

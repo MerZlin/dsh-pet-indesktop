@@ -174,7 +174,7 @@ def _canonical(path_text) -> str | None:
         return None
     try:
         if is_win_style:
-            text = ntpath.realpath(text) if (os.name == "nt" and os.path.exists(text)) else ntpath.normpath(text)
+            text = ntpath.realpath(text) if (platform_facts.is_windows() and os.path.exists(text)) else ntpath.normpath(text)
         else:
             text = posixpath.realpath(text)
     except (OSError, RuntimeError, ValueError):

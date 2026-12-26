@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 
 import pytest
 
@@ -78,6 +79,7 @@ def two_roots(tmp_path):
     return root_a, workspace_a, root_b, workspace_b
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="命名管道端点与诊断仅 Windows")
 def test_a_different_root_uses_a_different_pipe_and_never_attaches(two_roots, tmp_path):
     """①期望 root=A，root=B 的实例在另一条管道上：不串连，也不被连上。
 
@@ -105,6 +107,7 @@ def test_a_different_root_uses_a_different_pipe_and_never_attaches(two_roots, tm
         owner.close()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="命名管道端点与诊断仅 Windows")
 def test_same_root_different_workspace_is_refused(two_roots, tmp_path):
     """连上同一条管道但 workspace 对不上：仍然拒绝，并点名两边的事实。"""
     root_a, workspace_a, root_b, workspace_b = two_roots
@@ -183,6 +186,7 @@ def test_a_different_connection_on_the_same_root_is_not_reused(two_roots, tmp_pa
         owner.close()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="命名管道端点与诊断仅 Windows")
 def test_diagnose_names_the_occupier(two_roots, tmp_path):
     """③诊断面点名占用者的 root / workspace / pid —— 不必读 sessions.json 时间戳。"""
     root_b, workspace_b = two_roots[2], two_roots[3]
@@ -214,7 +218,7 @@ def test_diagnose_reports_an_empty_endpoint_honestly(tmp_path):
 def test_path_spelling_is_not_identity(tmp_path):
     """同一个目录的两种拼写必须比成同一个：否则核对会变成"拼写是否逐字相同"，
     每一次正常连接都会被拒（假阳性比漏判更容易毁掉这个机制）。"""
-    from pet.harness_client import InstanceFacts, ConnectionExpectation
+    from pet.harness_client import ConnectionExpectation, InstanceFacts
 
     root = tmp_path / "root-b"
     root.mkdir()

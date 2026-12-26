@@ -115,6 +115,11 @@ def test_list_wheel_hands_both_edges_to_page(tools, servers):
     area, skills, widget = tools
     if servers:
         seed(widget, *(record(str(i)) for i in range(18)))
+    else:
+        skills.list_rows.clear()
+        for i in range(30):
+            skills.list_rows.add_row(f"skill-{i}", "bundled · 测试", [])
+        settle()
     scroll = (widget if servers else skills).list_rows.scroll
     inner, outer = scroll.verticalScrollBar(), area.verticalScrollBar()
     assert inner.maximum() > 0 and outer.maximum() > 0

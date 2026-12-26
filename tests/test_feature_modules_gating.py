@@ -836,9 +836,11 @@ def test_music_menu_action_ids_match_registry_and_template():
     assert leaves == set(_MUSIC_ACTIONS)
 
 
-def test_projection_hides_music_menu_when_inactive():
+def test_projection_hides_music_menu_when_inactive(monkeypatch):
     from pet.context_menus.registry import MENU_ACTIONS
+    from pet.music import settings as music_settings
 
+    monkeypatch.setattr(music_settings, "music_supported", lambda: True)
     pet = _MusicPet()
     assert set(_MUSIC_ACTIONS) <= MENU_ACTIONS.available_ids(pet)  # 未冻结：全在
     _freeze_all_but("music")
@@ -1080,8 +1082,8 @@ def test_music_menu_callbacks_early_return_when_inactive(monkeypatch):
     """绕过菜单直达回调：不装控制器、不起线程、不读路径缓存。"""
     from PySide6.QtWidgets import QMenu
 
-    from pet.music import players as music_players
     from pet.context_menus import shared as shared_mod
+    from pet.music import players as music_players
 
     _qapp()
     threads = []
