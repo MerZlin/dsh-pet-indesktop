@@ -76,8 +76,16 @@ def _script(path: Path, turns) -> Path:
     return path
 
 
+def _config_dir_from_appdata(appdata: Path) -> Path:
+    if sys.platform == "win32":
+        return appdata / APP_DIR_NAME
+    if sys.platform == "darwin":
+        return appdata / "Library" / "Application Support" / APP_DIR_NAME
+    return appdata / ".config" / APP_DIR_NAME
+
+
 def _store(root: Path) -> Path:
-    return root / "appdata" / APP_DIR_NAME / "harness" / "store"
+    return _config_dir_from_appdata(root / "appdata") / "harness" / "store"
 
 
 def _events(root: Path) -> list[dict]:
@@ -147,7 +155,7 @@ def _isolated(root: Path) -> dict:
 
 
 def _write_config(env: dict, *, base_url: str, workspace: Path, provider: dict) -> None:
-    config_dir = Path(env["APPDATA"]) / APP_DIR_NAME
+    config_dir = _config_dir_from_appdata(Path(env["APPDATA"]))
     config_dir.mkdir(parents=True, exist_ok=True)
     (config_dir / "config.json").write_text(json.dumps({
         "version": 4,
@@ -345,7 +353,7 @@ def _run_scripted_with_docx(tmp_path, turn_id="c1docx00010001"):
             harness_script=str(script),
             harness_approval="allow",
             attachments=[str(source)],
-            verify="cmd /c exit 0",
+            verify=("cmd /c exit 0" if sys.platform == "win32" else "true"),
         )
     finally:
         monkey.undo()

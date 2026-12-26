@@ -19,6 +19,7 @@
 """
 
 from __future__ import annotations
+import sys
 
 import pytest
 
@@ -51,7 +52,7 @@ def _serve(tmp_path, *, round_index: int = 1):
         script=str(script),
         approval="ask",
         workspace=tmp_path / "ws",
-        transport="pipe",
+        transport=("pipe" if sys.platform == "win32" else "stdio"),
         env=child_env(tmp_path),
         extra_args=("--exec-tier", "workspace", "--task-children", "2"),
     )

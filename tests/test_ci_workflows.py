@@ -290,7 +290,7 @@ class TestPrTestWorkflow:
         build = _step_block(text, "Build harness engine (optional)")
         assert "if:" not in checkout and "if:" not in build
         assert "vars.HARNESS_REPO || 'MerZlin/dsh-pet-indesktop'" in checkout
-        assert "vars.HARNESS_REF || 'c851b796a2beaa26ba3472643688694ab84cd341'" in checkout
+        assert "vars.HARNESS_REF || 'ae50c45283e2452d53a057c8099f7f6dda56fd3a'" in checkout
 
     def test_harness_registry_runs_before_every_test_suite(self):
         """注册表要在任何 pytest 之前备好：主套件与 Windows 分片都读同一份环境变量。"""

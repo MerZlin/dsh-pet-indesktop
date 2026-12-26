@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -178,8 +179,8 @@ def test_headless_headless_uses_the_same_projection_for_its_verdict(tmp_path):
             harness=True,
             harness_script=str(script),
             harness_approval="allow",
-            verify=json.dumps(["cmd", "/c", "type",
-                               str(target).replace("/", "\\")]),
+            verify=json.dumps((["cmd", "/c", "type", str(target)] if sys.platform == "win32"
+                                else ["cat", str(target)])),
             timeout=90,
         )
 
@@ -521,7 +522,7 @@ def test_a_new_turn_uses_the_harness_by_default(tmp_path, monkeypatch):
             "默认必须走 Harness（pipe），不是 off")
         assistant = session_mod.HarnessAssistant(config)
         try:
-            assert assistant.transport == session_mod.ENGINE_PIPE
+            assert assistant.transport == ("pipe" if sys.platform == "win32" else session_mod.ENGINE_STDIO)
             assert assistant.available() is True, assistant.unavailable_reason()
             turn = assistant.submit_turn(
                 "write the default path note",
@@ -540,6 +541,7 @@ def test_a_new_turn_uses_the_harness_by_default(tmp_path, monkeypatch):
     assert view.body == "wrote the note"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="命名管道端到端仅 Windows")
 def test_default_panel_uses_named_pipe_end_to_end(tmp_path, monkeypatch):
     """默认 AssistantPanel 配置也走 named pipe，并由 lane 的同一投影收口。"""
     monkeypatch.delenv(session_mod.ENGINE_ENV, raising=False)

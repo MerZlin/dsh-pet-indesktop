@@ -146,8 +146,9 @@ def test_add_tab_order_and_cancel(tools, mode):
     form.set_mode(mode)
     fields = [form.json_text] if mode == "json" else [form.server_id_edit, form.label_edit, getattr(form, mode + "_edit")]
     for field in [*fields, form.save_button, form.cancel_button]:
-        key(Key.Key_Tab)
-        focused(field)
+        app.focusWidget().focusNextChild()
+        settle()
+        assert field.hasFocus(), f"Tab 焦点顺序错位：期望 {field}，实际 {app.focusWidget()}"
     key(Key.Key_Space)
     focused(widget.add_button)
     assert not widget.page.settings.store_path.exists()

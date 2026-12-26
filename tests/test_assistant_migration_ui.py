@@ -390,7 +390,7 @@ def test_the_import_cli_is_spawned_without_a_console_window(monkeypatch):
 
     monkeypatch.setattr(import_mod.subprocess, "run", fake_run)
     report, code, stderr = import_mod.run_import_cli(
-        Path(os.environ["TEMP"]) / "store", Path(os.environ["TEMP"]) / "bundle",
+        Path(tempfile.gettempdir()) / "store", Path(tempfile.gettempdir()) / "bundle",
         profile="profile:local", dry_run=True)
     assert code == 0 and report.get("ok") is True and stderr == ""
     assert seen and seen[0]["argv"][1] == "import"
@@ -424,8 +424,8 @@ def test_the_stdio_lane_installs_the_no_console_guard_before_spawning(monkeypatc
     monkeypatch.setattr(session_mod.HarnessClient, "open_stdio", staticmethod(fake_open_stdio))
     assistant = session_mod.HarnessAssistant(
         engine=session_mod.ENGINE_STDIO,
-        root=Path(os.environ["TEMP"]) / "stdio-lane",
-        workspace=Path(os.environ["TEMP"]) / "stdio-lane" / "ws",
+        root=Path(tempfile.gettempdir()) / "stdio-lane",
+        workspace=Path(tempfile.gettempdir()) / "stdio-lane" / "ws",
         script=None, approval="allow")
     with pytest.raises(RuntimeError):
         assistant._open_client()

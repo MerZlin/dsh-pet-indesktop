@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -457,7 +458,7 @@ def test_the_panel_shows_the_turns_usage_and_never_mixes_two_turns(tmp_path):
         ])
         config = _config(
             tmp_path / "config-root", workspace=workspace, script=script,
-            verify=json.dumps(["cmd", "/c", "type", str(target).replace("/", "\\")]))
+            verify=json.dumps(["cmd", "/c", "type", str(target)] if sys.platform == "win32" else ["cat", str(target)]))
         panel = _panel(config)
         seen = []
         try:

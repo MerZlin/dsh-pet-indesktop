@@ -448,7 +448,7 @@ class StdioTransport(Transport):
                     raise _schedule_deadline_miss(
                         "stdio schedule write timed out", len(data) - len(remaining))
                 try:
-                    written = os.write(fd, remaining)
+                    written = os.write(fd, remaining[:4096])
                 except BlockingIOError:
                     written = 0
                 except OSError as write_error:

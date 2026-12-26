@@ -375,16 +375,17 @@ def test_imported_pack_goes_live_without_restart_after_ttl(tmp_path):
         play=lambda path, volume: True,
     )
     player._clock = lambda: clock["now"]
+    sprite = object()
 
-    assert len(player.index(object())) == 0        # 导入前：空态
+    assert len(player.index(sprite)) == 0        # 导入前：空态
 
     src = _pack_dir(tmp_path, "src")
     _wav(src / "涮火锅.wav")
     sp.import_sound_pack(src, data_dir)
 
-    assert len(player.index(object())) == 0        # TTL 内仍吃缓存（起播路径不打盘的代价）
+    assert len(player.index(sprite)) == 0        # TTL 内仍吃缓存（起播路径不打盘的代价）
 
     clock["now"] += a.INDEX_TTL_S + 0.1            # 过了保鲜期：比一次变更戳就发现
-    assert len(player.index(object())) == 1
+    assert len(player.index(sprite)) == 1
     assert player.index(object()).path_for("涮火锅") == (
         data_dir / "sounds" / "actions" / "涮火锅.wav")

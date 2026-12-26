@@ -45,7 +45,7 @@ pytestmark = pytest.mark.skipif(
 PROFILE = "profile:w76-identity"
 
 
-def _serve(tmp_path, root, workspace, *, profile=PROFILE, connection=None, transport="pipe"):
+def _serve(tmp_path, root, workspace, *, profile=PROFILE, connection=None, transport=("pipe" if sys.platform == "win32" else "stdio")):
     """起一个**独立 profile + 独立 root** 的 serve，返回 (supervisor, lease)。
 
     绝不碰 `profile:local`：用户的产品实例正在那个 profile 上跑。

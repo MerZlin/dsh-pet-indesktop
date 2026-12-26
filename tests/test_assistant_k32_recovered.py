@@ -1137,6 +1137,7 @@ def test_composer_empty_input_disabled_but_attachment_and_running_sendable(app):
     app.processEvents()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="原生前台窗口焦点像素测试仅 Windows")
 def test_k32_navbtn_focus_ring_has_pixel_change_without_geometry_shift(app):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest

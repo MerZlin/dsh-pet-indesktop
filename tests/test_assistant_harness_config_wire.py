@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -500,7 +501,7 @@ def test_a_real_serve_remembers_the_tier_per_workspace_across_a_restart(tmp_path
                 script=str(script),
                 approval="ask",
                 workspace=workspace,
-                transport="pipe",
+                transport=("pipe" if sys.platform == "win32" else "stdio"),
                 env=child_env(tmp_path),
                 extra_args=("--exec-tier", "workspace"),
             )
@@ -550,7 +551,7 @@ def test_two_writers_on_one_serve_one_commits_and_the_other_keeps_its_draft(tmp_
             script=str(script),
             approval="ask",
             workspace=workspace,
-            transport="pipe",
+            transport=("pipe" if sys.platform == "win32" else "stdio"),
             env=child_env(tmp_path),
             extra_args=("--exec-tier", "workspace"),
         )
@@ -649,7 +650,7 @@ def test_the_chip_reaches_a_real_serve_through_the_panels_existing_lane(tmp_path
             script=str(script),
             approval="ask",
             workspace=workspace,
-            transport="pipe",
+            transport=("pipe" if sys.platform == "win32" else "stdio"),
             env=child_env(tmp_path),
             extra_args=("--exec-tier", "workspace"),
         )

@@ -323,7 +323,6 @@ def _wait_terminal(client, session_id: str, timeout: float = 90.0) -> str:
     return ""
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="命名管道传输仅 Windows（POSIX 走 stdio）")
 def test_gui_and_headless_share_one_profile_service_without_kicking_each_other(tmp_path):
     """同一 profile 的服务上两个客户端**同时**在飞：都能 list / attach / submit，互不挤掉。
 
@@ -339,7 +338,7 @@ def test_gui_and_headless_share_one_profile_service_without_kicking_each_other(t
         root = tmp_path / "root"
         supervisor = HarnessSupervisor(tmp_path / "sup", connect_timeout=20.0)
         lease = supervisor.acquire(profile, root=root, script=str(script), approval="allow",
-                                   transport="pipe", env=child_env(tmp_path))
+                                   transport=("pipe" if sys.platform == "win32" else "stdio"), env=child_env(tmp_path))
         try:
             first = lease.client
             # 第二个客户端（headless 侧）：同一个服务、另一条连接
@@ -384,7 +383,6 @@ def test_gui_and_headless_share_one_profile_service_without_kicking_each_other(t
             supervisor.close()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="命名管道传输仅 Windows（POSIX 走 stdio）")
 def test_two_concurrent_turns_both_finalize(tmp_path):
     """两条**同时**提交的回合都走到终态（每个客户端各自等自己的那条）。
 
@@ -399,7 +397,7 @@ def test_two_concurrent_turns_both_finalize(tmp_path):
         root = tmp_path / "root"
         supervisor = HarnessSupervisor(tmp_path / "sup", connect_timeout=20.0)
         lease = supervisor.acquire(profile, root=root, script=str(script), approval="allow",
-                                   transport="pipe", env=child_env(tmp_path))
+                                   transport=("pipe" if sys.platform == "win32" else "stdio"), env=child_env(tmp_path))
         try:
             first = lease.client
             second = HarnessClient(NamedPipe(profile, store_root=root), profile_id=profile)
@@ -428,7 +426,6 @@ def test_two_concurrent_turns_both_finalize(tmp_path):
             supervisor.close()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="命名管道传输仅 Windows（POSIX 走 stdio）")
 def test_a_third_client_connects_while_the_first_two_are_busy(tmp_path):
     """`ERROR_PIPE_BUSY` 路径：实例都被占着时，第三个客户端**等一下**而不是失败/挤人。"""
     with isolated(tmp_path):
@@ -437,7 +434,7 @@ def test_a_third_client_connects_while_the_first_two_are_busy(tmp_path):
         root = tmp_path / "root"
         supervisor = HarnessSupervisor(tmp_path / "sup", connect_timeout=20.0)
         lease = supervisor.acquire(profile, root=root, script=str(script), approval="allow",
-                                   transport="pipe", env=child_env(tmp_path))
+                                   transport=("pipe" if sys.platform == "win32" else "stdio"), env=child_env(tmp_path))
         try:
             identity = make_identity("session:busy-a", profile=profile)
             lease.client.attach(identity)

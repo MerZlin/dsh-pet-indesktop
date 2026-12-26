@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 import types
 from pathlib import Path
@@ -380,7 +381,7 @@ def test_the_approval_card_allows_the_tool_from_the_ui(tmp_path):
         config = _config(
             tmp_path / "config-root", workspace=workspace, script=script,
             approval="ask",
-            verify=json.dumps(["cmd", "/c", "type", str(target).replace("/", "\\")]))
+            verify=json.dumps(["cmd", "/c", "type", str(target)] if sys.platform == "win32" else ["cat", str(target)]))
         panel = _panel(config)
         try:
             panel.set_input_text("write the note and ask me first")
@@ -424,7 +425,7 @@ def test_a_failed_turn_offers_continue_and_dispatches_on_the_same_session(tmp_pa
         config = _config(
             tmp_path / "config-root", workspace=workspace, script=script,
             # 验证命令一定失败 ⇒ 这一轮不会被判完成（诚实的失败，不是假成功）。
-            verify=json.dumps(["cmd", "/c", "exit", "1"]))
+            verify=json.dumps(["cmd", "/c", "exit", "1"] if sys.platform == "win32" else ["false"]))
         panel = _panel(config)
         try:
             panel.set_input_text("write the note")

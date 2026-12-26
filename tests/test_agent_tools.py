@@ -1042,13 +1042,13 @@ def test_tool_error_codes_on_expected_failures(tmp_path):
     root = tmp_path / "Desktop"
     root.mkdir()
     with pytest.raises(at.ToolError) as exc1:
-        at.resolve_in_roots("C:/Windows/system.ini", (root,))
+        at.resolve_in_roots(str(tmp_path / "outside.ini"), (root,))
     assert exc1.value.code == 'fs_outside_whitelist'
     with pytest.raises(at.ToolError) as exc2:
         at.resolve_in_roots("", (root,))
     assert exc2.value.code == 'fs_no_path'
     with pytest.raises(at.ToolError) as exc3:
-        at.resolve_in_roots("NUL", (root,))
+        at.resolve_in_roots(os.path.devnull if os.name != "nt" else "NUL", (root,))
     assert exc3.value.code == 'fs_outside_whitelist'
 
 

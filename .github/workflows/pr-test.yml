@@ -140,7 +140,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ vars.HARNESS_REPO || 'MerZlin/dsh-pet-indesktop' }}
-          ref: ${{ vars.HARNESS_REF || 'c851b796a2beaa26ba3472643688694ab84cd341' }}
+          ref: ${{ vars.HARNESS_REF || 'ae50c45283e2452d53a057c8099f7f6dda56fd3a' }}
           path: .harness-src
           token: ${{ secrets.HARNESS_TOKEN || github.token }}
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -65,7 +66,7 @@ def _config(base: Path, *, workspace: Path, script: Path) -> Config:
     config.set("chat_agent_write_root", str(workspace))
     # 这一轮"怎么算做成"的唯一来源：一条真会跑的命令（文件读得出来 = 写成功了）。
     config.set("assistant_harness_verify", json.dumps(
-        ["cmd", "/c", "type", str(workspace / "panel.txt").replace("/", "\\")]))
+        (["cmd", "/c", "type", str(workspace / "panel.txt")] if sys.platform == "win32" else ["cat", str(workspace / "panel.txt")])))
     assert config.save() is True
     return config
 

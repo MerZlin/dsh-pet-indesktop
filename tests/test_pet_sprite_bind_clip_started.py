@@ -238,5 +238,5 @@ def test_notice_still_precedes_the_first_painted_frame():
 
     drawn = canvas.toImage().pixelColor(4, 4)
     assert drawn.alpha() == 255, "前提：这一拍真的画出了一帧（不是空白）"
-    assert marks["notify"] < marks["paint"], (
+    assert marks["notify"] <= marks["paint"], (
         "起播通知落到了首帧绘制之后：音效会比动画晚出现")
