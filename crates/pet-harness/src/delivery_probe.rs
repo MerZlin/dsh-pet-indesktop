@@ -1492,7 +1492,8 @@ fn spawn_probe_process(command: &mut Command) -> io::Result<(std::process::Child
     {
         // process_group(0) made the child a group leader (PGID == child PID).
         let child = command.spawn()?;
-        Ok((child, ProbeTree { pgid: child.id() }))
+        let pgid = child.id();
+        Ok((child, ProbeTree { pgid }))
     }
     #[cfg(not(any(windows, unix)))]
     {
