@@ -131,21 +131,20 @@ jobs:
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Harness 源码是三端同一份的可选输入：仓库变量 HARNESS_REPO 指向 Harness 仓库时
-      # 检出到 `.harness-src`，不按 OS 分叉。没设就交给下一步的二进制探测。
+      # Harness 源码三端同一份：默认检出上游仓库内 pin 的 4.5 源码提交到 `.harness-src`；
+      # 仓库变量 HARNESS_REPO / HARNESS_REF 可在同仓运行时覆盖。fork PR 的 pull_request
+      # 事件读不到仓库变量 vars，所以默认来源直接写在 workflow 里，不靠变量开启。
       - name: Checkout harness source (optional)
-        if: ${{ vars.HARNESS_REPO != '' }}
         uses: actions/checkout@v4
         with:
-          repository: ${{ vars.HARNESS_REPO }}
-          ref: ${{ vars.HARNESS_REF || 'main' }}
+          repository: ${{ vars.HARNESS_REPO || 'MerZlin/dsh-pet-indesktop' }}
+          ref: ${{ vars.HARNESS_REF || '2944463efe02a0c04a10cfb9f24a850f191aec98' }}
           path: .harness-src
           token: ${{ secrets.HARNESS_TOKEN || github.token }}
 
-      # 检出源码时顺手构建引擎：Windows 分片的身份预检要求真实二进制，
-      # 只解析源码满足不了它。没设 HARNESS_REPO 的腿不付这笔构建时间。
+      # 检出源码后构建三端同一份引擎：Windows 分片身份预检与主套件真引擎用例都要求
+      # 真实二进制，构建产物绝对路径经 PET_HARNESS_BIN 交给后续所有测试步骤。
       - name: Build harness engine (optional)
-        if: ${{ vars.HARNESS_REPO != '' }}
         shell: bash
         run: |
           set -euo pipefail

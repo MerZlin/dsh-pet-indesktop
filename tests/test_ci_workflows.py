@@ -279,7 +279,7 @@ class TestPrTestWorkflow:
         assert "node-version" in node
 
     def test_harness_registry_has_one_path_for_all_three_os(self):
-        """三端同一条注册表供应：不按 OS 分叉，两个可选输入都只受仓库变量控制。"""
+        """三端同一条引擎与注册表供应：不按 OS 或 fork 变量分叉，默认同源且可由 vars 覆盖。"""
         text = _text(PR_TEST)
         registry = _step_block(text, "Harness reason-code registry")
         assert "scripts/ci_harness_registry.py" in registry
@@ -287,10 +287,10 @@ class TestPrTestWorkflow:
         assert "shell: bash" in registry, "写 $GITHUB_ENV 的步骤要跑在 bash 里"
         assert "if:" not in registry, "这一步必须三端都跑，不许按 OS 或变量分叉"
         checkout = _step_block(text, "Checkout harness source (optional)")
-        assert _if_condition(checkout) == "${{ vars.HARNESS_REPO != '' }}"
         build = _step_block(text, "Build harness engine (optional)")
-        assert _if_condition(build) == "${{ vars.HARNESS_REPO != '' }}"
-        assert "runner.os" not in _if_condition(checkout) + _if_condition(build)
+        assert "if:" not in checkout and "if:" not in build
+        assert "vars.HARNESS_REPO || 'MerZlin/dsh-pet-indesktop'" in checkout
+        assert "vars.HARNESS_REF || '2944463efe02a0c04a10cfb9f24a850f191aec98'" in checkout
 
     def test_harness_registry_runs_before_every_test_suite(self):
         """注册表要在任何 pytest 之前备好：主套件与 Windows 分片都读同一份环境变量。"""
