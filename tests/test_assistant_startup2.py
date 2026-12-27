@@ -551,6 +551,11 @@ from pet.assistant import heavy_imports
 
 # 真路径（service=None）但把引擎类换成替身：不建线程、不联网。
 heavy_imports.chat_service = lambda: FakeService
+real_import = heavy_imports._run_import
+def slow_import(name):
+    time.sleep(0.08)
+    real_import(name)
+heavy_imports._run_import = slow_import
 
 panel = panelext.AssistantPanel(cfg)
 panel.show()

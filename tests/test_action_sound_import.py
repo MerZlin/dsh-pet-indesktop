@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
 from pathlib import Path
 
@@ -334,7 +335,11 @@ def test_flat_manifest_mappings_do_not_multiply_the_periodic_stamp(tmp_path):
 
     # 行为不变：往目录里补一个新 wav，变更戳必须变（否则热加载就瞎了）
     before = a.ActionSoundPlayer._stamp(index)
-    _wav(data_dir / "sounds" / "actions" / "新补的段.wav")
+    actions_dir = data_dir / "sounds" / "actions"
+    _wav(actions_dir / "新补的段.wav")
+    # NTFS 目录 mtime 粒度下补写文件可能落在同一戳：显式推进目录 mtime，消除文件系统时间分辨率竞态
+    st = actions_dir.stat()
+    os.utime(actions_dir, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
     assert a.ActionSoundPlayer._stamp(index) != before
 
 

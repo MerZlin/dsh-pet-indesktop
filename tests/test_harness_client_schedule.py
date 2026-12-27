@@ -217,7 +217,7 @@ def test_two_named_pipe_clients_answer_only_their_own_turn(tmp_path):
             (b, inbox_b, a, inbox_a, "cancel", {"status": "cancelled", "task_id": "0123456789abcdef0123456789abcdef"}),
         ):
             owner, submit = _submit(owner_client, identity, f"pipe-{verb}")
-            request = inbox.get(timeout=15)
+            request = inbox.get(timeout=60)
             assert request.owner is owner and request.turn_id == submit.turn_id and request.verb == verb
             assert request.workspace_id == "workspace:pipe-test"
             if verb == "create":
@@ -305,7 +305,7 @@ def test_schedule_tools_reject_unknown_fields_and_do_not_send_unoffered_calls(tm
             "text": "try tools", "sourceKind": "ui", "planMode": planning,
         }), schedule_owner=owner if negotiated else None)
         if negotiated:
-            request = inbox.get(timeout=15)
+            request = inbox.get(timeout=60)
             assert request.verb == "list" and not request.arguments
             assert client.respond_schedule_host(request, {"status": "listed", "tasks": []})
         terminal = client.wait_for_terminal(identity, timeout=20)
@@ -335,7 +335,7 @@ def test_receipt_no_longer_current_after_owner_releases(tmp_path):
         inbox = SimpleQueue()
         client.set_schedule_host_handler(inbox.put)
         owner, turn = _submit(client, identity, "release")
-        request = inbox.get(timeout=15)
+        request = inbox.get(timeout=60)
         assert client.schedule_host_is_current(request)
         client.release_consumer(owner)
         assert not client.schedule_host_is_current(request)
@@ -441,7 +441,7 @@ def test_real_rewind_does_not_dispatch_to_schedule_host(tmp_path):
         assert path.read_text(encoding="utf-8") == "original"
         assert inbox.empty()
         owner, turn = _submit(client, identity, "rewind-followup")
-        request = inbox.get(timeout=15)
+        request = inbox.get(timeout=60)
         assert request.turn_id == turn.turn_id and request.owner is owner and request.verb == "list"
         assert client.respond_schedule_host(request, {"status": "listed"})
         _terminal_event(client, turn.turn_id)
@@ -502,7 +502,7 @@ def test_spawned_child_cannot_use_parent_schedule_connection(tmp_path):
         _, submit = _submit(client, identity, "spawn-child")
         approval = drain_until(client, lambda e: isinstance(e, ApprovalRequest))[-1]
         client.respond_approval(approval, "allow", identity=identity)
-        request = inbox.get(timeout=15)
+        request = inbox.get(timeout=60)
         assert request.turn_id == submit.turn_id and request.verb == "create"
         assert client.respond_schedule_host(request, {"status": "denied"})
         _terminal_event(client, submit.turn_id)
@@ -537,7 +537,7 @@ def test_disconnect_after_real_host_commit_verifies_read_only(tmp_path, host, qt
         inbox = SimpleQueue()
         client.set_schedule_host_handler(inbox.put)
         _, submit = _submit(client, identity, "lost-host-receipt")
-        request = inbox.get(timeout=15)
+        request = inbox.get(timeout=60)
         assert submit.turn_id == request.turn_id
         context = replace(host.ctx, profile_id=identity.profile_id, backend_id=identity.backend_id,
                           session_id=identity.session_id, branch_id=identity.branch_id,

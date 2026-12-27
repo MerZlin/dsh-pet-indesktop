@@ -73,11 +73,24 @@ def endpoint(*, status=200, hold=False, answer=None):
         assert not thread.is_alive()
 
 
+def _dump_probe_thread_stacks():
+    import sys
+    import traceback
+
+    lines = ["=== PROBE CLOSE TIMEOUT STACKS ==="]
+    for tid, frame in sys._current_frames().items():
+        lines.append(f"--- python thread {tid} ---")
+        lines.extend(row.rstrip() for row in traceback.format_stack(frame))
+    print("\n".join(lines), file=sys.__stderr__, flush=True)
+
+
 def pump_until(app, predicate, timeout=5):
     deadline = time.monotonic() + timeout
     while not predicate() and time.monotonic() < deadline:
         app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
         threading.Event().wait(0.001)
+    if not predicate():
+        _dump_probe_thread_stacks()
     assert predicate(), "Qt event delivery did not finish"
 
 

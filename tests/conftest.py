@@ -403,6 +403,11 @@ def _close_qt_top_level_widgets():
             shutdown_live_probes(2000)
         except Exception:
             pass
+        try:
+            from pet.chat.service import shutdown_live_services
+            shutdown_live_services()
+        except Exception:
+            pass
         if app is not None:
             _diag_sweep_reset()
             for widget in list(app.topLevelWidgets()):

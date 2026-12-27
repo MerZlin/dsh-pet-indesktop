@@ -37,11 +37,25 @@ from tests.test_ai_settings_panel import build  # noqa: E402
 app = QApplication.instance() or QApplication([])
 
 
+def _dump_thread_stacks(tag):
+    import sys
+    import traceback
+
+    lines = [f"=== PROBE TIMEOUT STACKS ({tag}) ==="]
+    for tid, frame in sys._current_frames().items():
+        lines.append(f"--- python thread {tid} ---")
+        lines.extend(row.rstrip() for row in traceback.format_stack(frame))
+    print("\n".join(lines), file=sys.__stderr__, flush=True)
+
+
 @pytest.fixture(autouse=True)
 def _drain_probes_after_each_test():
     """每条用例收尾都不许留活线程：留下的会在下一个测试的窗口析构里引爆。"""
     yield
-    assert shutdown_live_probes(5000) == 0
+    pending = shutdown_live_probes(5000)
+    if pending != 0:
+        _dump_thread_stacks("teardown drain")
+    assert pending == 0
 
 
 def pump_until(predicate, timeout=5):
@@ -537,7 +551,9 @@ def test_probe_read_stage_cancel_stops_thread_and_watcher_without_result():
         t.start()
         assert headers_sent.wait(6.0), "服务端未发出响应头"
         t.cancelled.set()
-        assert done_ev.wait(2.0), "read 阶段取消后线程未在 2s 内退出"
+        if not done_ev.wait(2.0):
+            _dump_thread_stacks("read-stage cancel")
+        assert done_ev.is_set(), "read 阶段取消后线程未在 2s 内退出"
         assert got == [], "cancelled 探测仍投递了结果"
         pump_until(
             lambda: not any(x.name == "assistant-probe-watch" and x.is_alive()

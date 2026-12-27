@@ -396,13 +396,18 @@ class StdioTransport(Transport):
     #: stderr 由独立线程读：判定"子进程为什么结束"时给它一个**有界**宽限。没有这一格，
     #: 最先看到的那一行常常还没落进 deque，异常文本就只剩"连接关了"，真正的原因
     #: （store 的 lease 被别的实例占着）留在没人读的 stderr 里。
-    _DIAGNOSTICS_GRACE_S = 0.5
+    _DIAGNOSTICS_GRACE_S = 2.0
 
     def close_reason(self) -> str:
         if self._closed:
             # 我们自己关的：原因就是我们关的，不为了"等一句话"拖慢每一次收尾。
             return "\n".join(self._stderr).strip()
         deadline = time.monotonic() + self._DIAGNOSTICS_GRACE_S
+        # 子进程已退出时 stderr 里常先有一行启动/元数据 warning：看到第一行就返回会丢掉
+        # 排在后面的真实退出原因（如 lease held by）。在预算内等 stderr 读取线程读到 EOF。
+        thread = self._stderr_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
         while self._proc is not None and not self._stderr and time.monotonic() < deadline:
             time.sleep(0.01)
         return "\n".join(self._stderr).strip()

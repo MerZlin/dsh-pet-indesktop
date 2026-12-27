@@ -1601,7 +1601,7 @@ class Config:
             "mem_skip_foreground": True,  # 跳过当前前台进程（不抖用户正在用的窗口）
             "mem_min_size_mb": 50.0,  # 工作集小于该值(MB)的进程不折腾
             "autostart_wanted": False,  # 用户曾开启过开机自启（用于启动自检：被安全软件清理时提醒）
-            "harness_autostart": False,  # 随桌宠启动自动拉起（auto/service/web 目标=只起服务不开浏览器；桌面端目标=打开界面）
+            "harness_autostart": False,  # 随桌宠启动自动拉起（auto/service 只起服务；web/desktop 打开对应界面）
             # 自启目标：auto=只拉起 dsh 服务（不开浏览器、不开界面），与 service 同义；
             # service 显式写「只起服务」、web/desktop 是显式要界面的选择。
             # **只作用于「随桌宠启动」**：右键菜单/托盘的启动入口是显式选择，不受它影响；

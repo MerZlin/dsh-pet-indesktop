@@ -1928,7 +1928,7 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, SchedulerAss
         """收口测试直接创建、未走 aboutToQuit 的 AppShell（对齐 agent_link 同族防线）。
 
         只做 Qt 生命周期释放，不改业务状态：
-        - 停待办提醒服务定时器（其 ``_app`` 反向强引用 shell，且无主 QTimer 的
+        - 停 dream 整理调度常驻线程与待办提醒服务定时器（其 ``_app`` 反向强引用 shell，且无主 QTimer 的
           timeout 连接从 Qt C++ 侧强引用住整个对象图，Python gc 回收不掉）；
         - 共享子系统经 ``SharedSubsystems._shutdown_live_for_tests`` 收口；
         - 断开 shell → app 的 aboutToQuit 连接并释放反向引用；
@@ -1955,6 +1955,12 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, SchedulerAss
                     except Exception:
                         logging.debug("测试收口待办服务失败", exc_info=True)
                     shell.todo_service = None
+                scheduler = getattr(shell, "_dream_scheduler", None)
+                if scheduler is not None:
+                    try:
+                        scheduler.stop(timeout=1.0)
+                    except Exception:
+                        logging.debug("测试收口 dream 调度器失败", exc_info=True)
                 if getattr(shell, "_shared", None) is not None:
                     shell._shared.stop_all()
                 # 全局热键是**系统级**注册：测试里直接 start() 过的壳不摘，注册会活到

@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import copy
 import http.client
+import select
+import ssl
 import _socket
 import io
 import logging
@@ -387,14 +389,14 @@ _PROBE_TOTAL_BUDGET_S = 35.0
 
 
 def _close_probe_socket(sock) -> None:
-    """跨线程中止阻塞 socket：先 best-effort shutdown，再 C 层幂等 close（Windows closesocket 立即唤醒阻塞调用）。"""
+    """跨线程中止阻塞 socket：先 best-effort shutdown，再 C 层幂等 close（不碰 Python _io_refs）。"""
     try:
         _socket.socket.shutdown(sock, socket.SHUT_RDWR)
     except Exception:  # noqa: BLE001 - 未 connect 或已关闭时 shutdown 失败属正常
         pass
     try:
         _socket.socket.close(sock)
-    except Exception:  # noqa: BLE001 - C 层 _socket.close 对同一对象幂等，不关复用 fd
+    except Exception:  # noqa: BLE001 - C 层 _socket.close 对同一对象幂等
         pass
 
 
@@ -447,7 +449,7 @@ def _probe_open_tcp_socket(address, timeout, source_address, ctx):
             with ctx["lock"]:
                 ctx["active_sockets"].pop(sock, None)
             try:
-                _socket.socket.close(sock)
+                sock.close()
             except Exception:  # noqa: BLE001
                 pass
             if ctx["is_cancelled"]() or ctx["flags"]["cancel_closed"]:
@@ -628,7 +630,38 @@ class _ProbeThread(QThread):
             try:
                 raw = opener.open(request, timeout=limit)
                 try:
-                    data = raw.read()
+                    probe_sock = ctx["call_sockets"][-1] if ctx["call_sockets"] else None
+                    if (probe_sock is not None and not raw.chunked
+                            and not isinstance(probe_sock, ssl.SSLSocket)):
+                        # 非阻塞 read1 切片：每 50ms 查一次 cancelled 与总 deadline，取消后由本
+                        # worker 线程自己在 finally 关连接——不跨线程 close socket（跨线程 close
+                        # 在并发 recv 下会撞内核 socket 锁/_io_refs 推迟关闭，导致线程永不退出）。
+                        probe_sock.setblocking(False)
+                        try:
+                            buf = bytearray()
+                            remaining = raw.length
+                            while remaining is None or remaining > 0:
+                                if self.cancelled.is_set():
+                                    raise urllib.error.URLError("cancelled")
+                                if time.monotonic() >= flags["deadline"]:
+                                    raise TimeoutError()
+                                rlist, _, _ = select.select([probe_sock], [], [], 0.05)
+                                chunk = raw.fp.read1(
+                                    min(65536, remaining) if remaining is not None else 65536)
+                                if chunk:
+                                    buf.extend(chunk)
+                                    if remaining is not None:
+                                        remaining -= len(chunk)
+                                    continue
+                                if rlist:
+                                    if remaining is not None:
+                                        raise http.client.IncompleteRead(bytes(buf), remaining)
+                                    break
+                            data = bytes(buf)
+                        finally:
+                            probe_sock.setblocking(True)
+                    else:
+                        data = raw.read()
                 finally:
                     raw.close()
             except Exception as exc:

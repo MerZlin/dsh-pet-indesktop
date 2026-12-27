@@ -389,15 +389,17 @@ def test_chat_service_routes_activity_separately_from_content():
     service.activity.connect(lambda rid, kind, text: activity.append((kind, text)))
     service.delta.connect(lambda rid, text: deltas.append(text))
     service.finished.connect(lambda rid, text: finished.append(text))
-    service.send([], ProviderConfig("t"))
-    deadline = time.time() + 5.0
-    while not finished and time.time() < deadline:
-        app.processEvents()
-        time.sleep(0.01)
-    assert finished == ["正文"]
-    assert deltas == ["正文"]
-    assert activity == [("status", "🔍 正在搜索：x"), ("reasoning", "思考")]
-    service.shutdown()
+    try:
+        service.send([], ProviderConfig("t"))
+        deadline = time.time() + 5.0
+        while not finished and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        assert finished == ["正文"]
+        assert deltas == ["正文"]
+        assert activity == [("status", "🔍 正在搜索：x"), ("reasoning", "思考")]
+    finally:
+        service.shutdown()
 
 
 def test_message_bubble_thinking_panel_collapses_when_answer_starts():

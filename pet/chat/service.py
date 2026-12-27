@@ -1,5 +1,5 @@
 from __future__ import annotations
-import logging, threading, uuid, weakref
+import inspect, logging, threading, uuid, weakref
 from typing import Any
 from PySide6.QtCore import QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import QApplication
@@ -46,6 +46,11 @@ class _Worker(QThread):
         self.provider=provider; self.messages=messages; self.config=config; self.cancel=cancel; self.parts=[]
         self._responses = []
         self.completed_text: str | None = None
+        # 签名反射放在构造侧（GUI 线程）做一次：worker 线程内不做 import/inspect.signature。
+        try:
+            self._pass_response_holder = 'response_holder' in inspect.signature(provider.stream).parameters
+        except (TypeError, ValueError):
+            self._pass_response_holder = False
     def cancel_response(self):
         self.cancel.set()
         for resp in list(self._responses):
@@ -54,9 +59,7 @@ class _Worker(QThread):
     def run(self):
         try:
             stream_kwargs = {}
-            import inspect
-            sig = inspect.signature(self.provider.stream)
-            if 'response_holder' in sig.parameters:
+            if self._pass_response_holder:
                 stream_kwargs['response_holder'] = self._responses
             for text in self.provider.stream(self.messages,self.config,self.cancel,**stream_kwargs):
                 if isinstance(text,StreamEvent):

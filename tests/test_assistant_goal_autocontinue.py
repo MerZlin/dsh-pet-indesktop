@@ -1109,15 +1109,17 @@ def test_a_fast_double_click_on_continue_resumes_and_submits_once(scenario, monk
 
     button = _button(panel, "继续")
     import time as _time
+    from shiboken6 import isValid as _q_valid
 
     accept_deadline = _time.monotonic() + 10.0
-    while button.isEnabled() and _time.monotonic() < accept_deadline:
+    while _q_valid(button) and button.isEnabled() and _time.monotonic() < accept_deadline:
         QTest.mouseClick(button, Qt.MouseButton.LeftButton)
-        _pump(lambda: not button.isEnabled(), 0.5)
-    # 受理之后卡片当场禁用：第二次点击连信号都发不出来（真正的"只提交一次"还有
-    # `goal_continue.submit` 的受理闸兜第二道）。
-    assert not button.isEnabled(), f"「继续」未被受理/未失效: {calls}"
-    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        _pump(lambda: not _q_valid(button) or not button.isEnabled(), 0.5)
+    # 受理之后卡片当场禁用并可能在收尾重读里换掉整批按钮控件：
+    # 旧按钮 C++ 已销毁（not isValid）同样说明受理后旧卡已撤，双重点不进新按钮。
+    assert not _q_valid(button) or not button.isEnabled(), f"「继续」未被受理/未失效: {calls}"
+    if _q_valid(button):
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
 
     assert calls.count("goal.resume") == 1, calls
     assert len(submissions) == 1, submissions
