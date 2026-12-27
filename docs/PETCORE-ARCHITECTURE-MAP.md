@@ -39,7 +39,7 @@ flowchart TB
     end
 
     Mods -- "仅通过 HostPorts & Contribution 接入\n(需装入 mods/ + 授信)" --> PORTS
-    HOST -- "严格隔离：全仓库仅 5 处 import pet.*" --> LMOD
+    HOST -. "只读迁移旧数据" .-> LMOD
     INT -. "本地 JSONL / 桥目录只读协同" .-> Mods
     GM -. "各自独立运行与存档，不耦合 petcore" .-> Core
 ```
@@ -50,19 +50,16 @@ flowchart TB
 |---|---|---|---|---|
 | **`petcore/`（新桌面核心）** | `python -m petcore`；单进程、多宠独立窗口（`MAX_PETS = 99`） | **287 `.py` / 89,619 行**（22 个子包 + 11 个根模块） | `%APPDATA%/dsh-pet-core/`（Linux `~/.config/dsh-pet-core`，macOS `~/Library/Application Support/dsh-pet-core`） | **当前开发主轴**。Core 只负责让桌宠活着、渲染、物理、配置、端口、聊天/语音底座与扩展宿主。 |
 | **`examples/petcore-mods/`（可安装扩展）** | 按 `mod.json` 打包、安装到 `<data_root>/mods/<id>` 或 `{app}/mods/<id>` | **91 `.py` / 23,244 行**（12 个扩展） | `<data_root>/feature-data/<owner>/` 与全局/每宠配置 | 承载 AI 对话、Agent 联动、音乐歌词、待办、天气、OCR、QQ 等业务功能，**不得反向越过端口 import core 实现**。 |
-| **`pet/`（旧发布线 v4.3.4）** | `python -m pet`；含 `OverlayShell`、`PetSprite`、`ScreenHost` | **220 `.py` / 129,976 行** | `%APPDATA%/dsh-pet-standalone/`（`config-slot-N.json` / `overlay-active-pets.json`） | 保留作迁移源、对照参照与媒体解码底层库。两者**配置格式、窗口拓扑、打包产物完全隔离**。 |
-| **`android/` + `integrations/`** | Android 悬浮宠 + Node/Python 外部 Agent 桥 | `android/` 69 文件；`integrations/` 9 文件 | 独立 APK / 外部桥接目录 | `integrations/dsh-pet-bridge` 与 `hermes-pet-bridge` 写入本地事件目录，由 `ai.agent` 或 `CoreHost` 消费；Android 端共享素材与配置思路。 |
+| **`pet/`（旧发布线 v4.3.4）** | `python -m pet`；含 `OverlayShell`、`PetSprite`、`ScreenHost` | **220 `.py` / 129,976 行** | `%APPDATA%/dsh-pet-standalone/`（`config-slot-N.json` / `overlay-active-pets.json`） | 旧版独立运行，保留旧数据作为迁移源。两者**配置格式、窗口拓扑、打包产物完全隔离**。 |
+| **`android/` + `integrations/`** | Android 悬浮宠 + Node/Python 外部 Agent 桥 | `android/` 69 文件；`integrations/` 9 文件 | 独立 APK / 外部桥接目录 | `petcore/integrations/dsh-pet-bridge` 与 `hermes-pet-bridge` 写入本地事件目录，由 `ai.agent` 或 `CoreHost` 消费；Android 端共享素材与配置思路。 |
 | **`games/`（工作区本地游戏）** | 肥鱼三国杀独立 Godot / Noname 工程 | 工作区未追踪独立目录 | 游戏各自目录与存档 | 独立构建与存档，不进入 `petcore/` 主干依赖。 |
 
-### `petcore/` 对旧版 `pet/` 仅存的 5 处耦合（AST 锁死）
+### 5.0 与旧版的边界（2026-12-27）
 
-整个近 9 万行的 `petcore/` 里，**只有下面 5 处 `import pet.*` 语句**，由 [`tests/test_petcore_architecture.py`](../tests/test_petcore_architecture.py) 强制锁在 [`petcore/media/`](../petcore/media/) 和 [`petcore/content/legacy.py`](../petcore/content/legacy.py) 两个适配层内：
-
-1. [`petcore/content/legacy.py`](../petcore/content/legacy.py) (`pet.frameseq_provision`) — 读取旧版角色目录时复用帧序列可用性/首跑供给判定。
-2. [`petcore/media/provision.py`](../petcore/media/provision.py) (`pet.frameseq_provision`) — 后台按预算把 WebM 转为帧序列缓存。
-3. [`petcore/media/clip.py`](../petcore/media/clip.py) (`pet.frameseq_clip.FrameSeqClip`) — 帧序列播放后端。
-4. [`petcore/media/backends.py`](../petcore/media/backends.py) (`pet.webm_clip.WebMClip`) — WebM 透明视频播放后端。
-5. [`petcore/media/backends.py`](../petcore/media/backends.py) (`pet.library.GifClip`) — GIF 回退播放后端。
+- 代码。`petcore/` 与素材准备脚本均不导入 `pet`。[结构测试](../tests/test_petcore_architecture.py) 检查导入，[打包测试](../tests/test_petcore_candidate_packaging.py) 在旧包不可用的进程中解码真实媒体。
+- 媒体。读取既有角色目录和 v6 帧序列格式。WebM、GIF 和帧序列实现归 [media/codecs/](../petcore/media/codecs/)，元数据缓存按应用分开。采纳、供给和解码共用本端实现。
+- 桥接。每套程序有自己的 DSH 插件源，Hermes 沿用公共资源。用户显式安装 DSH 插件仍会更新同一个外部 profile，见[协议](INTEROP-ARCHITECTURE.md)。
+- 构建。旧版输出 `dist-onedir/`，5.0 默认输出 `dist-petcore/`。两套入口、使用方法与实测见[指南](PETCORE-GUIDE.md)和[隔离报告](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。
 
 ---
 
@@ -126,8 +123,8 @@ flowchart TB
 | **L1** | [`petcore/chat/`](../petcore/chat/) | 3 / 523 | `session_store.py`, `history_buckets.py` | **零 Qt**；会话 JSON 存储与 30 天回收站 |
 | **L1** | [`petcore/menu_templates/`](../petcore/menu_templates/) | 1 / 1 (+JSON) | `petcore-default-v1.json` | 随包菜单默认结构模板 |
 | **L2** | [`petcore/platform/`](../petcore/platform/) | 32 / 9,382 | 8 个零 Qt 探针（`gpu`, `gpu_monitor`, `fps`, `fps_permission`, `sysmon`, `netmon`, `sampling`, `foreground`）+ `desktop.py`, `win.py`, `x11_input.py`, `macos.py`, `input_region.py`, `window_policy.py`, `screens.py`, `screenshot.py`, `hotkeys.py`, `autostart.py`, `session.py`, `fullscreen.py`, `diskmon.py`, `keyboard_state.py`, `bundle.py` | **8 个监控/前景探针严格零 Qt**；跨平台能力矩阵统一由 `desktop.py` 声明 |
-| **L2** | [`petcore/media/`](../petcore/media/) | 14 / 2,129 | `library.py`, `clip.py` (`PreciseTimer`), `backends.py`, `webp_clip.py`, `sheet_clip.py`, `provision.py`, `audio_output.py`, `sound.py`, `click_sound.py`, `talk_images.py`, `thumbnails.py`, `fallback.py` | 含 3 处允许的 `import pet.*` 媒体后端适配 |
-| **L2** | [`petcore/content/`](../petcore/content/) | 9 / 1,114 | `collect.py`, `legacy.py`, `modcontent.py`, `character_pack.py`, `sprite_pack.py`, `importer.py`, `pack.py`, `model.py` | 含 1 处允许的 `import pet.frameseq_provision`；产标准 `character.<id>` 目录 |
+| **L2** | [`petcore/media/`](../petcore/media/) | 14 / 2,129 | `library.py`, `clip.py` (`PreciseTimer`), `backends.py`, `webp_clip.py`, `sheet_clip.py`, `provision.py`, `audio_output.py`, `sound.py`, `click_sound.py`, `talk_images.py`, `thumbnails.py`, `fallback.py` | `codecs/` 独立解码 |
+| **L2** | [`petcore/content/`](../petcore/content/) | 9 / 1,114 | `collect.py`, `legacy.py`, `modcontent.py`, `character_pack.py`, `sprite_pack.py`, `importer.py`, `pack.py`, `model.py` | 按文件格式读取旧资产；产标准 `character.<id>` 目录 |
 | **L3** | [`petcore/ui/`](../petcore/ui/) | 91 / 42,453 | **主壳** (41 文件 / 18,273 行：`app.py`, `pet_window.py`, `island.py`, `pet_manager.py`, `ports.py`, `bubble.py`, `menu*.py`, `tray.py`…)<br>**设置** (27 文件 / 13,691 行：`dialog.py`, `pages_core.py`, `coverage.py`, `menu_editor.py`…)<br>**聊天** (17 文件 / 8,648 行：`window.py`, `phone_window.py`, `quick.py`, `controller.py`…)<br>**识屏** (6 文件 / 1,841 行：`screen/controller.py`, `overlay.py`, `selection.py`, `ask_window.py`) | **体量最大层（占全包 47.4%）**；所有 Qt 对象必须留在 GUI 线程；不得直接 import 网络库（用 `net/`/`api/`/`account/` 封装） |
 | **L4** | [`petcore/` 根模块](../petcore/) | 11 / 4,429 | `cli.py`, `config.py`, `settings_schema.py`, `settings_cli.py`, `settings_reset.py`, `paths.py`, `log.py`, `performance.py` | 290 配置键唯一真源（`DEFAULTS`）+ 10 条 CLI 分发入口 |
 | **L4** | [`petcore/builtin/`](../petcore/builtin/) | 10 / 2,466 | 7 个 `CORE_FEATURE_IDS` + `core.feature-demo` | 运行时不得 import `petcore.net`/`api`/`account`/`platform`/`ui`（受信设置页文件例外） |
@@ -140,7 +137,7 @@ flowchart TB
 3. `test_platform_probes_are_qt_free`：8 个探针（`gpu`、`gpu_monitor`、`fps`、`fps_permission`、`sysmon`、`netmon`、`sampling`、`foreground`）禁止 Qt。
 4. `test_engine_only_depends_on_stdlib_and_contracts`：`engine/` 对内部模块只允许引用 `petcore.engine` 与 `petcore.contracts`。
 5. `test_contracts_are_stdlib_plus_contracts`：`contracts/` 只允许 8 个标准库根模块 + 自身。
-6. `test_pet_import_is_confined_to_media_and_legacy`：`import pet.*` 只允许 `petcore/media/` 与 `petcore/content/legacy.py`。
+6. `test_petcore_does_not_import_legacy_runtime` 禁止依赖旧版应用。
 7. `test_no_network_stack_in_core`：`urllib`、`http`、`socket`、`requests`、`aiohttp`、`httpx` 只允许出现在 `net/`、`api/`、`account/`。
 8. `test_engine_public_modules_exist`：锁死 7 个引擎公共模块名存在（`enums`/`geometry`/`catalog`/`animation`/`behavior`/`motion`/`pet_state`）。
 9. `test_mods_use_ports_not_core_transport`：`builtin/` 与 `examples/petcore-mods/` 禁止导入 `petcore.net`、`petcore.api`、`petcore.account`、`petcore.platform`，也不得在非 `settings_page.py` 中导入 `petcore.ui`（`petcore.ui.settings` 基类仅限设置页）。
@@ -280,7 +277,7 @@ flowchart TB
 ### 3.2 `media/` 四级播放回退与 `PetWindow` 控制器拼装
 
 1. **素材与后端回退链**（[`petcore/media/clip.py`](../petcore/media/clip.py)、[`library.py`](../petcore/media/library.py)、[`backends.py`](../petcore/media/backends.py)）：
-   - 优先级：**WebP 帧序列 (`frameseq_dir`) / 精灵表 (`SheetSpec` in `sheet_clip.py` / `webp_clip.py`) → WebM (`pet.webm_clip`) → GIF (`pet.library.GifClip`)**；
+   - 优先级：**WebP 帧序列 (`frameseq_dir`) / 精灵表 (`SheetSpec` in `sheet_clip.py` / `webp_clip.py`) → WebM (`media/codecs/webm_clip.py`) → GIF (`media/codecs/gif_clip.py`)**；
    - 帧序列必须用 `PreciseTimer`（Windows `CoarseTimer` 15.625ms 颗粒会把 2x 48fps 量化掉成 32fps）；`renderer.frame_pixmap()` 不每帧预缩放，缩放/镜像交由 `paintEvent` 的 `QPainter` 完成。
 2. **`PetWindow`（[`petcore/ui/pet_window.py`](../petcore/ui/pet_window.py)）由 6 个专注控制器协同驱动**：
    - `MotionController`（[`ui/motion.py`](../petcore/ui/motion.py)）：拖动物理、拖动倾斜、抛掷；

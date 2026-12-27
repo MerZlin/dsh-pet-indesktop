@@ -17,6 +17,14 @@ _PBT_APMSUSPEND = 0x0004
 _PBT_APMRESUMEAUTOMATIC = 0x0012
 _NOTIFY_FOR_THIS_SESSION = 0
 
+# WM_QUERYENDSESSION 到达后，系统可能已开始拆除桌面会话。
+# 所有媒体线程共用同一个标记，关机回调不再加载解码器或探测 ffmpeg。
+_session_ending = False
+
+
+def session_ending() -> bool:
+    return _session_ending
+
 
 class SessionWatcher(QObject, QAbstractNativeEventFilter):
     def __init__(
@@ -122,6 +130,8 @@ class SessionWatcher(QObject, QAbstractNativeEventFilter):
             return False, 0
         if message_id in (_WM_QUERYENDSESSION, _WM_ENDSESSION):
             if not self._fired:
+                global _session_ending
+                _session_ending = True
                 self._fired = True
                 try:
                     self._on_session_end()

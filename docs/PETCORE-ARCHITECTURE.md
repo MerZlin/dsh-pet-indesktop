@@ -21,8 +21,8 @@
 |---|---|---|---|
 | 引擎 | `petcore/engine/` | 动画目录、动画链、行为决策、位移/夹取、状态 | 仅标准库 |
 | 契约 | `petcore/contracts/` | 端口、内容模型、贡献类型、能力、worker 协议 | 仅标准库 |
-| 媒体 | `petcore/media/` | WebP 帧序列 / WebM / GIF 后端、库、音效 | Qt；允许适配 `pet.frameseq_clip` / `pet.webm_clip` / `pet.library.GifClip` |
-| 内容 | `petcore/content/` | 旧素材只读适配、mod 角色构建 | 允许 `pet.frameseq_provision` 做帧序列采纳判定 |
+| 媒体 | `petcore/media/` | WebP 帧序列 / WebM / GIF 后端、库、音效 | Qt；内置 `media/codecs/` 的帧序列、WebM 和 GIF 解码器 |
+| 内容 | `petcore/content/` | 旧素材只读适配、mod 角色构建 | 由 `petcore.media.codecs.frameseq_provision` 做帧序列采纳判定 |
 | 联网 | `petcore/net/` | 唯一 HTTP 出口：系统代理兜底、失败分类 | 仅标准库 |
 | API | `petcore/api/` | 服务规格、`api.json`、钥匙串凭据、文本探测 | 可用 `net/`；密钥不进磁盘 |
 | 账户 | `petcore/account/` | 登录态、额度查询（P7） | 可用 `net/` |
@@ -35,7 +35,7 @@
 
 - `engine/` 不得 import PySide6/PyQt/shiboken；
 - `contracts/` 只允许标准库；
-- 直接 import `pet.*` 只允许出现在 `petcore/media/` 与 `petcore/content/legacy.py`；
+- 禁止 import `pet` 或其子模块，旧资产适配只读取数据；
 - 网络库（`urllib/http/socket/requests/aiohttp/httpx`）只允许出现在 `petcore/net/`、`petcore/api/`、`petcore/account/`；mod 不得 import 这三个包。
 
 ## 3. 启动路径
@@ -146,8 +146,8 @@ feature 包的生命周期是 `discover → validate → enable → start`，`st
 - **全局快捷键**：`petcore/platform/hotkey_spec.py` 纯文本解析；`hotkeys.py` 用 Windows `RegisterHotKey` + `WM_HOTKEY`，只绑定 `toggle_pet`；设置 →「显示/隐藏快捷键」实时重注册，注册失败日志告警不假装成功。
 - **开机自启**：`autostart.command_text()` 区分源码（`pythonw -m petcore`）与 `sys.frozen`（直接 exe）；CLI `petcore autostart on|off|status`。
 - **多实例**：`petcore --instance NAME` 使用独立数据根 `dsh-pet-core-<NAME>` 与独立 lock；每个实例一只宠。单进程多宠由 P2 的 `PetManager` 补齐（见 §13）。
-- **打包入口**：`packaging/petcore_entry.py` + `scripts/build_petcore.ps1`（PyInstaller onedir，含 assets 与 `pet.*` 媒体适配）+ `packaging/petcore.iss`（Inno Setup）。P2 已在 `.venv` 安装 PyInstaller 6.22.3、在 `tools/InnoSetup` 便携安装 Inno Setup 6.7.3，并实际构建 onedir 与安装包。
-- **首跑供给**：`petcore/media/provision.py` 复用 `pet.frameseq_provision.provision_once`（WebM→WebP、世代退役/GC）；`run()` 启动后 daemon 线程跑一轮（60s 起手上限、1 个迁移配额）；CLI `petcore provision <character>` 可同步跑。
+- **打包入口**：`packaging/petcore_entry.py` + `scripts/build_petcore.ps1`（PyInstaller onedir，默认输出 `dist-petcore/`，排除 `pet`）+ `packaging/petcore.iss`（Inno Setup）。P2 已在 `.venv` 安装 PyInstaller 6.22.3、在 `tools/InnoSetup` 便携安装 Inno Setup 6.7.3，并实际构建 onedir 与安装包。
+- **首跑供给**：`petcore/media/provision.py` 调用 `petcore.media.codecs.frameseq_provision.provision_once`（WebM→WebP、世代退役/GC）；`run()` 启动后 daemon 线程跑一轮（60s 起手上限、1 个迁移配额）；CLI `petcore provision <character>` 可同步跑。
 
 ## 12. P1-D 角色包导入
 

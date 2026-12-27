@@ -41,9 +41,25 @@ def test_builtin_default_resolves_the_bundled_click_wav() -> None:
 def test_builtin_duck_prefers_the_converted_wav_files() -> None:
     candidates = resolve_click_sound_candidates({"kind": "builtin", "id": "duck"}, ASSET_ROOT)
     names = [path.name for path in candidates]
-    assert names[:2] == ["Ya1.wav", "Ya2.wav"]
-    assert all(path.suffix.lower() == ".wav" for path in candidates[:2])
-    assert len(candidates) >= 2
+    assert names == ["Ya1.wav", "Ya2.wav"]
+    assert all(path.parent == ASSET_ROOT.parent / "petcore/assets/sounds/duck" for path in candidates)
+    # The legacy player enumerates every file, including duplicate stems.
+    assert not list((ASSET_ROOT / "sounds/duck").glob("*.wav"))
+
+
+def test_builtin_duck_fills_only_missing_tracks_from_shared_mp3(tmp_path, monkeypatch) -> None:
+    shared = tmp_path / "assets"
+    wav = _touch(tmp_path / "petcore/assets/sounds/duck/A.wav")
+    _touch(shared / "sounds/duck/A.mp3")
+    mp3 = _touch(shared / "sounds/duck/B.mp3")
+    pack = {"kind": "builtin", "id": "duck"}
+    assert resolve_click_sound_candidates(pack, shared) == [wav, mp3]
+
+    def unexpected_scan(path):
+        pytest.fail(f"re-read the sound directory: {path}")
+
+    monkeypatch.setattr(Path, "iterdir", unexpected_scan)
+    assert resolve_click_sound_candidates(pack, shared) == [wav, mp3]
 
 
 def test_builtin_duck_falls_back_to_mp3_when_wav_is_missing(tmp_path: Path) -> None:
@@ -241,6 +257,8 @@ def test_interaction_page_writes_and_discards_the_sound_pack(app, tmp_path: Path
 def test_new_builtin_packs_resolve_the_converted_wav_files(pack_id: str, count: int) -> None:
     candidates = resolve_click_sound_candidates({"kind": "builtin", "id": pack_id}, ASSET_ROOT)
     assert len(candidates) == count
+    for candidate in candidates:
+        assert candidate.parent == ASSET_ROOT.parent / "petcore" / "assets" / "sounds" / pack_id
     assert all(path.suffix.lower() == ".wav" for path in candidates)
     assert all(path.is_file() for path in candidates)
 
@@ -255,16 +273,13 @@ def test_builtin_pack_registry_is_consistent_across_config_and_ui() -> None:
     assert set(BUILTIN_PACK_DIRS) | {"default"} == set(_CLICK_SOUND_BUILTINS)
 
 
-def test_legacy_pack_registry_matches_petcore() -> None:
-    from pet.click_sound import BUILTIN_PACK_DIRS as legacy_dirs
-    from pet.config import _CLICK_SOUND_BUILTINS as legacy_ids
-    from pet.settings_widgets import BUILTIN_CLICK_PACKS as legacy_ui
-
+def test_every_petcore_pack_ships_playable_files() -> None:
     from petcore.config import _CLICK_SOUND_BUILTINS
 
-    assert set(legacy_ids) == set(_CLICK_SOUND_BUILTINS)
-    assert set(legacy_dirs) | {"default"} == set(legacy_ids)
-    assert {pack_id for pack_id, _label in legacy_ui} == set(legacy_ids)
+    assert {"default", "duck", "Deep!Seek!", "to鲸wu"} <= set(_CLICK_SOUND_BUILTINS)
+    for pack_id in _CLICK_SOUND_BUILTINS:
+        files = resolve_click_sound_candidates({"kind": "builtin", "id": pack_id}, ASSET_ROOT)
+        assert files and all(p.is_file() and p.stat().st_size > 0 for p in files), pack_id
 
 
 def test_interaction_page_offers_every_builtin_pack(app, tmp_path: Path) -> None:
@@ -274,9 +289,11 @@ def test_interaction_page_offers_every_builtin_pack(app, tmp_path: Path) -> None
     for pack_id, _label in BUILTIN_SOUND_PACKS:
         assert page.sound_pack_combo.findData("builtin:" + pack_id) >= 0
 
+    page.sound_pack_combo.setCurrentIndex(page.sound_pack_combo.findData("builtin:duck"))
+    assert "petcore/assets/sounds/duck" in page.sound_path_edit.text()
     page.sound_pack_combo.setCurrentIndex(page.sound_pack_combo.findData("builtin:to鲸wu"))
     assert page._sound_pack == {"kind": "builtin", "id": "to鲸wu", "path": ""}
-    assert "assets/sounds/to鲸wu" in page.sound_path_edit.text()
+    assert "petcore/assets/sounds/to鲸wu" in page.sound_path_edit.text()
     page.dispose()
 
 

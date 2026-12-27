@@ -23,7 +23,7 @@
 
 - `petcore/engine/` 禁 PySide6；纯逻辑只依赖标准库与同层模块。
 - `petcore/contracts/` 只用标准库。
-- 直接 `import pet.*` 只允许 `petcore/media/` 与 `petcore/content/legacy.py`。
+- 禁止依赖旧壳 `pet`。解码器归 `petcore/media/codecs/`，旧数据兼容只读文件格式。
 - 网络库（`urllib/http/socket/requests/aiohttp/httpx`）只允许出现在 `petcore/net/`、
   `petcore/api/`、`petcore/account/`；mod（builtin 与 examples）不得 import 这三个包，
   只能拿 HostPorts。
@@ -394,8 +394,8 @@
 - **打包工具**：PyInstaller 安装在 `.venv`；Inno Setup 便携安装在
   `tools/InnoSetup`（不入库）。默认 `--windowed`（不许出现终端窗口），
   `-Console` 只给排障用；`sys.stdout is None` 由 `cli._ensure_streams()` 兜底。
-  候选包必须传 `-OutputRoot` 隔离输出（dist/work/spec、`--check` 与 Inno `/O` 全部收束；
-  拒绝仓库根与已含 `dsh-pet-core-setup.exe` 的目录），`-Clean` 只传 PyInstaller 的
+  默认独立输出到 `dist-petcore/`，候选包可传 `-OutputRoot` 指定新的隔离目录（dist/work/spec、`--check` 与 Inno `/O` 全部收束；
+  拒绝仓库根、旧版构建目录与已含 `dsh-pet-core-setup.exe` 的目录），`-Clean` 只传 PyInstaller 的
   `--clean`、不删除任何目录。
   **冒烟必须等待 GUI 子系统进程**：`-Windowed` 产物用 `& $exe --check …` 调用时
   PowerShell **不等待**（实测 52ms 返回、`$LASTEXITCODE` 为空、`check.json` 还没落盘），
@@ -678,7 +678,7 @@
   `StoragePort.data_root()`、`PresentationPort.visible()`、`PetHandle.animations()`。
 - **联动默认只读**：不自动装桥接插件、不跑 pnpm、不写 `~/.claude` 或任何 Agent 配置；
   只 tail 事件文件。**例外**：用户在「设置 → 常规 → DSH 连接」显式点击安装/更新时，
-  可把随包 `integrations/dsh-pet-bridge` 与 `dsh-pet-channel` 写入 `~/.dsh`；写入前
+  可把随包的单插件 `petcore/integrations/dsh-pet-bridge` 写入 `~/.dsh`；写入前
   必须备份 profile 的 `package.json`，失败可见，绝不自动执行。另一条例外：用户在
   `ai.agent` 设置页显式点击「安装/更新 Claude hooks」并确认后，才可写
   `~/.claude/settings.json`；写入前备份、只增删带 `x-dsh-pet` 标记的条目，绝不自动
@@ -880,7 +880,7 @@
   `view_factories` 注册；`ChatWindow` 把 `pet_slot` 通过 `set_pet_slot` 注入视图，禁止
   视图自己猜主宠。设置页只保留两个开关的**唯一所有权行**（`ai_memory_share_channels` /
   `ai_memory_import_dsh`），记忆页只显示状态与执行命令。
-- **DSH v2 单插件**：`integrations/dsh-pet-bridge` 同时写状态 JSONL 与 HTTP+SSE；不要恢复
+- **DSH v2 单插件**：`petcore/integrations/dsh-pet-bridge` 同时写状态 JSONL 与 HTTP+SSE；不要恢复
   `dsh-pet-channel`。SSE 必须给 `id:/since/Last-Event-ID` 重放、`bootId`、`turnId/step/toolCallId`；
   **历史只放行 `source.kind=user`**（DSH 每轮注入 `runtime-context`/`skill-catalog`/
   `time-context`/`plugin`，实测首轮 3 条 10,292 字符，比真人发言多 30 倍）；审批 grant 绑定

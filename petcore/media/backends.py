@@ -6,13 +6,13 @@ from .clip import create_clip, register_backend
 
 
 def _webm(path: Path):
-    from pet.webm_clip import WebMClip
+    from .codecs.webm_clip import WebMClip
 
     return WebMClip(path)
 
 
 def _gif(path: Path):
-    from pet.library import GifClip
+    from .codecs.gif_clip import GifClip
 
     return GifClip(path)
 

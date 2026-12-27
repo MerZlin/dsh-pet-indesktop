@@ -29,7 +29,7 @@
   但绝不把窗口标题原样当歌名塞进歌词链路。
 
 判定结果里的 ``reasons`` / ``evidence`` 是给用户的**诊断文本**（设置页的
-「识别诊断」与 ``scripts/music_probe.py`` 都读它），所以每条否决都要说清原因。
+「识别诊断」与 ``scripts/petcore_music_probe.py`` 都读它），所以每条否决都要说清原因。
 """
 
 from __future__ import annotations

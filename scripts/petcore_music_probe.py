@@ -8,12 +8,12 @@
 
 用法::
 
-    .venv/Scripts/python scripts/music_probe.py              # 只在判定变化时打印
-    .venv/Scripts/python scripts/music_probe.py --all        # 每拍都打印
-    .venv/Scripts/python scripts/music_probe.py --seconds 30 --interval 1
-    .venv/Scripts/python scripts/music_probe.py --title-format "%artist% - %title%"
-    .venv/Scripts/python scripts/music_probe.py --allow cloudmusic,foobar2000
-    .venv/Scripts/python scripts/music_probe.py --profile    # 顺带打采样耗时
+    .venv/Scripts/python scripts/petcore_music_probe.py              # 只在判定变化时打印
+    .venv/Scripts/python scripts/petcore_music_probe.py --all        # 每拍都打印
+    .venv/Scripts/python scripts/petcore_music_probe.py --seconds 30 --interval 1
+    .venv/Scripts/python scripts/petcore_music_probe.py --title-format "%artist% - %title%"
+    .venv/Scripts/python scripts/petcore_music_probe.py --allow cloudmusic,foobar2000
+    .venv/Scripts/python scripts/petcore_music_probe.py --profile    # 顺带打采样耗时
 
 只读系统信息，不联网、不落盘、不改任何配置。
 """

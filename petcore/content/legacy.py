@@ -227,7 +227,7 @@ def _frameseq_for(
     if mode == "off" or not frameseq_root.is_dir():
         return None
     try:
-        from pet import frameseq_provision
+        from ..media.codecs import frameseq_provision
     except Exception:
         return None
     try:

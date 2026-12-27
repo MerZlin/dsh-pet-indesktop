@@ -1,4 +1,4 @@
-"""WebM → WebP 首跑供给（复用主分支的世代/GC 管线）。
+"""WebM → WebP 首跑供给（与现有素材的世代格式兼容）。
 
 供给会派生 ffmpeg 做 VP9 解码 + WebP 编码。安装包实测一轮两个待转 clip
 在 16 逻辑核机器上约 63 秒、平均 6.6% 总 CPU（峰值 13.3%）；用户开机后
@@ -52,7 +52,7 @@ def provision_character(
     ):
         return None
     try:
-        from pet import frameseq_provision
+        from .codecs import frameseq_provision
     except Exception:
         logger.debug("frameseq_provision unavailable", exc_info=True)
         return None

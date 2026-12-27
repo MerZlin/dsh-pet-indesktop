@@ -144,14 +144,12 @@ def test_contracts_are_stdlib_plus_contracts() -> None:
             assert root in allowed, f"{path} imports {name}"
 
 
-def test_pet_import_is_confined_to_media_and_legacy() -> None:
+def test_petcore_does_not_import_legacy_runtime() -> None:
     offenders: list[str] = []
-    for path in _modules():
+    for path in [*_modules(), ROOT / "scripts" / "prepare_petcore_assets.py"]:
         for name in _imports(path):
             if name == "pet" or name.startswith("pet."):
-                relative = path.relative_to(PKG).as_posix()
-                if relative.startswith("media/") or relative == "content/legacy.py":
-                    continue
+                relative = path.relative_to(ROOT).as_posix()
                 offenders.append(f"{relative} -> {name}")
     assert not offenders, offenders
 

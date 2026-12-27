@@ -598,7 +598,7 @@ ports.presentation.squash(260, 2, 1.4)       # 时长 ms / 次数 / 强度（0 =
 - **标题格式串**：`music_title_format`（默认空）只给窗口标题源用；空 = 不猜歌名/歌手
   顺序（整条同时作歌名与歌手参与搜索，显示只显示一次）。旧壳的
   `foobar_title_format` 由 `config._LEGACY_KEY_ALIASES` 迁移过来。
-- **诊断**：设置页「识别诊断」与 `scripts/music_probe.py` 用同一份
+- **诊断**：设置页「识别诊断」与 `scripts/petcore_music_probe.py` 用同一份
   `host/diagnostics.py` 渲染三源采样 + 判定 + 理由；只含 app_id / 可执行名 / 曲名 /
   状态与数值，不含 URL、路径、代理与歌词正文。
 - **音乐识别的开关**：`music_enabled`（总开关）、`music_sing_enabled`（唱歌动画）、

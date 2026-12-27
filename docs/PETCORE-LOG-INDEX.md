@@ -284,3 +284,4 @@
 | L247 | 2026-12-27 | 5.0 集成检查 | 接入 main，兼容 Python 3.11 目录联接，修复跨平台测试环境和日期假设。 | #471, DSH, junction, PySide6, libpulse, pytest |
 | L248 | 2026-12-27 | Windows 测试隔离 | 单独执行内存回收测试，验证回调桥在 GUI 线程销毁。 | #471, Python 3.13, Qt, memory_trim |
 | L249 | 2026-12-27 | 快捷聊天测试清理 | 关闭本例会话写入器并定向销毁气泡，验证其他窗口的事件仍在排队。 | #471, QuickChatBubble, DeferredDelete |
+| L250 | 2026-12-27 | PetCore 独立打包 | 独立解码、插件、音效与测试进程，在 Windows 实测双包共存。 | #471, dist-petcore, dist-onedir, DSH, codecs |

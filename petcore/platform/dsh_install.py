@@ -39,9 +39,9 @@ class InstallResult:
 
 def plugin_root() -> Path | None:
     if getattr(sys, "frozen", False):
-        base = Path(getattr(sys, "_MEIPASS", ".")) / "integrations"
+        base = Path(getattr(sys, "_MEIPASS", ".")) / "petcore" / "integrations"
     else:
-        base = Path(__file__).resolve().parents[2] / "integrations"
+        base = Path(__file__).resolve().parents[1] / "integrations"
     return base if base.is_dir() else None
 
 

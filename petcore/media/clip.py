@@ -215,7 +215,7 @@ def create_clip(path: Path, name: str) -> PetClip | None:
 
 def create_frame_clip(frames_dir: Path, name: str) -> PetClip | None:
     try:
-        from pet.frameseq_clip import FrameSeqClip
+        from .codecs.frameseq_clip import FrameSeqClip
     except Exception:
         return None
     # 定时器必须是 PreciseTimer（FrameSeqClip 的默认值）：Windows 的计时器颗粒是

@@ -1,13 +1,12 @@
 # petcore 开发者上手
 
-> 这是 `feat/petcore-vpet-architecture` 分支的新 core。旧入口 `python -m pet`
-> 与 `pet/` 仍然保留，作为迁移期的参照与兼容层；本目录不 import `pet`，只有
-> `petcore/media/` 与 `petcore/content/legacy.py` 两个适配层例外。
+> 5.0 使用 `python -m petcore` 和独立的 `dist-petcore/`。旧版使用 `python -m pet` 和 `dist-onedir/`。
+> 两者按文件格式兼容旧素材。PetCore 不依赖 `pet` 的 Python 实现或旧版 DSH 插件。
 
 ## 当前开发状态（2026-11-09）
 
 当前 Core 为 **0.5.0 / API 1**，使用单进程、多宠独立窗口。近期对话/记忆/语音、
-角色台词、QQ 桥接及 Linux/macOS 适配摘要见 [分支 README](../README.md)。
+角色台词、QQ 桥接及 Linux/macOS 适配摘要见 [PetCore 指南](../docs/PETCORE-GUIDE.md)。
 本页侧重开发接线；版本号、源码能力、候选产物和原生验收是不同层面的状态。
 
 - Linux 第六轮候选在 Ubuntu 22.04 构建，并在 Ubuntu 24.04.5 GNOME Wayland + xcb
@@ -69,7 +68,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_petcore.ps1 `
   -Clean -Installer -SignThumbprint <证书指纹>
 
 # 把旧素材打成一个 content 包
-.venv/Scripts/python -m petcore pack-legacy shenshen --out ./dist/shenshen.zip
+.venv/Scripts/python -m petcore pack-legacy shenshen --out ./dist-petcore/shenshen.zip
 
 # 把外部角色素材目录打成可安装的 content 包
 .venv/Scripts/python -m petcore pack-character ./my-character --out ./mods/character.my --id my
@@ -90,8 +89,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_petcore.ps1 `
 |---|---|---|
 | `engine/` | 枚举、几何、动画链、行为、位移、状态 | **禁 PySide6**，纯逻辑 |
 | `contracts/` | 内容、宿主、事件、feature、贡献、能力、worker 端口 | **只用标准库** |
-| `media/` | Clip 后端注册、库、fallback、音效 | 允许适配 `pet.webm_clip` / `pet.library` |
-| `content/` | 旧素材只读适配、mod 内容、收集、打包 | `legacy.py` 允许 import `pet.*` |
+| `media/` | Clip 后端注册、库、fallback、音效 | 解码器收在 `media/codecs/`，不依赖 `pet` |
+| `content/` | 旧素材只读适配、mod 内容、收集、打包 | 通过文件格式读取旧角色包 |
 | `net/` | 唯一网络出口：代理兜底、失败分类 | 只用标准库；其他包不得 import 网络库 |
 | `api/` | API 服务规格、`api.json`、钥匙串凭据、探测 | 密钥不落盘 |
 | `account/` | 账户配置与额度查询 | 网络只经 `net/` |
@@ -191,7 +190,7 @@ loader 的判据是「位于 `user_mods_dirs`（`<数据根>/mods`、冻结包�
 
 ```bash
 # petcore 单测（无头）
-QT_QPA_PLATFORM=offscreen .venv/Scripts/python -m pytest tests/test_petcore_*.py -q
+QT_QPA_PLATFORM=offscreen .venv/Scripts/python -m pytest -q --noconftest -p tests.petcore_pytest tests/test_petcore_*.py
 
 # 结构守卫 + 文档/CI 纪律
 QT_QPA_PLATFORM=offscreen .venv/Scripts/python -m pytest \
@@ -206,7 +205,7 @@ QT_QPA_PLATFORM=offscreen .venv/Scripts/python -m pytest \
 
 - `engine/` 禁 PySide6；
 - `contracts/` 只用标准库；
-- 直接 import `pet.*` 只允许 `media/` 与 `content/legacy.py`；
+- 禁止 import `pet` 和 `pet.*`，包括媒体与旧资产适配层；
 - 网络库只允许在 `net/`、`api/`、`account/` 导入；mod 经宿主端口访问网络。
 
 ## 8. 改完必须做的事

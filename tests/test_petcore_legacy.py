@@ -395,7 +395,7 @@ def test_mixed_media_kind(tmp_path):
 
 
 def test_auto_playback_respects_packaged_selection_after_upgrade(tmp_path):
-    from pet import frameseq_provision as frames
+    from petcore.media.codecs import frameseq_provision as frames
 
     videos = tmp_path / "videos"
     cache = tmp_path / "frameseq"

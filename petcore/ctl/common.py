@@ -161,7 +161,7 @@ def load_all_characters(
 ) -> tuple[list[CharacterSpec], tuple[str, ...]]:
     mod_dirs = paths.mods_dirs(root, extra_dirs)
     # 控制面只查角色与动画元数据，不播放视频：frameseq_mode="off" 避免传递导入
-    # 旧壳 pet.frameseq_provision（及其引出的 PySide6），保证 CLI 运行期零 Qt 且启动减半。
+    # 帧序列解码器 frameseq_provision（及其引出的 PySide6），保证 CLI 运行期零 Qt 且启动减半。
     specs, result = collect_characters(
         root=root,
         mod_dirs=mod_dirs,

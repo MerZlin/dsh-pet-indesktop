@@ -58,6 +58,48 @@ def test_petcore_stages_only_current_selected_generations(tmp_path):
     assert (generation / "other.txt").exists()
 
 
+def test_staging_skips_legacy_build_outputs_without_touching_source(tmp_path, monkeypatch):
+    import json
+    import sys
+
+    from scripts import prepare_petcore_assets as stage
+    from scripts.check_frameseq_bundle import ENCODER_DESC, UNBLEND_MARK, clip_generation_dir, source_sha256
+
+    assets = tmp_path / "assets"
+    character = assets / "characters/shenshen"
+    videos = character / "videos"
+    videos.mkdir(parents=True)
+    (assets / "icon-preview.png").write_bytes(b"build preview")
+    (assets / "icon.ico").write_bytes(b"app icon")
+    (videos / "icon-preview.png").write_bytes(b"part of the character")
+    selected = tmp_path / "petcore-webp.txt"
+    selected.write_text("\n".join(f"{i}.webm" for i in range(38)), encoding="utf-8")
+    cache = character / "frameseq"
+    for i in range(106):
+        source = videos / f"{i}.webm"
+        source.write_bytes(str(i).encode())
+        if i < 38:
+            digest = source_sha256(source)
+            generation = clip_generation_dir(source, videos, cache, digest)
+            generation.mkdir(parents=True)
+            meta = dict(source_sha256=digest, frames=1, encoder=ENCODER_DESC, unblend=UNBLEND_MARK)
+            (generation / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+            (generation / "f_0001.webp").write_bytes(b"cached frame")
+    (cache / "unselected").write_bytes(b"local cache")
+    dest = tmp_path / "stage"
+    monkeypatch.setattr(stage, "ROOT", tmp_path)
+    monkeypatch.setattr(stage, "SELECTION", selected)
+    monkeypatch.setattr(sys, "argv", ["prepare_petcore_assets", str(dest)])
+    stage.main()
+
+    assert not (dest / "icon-preview.png").exists()
+    assert (assets / "icon-preview.png").read_bytes() == b"build preview"
+    assert (dest / "icon.ico").read_bytes() == b"app icon"
+    assert (dest / "characters/shenshen/videos/icon-preview.png").read_bytes() == b"part of the character"
+    assert len(list((dest / "characters/shenshen/frameseq").iterdir())) == 38
+    assert (cache / "unselected").is_file()
+
+
 def test_build_script_exposes_isolated_output_and_python_path():
     text = _text()
 
@@ -185,3 +227,97 @@ def test_smoke_waits_for_the_windowed_exe() -> None:
     assert "Start-Process -FilePath $exe" in text
     assert "-Wait -PassThru" in text
     assert "& $exe --check" not in text
+
+
+def test_media_and_asset_builder_are_independent_of_legacy_python(tmp_path):
+    import subprocess
+    import sys
+
+    probe = """
+import sys
+sys.modules['pet'] = None
+from scripts import prepare_petcore_assets
+from scripts.check_frameseq_bundle import ENCODER_DESC, UNBLEND_MARK
+from petcore.media.codecs import frameseq_provision as provision
+from pathlib import Path
+from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtWidgets import QApplication
+from petcore.media import create_clip
+from tests.test_petcore_animated_image import _ANIMATED_GIF
+
+app = QApplication([])
+gif = Path(sys.argv[1]) / "tiny.gif"
+gif.write_bytes(_ANIMATED_GIF)
+clip = create_clip(gif, "tiny")
+assert clip.frame_count == 2 and clip.jump_to_frame(1)
+assert clip.current_image().pixelColor(0, 0).blue() == 255
+clip.close()
+video = next(Path("assets/characters/shenshen/videos/idle").glob("*.webm"))
+clip = create_clip(video, "idle")
+loop = QEventLoop()
+errors = []
+clip.on_error(errors.append)
+clip.on_frame(lambda _: loop.quit())
+try:
+    assert clip.start()
+    if clip.current_image() is None:
+        QTimer.singleShot(30000, loop.quit)
+        loop.exec()
+    image = clip.current_image()
+    assert not errors and image is not None and not image.isNull(), errors
+finally:
+    clip.close()
+assert prepare_petcore_assets.convert_clip is provision.convert_clip
+assert (provision.ENCODER_DESC, provision.UNBLEND_MARK) == (ENCODER_DESC, UNBLEND_MARK)
+"""
+    subprocess.run([sys.executable, "-c", probe, str(tmp_path)], cwd=SCRIPT.parents[1], check=True, timeout=90)
+
+
+def test_dsh_source_and_frozen_payloads_are_separate_from_legacy(tmp_path, monkeypatch):
+    import sys
+    from petcore.platform.dsh_install import plugin_root
+
+    root = SCRIPT.parents[1] / "petcore" / "integrations"
+    assert plugin_root() == root
+    assert (root / "dsh-pet-bridge" / "channel.js").is_file()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    (tmp_path / "integrations").mkdir()
+    assert plugin_root() is None
+    bundled = tmp_path / "petcore" / "integrations"
+    bundled.mkdir(parents=True)
+    assert plugin_root() == bundled
+
+
+def test_default_output_is_separate_from_legacy_and_stable_dist(tmp_path):
+    import subprocess
+
+    pwsh = _pwsh()
+    if pwsh is None:
+        import pytest
+
+        pytest.skip("pwsh 不可用")
+    command = [pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT), "-DryRun"]
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, encoding="utf-8", timeout=120, check=True)
+    paths = dict(line.split(":", 1) for line in result.stdout.splitlines() if ":" in line)
+    output = SCRIPT.parents[1] / "dist-petcore"
+    assert Path(paths["dist"].strip()) == Path(paths["spec"].strip()) == output
+    assert Path(paths["work"].strip()) == output / ".work"
+    assert Path(paths["check"].strip()) == output / "check.json"
+    for reserved in ("dist-onedir", "dist-onedir/nested", "dist"):
+        rejected = subprocess.run([*command, "-OutputRoot", reserved], cwd=tmp_path,
+                                  capture_output=True, encoding="utf-8", timeout=120)
+        assert rejected.returncode != 0
+        assert "reserved" in rejected.stderr
+
+
+def test_petcore_gate_runs_both_bridges_and_an_independent_python_suite():
+    workflow = (SCRIPT.parents[1] / ".github/workflows/pr-test.yml").read_text(encoding="utf-8")
+    assert "node petcore/integrations/dsh-pet-bridge/verify_import.mjs" in workflow
+    assert "node integrations/dsh-pet-bridge/verify_import.mjs" in workflow
+    assert "node --test tests/test_petcore_bridge_*.js" in workflow
+    assert "--noconftest -p tests.petcore_pytest tests/test_petcore_*.py" in workflow
+    assert '--ignore-glob=tests/test_petcore_*.py' in workflow
+    isolated = workflow.split("- name: PetCore bridge and isolated tests", 1)[1].split("- name:", 1)[0]
+    assert isolated.index("tests/test_petcore_*.py") < isolated.index("--ignore-glob") < isolated.index("GITHUB_ENV")
+    assert "continue-on-error" not in isolated and "||" not in isolated

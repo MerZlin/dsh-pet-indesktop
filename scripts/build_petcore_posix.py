@@ -199,8 +199,7 @@ def build(output, fcitx_build_dir=None):
     inputs = (*DATA_DIRS, *DATA_FILES, *FEATURE_TREES, "petcore", "requirements.txt",
               "packaging/petcore_entry.py", "packaging/petcore-posix-constraints.txt",
               "packaging/install_petcore_linux.py", "scripts/build_petcore_posix.py",
-              "scripts/build_petcore_fcitx.sh",
-              *(str(path.relative_to(ROOT)) for path in (ROOT / "pet").rglob("*.py")))
+              "scripts/build_petcore_fcitx.sh")
     source = source_snapshot(ROOT, inputs)
     output = prepare_output(output)
     (output / "source-files.json").write_text(json.dumps(source, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -214,12 +213,11 @@ def build(output, fcitx_build_dir=None):
         args += ["--add-data", f"{ROOT / resource}:{destination}"]
     for module in ("petcore", "edge_tts", "keyring", "lunar_python", "rapidocr"):
         args += ["--collect-all", module]
-    for module in ("pet.webm_clip", "pet.library", "pet.frameseq_clip", "pet.frameseq_provision",
-                   "PIL", "psutil", "PySide6.QtTextToSpeech", "onnxruntime", "cv2", "numpy", "omegaconf"):
+    for module in ("PIL", "psutil", "PySide6.QtTextToSpeech", "onnxruntime", "cv2", "numpy", "omegaconf"):
         args += ["--hidden-import", module]
     for module in ("edge_tts", "keyring", "PySide6_Essentials", "PySide6_Addons", "shiboken6"):
         args += ["--copy-metadata", module]
-    for module in ("winrt", "win32ctypes", "pycaw", "comtypes"):
+    for module in ("pet", "winrt", "win32ctypes", "pycaw", "comtypes"):
         args += ["--exclude-module", module]
     if sys.platform == "linux":
         args += ["--hidden-import", "PySide6.QtWebView", "--hidden-import", "PySide6.QtWebEngineCore",

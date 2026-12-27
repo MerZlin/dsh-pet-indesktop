@@ -9,16 +9,21 @@ import sys
 from pathlib import Path
 
 DATA_DIRS = (
-    "assets", "integrations", "petcore/menu_templates", "petcore/community/data",
+    "assets", "petcore/assets", "petcore/integrations", "integrations/hermes-pet-bridge",
+    "petcore/menu_templates", "petcore/community/data",
     "petcore/builtin", "resources/rapidocr_models",
 )
 DATA_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md")
 REQUIRED_FILES = DATA_FILES + (
     "assets/icon.ico",
-    "integrations/dsh-pet-bridge/index.js",
-    "integrations/dsh-pet-bridge/channel.js",
-    "integrations/dsh-pet-bridge/package.json",
-    "integrations/dsh-pet-bridge/cordis.patch.yml",
+    "petcore/assets/sounds/duck/Ya1.wav",
+    "petcore/assets/sounds/duck/Ya2.wav",
+    "petcore/assets/sounds/Deep!Seek!/Deep.wav",
+    "petcore/assets/sounds/to鲸wu/token.wav",
+    "petcore/integrations/dsh-pet-bridge/index.js",
+    "petcore/integrations/dsh-pet-bridge/channel.js",
+    "petcore/integrations/dsh-pet-bridge/package.json",
+    "petcore/integrations/dsh-pet-bridge/cordis.patch.yml",
     "integrations/hermes-pet-bridge/__init__.py",
     "integrations/hermes-pet-bridge/plugin.yaml",
     "petcore/builtin/features/fun.self-talk/daily_lines.json",

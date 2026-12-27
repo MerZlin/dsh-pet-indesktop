@@ -7,7 +7,7 @@
 
 ```
 DSH 桌面端（Node/Cordis）
-  └─ integrations/dsh-pet-bridge v2（同一进程）
+  └─ petcore/integrations/dsh-pet-bridge v2（同一进程）
        ├─ 脱敏状态 JSONL  %APPDATA%/dsh-pet-bridge/dsh-<pid>.jsonl
        └─ HTTP+SSE 127.0.0.1:6791  /pet/*
             ▲  x-pet-token（pet-channel.json）
@@ -161,3 +161,66 @@ im.qq mod（examples/petcore-mods/im.qq，Qt-free runtime + 设置页）
   `facts.jsonl` 只读镜像在本机验证，第三方扩展本身不改；
 - QQ 网关（NapCat/Lagrange）真实登录、收发、群白名单、CQ 解析；
 - 多角色/多宠的 DSH 会话隔离（当前 DSH lane 以进程为主，QQ 会话按 conversation_id 分）。
+
+## 8. 本分支（petcore + `ai.agent`）的实现范围
+
+旧版的实现位于 `pet/agent_link/`（单进程内直连 `AgentLinkManager`）。本分支把它拆成
+**Core 接缝 + 可卸载 mod**：
+
+| 能力 | 主分支 | 本分支 |
+|---|---|---|
+| 事件文件 tail | `ByteOffsetTailer` / `DirGlobTailer` | `examples/petcore-mods/ai.agent/host/tailer.py`（同一套偏移/半行/有界口径） |
+| 六态映射 | `pet/agent_event_normalizer.py` + `dsh_state.py` | `ai.agent/host/protocol.py`（表外事件一律忽略） |
+| 动画/气泡/音效 | `AgentLinkManager` | `ai.agent/host/links.py`（`LinkEngine`） |
+| DSH 桥接插件安装 | 内置 `integrations/dsh-pet-bridge` + pnpm 安装 | 设置页「常规 → DSH 连接」显式安装 v2 单插件（状态 JSONL + HTTP+SSE 聊天通道同进程；旧 `dsh-pet-channel` 升级时从 profile 摘除），先备份 profile |
+| Claude hooks 注入 | 支持 | **已接入**：`ai.agent` 设置页显式安装/移除（弹窗确认、写入前备份、只清理带 `x-dsh-pet` 标记的条目） |
+| Cursor / OpenCode 直读 | 支持 | **已接入**：`ai.agent/host/native_sources.py` 只读 tail / SQLite 直读 |
+| 第四个 Agent（历史 PR 的 rollout 适配） | 支持 | **已接入**：只读用户目录下的会话 JSONL（实现见 `ai.agent/host/native.py`） |
+| 审批/提问常驻卡片、live 成本 | 支持 | DSH 页可答审批；live 成本 **未做** |
+
+行为口径（节流、完成确认、动作池、隐私红线）见
+[`PETCORE-SPEC.md`](PETCORE-SPEC.md) §28。写方接入方式不变：仍然只是往
+`agent-events/<agent>.jsonl` 追加一行 JSON。
+
+## 9. v2 合并与 QQ 通道（2026-10-31）
+
+- `petcore/integrations/dsh-pet-bridge` v2.0.0 同时承担状态 JSONL 与聊天通道（HTTP+SSE），
+  不再单独加载 `dsh-pet-channel`；安装器升级时备份 profile、移除旧包依赖/bundle，
+  旧目录保留不删。端点/帧/审批/历史语义见 [`INTEROP-ARCHITECTURE.md`](#21-dsh-v2)。
+- **升级要清三处**（2026-10-31 真机）：`bundles/dependencies`、profile 的
+  `cordis.patch.yml` 里旧 `insert` 条目、`node_modules` 里指向旧构建的 junction。
+  只清一处会留下旧通道抢 6791 或让新代码不生效；patch 只删命中项、其余字节不动。
+- **历史只放行 `source.kind=user`**：DSH 每轮注入 `runtime-context`/`skill-catalog`/
+  `time-context`/`plugin`，全过滤（首轮实测 3 条 10,292 字符）。
+- **审批指纹忽略说明字段**：DSH 同意后的续跑会改写 `description`，哈希含它会让
+  一次性通行证永不匹配（重复弹卡）；`/pet/new` 与 `cancel` 都要清旧审批。
+- **`pet_control` 用标准 JSON Schema**（`required: ["action"]`）：链接加载时
+  `@deepseek-ai/dsh-tools` 解析不到，作者简写会让注册静默失败；`ping.commands`
+  报告真实注册状态。
+- 状态 JSONL 的隐私口径不变：不写正文/命令/参数指纹/结果摘要；聊天 SSE 带正文，仅回环 + token。
+- `pet_control` 工具与 `/pet say|play|notify` 命令文件保留，`ai.agent` 继续消费。
+- QQ 走 `im.qq` mod + core `WebhookPort`：OneBot 网关 POST 事件到 `127.0.0.1:<port><path>`，
+  token 只进钥匙串；消息落 `channel=qq` 会话并冒气泡，回复模式 `off|notify|ai`。
+  QQ 真机未在本机验证；`dsh` 自动回复留待下一版。协议细节见
+  [`INTEROP-ARCHITECTURE.md`](#22-qqbeta)。
+
+### 桌宠命令与新增 Agent
+
+旧版的状态事件及字段定义见[通用事件协议](AGENT_LINK_PROTOCOL.md)。5.0 的命令和双向聊天由 `petcore/integrations/dsh-pet-bridge/` 提供。
+源码和安装包各自只读取该目录的插件。用户显式安装后仍使用 DSH 的同一 desktop profile 与 `@dsh-pet/bridge`，
+同一 profile 只能启用其中一个版本。仅构建或运行自检不会安装插件。
+
+`dsh-pet-bridge`（v2 起通道与状态同进程）的 `pet_control` 工具或
+`/pet say|play|notify` 会往 `dsh-pet-bridge/dsh-petcmd-<pid>.jsonl` 追加：
+
+```json
+{"event":"pet/command","cmd":"play_animation","name":"写代码","agent":"dsh","inst":"..."}
+```
+
+`cmd` 只允许 `say|play_animation|notify`；`text` ≤200 字、`name` ≤64 字且必须在
+当前角色动画里存在；消费端 1 秒最多一条，隐藏态不播，未知动作静默丢弃。
+命令文件同样以 `dsh*.jsonl` 命名，由 `ai.agent` 的 GlobTailer 读取。
+
+PetCore 不直接修改 `pet/config.py`：等价实现全部在
+`examples/petcore-mods/ai.agent/host/`（`native.py` / `native_sources.py` /
+`claude_hooks.py`），Core 不出现任何 Agent 名；新增 Agent 只需在 mod 内注册解析器与只读源。

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { frameOf } from "../integrations/dsh-pet-bridge/channel.js";
+import { frameOf } from "../petcore/integrations/dsh-pet-bridge/channel.js";
 
 const assistant = (content, extra = {}) => ({
   type: "assistant/message",

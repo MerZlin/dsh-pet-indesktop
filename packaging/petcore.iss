@@ -11,10 +11,10 @@
 ; 候选包隔离输出：由 scripts/build_petcore.ps1 的 -OutputRoot 传入；
 ; 不传时保持旧行为（仓库根 dist）。
 #ifndef MySourceDist
-#define MySourceDist "..\dist\dsh-pet-core"
+#define MySourceDist "..\dist-petcore\dsh-pet-core"
 #endif
 #ifndef MyOutputDir
-#define MyOutputDir "..\dist"
+#define MyOutputDir "..\dist-petcore"
 #endif
 
 [Setup]

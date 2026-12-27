@@ -46,6 +46,7 @@ worker 常驻下一帧预取。内存只驻留当前帧 + 1~2 帧预取（+OS �
 from __future__ import annotations
 
 import atexit
+import itertools
 import json
 import logging
 import threading
@@ -183,6 +184,9 @@ class _FramePaths:
 #: 见 ``reap_retired_objects``（钉住已销毁的包装对象没有保护价值，只剩内存占用）。
 _LIVE_WORKERS: list = []
 
+#: worker 身份令牌发号器（``retired`` 信号带着它回 clip，见 ``retired`` 注释）。
+_WORKER_TOKENS = itertools.count(1)
+
 #: 进程级 clip 强钉表（见 ``FrameSeqClip.__init__`` 注释）：在途 ``loaded``
 #: 交付命中析构中的 clip = UAF。生产里 clip 本就被库缓存常驻，钉表零增量；
 #: 收口（``close()`` 排空确认）与"C++ 侧已随库销毁"两条路径都会摘条目。
@@ -307,11 +311,19 @@ class _PrefetchWorker(QObject):
     #: 经 queued 连接收到它，就等于"此前投递的 ``loaded`` 都已进入本 clip 的事件
     #: 队列"（同一目标线程 FIFO），因此它的落地顺序必定晚于最后一帧交付——钉表
     #: 注销协议（``FrameSeqClip._on_worker_retired``）就靠这一点。
-    retired = Signal()
+    #:
+    #: 参数是本 worker 的**身份令牌**（构造时取号的 int，不是对象指针）：``retire``
+    #: 发完这条就 ``deleteLater()``，等 queued 交付在 clip 线程落地时，发信人可能
+    #: 已经在自己线程上销毁了。用 ``QObject::sender()`` 回读身份就是读一个悬垂
+    #: 指针（Windows 实测 0xC0000005 → 进程 fail-fast，见
+    #: evidence/45/d4c2-library-failfast.md）；令牌是值拷贝，与对象生死无关。
+    retired = Signal(int)
 
     def __init__(self, frames: _FramePaths, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._frames = frames
+        #: 退役确认用的身份令牌（见 ``retired`` 的注释）：进程内单调取号。
+        self._itoken = next(_WORKER_TOKENS)
         #: 退役只排一次（``close()`` 与"C++ 侧已销毁的 clip 补排"可能各来一次）
         self._retire_posted = False
         # 强钉入进程级存活表：worker 的 prefetch 是 Python 槽，排队交付执行时
@@ -340,7 +352,7 @@ class _PrefetchWorker(QObject):
         钉表条目照旧保留（安全方向）。
         """
         self._frames = None
-        self.retired.emit()
+        self.retired.emit(self._itoken)
         self.deleteLater()
 
 
@@ -363,13 +375,7 @@ class FrameSeqClip(QObject):
     #: 兄弟库必须覆盖，那笔重复由 ``webm_clip`` 的跨库首帧共享表消掉。
     FIRST_FRAME_WARM_TRIVIAL = True
 
-    def __init__(
-        self,
-        frames_dir: Path | str,
-        parent: QObject | None = None,
-        *,
-        timer_type: Qt.TimerType = Qt.TimerType.PreciseTimer,
-    ) -> None:
+    def __init__(self, frames_dir: Path | str, parent: QObject | None = None) -> None:
         super().__init__(parent)
         # 强钉入进程级存活表（与 ``_LIVE_WORKERS`` 同族防线）：worker 经 queued
         # 信号交付 ``loaded`` 到本 clip 的 ``_on_loaded``（Python 槽）；clip 被
@@ -405,15 +411,12 @@ class FrameSeqClip(QObject):
         self._img_frame = -1
         self._pm: QPixmap | None = None
         self.playback_speed = 1.0
-        #: 消费端隔帧除数（闲置降帧）：>1 时计时器间隔 ×n、每次前进 n 帧，
-        #: 动画时长不变、解码/绘制帧数减半（同主分支的 idle low fps 口径）。
-        self._frame_divisor = 1
         self._running = False
         # 播放节拍暂停（O3）：隐藏/挂起期为 True——定时器停摆（不推进、不预取
         # 下一帧），播放位置/在途帧/显示图原地保留，恢复时从暂停处续播。
         self._paused = False
         self._timer = QTimer(self)
-        self._timer.setTimerType(timer_type)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._advance)
         # 待落地的帧表间隔（见 _apply_interval）：运行中真变速排到下一次
         # _advance 落地，避免重设 QTimer 截断当拍倒计时
@@ -526,9 +529,9 @@ class FrameSeqClip(QObject):
             # 显示槽已是帧 0（预热装载/jumpToFrame(0) 起播/上一圈停在帧 0）：
             # 直接起播并补发帧 0 通知，零解码
             self.frameChanged.emit(0)
-            # 预取链深度与旧路径保持一致（旧路径帧 0 一到货就预取下一目标帧）：
-            # 不预取会让起播后第一个 tick 停在等待上（不跳帧但白等一拍）
-            self._request(self._frame_divisor)
+            # 预取链深度与旧路径保持一致（旧路径帧 0 一到货就 `_request(1)`）：
+            # 不预取帧 1 会让起播后第一个 tick 停在等待上（不跳帧但白等一拍）
+            self._request(1)
         else:
             # 帧 0 尚未到货：**不清显示槽**——保留预热帧/上一圈末帧直到新帧
             # 交付（与 WebMClip edecd57 的语义对齐）。清空会让 sprite.paint
@@ -541,11 +544,6 @@ class FrameSeqClip(QObject):
             self._set_interval_now(self._interval_ms())
             self._timer.start()
         return True
-
-    def rearm_same(self) -> None:
-        """同一段 clip 的续圈：已经在跑就不重开（否则会被拉回第 0 帧）。"""
-        if not self._running:
-            self.start()
 
     def stop(self) -> None:
         self._running = False
@@ -620,8 +618,8 @@ class FrameSeqClip(QObject):
         _post_retire_request(old)
         reap_retired_objects()
 
-    @Slot()
-    def _on_worker_retired(self) -> None:
+    @Slot(int)
+    def _on_worker_retired(self, token: int = -1) -> None:
         """排空确认落地（本 clip 所属线程）：注销钉表里的本对象（协议第④步）。
 
         ``retired`` 是 queued 到本 clip 的，与 ``loaded`` 交付同一事件队列，且
@@ -629,18 +627,17 @@ class FrameSeqClip(QObject):
         （``loaded``、后台预热提交）都已落地，此后不可能再有新的（close 已停止
         接收）。此时注销强引用不再有 UAF 窗口。
 
+        发信人身份从**信号参数里的令牌**读，绝不回读 ``self.sender()``：发完这条
+        确认 worker 就 ``deleteLater()``，它可能已经在自己线程上销毁，而
+        ``sender()`` 回读的正是那条连接上的对象指针（悬垂 → 进程 fail-fast）。
+
         摘除本身排到下一轮事件循环（``singleShot``）：绝不在"投给本对象的交付"里
         丢掉最后一个引用、让自己在派发中途析构。
         """
-        sender = self.sender()
-        if sender is not None and self._worker is not None \
-                and sender is not self._worker:
+        current = self._worker
+        if current is not None and token != getattr(current, "_itoken", token):
             return                       # 非当前 worker 的确认：不动钉表
         self._drained = True
-        try:
-            self._worker.retired.disconnect(self._on_worker_retired)
-        except (RuntimeError, TypeError):
-            pass
         _schedule_reap()
 
     def jumpToFrame(self, frame_index: int) -> bool:
@@ -665,21 +662,6 @@ class FrameSeqClip(QObject):
         不去"，见 tests/test_flight_frame_pacing.py）。
         """
         self.playback_speed = max(0.1, float(speed))
-        if self._running and not self._paused:
-            self._apply_interval(self._interval_ms())
-
-    def set_frame_divisor(self, divisor: int) -> None:
-        """消费端隔帧（闲置降帧）：1 = 全速；2 = 每拍前进 2 帧、间隔 ×2。
-
-        和 ``set_decode_throttle``（WebM 的 reader 背压）不同，帧序列的帧是
-        按需从磁盘读的：跳过帧就真的少读少画。``_advance``/预取链都按
-        ``_frame_divisor`` 走，所以动画总时长保持不变，只是采样从 24fps 降到
-        12fps（用户 2x 播放时是 48→24fps）。
-        """
-        value = max(1, min(4, int(divisor or 1)))
-        if value == self._frame_divisor:
-            return
-        self._frame_divisor = value
         if self._running and not self._paused:
             self._apply_interval(self._interval_ms())
 
@@ -801,9 +783,7 @@ class FrameSeqClip(QObject):
         return len(self._frames)
 
     def _interval_ms(self) -> int:
-        # 除数只在闲置降帧时 >1：间隔 ×n、每拍前进 n 帧，动画时长不变。
-        divisor = max(1, int(self._frame_divisor))
-        return max(1, round(1000.0 / self._fps / self.playback_speed) * divisor)
+        return max(1, round(1000.0 / self._fps / self.playback_speed))
 
     def _apply(self, img: QImage, frame: int) -> None:
         """上屏一帧：只存 QImage + 帧号；pixmap 交给 ``currentPixmap()`` 惰性建。
@@ -843,8 +823,7 @@ class FrameSeqClip(QObject):
             self._clear_awaiting()  # 到货 = 恢复：看门狗状态清零，此后不再告警
             self._apply(img, idx)
             self.frameChanged.emit(idx)
-            # 链式预取下一目标帧（隔帧时跳过中间帧，省掉它们的解码）。
-            self._request(idx + max(1, int(self._frame_divisor)))
+            self._request(idx + 1)  # 链式预取下一帧
         else:
             self._pending[idx] = img
 
@@ -852,8 +831,7 @@ class FrameSeqClip(QObject):
         if self._closed:
             return  # 收口后时钟可能还有一拍在途（timer 事件已排队）：不得再推进/复活 worker
         self._flush_pending_interval()  # 排队的变速在本次 timeout 落地（零代价）
-        step = max(1, int(self._frame_divisor))
-        nxt = self._cur + step
+        nxt = self._cur + 1
         if nxt >= len(self._frames):
             # 链式一次性播放到尾：停表并发 finished（上层据此接下一个动画）
             self._running = False
@@ -865,7 +843,7 @@ class FrameSeqClip(QObject):
             self._cur = nxt
             self._apply(img, nxt)
             self.frameChanged.emit(nxt)
-            self._request(nxt + step)
+            self._request(nxt + 1)
         else:
             # 未到货：等待不跳帧（同 WebMClip 空转语义），并向 worker 催取
             self._set_awaiting(nxt)

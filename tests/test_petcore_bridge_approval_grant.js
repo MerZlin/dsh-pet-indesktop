@@ -6,7 +6,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { sameCommandFamily } from '../integrations/dsh-pet-bridge/channel.js'
+import { sameCommandFamily } from '../petcore/integrations/dsh-pet-bridge/channel.js'
 
 test('identical command is the same operation', () => {
   assert.equal(

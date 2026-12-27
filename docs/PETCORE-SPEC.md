@@ -64,8 +64,8 @@ petcore/
   net/         唯一联网出口：代理兜底、失败分类（标准库）
   api/         API 服务规格、探测、凭据端口实现（密钥只进钥匙串）
   account/     账户与额度（H7 落地，网络同样只经 net/）
-  media/       Clip 后端、库、fallback、音效（唯一允许适配 pet.* 媒体实现的层）
-  content/     旧素材只读适配、mod 内容、收集、打包（legacy.py 允许 import pet.*）
+  media/       Clip 后端、库、fallback、音效（自有 codecs/，不依赖 pet）
+  content/     旧素材只读适配、mod 内容、收集、打包（按文件格式兼容）
   mods/        manifest、发现、启停、安装、feature 宿主、CLI
   platform/    Windows 输入、屏幕几何、会话、开机自启
   ui/          窗口、渲染、气泡、托盘、菜单模型/布局/编辑器、设置
@@ -95,8 +95,7 @@ petcore/
 
 - 具体业务域的执行（AI 对话、识屏、音乐播放、语音合成、提醒、台词库等）——
   仍走 worker 或 mod；core 只提供它们需要的网络/API/账户能力。
-- 支付、更新器；任何对 `pet.*` 的反向依赖（`media/` 与 `content/legacy.py` 是
-  唯一例外）。
+- 支付、更新器；任何对 `pet.*` 的反向依赖。
 - 键盘/网络库绕开 `net/`：mod 不得 import `petcore.net`、`petcore.api`、
   `petcore.account`，只能拿端口。
 
@@ -236,8 +235,8 @@ petcore/
 | 路线 | 现状 | 目标 |
 |---|---|---|
 | WebP 帧序列 | core 直接消费 | 默认路线；首跑供给、世代退役与 GC 由 core/worker 负责 |
-| WebM | 通过 `pet.webm_clip` 只读适配 | 过渡期保留；可转帧序列后退役 |
-| GIF | 通过 `pet.library.GifClip` 只读适配 | 过渡期保留 |
+| WebM | `petcore.media.codecs.webm_clip` | 过渡期保留；可转帧序列后退役 |
+| GIF | `petcore.media.codecs.gif_clip` | 过渡期保留 |
 | 角色资源包 | 规划中（P1-D） | 统一 manifest v2、导入/校验/预览 CLI、冲突策略 |
 | VPet 素材 | 只留 `Clip` 后端接口 | 不承诺兼容 LPS；需要时写独立后端 |
 
@@ -272,7 +271,7 @@ petcore/
 一个批次算完成，必须同时满足：
 
 1. 结构守卫绿：`petcore/engine/` 禁 Qt、`contracts/` 只用标准库、`pet.*`
-   只在允许的两个文件中出现、网络库只出现在 `net/`/`api/`/`account/`、mod 不
+   不允许导入、网络库只出现在 `net/`/`api/`/`account/`、mod 不
    import 这三个包。
 2. 测试绿：`tests/test_petcore_*.py` + `tests/test_architecture.py` +
    `tests/test_pr_report_discipline.py` + `tests/test_ci_workflows.py`。

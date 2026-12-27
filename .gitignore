@@ -57,6 +57,7 @@ SPEC.md
 _plan/
 # onedir build artifacts
 dist-onedir/
+dist-petcore/
 build-onedir/
 # 功能扩展候选 ZIP（T05 构建器产物，不入库）
 dist-extensions/

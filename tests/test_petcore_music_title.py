@@ -496,50 +496,39 @@ def test_window_title_rejects_idle_player_names():
     assert title_clean.parse_window_title("网易云音乐", "chrome.exe") == ("网易云音乐", "")
 
 
-# ---------------------------------------------------------------- 与主分支的等价性
-#
-# `title_clean.py` 是 `pet/music/title.py` 的移植件。两份实现同时留在仓库里，
-# 靠"一次性差分脚本"守不住——今天开始由这条用例常驻把关：任何一边改了清洗口径
-# 而另一边没跟，这里立刻红。
+# 固定移植时的 22 组输入和期望，两个架构后续可以分别演进。
 
-_EQUIVALENCE_TITLES = (
-    ("【4K】周杰伦《晴天》官方MV_哔哩哔哩_bilibili", ""),
-    ("周杰伦 - 晴天", ""),
-    ("晴天 - 周杰伦", ""),
-    ("【Hi-Res无损】晴天-周杰伦-高清MV", ""),
-    ("[Official MV] 晴天 / 周杰伦", ""),
-    ("「官方」晴天_哔哩哔哩_bilibili", ""),
-    ("UP主: 某某 晴天", ""),
-    ("Taylor Swift - Blank Space (Official Video)", "Taylor Swift"),
-    ("Blank Space", "Taylor Swift"),
-    ("《晴天》", ""),
-    ("【某某UP】周杰伦《晴天》【某某UP】", ""),
-    ("纯音乐 - 钢琴曲", ""),
-    ("A - B - C - D", ""),
-    ("", ""),
-    ("x", ""),
+_TITLES = (
+    ('【4K】周杰伦《晴天》官方MV_哔哩哔哩_bilibili', '', ('晴天', '周杰伦')),
+    ('周杰伦 - 晴天', '', ('周杰伦 - 晴天', '周杰伦 - 晴天')),
+    ('晴天 - 周杰伦', '', ('晴天 - 周杰伦', '晴天 - 周杰伦')),
+    ('【Hi-Res无损】晴天-周杰伦-高清MV', '', ('晴天-周杰伦-高清MV', '晴天-周杰伦-高清MV')),
+    ('[Official MV] 晴天 / 周杰伦', '', ('晴天 / 周杰伦', '晴天 / 周杰伦')),
+    ('「官方」晴天_哔哩哔哩_bilibili', '', ('晴天', '官方晴天')),
+    ('UP主: 某某 晴天', '', ('晴天', '')),
+    ('Taylor Swift - Blank Space (Official Video)', 'Taylor Swift', ('Blank Space', 'Taylor Swift')),
+    ('Blank Space', 'Taylor Swift', ('Blank Space', 'Taylor Swift')),
+    ('《晴天》', '', ('晴天', '')),
+    ('【某某UP】周杰伦《晴天》【某某UP】', '', ('晴天', '某某UP周杰伦')),
+    ('纯音乐 - 钢琴曲', '', ('纯音乐 - 钢琴曲', '纯音乐 - 钢琴曲')),
+    ('A - B - C - D', '', ('A - B - C - D', 'A - B - C - D')),
+    ('', '', ('', '')),
+    ('x', '', ('x', '')),
 )
 
-_EQUIVALENCE_WINDOWS = (
-    ("周杰伦 - 晴天", ""),
-    ("周杰伦 - 晴天", "%artist% - %title%"),
-    ("晴天 - 周杰伦", "%title% - %artist%"),
-    ("Eagles - Hotel California 06:30", "%artist% - %title% [%length%]"),
-    ("[周杰伦] 晴天", "[%artist% - ]%title%"),
-    ("foobar2000 v2.1", ""),
-    ("周杰伦 - 晴天 [03:59]", "%artist% - %title% - %album%"),
+_WINDOWS = (
+    ('周杰伦 - 晴天', '', ('周杰伦 - 晴天', '周杰伦 - 晴天')),
+    ('周杰伦 - 晴天', '%artist% - %title%', ('晴天', '周杰伦')),
+    ('晴天 - 周杰伦', '%title% - %artist%', ('晴天', '周杰伦')),
+    ('Eagles - Hotel California 06:30', '%artist% - %title% [%length%]', ('Hotel California', 'Eagles')),
+    ('[周杰伦] 晴天', '[%artist% - ]%title%', ('[周杰伦] 晴天', '')),
+    ('foobar2000 v2.1', '', None),
+    ('周杰伦 - 晴天 [03:59]', '%artist% - %title% - %album%', ('周杰伦 - 晴天 [03:59]', '周杰伦 - 晴天 [03:59]')),
 )
 
 
-def test_port_stays_equivalent_to_the_main_branch_implementation():
-    """与 `pet/music/title.py` 逐条等价（清洗 + titleformat 解析各 15/7 组真值）。"""
-    from pet.music import title as legacy
-
-    for title, artist in _EQUIVALENCE_TITLES:
-        assert title_clean.clean_web_title(title, artist) == legacy.clean_web_title(
-            title, artist
-        ), (title, artist)
-    for window, fmt in _EQUIVALENCE_WINDOWS:
-        assert title_clean.parse_foobar_title(window, fmt) == legacy.parse_foobar_title(
-            window, fmt
-        ), (window, fmt)
+def test_port_preserves_known_titles_and_window_formats():
+    for title, artist, expected in _TITLES:
+        assert title_clean.clean_web_title(title, artist) == expected, (title, artist)
+    for window, fmt, expected in _WINDOWS:
+        assert title_clean.parse_foobar_title(window, fmt) == expected, (window, fmt)

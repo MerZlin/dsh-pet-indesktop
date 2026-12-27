@@ -417,7 +417,13 @@ summary（`git rev-parse HEAD`、`github.sha`、`python --version`、`node --ver
 
 ### 帧序列素材在 CI 里怎么来
 
-**petcore Windows 单独构建**走 `scripts/build_petcore.ps1`。它读取
+**PetCore Windows 单独构建**走 `scripts/build_petcore.ps1`。自 2026-12-27 起默认输出到
+`dist-petcore/dsh-pet-core/`，工作文件、spec 和 `check.json` 落在 `dist-petcore/` 内。
+旧版仍用 `scripts/build_onedir.ps1` 输出到 `dist-onedir/`。两个包分别使用
+`petcore/integrations/dsh-pet-bridge/` 和 `integrations/dsh-pet-bridge/`，5.0 显式排除旧版 `pet` 包。
+参见[构建命令](PETCORE-GUIDE.md#候选构建)与[实测结果](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。
+
+PetCore 构建脚本读取
 `packaging/petcore-webp.txt`，在独立目录准备深深的 38 段帧序列。完整缓存可复用，
 缺失或过期时按当前编码档从 WebM 生成。其余 68 段默认走 WebM，106 个原片全部保留。
 构建会用成品 `--check --strict --frameseq auto` 核对两类数量。更换片目时一并核对清单、

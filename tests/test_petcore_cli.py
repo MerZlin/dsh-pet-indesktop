@@ -33,8 +33,11 @@ def test_check_reports_legacy_character(tmp_path) -> None:
     assert report["characters"]
     character = report["characters"][0]
     assert character["id"] == "shenshen"
-    assert character["animations"] > 0
-    assert character["backends"]["webm"] > 0
+    # A legacy build can leave a complete frame cache in the shared source tree.
+    videos = ROOT / "assets" / "characters" / "shenshen" / "videos"
+    assert character["animations"] == len(list(videos.rglob("*.webm"))) > 0
+    assert set(character["backends"]) <= {"webm", "frameseq"}
+    assert sum(character["backends"].values()) == character["animations"]
     assert isinstance(report["diagnostics"], list)
     assert report["menu_template"] in {"json", "builtin"}
     assert isinstance(report["menu_layout_diagnostics"], list)
@@ -42,6 +45,15 @@ def test_check_reports_legacy_character(tmp_path) -> None:
     assert report["self_talk_images"]["builtin_dir"]
     assert set(report["credentials"]) == {"backend", "available"}
     assert isinstance(report["credentials"]["available"], bool)
+
+
+def test_check_with_frameseq_off_always_uses_all_webm(tmp_path) -> None:
+    result = _run(["--check", "--frameseq", "off", "--root", str(tmp_path / "off")], tmp_path)
+    assert result.returncode == 0, result.stderr
+    character = json.loads(result.stdout)["characters"][0]
+    assert character["id"] == "shenshen"
+    assert character["animations"] > 0
+    assert character["backends"] == {"webm": character["animations"]}
 
 
 def test_check_reports_the_builtin_daily_pool(tmp_path) -> None:

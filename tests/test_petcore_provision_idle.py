@@ -118,7 +118,7 @@ def _frozen_resources(monkeypatch, tmp_path, platform):
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
 def test_frozen_posix_provision_never_modifies_writable_bundle(monkeypatch, tmp_path, platform):
-    from pet import frameseq_provision
+    from petcore.media.codecs import frameseq_provision
 
     resources = _frozen_resources(monkeypatch, tmp_path, platform)
     character = _host(resources / "assets").window.character
@@ -138,7 +138,7 @@ def test_frozen_posix_provision_never_modifies_writable_bundle(monkeypatch, tmp_
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
 def test_frozen_posix_external_character_can_still_be_provisioned(monkeypatch, tmp_path, platform):
-    from pet import frameseq_provision
+    from petcore.media.codecs import frameseq_provision
 
     _frozen_resources(monkeypatch, tmp_path, platform)
     character = _host(tmp_path / "user-data/mods").window.character

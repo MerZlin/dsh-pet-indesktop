@@ -58,7 +58,8 @@ def builder():
 
 def test_posix_manifest_carries_runtime_assets_without_windows_binaries():
     from petcore.platform.bundle import DATA_DIRS, DATA_FILES, resource_problems
-    assert "integrations" in DATA_DIRS
+    assert "integrations" not in DATA_DIRS
+    assert {"petcore/integrations", "integrations/hermes-pet-bridge"} <= set(DATA_DIRS)
     assert "petcore/builtin" in DATA_DIRS
     assert "resources/rapidocr_models" in DATA_DIRS
     assert "resources/presentmon" not in DATA_DIRS
@@ -69,7 +70,7 @@ def test_posix_manifest_carries_runtime_assets_without_windows_binaries():
 def test_bundle_gate_names_missing_bridge_and_license(tmp_path):
     from petcore.platform.bundle import resource_problems
     problems = resource_problems(tmp_path)
-    assert any("integrations/dsh-pet-bridge/index.js" in p for p in problems)
+    assert any("petcore/integrations/dsh-pet-bridge/index.js" in p for p in problems)
     assert any("LICENSE" in p for p in problems)
 
 

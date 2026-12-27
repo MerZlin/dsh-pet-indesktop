@@ -276,7 +276,7 @@
     </p>
     <div class="kpis">
       <div class="kpi"><b>287 py / 89,619 行</b><span>petcore 新核心 (22子包+根模块)</span></div>
-      <div class="kpi"><b>仅 5 处 import pet.*</b><span>AST 锁死在 media/ 与 content/legacy</span></div>
+      <div class="kpi"><b>独立解码器</b><span>AST 禁止导入旧版 pet</span></div>
       <div class="kpi"><b>22 / 27 HostPorts</b><span>已注入 22 端口 · 5 个恒为 None</span></div>
       <div class="kpi"><b>20 个扩展</b><span>7 内置 + 1 demo + 12 示例 (23,244行)</span></div>
       <div class="kpi"><b>290 个配置键</b><span>185 全局 + 105 每宠 (MAX_PETS=99)</span></div>
@@ -296,7 +296,7 @@
       <button class="chip active" data-hl="all">全部模块</button>
       <button class="chip" data-hl="qt-free">高亮：零 Qt 边界</button>
       <button class="chip" data-hl="net">高亮：网络唯一出口</button>
-      <button class="chip" data-hl="legacy">高亮：仅存 5 处 pet.* 耦合</button>
+      <button class="chip" data-hl="legacy">高亮媒体与素材入口</button>
       <button class="chip" data-hl="hotspot">高亮：四大巨型文件热区</button>
     </div>
 
@@ -308,7 +308,7 @@
     <h3 style="margin:24px 0 8px;font-size:17px;">仓库五大疆域（全仓视角）</h3>
     <div class="territory-grid" id="territoriesBox"></div>
 
-    <h3 style="margin:20px 0 8px;font-size:17px;"><code>petcore/</code> 对旧版 <code>pet/</code> 仅存的 5 处耦合（AST 锁死）</h3>
+    <h3 style="margin:20px 0 8px;font-size:17px;"><code>petcore/</code> 独立媒体与兼容入口（2026-12-27）</h3>
     <div class="table-wrap">
       <table>
         <thead><tr><th>文件与行号</th><th>导入目标</th><th>作用</th></tr></thead>
@@ -533,7 +533,7 @@
     {
       id: "L2",
       title: "L2 · 平台能力与媒体 / 内容适配层",
-      rule: "唯一允许适配 pet.* 的边界；8 个平台监控/前景探针保持零 Qt",
+      rule: "按文件格式兼容旧素材；8 个平台监控/前景探针保持零 Qt",
       modules: [
         {
           id: "platform", name: "petcore/platform/", stats: "32 文件 / 9,382 行", tags: ["all", "qt-free"],
@@ -547,16 +547,16 @@
           id: "media", name: "petcore/media/", stats: "14 文件 / 2,129 行", tags: ["all", "legacy"],
           layer: "L2 媒体解码与音频",
           summary: "ClipLibrary（WebP 帧序列/精灵表 → WebM → GIF）、PreciseTimer 固定帧表、音效路由与内置点击音效包、自言自语配图挑选、缩略图缓存。",
-          files: ["petcore/media/clip.py (import pet.frameseq_clip)", "petcore/media/backends.py (import pet.webm_clip, pet.library)", "petcore/media/provision.py (import pet.frameseq_provision)", "petcore/media/webp_clip.py / sheet_clip.py / click_sound.py"],
-          guard: "test_pet_import_is_confined_to_media_and_legacy（含 3 处允许的 pet.* 导入）",
+          files: ["petcore/media/clip.py (import petcore.media.codecs.frameseq_clip)", "petcore/media/backends.py (import petcore.media.codecs.webm_clip, petcore.media.codecs.gif_clip)", "petcore/media/provision.py (import petcore.media.codecs.frameseq_provision)", "petcore/media/webp_clip.py / sheet_clip.py / click_sound.py"],
+          guard: "test_petcore_does_not_import_legacy_runtime",
           chain: "chainB"
         },
         {
           id: "content", name: "petcore/content/", stats: "9 文件 / 1,114 行", tags: ["all", "legacy"],
           layer: "L2 角色收集与打包",
           summary: "合并只读内置角色与 mod 角色（body_box / head_box / move_strides），提供 pack-character / pack-legacy 与资源包导入校验。",
-          files: ["petcore/content/legacy.py (import pet.frameseq_provision)", "petcore/content/collect.py (collect_characters)", "petcore/content/character_pack.py", "petcore/content/sprite_pack.py"],
-          guard: "test_pet_import_is_confined_to_media_and_legacy（仅 legacy.py 允许导 pet）",
+          files: ["petcore/content/legacy.py (import petcore.media.codecs.frameseq_provision)", "petcore/content/collect.py (collect_characters)", "petcore/content/character_pack.py", "petcore/content/sprite_pack.py"],
+          guard: "test_petcore_does_not_import_legacy_runtime",
           chain: "chainA"
         }
       ]
@@ -668,17 +668,17 @@
   var TERRITORIES = [
     { name: "petcore/", scale: "287 py / 89,619 行", data: "%APPDATA%/dsh-pet-core/", desc: "当前开发主轴：单进程多宠窗口（MAX_PETS=99）+ Core + Mod 宿主。" },
     { name: "examples/petcore-mods/", scale: "91 py / 23,244 行", data: "feature-data/<owner>/", desc: "12 个可安装功能扩展样板：AI对话、Agent、音乐、天气、待办、QQ、OCR 等。" },
-    { name: "pet/", scale: "220 py / 129,976 行", data: "%APPDATA%/dsh-pet-standalone/", desc: "旧发布线 v4.3.4：OverlayShell/PetWindow 并行参照线，仅被 petcore 适配 5 处媒体/供给。" },
+    { name: "pet/", scale: "220 py / 129,976 行", data: "%APPDATA%/dsh-pet-standalone/", desc: "旧发布线 v4.3.4：OverlayShell/PetWindow 并行参照线，提供可迁移的旧数据，独立构建。" },
     { name: "android/ + integrations/", scale: "69 + 9 文件", data: "独立移动/桥目录", desc: "Android 0.2.1 悬浮宠；DSH / Hermes 本地事件桥接目录，由 ai.agent 只读消费。" },
     { name: "games/", scale: "工作区未追踪", data: "游戏各自存档", desc: "肥鱼三国杀 Godot / Noname 独立工程，与 petcore 主程序运行与存档隔离。" }
   ];
 
   var LEGACY_COUPLING = [
-    { loc: "petcore/content/legacy.py:230", target: "pet.frameseq_provision", desc: "加载旧资产目录时复用帧序列可用性/转换逻辑" },
-    { loc: "petcore/media/provision.py:55", target: "pet.frameseq_provision", desc: "启动后后台线程按预算转换 WebM → WebP 帧序列" },
-    { loc: "petcore/media/clip.py:218", target: "pet.frameseq_clip.FrameSeqClip", desc: "帧序列播放后端（固定 PreciseTimer 节拍）" },
-    { loc: "petcore/media/backends.py:9", target: "pet.webm_clip.WebMClip", desc: "WebM 透明视频解码回退后端" },
-    { loc: "petcore/media/backends.py:15", target: "pet.library.GifClip", desc: "GIF 动图兜底播放后端" }
+    { loc: "petcore/content/legacy.py:230", target: "petcore.media.codecs.frameseq_provision", desc: "加载旧资产目录时复用帧序列可用性/转换逻辑" },
+    { loc: "petcore/media/provision.py:55", target: "petcore.media.codecs.frameseq_provision", desc: "启动后后台线程按预算转换 WebM → WebP 帧序列" },
+    { loc: "petcore/media/clip.py:218", target: "petcore.media.codecs.frameseq_clip.FrameSeqClip", desc: "帧序列播放后端（固定 PreciseTimer 节拍）" },
+    { loc: "petcore/media/backends.py:9", target: "petcore.media.codecs.webm_clip.WebMClip", desc: "WebM 透明视频解码回退后端" },
+    { loc: "petcore/media/backends.py:15", target: "petcore.media.codecs.gif_clip.GifClip", desc: "GIF 动图兜底播放后端" }
   ];
 
   var CHAINS = {
@@ -853,7 +853,7 @@
   ];
 
   var CHECKLIST = [
-    { id: "c1", title: "1. 零 Qt 与唯一网络出口未破防", detail: "engine / island / speech / chat / 8 探针禁止 import PySide6；urllib/http/socket 只允许在 net / api / account；import pet.* 只允许在 media 与 content/legacy.py。", cmd: "tests/test_petcore_architecture.py" },
+    { id: "c1", title: "1. 零 Qt 与唯一网络出口未破防", detail: "engine / island / speech / chat / 8 探针禁止 import PySide6；urllib/http/socket 只允许在 net / api / account；PetCore 禁止导入旧版 pet。", cmd: "tests/test_petcore_architecture.py" },
     { id: "c2", title: "2. Mod 严守 HostPorts 通道与判空", detail: "builtin 与 examples 不得 import core 的 net/api/account/platform/ui（settings_page.py 除外）；对 5 个恒 None 或可选端口均做了判空。", cmd: "tests/test_petcore_architecture.py" },
     { id: "c3", title: "3. 密钥零落盘、零日志打印", detail: "API Key、OneBot token、SESSDATA 只进系统钥匙串 KeyringCredentials，绝不写入 config.json / api.json 或 repr/log。", cmd: "审查 api/credentials.py 调用点" },
     { id: "c4", title: "4. Core 菜单覆盖与扩展不写死", detail: "新增 Core 菜单项已在 ui/settings/coverage.py 登记并在设置页做出入口；扩展菜单走 Contribution(kind='menu')，没写进 core_items()。", cmd: "tests/test_petcore_settings_coverage.py" },
@@ -918,7 +918,7 @@
         var badges = "";
         if (m.tags.indexOf("qt-free") >= 0) badges += '<span class="badge b-teal">零Qt</span> ';
         if (m.tags.indexOf("net") >= 0) badges += '<span class="badge b-blue">网络出口</span> ';
-        if (m.tags.indexOf("legacy") >= 0) badges += '<span class="badge b-amber">pet.*适配</span> ';
+        if (m.tags.indexOf("legacy") >= 0) badges += '<span class="badge b-amber">素材兼容</span> ';
         if (m.tags.indexOf("hotspot") >= 0) badges += '<span class="badge b-red">巨型热区</span> ';
 
         var matchesSearch = !q || (m.name + " " + m.summary + " " + m.files.join(" ")).toLowerCase().indexOf(q) >= 0;

@@ -734,7 +734,7 @@ class InteractionPage(SettingsPage):
             if pack_id == "default":
                 return "内置默认音效（assets/sounds/click.wav）"
             label = dict(BUILTIN_SOUND_PACKS).get(pack_id, pack_id)
-            return f"{label}（assets/sounds/{pack_id}）"
+            return f"{label}（petcore/assets/sounds/{pack_id}）"
         return str(pack.get("path") or "（未选择）")
 
     def _sync_sound_pack_widgets(self) -> None:

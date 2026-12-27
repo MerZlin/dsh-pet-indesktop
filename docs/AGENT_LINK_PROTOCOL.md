@@ -25,7 +25,7 @@ DSH 通道只有**一个读方**：`DshMonitor`（一个 `DirGlobTailer` + 一�
 19387 与 `$DSH_PORT`）。
 ```
 
-- **通信方式**：事件通道是纯本地文件追加写 + 增量读，全程不访问外网（联动唯一的网络形态是本机回环端口探活，用于判定 DSH 是否在线）。2026-10 减法删除了旧的 mux 订阅与 `/api/respond`；2026-10-30 起新增可选的 `dsh-pet-channel`（本地回环 HTTP+SSE，用户显式安装才启用）承担 DSH 对话双向通道，事件 JSONL 仍保持只读。
+- **通信方式**：事件通道是纯本地文件追加写 + 增量读，全程不访问外网（联动唯一的网络形态是本机回环端口探活，用于判定 DSH 是否在线）。2026-10 减法后不再有交互回写（mux 订阅与 `/api/respond` 均已删除）：审批/提问只弹纯提示气泡，处理回 DSH 界面完成。
 - **读方保证**：byte-offset tail 不回放历史事件；文件不存在时静默空转；半行缓冲不丢事件；单次读取有界（64KB）。
 - **低功耗**：联动默认全关；桌宠隐藏时监视器全线 pause，显示时 resume。
 
@@ -46,19 +46,6 @@ DSH 通道只有**一个读方**：`DshMonitor`（一个 `DirGlobTailer` + 一�
 | Windows | `%APPDATA%\dsh-pet-standalone[-变体]\agent-events\` |
 | macOS | `~/Library/Application Support/dsh-pet-standalone[-变体]/agent-events/` |
 | Linux | `~/.config/dsh-pet-standalone[-变体]/agent-events/` |
-
-### 2.1b 桌宠控制命令（可选，`pet/command`）
-
-`dsh-pet-bridge`（v2 起通道与状态同进程）的 `pet_control` 工具或
-`/pet say|play|notify` 会往 `dsh-pet-bridge/dsh-petcmd-<pid>.jsonl` 追加：
-
-```json
-{"event":"pet/command","cmd":"play_animation","name":"写代码","agent":"dsh","inst":"..."}
-```
-
-`cmd` 只允许 `say|play_animation|notify`；`text` ≤200 字、`name` ≤64 字且必须在
-当前角色动画里存在；消费端 1 秒最多一条，隐藏态不播，未知动作静默丢弃。
-命令文件同样以 `dsh*.jsonl` 命名，由 `ai.agent` 的 GlobTailer 读取。
 
 ### 2.2 JSON 行格式
 
@@ -181,10 +168,6 @@ printf '{"ts": %s, "state": "idle"}\n' "$(date +%s)" >> ~/.gemini/pet-events.jso
 
 > 后续演进方向（未实施）：把上述 5 处收敛为单一声明式注册表，内置与自定义 Agent 统一由注册表驱动。
 
-petcore 分支不按上表改 `pet/config.py`：等价实现全部在
-`examples/petcore-mods/ai.agent/host/`（`native.py` / `native_sources.py` /
-`claude_hooks.py`），Core 不出现任何 Agent 名；新增 Agent 只需在 mod 内注册解析器与只读源。
-
 ## 6. 隐私与安全红线（不可违反）
 
 1. **默认全关**：所有 Agent 联动开关默认关闭，用户显式勾选才启动。
@@ -192,45 +175,3 @@ petcore 分支不按上表改 `pet/config.py`：等价实现全部在
 3. **只存元数据**：事件文件只有状态/事件名/工具名/错误码/身份标识，绝不写截图、代码内容、命令全文、消息正文（DSH 桥接自 2026-10 起连截断后的正文/命令/参数指纹/结果摘要也不再落盘）。有意的例外：错误摘要（`errorMessage`，截断 300 字）与问题正文（`question/requested` 的 `questions`，agent 生成的待选问题）——前者是排障所必需，后者是气泡提示的内容本体。
 4. **写外部配置必须先弹窗**：任何向 Agent 配置（如 `~/.claude/settings.json`、dsh profiles）注入内容的操作，必须先经用户确认，且卸载时只清理带本桌宠标记的条目。
 5. **自定义通道只读**：`custom_agents` 仅监听用户指定的文件，不创建目录、不写任何外部位置。
-
-## 7. 本分支（petcore + `ai.agent`）的实现范围
-
-主分支的实现是 `pet/agent_link.py`（单进程内直连 `AgentLinkManager`）。本分支把它拆成
-**Core 接缝 + 可卸载 mod**：
-
-| 能力 | 主分支 | 本分支 |
-|---|---|---|
-| 事件文件 tail | `ByteOffsetTailer` / `DirGlobTailer` | `examples/petcore-mods/ai.agent/host/tailer.py`（同一套偏移/半行/有界口径） |
-| 六态映射 | `pet/agent_event_normalizer.py` + `dsh_state.py` | `ai.agent/host/protocol.py`（表外事件一律忽略） |
-| 动画/气泡/音效 | `AgentLinkManager` | `ai.agent/host/links.py`（`LinkEngine`） |
-| DSH 桥接插件安装 | 内置 `integrations/dsh-pet-bridge` + pnpm 安装 | 设置页「常规 → DSH 连接」显式安装 v2 单插件（状态 JSONL + HTTP+SSE 聊天通道同进程；旧 `dsh-pet-channel` 升级时从 profile 摘除），先备份 profile |
-| Claude hooks 注入 | 支持 | **已接入**：`ai.agent` 设置页显式安装/移除（弹窗确认、写入前备份、只清理带 `x-dsh-pet` 标记的条目） |
-| Cursor / OpenCode 直读 | 支持 | **已接入**：`ai.agent/host/native_sources.py` 只读 tail / SQLite 直读 |
-| 第四个 Agent（历史 PR 的 rollout 适配） | 支持 | **已接入**：只读 `~/.codex/sessions/**/*.jsonl`（实现见 `ai.agent/host/native.py`） |
-| 审批/提问常驻卡片、live 成本 | 支持 | DSH 页可答审批；live 成本 **未做** |
-
-行为口径（节流、完成确认、动作池、隐私红线）见
-[`PETCORE-SPEC.md`](PETCORE-SPEC.md) §28。写方接入方式不变：仍然只是往
-`agent-events/<agent>.jsonl` 追加一行 JSON。
-
-## 8. v2 合并与 QQ 通道（2026-10-31）
-
-- `integrations/dsh-pet-bridge` v2.0.0 同时承担状态 JSONL 与聊天通道（HTTP+SSE），
-  不再单独加载 `dsh-pet-channel`；安装器升级时备份 profile、移除旧包依赖/bundle，
-  旧目录保留不删。端点/帧/审批/历史语义见 [`INTEROP-ARCHITECTURE.md`](INTEROP-ARCHITECTURE.md) §2.1。
-- **升级要清三处**（2026-10-31 真机）：`bundles/dependencies`、profile 的
-  `cordis.patch.yml` 里旧 `insert` 条目、`node_modules` 里指向旧构建的 junction。
-  只清一处会留下旧通道抢 6791 或让新代码不生效；patch 只删命中项、其余字节不动。
-- **历史只放行 `source.kind=user`**：DSH 每轮注入 `runtime-context`/`skill-catalog`/
-  `time-context`/`plugin`，全过滤（首轮实测 3 条 10,292 字符）。
-- **审批指纹忽略说明字段**：DSH 同意后的续跑会改写 `description`，哈希含它会让
-  一次性通行证永不匹配（重复弹卡）；`/pet/new` 与 `cancel` 都要清旧审批。
-- **`pet_control` 用标准 JSON Schema**（`required: ["action"]`）：链接加载时
-  `@deepseek-ai/dsh-tools` 解析不到，作者简写会让注册静默失败；`ping.commands`
-  报告真实注册状态。
-- 状态 JSONL 的隐私口径不变：不写正文/命令/参数指纹/结果摘要；聊天 SSE 带正文，仅回环 + token。
-- `pet_control` 工具与 `/pet say|play|notify` 命令文件保留，`ai.agent` 继续消费。
-- QQ 走 `im.qq` mod + core `WebhookPort`：OneBot 网关 POST 事件到 `127.0.0.1:<port><path>`，
-  token 只进钥匙串；消息落 `channel=qq` 会话并冒气泡，回复模式 `off|notify|ai`。
-  QQ 真机未在本机验证；`dsh` 自动回复留待下一版。协议细节见
-  [`INTEROP-ARCHITECTURE.md`](INTEROP-ARCHITECTURE.md) §2.2。

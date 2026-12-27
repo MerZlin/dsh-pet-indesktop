@@ -134,7 +134,7 @@ F01–F11 一律做成 mod。跨域联动只走端口、事件与能力检查，
 | 开机自启 | 完成：源码/打包命令文本 + `petcore autostart on/off/status`。 |
 | 多实例 | 完成：`--instance NAME` 独立数据根/lock；单进程多宠由 P2 补齐（slot 0 主宠 + slot 1–15）。 |
 | 打包入口 | 完成：`packaging/petcore_entry.py` 与 `scripts/build_petcore.ps1`；P2 已在本项目内安装 PyInstaller/Inno 并实际构建。 |
-| 首跑供给 | 完成包装：`media/provision.py` 复用 `pet.frameseq_provision`；实机把 shenshen 的 2 段转成 frameseq（其余 104 段仍 webm）。 |
+| 首跑供给 | 2026-12-27 起由 `media/codecs/frameseq_provision.py` 独立实现。初版实机把 shenshen 的 2 段转成 frameseq（其余 104 段仍 webm）。 |
 
 ## 10. H1-D 角色资源包导入（2026-10-20 完成）
 

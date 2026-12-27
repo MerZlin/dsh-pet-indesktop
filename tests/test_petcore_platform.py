@@ -94,7 +94,7 @@ def test_instance_roots_are_isolated(tmp_path, monkeypatch):
 
 
 def test_provision_wrapper_calls_frameseq_pipeline(tmp_path, monkeypatch):
-    from pet import frameseq_provision
+    from petcore.media.codecs import frameseq_provision
     from petcore.media import provision
 
     videos = tmp_path / "videos"

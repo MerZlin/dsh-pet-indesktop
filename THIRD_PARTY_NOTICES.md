@@ -12,6 +12,7 @@ notices in `android/NOTICE.txt`; its build includes these notices in the APK.
 - **Files**:
   - `assets/sounds/duck/Ya1.mp3`
   - `assets/sounds/duck/Ya2.mp3`
+  - `petcore/assets/sounds/duck/Ya1.wav`、`Ya2.wav`（仅 5.0 分发的同源转码）
 - **Origin / Source Repository**: [MeteorNOX/DeepSeek-Balance-Whale-Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget)
 - **License**: MIT License（正文见本节末尾）
 - **分发方式**（2026-10-17 起）：这两个文件随桌面三端产物与 APK 一起分发，**本节
@@ -72,6 +73,34 @@ SOFTWARE.
   事件动画与多宠设计参考；Apache License 2.0。
 - [MerZlin/dsh-pet-mod](https://github.com/MerZlin/dsh-pet-mod)（原 `MerZlin/Animations`）：本项目动画素材包与扩展
   仓库（应用内下载源）。
+
+---
+
+## 2c. PetCore 用户提供的点击音效包（`Deep!Seek!` / `to鲸wu`）
+
+- **Files**（每个目录同时含原始 mp3 与转码后的同名 44.1kHz/16-bit PCM wav）：
+  - `petcore/assets/sounds/Deep!Seek!/`（11 组）
+  - `petcore/assets/sounds/to鲸wu/`（5 组）
+- **Origin**：文件由项目所有者从本机 QQ 音频片段目录（`音频片段/Deep!Seek!`、
+  `音频片段/to鲸wu`）提供，作为内置点击音效包随桌面产物分发。
+- **License / 权利口径**：素材随附方**未提供**第三方许可声明或来源授权文件；
+  本仓库仅记录来源，不对其可再分发性作任何陈述。若后续确认版权/授权限制，
+  应整体移除这两个目录并在 `petcore/config.py::_CLICK_SOUND_BUILTINS` 与
+  `petcore/media/click_sound.py::PETCORE_PACKS` 同步撤下对应 id（解析器对未知 id 返回空表，
+  不会回退到别的包）。
+- **转码说明**：wav 由 QtMultimedia 的 `QAudioDecoder` 离线转出（统一 44.1kHz /
+  双声道 / Int16），只为免去每次点击新建 `QMediaPlayer`；mp3 原文件保留不动。
+
+## 2d. PetCore Linux 候选包的 Fcitx5 Qt 插件（2026-11-07）
+
+- 来源：[fcitx/fcitx5-qt 5.1.14](https://github.com/fcitx/fcitx5-qt/tree/5.1.14)。
+  Qt6 平台输入上下文源码标记 `BSD-3-Clause`；署名保留上游源文件的 SPDX 记录。
+- 构建使用与 PySide6 完全同版本的 Qt 6.11.3 头文件/工具，运行时动态链接随包 Qt。
+  未修改 Fcitx 源码；只调整生成插件的运行期库搜索路径。
+- 候选包带 `licenses/fcitx5-qt/` 的原始许可、
+  `licenses/fcitx5-qt-5.1.14-source.tar.gz`（保留全部上游署名的源码快照）、
+  `licenses/qtbase/`，并收集 PySide6 Essentials/Addons、shiboken6 的发行元数据与许可。
+  此条不表示候选包已完成构建，当前交付状态见 [POSIX 报告](docs/PR-REPORT-PETCORE-POSIX-2026-11-07.md)。
 
 ---
 
@@ -354,29 +383,3 @@ headless，本机两个发行名同版本并存、都提供 `cv2` 顶层模块�
   `scripts/export_android_assets.py::copy_notices`，2026-10-17 起）。
 - 手机使用的 WebP 动画与图标由第 2 节角色素材派生，继续保留其署名和
   个人非商业使用限制。工具与验收说明见 [Android 文档](docs/ANDROID.md)。
-
-## 10. 用户提供的点击音效包（`Deep!Seek!` / `to鲸wu`）
-
-- **Files**（每个目录同时含原始 mp3 与转码后的同名 44.1kHz/16-bit PCM wav）：
-  - `assets/sounds/Deep!Seek!/`（11 组）
-  - `assets/sounds/to鲸wu/`（5 组）
-- **Origin**：文件由项目所有者从本机 QQ 音频片段目录（`音频片段/Deep!Seek!`、
-  `音频片段/to鲸wu`）提供，作为内置点击音效包随桌面产物分发。
-- **License / 权利口径**：素材随附方**未提供**第三方许可声明或来源授权文件；
-  本仓库仅记录来源，不对其可再分发性作任何陈述。若后续确认版权/授权限制，
-  应整体移除这两个目录并在 `petcore/config.py::_CLICK_SOUND_BUILTINS` 与
-  `pet/config.py::_CLICK_SOUND_BUILTINS` 同步撤下对应 id（解析器对未知 id 返回空表，
-  不会回退到别的包）。
-- **转码说明**：wav 由 QtMultimedia 的 `QAudioDecoder` 离线转出（统一 44.1kHz /
-  双声道 / Int16），只为免去每次点击新建 `QMediaPlayer`；mp3 原文件保留不动。
-
-## petcore Linux 候选包的 Fcitx5 Qt 插件（2026-11-07）
-
-- 来源：[fcitx/fcitx5-qt 5.1.14](https://github.com/fcitx/fcitx5-qt/tree/5.1.14)。
-  Qt6 平台输入上下文源码标记 `BSD-3-Clause`；署名保留上游源文件的 SPDX 记录。
-- 构建使用与 PySide6 完全同版本的 Qt 6.11.3 头文件/工具，运行时动态链接随包 Qt。
-  未修改 Fcitx 源码；只调整生成插件的运行期库搜索路径。
-- 候选包带 `licenses/fcitx5-qt/` 的原始许可、
-  `licenses/fcitx5-qt-5.1.14-source.tar.gz`（保留全部上游署名的源码快照）、
-  `licenses/qtbase/`，并收集 PySide6 Essentials/Addons、shiboken6 的发行元数据与许可。
-  此条不表示候选包已完成构建，当前交付状态见 [POSIX 报告](docs/PR-REPORT-PETCORE-POSIX-2026-11-07.md)。

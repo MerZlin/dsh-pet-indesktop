@@ -37,18 +37,27 @@ function Normalize-Path([string]$Value) {
 
 $python = if ($PythonPath) { (Resolve-Path -LiteralPath $PythonPath).Path } else { Join-Path $root ".venv/Scripts/python.exe" }
 
-$distRoot = if ($OutputRoot) { Resolve-OutputRoot $OutputRoot } else { Join-Path $root "dist" }
+$distRoot = if ($OutputRoot) { Resolve-OutputRoot $OutputRoot } else { Join-Path $root "dist-petcore" }
 if ($OutputRoot) {
     # 尾部反斜杠会让 `-eq` 比较失配，先归一化再比。
     if ((Normalize-Path $distRoot) -eq (Normalize-Path $root)) {
         throw "OutputRoot must not be the repository root"
     }
+    # 旧版 onedir 与历史单文件发布目录均不可复用，包括它们的子目录。
+    foreach ($name in @("dist", "dist-onedir", "build-onedir")) {
+        $reserved = Normalize-Path (Join-Path $root $name)
+        $candidate = Normalize-Path $distRoot
+        if ($candidate -eq $reserved -or $candidate.StartsWith(
+            $reserved + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "OutputRoot is reserved for legacy builds: $name"
+        }
+    }
     if (Test-Path (Join-Path $distRoot "dsh-pet-core-setup.exe")) {
         throw "OutputRoot already contains an installer; choose a fresh directory"
     }
 }
-$workRoot = if ($OutputRoot) { Join-Path $distRoot ".work" } else { Join-Path $root "build" }
-$specRoot = if ($OutputRoot) { $distRoot } else { $root }
+$workRoot = Join-Path $distRoot ".work"
+$specRoot = $distRoot
 
 if ($DryRun) {
     Write-Host "root:     $(Normalize-Path $root)"
@@ -63,9 +72,7 @@ if ($DryRun) {
 if (-not (Test-Path $python)) {
     throw "missing python: $python"
 }
-if ($OutputRoot) {
-    New-Item -ItemType Directory -Force -Path $distRoot | Out-Null
-}
+New-Item -ItemType Directory -Force -Path $distRoot | Out-Null
 
 function Sign-Artifact([string]$Path) {
     if (-not $SignThumbprint) { return }
@@ -106,12 +113,14 @@ $pyiArgs = @(
     "--icon", "$root/assets/icon.ico",
     "--paths", $root,
     "--add-data", "$stagedAssets;assets",
+    "--add-data", "$root/petcore/assets;petcore/assets",
     # 点击音效的许可正文只写在 THIRD_PARTY_NOTICES.md：素材随包就必须带声明
-    # （duck 的 MIT 全文、Deep!Seek!/to鲸wu 的来源登记都在第 1/10 节）。
+    # （duck 的 MIT 全文、Deep!Seek!/to鲸wu 的来源登记都在第 1/2c 节）。
     "--add-data", "$root/THIRD_PARTY_NOTICES.md;.",
     "--add-data", "$root/LICENSE;.",
     # DSH 桥接/通道插件随包分发；设置页「安装/更新 DSH 通道」从这里拷贝。
-    "--add-data", "$root/integrations;integrations",
+    "--add-data", "$root/petcore/integrations;petcore/integrations",
+    "--add-data", "$root/integrations/hermes-pet-bridge;integrations/hermes-pet-bridge",
     # 右键菜单默认布局随包分发；PyInstaller 只收集 .py，漏掉这份 JSON 会让
     # 菜单退化成「桌宠设置/退出」（代码侧有内置兜底，但打包仍必须带文件）。
     "--add-data", "$root/petcore/menu_templates;petcore/menu_templates",
@@ -119,10 +128,7 @@ $pyiArgs = @(
     "--add-data", "$root/petcore/community/data;petcore/community/data",
     "--add-data", "$root/petcore/content/data;petcore/content/data",
     "--collect-submodules", "petcore",
-    "--hidden-import", "pet.webm_clip",
-    "--hidden-import", "pet.library",
-    "--hidden-import", "pet.frameseq_clip",
-    "--hidden-import", "pet.frameseq_provision",
+    "--exclude-module", "pet",
     "--hidden-import", "PIL",
     # 内置/示例 mod 以数据形式随包分发，PyInstaller 静态分析看不到它们的惰性 import：
     # psutil（网络信息/回收内存）、QtTextToSpeech（voice.chime 旧实现，仍保留以防回退）。
@@ -205,6 +211,19 @@ if (-not (Test-Path $exe)) {
     throw "missing build output: $exe"
 }
 
+# Windows 也校验桥接资源，禁止链接到旧版 DSH 包。
+$internal = Join-Path $distRoot "dsh-pet-core/_internal"
+if (Test-Path -LiteralPath (Join-Path $internal "integrations/dsh-pet-bridge")) {
+    throw "Legacy DSH plugin leaked into PetCore"
+}
+foreach ($file in @("index.js", "channel.js", "package.json", "cordis.patch.yml")) {
+    $relative = "petcore/integrations/dsh-pet-bridge/$file"
+    $sourceHash = (Get-FileHash -LiteralPath (Join-Path $root $relative)).Hash
+    if ((Get-FileHash -LiteralPath (Join-Path $internal $relative)).Hash -ne $sourceHash) {
+        throw "PetCore DSH payload mismatch: $file"
+    }
+}
+
 # Smart App Control/SmartScreen 会拦截未签名的新构建：先签名再冒烟。
 Sign-Artifact $exe
 
@@ -231,7 +250,7 @@ if (Test-Path -LiteralPath $checkOut) {
 # 上一份报告或直接抛「路径不存在」。必须用 Start-Process -Wait 拿真实退出码。
 $smoke = Start-Process -FilePath $exe `
     -ArgumentList @("--check --strict", "--frameseq", "auto", "--out", "`"$checkOut`"") `
-    -Wait -PassThru -NoNewWindow
+    -Wait -PassThru -WindowStyle Hidden
 if ($smoke.ExitCode -ne 0) {
     throw "packaged --check --strict failed with exit code $($smoke.ExitCode)"
 }

@@ -8,7 +8,7 @@ import test from "node:test";
 import {
   approvalFingerprint,
   isInternalUser,
-} from "../integrations/dsh-pet-bridge/channel.js";
+} from "../petcore/integrations/dsh-pet-bridge/channel.js";
 
 const exec = (args) => ({
   name: "pwsh",

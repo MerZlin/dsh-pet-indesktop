@@ -19,7 +19,7 @@ BUILTIN_PACK_DIRS = frozenset({"duck", "Deep!Seek!", "to鲸wu"})
 _DEFAULT_PACK = {"kind": "builtin", "id": "default", "path": ""}
 
 _folder_cache: dict[tuple[str, int], tuple[Path, ...]] = {}
-_builtin_cache: dict[str, tuple[Path, ...]] = {}
+_builtin_cache: dict[tuple[Path, str], tuple[Path, ...]] = {}
 
 
 def _pack_fields(pack) -> tuple[str, str, str]:
@@ -31,32 +31,37 @@ def _pack_fields(pack) -> tuple[str, str, str]:
     return kind, pack_id, path
 
 
-def _duck_candidates(duck_dir: Path) -> list[Path]:
+def _builtin_candidates(asset_root: Path, pack_id: str) -> list[Path]:
     """内置音效包候选：wav 优先，同名 mp3 只在缺 wav 时补位（转码后不会重复播两遍）。
 
     包内素材是打包资源，运行期不会变；点击与碰撞每次命中都会走到这里，
     不缓存就是 GUI 线程上每次一次目录扫描。返回副本，调用方的改动不污染缓存。
     """
-    key = str(duck_dir)
+    key = (asset_root, pack_id)
     cached = _builtin_cache.get(key)
     if cached is not None:
         return list(cached)
-    candidates: list[Path] = []
-    if duck_dir.is_dir():
+
+    folders = [asset_root.parent / "petcore" / "assets" / "sounds" / pack_id]
+    if pack_id == "duck":
+        # 原始 MP3 随两端分发。转码 WAV 只放在本端，避免旧版重复枚举同一音效。
+        folders.append(asset_root / "sounds" / "duck")
+    wavs: dict[str, Path] = {}
+    mp3s: dict[str, Path] = {}
+    for folder in folders:
         try:
-            entries = sorted(duck_dir.iterdir())
+            entries = sorted(folder.iterdir())
         except OSError:
-            entries = []
-        wavs = [path for path in entries if path.is_file() and path.suffix.lower() == ".wav"]
-        covered = {path.stem.lower() for path in wavs}
-        mp3s = [
-            path
-            for path in entries
-            if path.is_file()
-            and path.suffix.lower() == ".mp3"
-            and path.stem.lower() not in covered
-        ]
-        candidates = wavs + mp3s
+            continue
+        for path in entries:
+            if not path.is_file():
+                continue
+            suffix = path.suffix.lower()
+            if suffix == ".wav":
+                wavs.setdefault(path.stem.lower(), path)
+            elif suffix == ".mp3":
+                mp3s.setdefault(path.stem.lower(), path)
+    candidates = [*wavs.values(), *(path for stem, path in mp3s.items() if stem not in wavs)]
     _builtin_cache[key] = tuple(candidates)
     return candidates
 
@@ -140,14 +145,13 @@ class ClickSoundPair:
 def resolve_click_sound_candidates(pack, asset_root: Path) -> list[Path]:
     """按音效包配置解析候选音频文件（不存在/不支持一律返回空表）。"""
     kind, pack_id, path_text = _pack_fields(pack)
-    sounds = Path(asset_root) / "sounds"
     if kind == "builtin":
         if pack_id == "default":
-            click = sounds / "click.wav"
+            click = Path(asset_root) / "sounds" / "click.wav"
             return [click] if click.is_file() else []
         if pack_id not in BUILTIN_PACK_DIRS:
             return []
-        return _duck_candidates(sounds / pack_id)
+        return _builtin_candidates(Path(asset_root), pack_id)
     if kind == "file":
         if not path_text:
             return []

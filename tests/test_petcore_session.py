@@ -13,9 +13,16 @@ pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows MSG layout")
 
 
 @pytest.mark.parametrize("message_id", [0x0011, 0x0016])
-def test_native_session_message_uses_pointer_width_correct_msg(message_id):
+def test_native_session_message_uses_pointer_width_correct_msg(message_id, monkeypatch):
+    from petcore.platform import session
+
+    monkeypatch.setattr(session, "_session_ending", False)
+    from petcore.media.codecs import frameseq_provision, webm_clip
+
     calls = []
-    watcher = SessionWatcher(lambda: calls.append(True))
+    watcher = SessionWatcher(lambda: calls.append(
+        webm_clip.session_ending() and frameseq_provision.session_ending()
+    ))
     message = wintypes.MSG()
     message.hWnd = 0x123456
     message.message = message_id

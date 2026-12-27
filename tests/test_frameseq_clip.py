@@ -826,6 +826,16 @@ def test_library_shutdown_closes_frameseq_clip_and_retires_worker(tmp_path):
         lib.shutdown()
 
 
+def test_delayed_worker_retirement_keeps_current_clip_alive(tmp_path):
+    from tests.frameseq_retirement import check_retired_worker_identity
+
+    frames = tmp_path / "retirement"
+    _make_frames(frames)
+    clip = FrameSeqClip(frames)
+    check_retired_worker_identity(clip)
+    _pump_until(lambda: clip._drained, timeout_s=15.0)
+
+
 def test_frameseq_close_is_idempotent(tmp_path):
     """close() 幂等：重复调用不重复退役（_retired_workers 只入列一次）。"""
     d = tmp_path / "clip"
@@ -1189,34 +1199,3 @@ def test_dropped_without_close_stays_pinned_for_inflight_delivery(tmp_path):
     for _ in range(40):
         QApplication.processEvents()
         time.sleep(0.005)
-
-
-def test_frame_divisor_skips_frames_and_keeps_duration(tmp_path):
-    """闲置降帧：divisor=2 时每拍前进 2 帧、间隔 ×2（帧数减半、时长不变）。"""
-    d = tmp_path / "clip"
-    _make_frames(d, count=6)
-    clip = FrameSeqClip(d)
-    frames, done = [], []
-    clip.frameChanged.connect(frames.append)
-    clip.finished.connect(lambda: done.append(1))
-    try:
-        base = round(1000.0 / 24.0)
-        clip.set_frame_divisor(2)
-        assert clip._interval_ms() == base * 2
-        clip.start()
-        clip._timer.stop()
-        _pump_until(lambda: frames == [0])
-        clip._advance()
-        _pump_until(lambda: frames == [0, 2])
-        clip._advance()
-        _pump_until(lambda: frames == [0, 2, 4])
-        clip._advance()  # 6 >= 6：越末 finished
-        assert done == [1]
-        # 运行中改除数：停表后立即落地新间隔（在跑时排到下一拍）。
-        assert clip.start() is True
-        clip._timer.stop()
-        clip.set_frame_divisor(1)
-        assert clip._interval_ms() == base
-        assert clip._timer.interval() == base
-    finally:
-        clip.close()
