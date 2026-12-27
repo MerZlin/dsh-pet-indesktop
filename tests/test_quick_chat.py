@@ -8,7 +8,7 @@ import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
 from pet.config import Config
@@ -29,6 +29,33 @@ def test_regular_preset_uses_own_radius():
     """普通预设用自己的 radius（回退不得影响既有外观）。"""
     preset = BUBBLE_STYLE_PRESETS["classic_top"]
     assert _surface_radius(preset) == float(preset.get("radius", 14))
+
+
+def _dispose_bubble(app, bubble):
+    """只收口当前气泡的工作线程、写盘队列和窗口，避免派发其它测试的事件。"""
+    from pet.chat.session_store import close_writer_for_root
+
+    bubble.close()
+    assert bubble.service.shutdown()
+    assert close_writer_for_root(bubble.store.root)
+    bubble.deleteLater()
+    app.sendPostedEvents(bubble, QEvent.Type.DeferredDelete)
+
+
+def test_bubble_cleanup_leaves_unrelated_events_queued(tmp_path):
+    import shiboken6
+    from pet.quick_chat import QuickChatBubble
+
+    app = QApplication.instance() or QApplication([])
+    bubble = QuickChatBubble(Config(base=tmp_path))
+    other = QObject()
+    calls = []
+    QTimer.singleShot(0, other, lambda: calls.append("other"))
+    _dispose_bubble(app, bubble)
+    assert calls == []
+    assert not shiboken6.isValid(bubble)
+    app.sendPostedEvents(other, QEvent.Type.MetaCall)
+    assert calls == ["other"]
 
 
 # ---------------------------------------------------------------- 角色同步（B07）
@@ -55,8 +82,7 @@ def test_switch_character_moves_session_and_prompt_to_new_character(tmp_path):
             bubble.settings, bubble.character_id, [], "在吗")
         assert messages[0]["content"].startswith(bubble.session.system_prompt)
     finally:
-        bubble.close()
-        app.processEvents()
+        _dispose_bubble(app, bubble)
 
 
 def test_switch_character_ignores_empty_and_same_character(tmp_path):
@@ -72,8 +98,7 @@ def test_switch_character_ignores_empty_and_same_character(tmp_path):
         bubble.switch_character("shenshen")
         assert bubble.session is session
     finally:
-        bubble.close()
-        app.processEvents()
+        _dispose_bubble(app, bubble)
 
 
 # ---------------------------------------------------------------- 切角色作废在途请求
@@ -153,8 +178,7 @@ def test_switch_character_drops_inflight_answer(tmp_path):
             "旧角色的回答不许写进新角色的会话"
         assert bubble.session.character_id == "nova"
     finally:
-        bubble.close()
-        app.processEvents()
+        _dispose_bubble(app, bubble)
 
 
 # ---------------------------------------------------------------- 迟到信号（astra #1）
@@ -249,8 +273,7 @@ def test_switch_character_drops_queued_late_delta_and_completion(tmp_path):
 
         _assert_late_signals_dropped(bubble, forwarded, {"delta", "finished"})
     finally:
-        bubble.close()
-        app.processEvents()
+        _dispose_bubble(app, bubble)
 
 
 def test_switch_character_drops_queued_late_error(tmp_path):
@@ -269,8 +292,7 @@ def test_switch_character_drops_queued_late_error(tmp_path):
 
         _assert_late_signals_dropped(bubble, forwarded, {"error"})
     finally:
-        bubble.close()
-        app.processEvents()
+        _dispose_bubble(app, bubble)
 
 
 def test_switch_character_without_inflight_request_only_swaps_session(tmp_path):
@@ -286,8 +308,7 @@ def test_switch_character_without_inflight_request_only_swaps_session(tmp_path):
         assert bubble.session.character_id == "nova"
         assert bubble._active_request_id is None
     finally:
-        bubble.close()
-        app.processEvents()
+        _dispose_bubble(app, bubble)
 
 def test_reply_renders_markdown(tmp_path):
     """快捷气泡的助手回复按 Markdown 渲染（对齐现代聊天窗 #249 的口径）——
@@ -302,5 +323,4 @@ def test_reply_renders_markdown(tmp_path):
         assert 'font-weight:700' in bubble.output.text() and "加粗" in bubble.output.text(), \
             f"markdown 未渲染: {bubble.output.text()[:80]}"  # Qt 写 span font-weight 而非 <strong>
     finally:
-        bubble.close()
-        app.processEvents()
+        _dispose_bubble(app, bubble)

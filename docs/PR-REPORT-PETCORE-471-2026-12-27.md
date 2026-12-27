@@ -90,3 +90,21 @@ Windows 原生异常的栈顶在静默模式用例清理阶段。进程隔离缩
 - 更改后 `python -m pytest -q tests/test_memory_trim.py tests/test_ci_workflows.py --tb=short` 在 3.11 和 3.13 各通过 121 项。3.13 执行 `python .scratch/load313.py`，16 个计算进程、每轮开始时 CPU 100%，组合 memory_trim、quiet_mode、memory_recall、chat_window_lifecycle 和 ci_workflows，三轮各 253 通过，17.28、15.75、18.36 秒。
 - 同机执行 `python .scratch/perf.py`，675 文件分为 10 组，7 组各 1,000 次，单次中位数 44.998 微秒。Windows 每次门禁新增一个顺序 pytest 进程。应用新增常驻对象、线程、磁盘和网络请求均为 0。
 - `python .scratch/final313.py` 沿用第一轮全仓方法，12 组全部退出 0，最长 413.87 秒。675 个文件收集及执行 13,090 项，13,065 通过，25 跳过。独立内存回收组 57 通过，用时 2.16 秒。
+
+## 十、第三轮改进
+
+[第二轮正式检查的 Windows 3.13 日志](https://github.com/MerZlin/dsh-pet-indesktop/actions/runs/52060753791/job/160972977706) 中内存回收和静默模式均通过，分片 7 在 `test_quick_chat.py:59` 清理窗口时访问冲突。另一线程仍在写会话。以下为相对 `eb10b1d2` 的改动，仅涉及测试、工作流和记录。
+
+| 文件 | 增删 | 目的 |
+| --- | --- | --- |
+| `tests/test_quick_chat.py` | +35/−15 | 七个清理点统一停服务、关闭本例会话根的写入器、定向销毁气泡。新用例检查无关回调保留且窗口的 C++ 对象已销毁。 |
+| `scripts/ci_shards.py` | +6/−2 | 保留独立进程的非零退出码，隔离快捷聊天。 |
+| `tests/test_ci_workflows.py` | +2/−0 | 验证快捷聊天独立执行且文件列表完整。 |
+| `.github/workflows/pr-test.yml` | +1/−1 | 同步分片说明。 |
+| `docs/PETCORE-LOG.md` | +5/−0 | 登记 L249。 |
+| `docs/PETCORE-LOG-INDEX.md` | +1/−0 | 提供检索入口。 |
+| 本报告 | +18/−0 | 记录第三轮，未增删文件。 |
+
+- Windows 11、Python 3.13.17、PySide6 6.12.1 运行 `python -m pytest -q tests/test_quick_chat.py tests/test_ci_workflows.py -k "bubble_cleanup or shards_keep"`，旧清理下 `assert ['other'] == []`，旧分片也失败。新实现在 3.11 和 3.13 上去掉筛选后分别 74 通过，2.79 秒和 1.48 秒。真实 Qt 事件验证了清理范围，未定位历史队列中导致原生异常的具体对象。
+- `python .scratch/perf.py` 分配 675 个文件到 11 组，7 组各 1,000 次，中位数 29.730 微秒。每次 Windows 门禁多一个顺序测试进程，不更改应用常驻内存、线程、磁盘和网络行为。
+- 3.13 运行 `python .scratch/third.py`，全仓 13 组退出码全 0，收集和执行 13,091 项，13,066 通过，25 跳过，最长 379.81 秒。随后 `python .scratch/stress3.py` 以同一负载方法组合 memory_trim、quiet_mode、quick_chat、chat_window_lifecycle 和 ci_workflows，三轮 CPU 100%，各 209 通过，耗时 13.15、11.26、10.02 秒。

@@ -45,8 +45,12 @@ def _collect_files() -> list[str]:
 
 
 def partition(files: list[str]) -> list[list[str]]:
-    """隔离两个发生过 Qt 清理崩溃的测试族，其他文件按收集顺序等分。"""
-    isolated = ("tests/test_quiet_mode.py", "tests/test_memory_trim.py")
+    """隔离发生过 Qt 清理崩溃的测试族，其他文件按收集顺序等分。"""
+    isolated = {
+        "tests/test_quiet_mode.py",
+        "tests/test_memory_trim.py",
+        "tests/test_quick_chat.py",
+    }
     regular = [f for f in files if f not in isolated]
     bounds = [round(i * len(regular) / SHARDS) for i in range(SHARDS + 1)]
     groups = [regular[a:b] for a, b in zip(bounds, bounds[1:]) if a < b]

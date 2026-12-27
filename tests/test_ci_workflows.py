@@ -667,8 +667,10 @@ class TestWindowsShardRunner:
         files = [f"tests/test_{i}.py" for i in range(19)]
         files.insert(3, "tests/test_quiet_mode.py")
         files.insert(1, "tests/test_memory_trim.py")
+        files.insert(5, "tests/test_quick_chat.py")
         groups = partition(files)
         assert ["tests/test_quiet_mode.py"] in groups
         assert ["tests/test_memory_trim.py"] in groups
+        assert ["tests/test_quick_chat.py"] in groups
         assert sorted(f for group in groups for f in group) == sorted(files)
         assert all(groups)
