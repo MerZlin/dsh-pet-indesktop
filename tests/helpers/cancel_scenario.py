@@ -210,6 +210,10 @@ def scenario(kind: str, tmp: pathlib.Path) -> dict:
             barrier_event = read_until(
                 lines, events, barrier, time.monotonic() + 120,
                 tmp=tmp, tool=kind == "tool")
+            if kind == "tool":
+                # durable started 落库在工具处理器真正进入 test.sleep 之前一点点：
+                # 留 300ms 有界沉降再发 CTRL_BREAK，避免信号落在准入间隙被判成 not_started
+                time.sleep(0.3)
             send_ctrl_break(process.pid)
             code = drain(process, lines, events)
     finally:

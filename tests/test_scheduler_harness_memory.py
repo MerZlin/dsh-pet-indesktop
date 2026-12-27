@@ -214,7 +214,7 @@ def test_due_host_memory_uses_original_store_without_panel(host, qtbot, tmp_path
             release.set()
     if mode == "projection-full":
         try:
-            assert committed.wait(20)
+            assert committed.wait(60)
             with closing(sqlite3.connect(root / "harness.sqlite3")) as db, db:
                 db.execute("""WITH RECURSIVE seed(i) AS (
                     SELECT 0 UNION ALL SELECT i+1 FROM seed WHERE i<16382

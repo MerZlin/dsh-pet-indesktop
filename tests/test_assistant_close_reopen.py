@@ -146,8 +146,10 @@ def _session_file(cfg, session_id):
 
 
 def _journal_fold(cfg, session_id):
-    turns = [path.stem for path in
-             journal_mod.journal_dir(cfg, session_id).glob("*.json")]
+    # 目录里还有 .index.json 索引文件：未排序 glob + [-1] 在 APFS 哈希序下会挑到索引而非回合文件
+    paths = [p for p in journal_mod.journal_dir(cfg, session_id).glob("*.json")
+             if not p.name.startswith(".")]
+    turns = sorted(p.stem for p in paths)
     assert turns, "这一轮必须有事件流水"
     return journal_mod.load_turn(cfg, session_id, turns[-1])
 

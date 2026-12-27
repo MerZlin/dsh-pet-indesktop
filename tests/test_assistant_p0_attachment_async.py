@@ -345,8 +345,16 @@ def test_a_send_adds_no_resident_thread_or_preference(tmp_path):
         assert service.sent, "这一轮要真的发出去"
         assert set(cfg.data) == keys_before, "发送路径写入了新的偏好键"
         assert not panel.preparing_attachments()
-        leftovers = [thread for thread in threading.enumerate()
-                     if thread.name.startswith("assistant-attach-prepare")]
+        import time as _time
+
+        # preparing_attachments() 变 False 到 Python threading 注销线程之间有极短收尾窗口
+        deadline = _time.monotonic() + 5.0
+        while True:
+            leftovers = [thread for thread in threading.enumerate()
+                         if thread.name.startswith("assistant-attach-prepare")]
+            if not leftovers or _time.monotonic() >= deadline:
+                break
+            _time.sleep(0.02)
         assert leftovers == [], f"准备线程没有退干净：{leftovers}"
     finally:
         panel.deleteLater()

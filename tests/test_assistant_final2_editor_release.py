@@ -160,6 +160,8 @@ def _external_fork(lane):
 @pytest.mark.parametrize('saved', [False, True])
 @pytest.mark.parametrize('outcome', ['subscribe', 'refused', 'accepted'])
 def test_unknown_editor_waits_for_acceptance(history, tmp_path, monkeypatch, saved, outcome):
+    # 本条测草稿/订阅与提交交接，不测附件卡死阈值：放宽准备停滞上限，避免满载 CI 准备期误杀挡在发送前
+    monkeypatch.setattr("pet.prepare_wait.stall_window", lambda: 30.0)
     panel, lane, _ = history
     main = panel._draft_store()
     assert main.write('main draft').saved
@@ -216,7 +218,7 @@ def test_unknown_editor_waits_for_acceptance(history, tmp_path, monkeypatch, sav
         assert lane.turn is None and not panel._busy
         assert panel._composer_state() == before
         assert not panel._composer_owner().branch_id and not panel._stash_draft()
-    assert seen == [before], (seen, panel._busy, lane.turn, lane.pending_question(), panel.input_text())
+    assert seen == [before], (seen, panel._busy, lane.turn, lane.pending_question(), panel.input_text(), panel.state_text())
     assert main.read().draft.text == 'main draft'
     assert registry.read_bytes() == b'{'
     if saved:
