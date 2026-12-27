@@ -96,16 +96,28 @@ class _BlockingProvider:
 
 
 def _pump_until(predicate, *, timeout: float = 10.0) -> bool:
-    """宽预算轮询 + 事件泵（worker→主线程的信号是队列投递，必须跑事件循环）。"""
+    """Qt 事件条件等待；worker→主线程队列信号必须由事件循环处理。"""
+    from PySide6.QtCore import QEventLoop, QTimer
+
     app = QApplication.instance() or QApplication([])
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        app.processEvents()
-        if predicate():
-            return True
-        time.sleep(0.01)
+    if predicate():
+        return True
+    loop = QEventLoop()
+    poll = QTimer()
+    poll.setInterval(5)
+    poll.timeout.connect(lambda: loop.quit() if predicate() else None)
+    deadline = QTimer()
+    deadline.setSingleShot(True)
+    deadline.timeout.connect(loop.quit)
+    poll.start()
+    deadline.start(round(timeout * 1000))
+    try:
+        loop.exec()
+    finally:
+        poll.stop()
+        deadline.stop()
     app.processEvents()
-    return predicate()
+    return bool(predicate())
 
 
 def _send_blocking_question(bubble, question: str = "你在吗"):
@@ -119,13 +131,39 @@ def _send_blocking_question(bubble, question: str = "你在吗"):
     return provider
 
 
+def test_failed_or_stopped_request_releases_quick_chat_slot(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    from pet.quick_chat import QuickChatBubble
+
+    bubble = QuickChatBubble(Config(base=tmp_path))
+    try:
+        bubble._active_request_id = "req-error"
+        bubble._request_anchor = "turn-error"
+        bubble._error("req-error", "offline")
+        assert bubble._active_request_id is None
+        assert bubble._request_anchor is None
+        assert not bubble.request_in_flight()
+        assert bubble._reply_text == "请求失败：offline"
+
+        bubble._active_request_id = "req-stopped"
+        bubble._request_anchor = "turn-stopped"
+        bubble._stopped("req-stopped")
+        assert bubble._active_request_id is None
+        assert bubble._request_anchor is None
+        assert not bubble.request_in_flight()
+        assert bubble.hint_label.text() == "已停止"
+    finally:
+        bubble.close()
+        app.processEvents()
+
+
 def test_switch_character_drops_inflight_answer(tmp_path):
     """切角色必须作废在途请求：旧角色的回答不许落进新角色的会话也不许上屏。
 
     旧行为：``switch_character`` 只换身份 + 重取会话，不清 ``_active_request_id``；
     旧角色那次请求的完成信号在切换之后到达时 ID 仍然匹配，回答被 append 进**新**
     角色的 session 并显示在新角色的气泡里。对照完整聊天窗
-    （``chat/widgets.py::switch_character`` 清 request ID + 停旧请求）同款闸门。
+    （``chat/window_base.py::ChatWindowView.switch_character`` 清 request ID + 停旧请求）同款闸门。
     """
     app = QApplication.instance() or QApplication([])
     from pet.quick_chat import QuickChatBubble
@@ -194,33 +232,29 @@ def _release_and_wait_worker_exit(bubble, provider) -> bool:
 
 
 def _send_late_question(bubble, outcome: str = "completed"):
-    """发一条问题，返回 ``(provider, phase, forwarded)``。
-
-    ``forwarded`` 记下 service 那几类信号**到达气泡时**的测试阶段（``in_flight`` /
-    ``after_switch``）：既证明信号真的到过气泡（否则"没上屏"的断言可以空过），也证明
-    它是在切角色**之后**才被投递的。``phase`` 由用例在切换前翻成 ``after_switch``。
-    """
+    """Record worker emissions and service delivery separately."""
     provider = _LateProvider(outcome)
     bubble.service.provider = provider
     phase = {"now": "in_flight"}
     forwarded: list[tuple[str, str]] = []
-    for name in ("delta", "finished", "error"):
+    for name in ("delta", "finished", "error", "stopped"):
         getattr(bubble.service, name).connect(
             lambda *args, _name=name: forwarded.append((_name, phase["now"])))
     bubble.input.setText("你在吗")
     bubble._send()
     assert provider.started.wait(timeout=10), "前提：请求已进入 provider"
     assert bubble._active_request_id is not None, "前提：请求在途"
-    return provider, phase, forwarded
+    emitted = []
+    worker = bubble.service._worker
+    for signal, name in ((worker.delta_received, "delta"), (worker.completed, "finished"),
+                         (worker.failed, "error")):
+        signal.connect(lambda _text, name=name: emitted.append(name), Qt.DirectConnection)
+    return provider, phase, forwarded, emitted
 
 
-def _assert_late_signals_dropped(bubble, forwarded, expected: set[str]) -> None:
-    """断言 ``expected`` 那几类信号在切换后被投递到气泡、且一个副作用都没留下。"""
-    delivered = {name for name, _ in forwarded}
-    assert _pump_until(lambda: expected <= {name for name, _ in forwarded}), \
-        f"前提：{expected} 必须真的被投递过（实际 {delivered}）"
-    assert all(where == "after_switch" for _, where in forwarded), \
-        f"前提：投递必须发生在切角色之后（实际 {forwarded}）"
+def _assert_late_signals_dropped(bubble, forwarded) -> None:
+    assert _pump_until(lambda: bool(forwarded)), "旧请求必须收到停止终态"
+    assert forwarded == [("stopped", "after_switch")], forwarded
     assert bubble.output.text() == "", "迟到信号不许上屏"
     assert bubble._reply_full == ""
     assert bubble.hint_label.text() == ""
@@ -240,14 +274,15 @@ def test_switch_character_drops_queued_late_delta_and_completion(tmp_path):
 
     bubble = QuickChatBubble(Config(base=tmp_path))
     try:
-        provider, phase, forwarded = _send_late_question(bubble)
+        provider, phase, forwarded, emitted = _send_late_question(bubble)
         assert _release_and_wait_worker_exit(bubble, provider), \
             "前提：worker 已把增量 + 完成 emit 进队列"
+        assert emitted == ["delta", "finished"]
 
         phase["now"] = "after_switch"
         bubble.switch_character("nova")
 
-        _assert_late_signals_dropped(bubble, forwarded, {"delta", "finished"})
+        _assert_late_signals_dropped(bubble, forwarded)
     finally:
         bubble.close()
         app.processEvents()
@@ -260,14 +295,15 @@ def test_switch_character_drops_queued_late_error(tmp_path):
 
     bubble = QuickChatBubble(Config(base=tmp_path))
     try:
-        provider, phase, forwarded = _send_late_question(bubble, "error")
+        provider, phase, forwarded, emitted = _send_late_question(bubble, "error")
         assert _release_and_wait_worker_exit(bubble, provider), \
             "前提：worker 已把错误 emit 进队列"
+        assert emitted == ["error"]
 
         phase["now"] = "after_switch"
         bubble.switch_character("nova")
 
-        _assert_late_signals_dropped(bubble, forwarded, {"error"})
+        _assert_late_signals_dropped(bubble, forwarded)
     finally:
         bubble.close()
         app.processEvents()

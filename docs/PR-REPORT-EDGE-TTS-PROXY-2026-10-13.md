@@ -31,7 +31,7 @@
 
 ### 实现
 
-- `pet/voice_chime_service.py`
+- `pet/voice/chime_service.py`
   - 新增 `_resolve_edge_tts_proxy()`：经 `urllib.request.getproxies()` 读系统
     代理（Windows 注册表 / 环境变量），https 键优先、http 兜底，读不到/异常
     返回 None。注释写明 aiohttp `trust_env=False` 的根因。

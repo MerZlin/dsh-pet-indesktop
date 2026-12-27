@@ -93,7 +93,7 @@ recovery               服务不可用→整轮跳过并记日志；0 字节残f
 
 - `pet/self_talk_voice.py`（新）：纯逻辑 + 后台线程。`cache_path`（命名契约）、`pick_voice`（声线选择）、`collect_lines`（收集全局台词 + `character_profiles[*].click_talk_bindings[*][*]`、去重、标注来源）、`missing_lines`、`run_precache`（探测服务→逐句合成→写文件，返回 `checked/made/failed/skipped/reason`）、`start_precache`（读开关 + 单飞 + 守护线程）。
 - `pet/app.py`：`AppShell.self_talk_voice_file`（非空才算命中）、`AppShell.speak_self_talk`（先本地后在线，且日志可分辨）、`AppShell.precache_self_talk_voice`（薄封装，把配置交给入口）、`AppShell._precache_self_talk_voice_on_start`（启动钩子，独立方法 + 兜底日志）、`PetInstance._modern_settings_finished`（保存后触发）。
-- `pet/voice_chime_service.py`：`play_file()`（本地文件播放，忙则返回 False，不排队）。
+- `pet/voice/chime_service.py`：`play_file()`（本地文件播放，忙则返回 False，不排队）。
 - 设置页：开关建在 `settings_pet_controls.py`，行/显隐/写回在 `modern_settings_dialog.py`。
 - 仓库外工具：`F:\dsh\tts\build_self_talk_voice.py`（手动全量产出 + `manifest.json`）、`F:\dsh\tts\pick_refs.py`（只读选声线审计）。
 
@@ -149,7 +149,7 @@ recovery               服务不可用→整轮跳过并记日志；0 字节残f
 
 修改：
 - `pet/app.py`（本地优先播放 + 预缓存入口 + 两个触发点）
-- `pet/voice_chime_service.py`（`play_file`）
+- `pet/voice/chime_service.py`（`play_file`）
 - `pet/config.py`（新键默认值/归一化/保存清单/reload 白名单）
 - `pet/settings_pet_controls.py`、`pet/modern_settings_dialog.py`（设置页开关）
 - `tests/`：`test_voice_chime_service.py`、`test_config_schema.py`、`test_desktop_pet_features.py`、`test_menu_layout.py`、`test_architecture.py`（预算校准）

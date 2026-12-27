@@ -35,6 +35,7 @@ import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, QTimer, Qt
 from PySide6.QtWidgets import QApplication, QWidget
 
+from pet import platform_facts
 from pet import platform_passthrough as pp
 from pet.overlay_window import OverlayWindow
 from tests.test_overlay_window import FakeSprite, _mouse_event
@@ -443,7 +444,9 @@ def test_drag_tier_wins_and_release_retiers(monkeypatch):
 
         window._press_global = None
         controller.set_drag_active(False)
-        assert controller._timer.interval() == 50, "松手按当前位置定档"
+        assert (controller._timer.interval()
+                == pp.QtPerPixelInputController.IDLE_POLL_INTERVAL_MS), \
+            "松手按当前位置定档（legacy 假窗远离档 50ms）"
     finally:
         controller.stop()
 
@@ -643,6 +646,11 @@ def test_press_release_symmetric_drag_tier(monkeypatch):
 
     判定与落点全部用显式 ``refresh()`` 驱动（与定时器无关的确定性断言）；「10ms
     档在真定时器上跑」由 ``test_hidden_overlay_polls_nothing`` 覆盖。
+
+    档位口径（C3F）：定档判据从"窗口包围盒"改成"是否靠近可见宠物"。本用例的
+    光标钉在 ``INSIDE``=(10,10)，而唯一的 sprite 在 (200,200)-(299,299)，相距
+    远超 ``NEAR_PET_MARGIN_PX`` ⇒ overlay 远离档 = 25ms。最后一段把光标移到宠物身上，
+    确认靠近档回到 10ms（松手后"按光标位置重新定档"这条语义因此两档都覆盖到）。
     """
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(pp, "QCursor", _FixedCursor(INSIDE))   # 透明区：本该穿透
@@ -653,7 +661,9 @@ def test_press_release_symmetric_drag_tier(monkeypatch):
         overlay.show()
         controller = overlay._input_controller
         controller.refresh()
-        assert controller._timer.interval() == 10
+        assert (controller._timer.interval()
+                == pp.QtPerPixelInputController.OVERLAY_IDLE_POLL_INTERVAL_MS), \
+            "远离宠物 ⇒ overlay 25ms 档"
         assert overlay.testAttribute(ATTR) is True
 
         overlay.mousePressEvent(_mouse_event(QEvent.Type.MouseButtonPress, (230, 230)))
@@ -665,8 +675,15 @@ def test_press_release_symmetric_drag_tier(monkeypatch):
         overlay.mouseReleaseEvent(_mouse_event(
             QEvent.Type.MouseButtonRelease, (230, 230)))
         assert overlay._press_global is None
-        assert controller._timer.interval() == 10, "松手按光标位置重新定档"
+        assert (controller._timer.interval()
+                == pp.QtPerPixelInputController.OVERLAY_IDLE_POLL_INTERVAL_MS), \
+            "松手按光标位置重新定档（仍在远处）"
         assert overlay.testAttribute(ATTR) is True, "松手必须重新收敛穿透态"
+
+        # 光标移到宠物身上 → 靠近档 10ms（真实 overlay + 真实 sprite 列表）
+        monkeypatch.setattr(pp, "QCursor", _FixedCursor(QPoint(250, 250)))
+        controller.refresh()
+        assert controller._timer.interval() == 10, "靠近宠物 ⇒ 回到 10ms 档"
     finally:
         overlay.close()
 
@@ -704,7 +721,7 @@ def test_macos_same_state_never_resets_window_flags(monkeypatch):
     QCocoaWindow::setWindowFlags 都会伴随窗口重建并把 App 激活）。"""
     from pet import platform_passthrough as pp
 
-    monkeypatch.setattr(pp, "_IS_MACOS", True)
+    monkeypatch.setattr(platform_facts, "is_macos", lambda: True)
     widget = _shown_widget()
     controller = _controller(widget)
     try:
@@ -724,7 +741,7 @@ def test_non_macos_keeps_readback_convergence(monkeypatch):
     """非 macOS 平台保留「读回收敛」：外部把属性写走后，下一拍纠回来。"""
     from pet import platform_passthrough as pp
 
-    monkeypatch.setattr(pp, "_IS_MACOS", False)
+    monkeypatch.setattr(platform_facts, "is_macos", lambda: False)
     widget = _shown_widget()
     controller = _controller(widget)
     try:

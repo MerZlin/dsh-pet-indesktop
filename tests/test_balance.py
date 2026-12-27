@@ -10,8 +10,14 @@ import pytest
 
 from pet.island import balance
 from pet.chat.models import ChatSession
+from pet.festival.calendar import holiday_table_covers, statutory_holiday_name
 
 _BJ = timezone(timedelta(hours=8))
+
+# 2027 的节假日判据取决于**内嵌安排表是否覆盖 2027**，与库版本号无关：实测
+# lunar-python 1.4.8 表到 2026-10-10 为止，1.4.9 起含 2027 全年。下面两条
+# 分支各自断言真实行为——「有数据却按没数据断言」正是 R0 基线两条红项的成因。
+_HAS_2027_TABLE = holiday_table_covers(2027)
 
 
 def _bj(hour: int, day=31, month=8, year=2026, weekday_override=None):
@@ -208,14 +214,16 @@ def test_friday_evening_next_peak_skips_weekend():
 
 def test_statutory_holiday_name_reports_free_days_only():
     """festival_calendar 的节假日边界：只认放假日，补班日与表外日期返回 None。"""
-    from pet.festival.calendar import statutory_holiday_name
-
     assert statutory_holiday_name(date(2026, 10, 1)) == "国庆节"
     assert statutory_holiday_name(date(2026, 2, 16)) == "春节"
     # 调休补班的周六（2026-10-10）是上班日，不属于放假日
     assert statutory_holiday_name(date(2026, 10, 10)) is None
-    # 内嵌安排表之外（2026-10-11 起）降级为 None = 「未知」，不是「确认上班」
-    assert statutory_holiday_name(date(2027, 1, 1)) is None
+    # 2027-01-01（元旦）：判据是「内嵌安排表有没有覆盖 2027」，不是库版本号。
+    # 有表 → 返回节假日名（真实行为）；无表 → None = 「未知」，不是「确认上班」。
+    if _HAS_2027_TABLE:
+        assert statutory_holiday_name(date(2027, 1, 1)) == "元旦节"
+    else:
+        assert statutory_holiday_name(date(2027, 1, 1)) is None
 
 
 def test_statutory_holidays_are_idle_all_day():
@@ -275,17 +283,54 @@ def test_format_switch_time_same_iso_week_uses_bare_weekday():
     ) == "下周一 09:00"
 
 
-def test_pricing_degrades_without_holiday_calendar_data():
-    """2027 起 HolidayUtil 无内嵌数据：不抛异常，退回星期规则。"""
-    # 2027-01-01 是周五，表外日期按工作日高峰判
+def test_pricing_2027_follows_installed_holiday_table():
+    """2027-01-01（元旦）的峰谷判据随「表里有没有 2027」分两路，两路都锁真实行为。
+
+    有表（lunar-python ≥1.4.9）：元旦是法定放假日 ⇒ 全天空闲，且切换扫描跨过
+    整个假期落到非放假日的高峰。
+    无表（=1.4.8）：表外日期降级为「非放假日」⇒ 按 2027-01-01 是星期五的时段
+    规则（9-12 / 14-18 高峰，其余空闲）。
+    """
+    if _HAS_2027_TABLE:
+        for hour in (10, 13, 15, 20):
+            assert balance.deepseek_pricing_tier(
+                _bj(hour, day=1, month=1, year=2027)) == "idle", (
+                f"2027-01-01 {hour}:00 是元旦（表内有数据），应全天空闲")
+        tier, when = balance._next_pricing_switch(_bj(10, day=1, month=1, year=2027))
+        # 不钉具体日期（补班安排会随国务院通知变化），钉语义：切换目标必须是
+        # 「假期之后的高峰」，且那个日子确实不是放假日。
+        assert tier == "peak"
+        assert when.date() > date(2027, 1, 1)
+        assert when.hour == 9
+        assert statutory_holiday_name(when.date()) is None
+        return
+
     assert balance.deepseek_pricing_tier(_bj(10, day=1, month=1, year=2027)) == "peak"
     assert balance.deepseek_pricing_tier(_bj(13, day=1, month=1, year=2027)) == "idle"
-    # 周末规则与表无关
-    assert balance.deepseek_pricing_tier(_bj(10, day=2, month=1, year=2027)) == "idle"
-    # 切换扫描同样可用（不因表耗尽而抛错）
+    assert balance.deepseek_pricing_tier(_bj(20, day=1, month=1, year=2027)) == "idle"
     tier, when = balance._next_pricing_switch(_bj(10, day=1, month=1, year=2027))
+    assert (tier, when.date()) == ("idle", date(2027, 1, 1))
+
+
+def test_pricing_degrades_without_holiday_calendar_data():
+    """安排表未覆盖的年份：不抛异常，退回星期规则。
+
+    年份必须真的在表外——先断言前提。哪天库把该年安排补齐，这条会以「前提失效」
+    红出来，提示改用更远的年份；而不是悄悄变成「有数据却按没数据断言」（2027
+    当初就是这么翻红的）。
+    """
+    assert not holiday_table_covers(2030), (
+        "2030 已有内嵌节假日安排表：本用例需要一个仍表外的年份（换 2035/2040 之类）")
+    assert statutory_holiday_name(date(2030, 1, 1)) is None
+    # 2030-01-01 是周二，表外日期按工作日高峰判
+    assert balance.deepseek_pricing_tier(_bj(10, day=1, month=1, year=2030)) == "peak"
+    assert balance.deepseek_pricing_tier(_bj(13, day=1, month=1, year=2030)) == "idle"
+    # 周末规则与表无关
+    assert balance.deepseek_pricing_tier(_bj(10, day=5, month=1, year=2030)) == "idle"
+    # 切换扫描同样可用（不因表耗尽而抛错）
+    tier, when = balance._next_pricing_switch(_bj(10, day=1, month=1, year=2030))
     assert tier == "idle"
-    assert when.date() == date(2027, 1, 1)
+    assert when.date() == date(2030, 1, 1)
 
 
 def test_chat_session_title_roundtrip():

@@ -23,7 +23,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import tempfile
+import uuid
 
 from PySide6.QtCore import QRect
 from PySide6.QtGui import QPainter, qAlpha
@@ -78,7 +78,7 @@ class _StubMonitor:
         pass
 
 
-def _make_island(monkeypatch, *, metrics=(), screen_width=1200, **overrides):
+def _make_island(monkeypatch, tmp_path, *, metrics=(), screen_width=1200, **overrides):
     def factory(_self, interval):
         return _StubMonitor(interval)
 
@@ -86,7 +86,7 @@ def _make_island(monkeypatch, *, metrics=(), screen_width=1200, **overrides):
     monkeypatch.setattr(island_mod.DynamicIsland, "_make_sys_monitor", factory)
     screen = _FakeScreen(screen_width)
     monkeypatch.setattr(island_mod.DynamicIsland, "_current_screen", lambda self: screen)
-    cfg = Config(base=tempfile.mkdtemp())
+    cfg = Config(base=tmp_path / f"cfg-{uuid.uuid4().hex[:8]}")
     data = {"enabled": True, "show_icon": True, "show_name": True, "show_info": True,
             "info_mode": "time", "custom_text": "", "show_status": True,
             "style": "dark", "x": 400, "y": 300}
@@ -151,7 +151,7 @@ def test_right_margin_matches_left_19px(monkeypatch, tmp_path):
     缺陷账目（修复前）：``trail = 10+8``——状态点右缘 = 窗口宽，右半 6px 画出
     胶囊轮廓（轮廓内缩 6px）；左侧对应位置是 19px。修后 trail 无条件含 19。
     """
-    island, _screen = _make_island(monkeypatch)
+    island, _screen = _make_island(monkeypatch, tmp_path)
     try:
         img = _fresh_content(island)
         left, right = _ink_cols(img)
@@ -169,7 +169,7 @@ def test_right_margin_matches_left_19px(monkeypatch, tmp_path):
 
 def test_right_margin_holds_when_status_off(monkeypatch, tmp_path):
     """show_status 关掉时末段右缘同样保 19px（缺陷是全配置通病，不只状态点）。"""
-    island, _screen = _make_island(monkeypatch, show_status=False)
+    island, _screen = _make_island(monkeypatch, tmp_path, show_status=False)
     try:
         img = _fresh_content(island)
         _left, right = _ink_cols(img)
@@ -182,7 +182,7 @@ def test_right_margin_holds_when_status_off(monkeypatch, tmp_path):
 
 def test_status_dot_stays_inside_capsule_outline(monkeypatch, tmp_path):
     """状态点整体在胶囊轮廓内：右缘 ≤ 窗口宽 − 6（轮廓内缩）− 余量。"""
-    island, _screen = _make_island(monkeypatch)
+    island, _screen = _make_island(monkeypatch, tmp_path)
     try:
         img = _fresh_content(island)
         _left, right = _ink_cols(img)
@@ -196,7 +196,7 @@ def test_status_dot_stays_inside_capsule_outline(monkeypatch, tmp_path):
 # ---------------------------------------------------------- 3-5. 垂直居中账目
 def test_status_dot_vertically_centered(monkeypatch, tmp_path):
     """状态点 y 账目：(44−8)/2=18..26，中心 22 == 胶囊中心。"""
-    island, _screen = _make_island(monkeypatch)
+    island, _screen = _make_island(monkeypatch, tmp_path)
     try:
         img = _fresh_content(island)
         # 状态点 = 最右那团墨（与文字之间有 10px 槽位隔开）：取最右墨列回退 8px 量行
@@ -213,7 +213,7 @@ def test_status_dot_vertically_centered(monkeypatch, tmp_path):
 
 def test_icon_vertically_centered(monkeypatch, tmp_path):
     """头像 y 账目：(44−26)/2=9..35，中心 22。"""
-    island, _screen = _make_island(monkeypatch)
+    island, _screen = _make_island(monkeypatch, tmp_path)
     try:
         img = _fresh_content(island)
         icon_col = _MARGIN + 13  # 26px 图标的中列
@@ -228,7 +228,7 @@ def test_icon_vertically_centered(monkeypatch, tmp_path):
 
 def test_divider_vertically_centered(monkeypatch, tmp_path):
     """竖线 y 账目：(44−14)/2=15..29，中心 22（修 E7 前被怀疑的 0.5px 差在此钉死）。"""
-    island, _screen = _make_island(monkeypatch, metrics=["cpu", "mem"])
+    island, _screen = _make_island(monkeypatch, tmp_path, metrics=["cpu", "mem"])
     try:
         img = _fresh_content(island)
         # 找竖线：段间 1px 宽、14px 高的低 alpha 列——用布局几何取精确 x
@@ -254,7 +254,7 @@ def test_divider_fades_at_both_ends(monkeypatch, tmp_path):
     落位与尺寸一个字节没动（仍是 1×14、槽位正中、中心 22，见上一条），变的只是
     上下两端的 alpha 走法。两端的 alpha 必须**真的**归零，否则"收头"是空话。
     """
-    island, _screen = _make_island(monkeypatch, metrics=["cpu", "mem"])
+    island, _screen = _make_island(monkeypatch, tmp_path, metrics=["cpu", "mem"])
     try:
         img = _fresh_content(island)
         segs = island._compose_info_segments()
@@ -292,7 +292,7 @@ def test_chip_text_optically_centered_in_box(monkeypatch, tmp_path):
     （ascent=pixelSize、descent=0、字形挂在 ascent 线上），绝对像素行号在
     不同后端之间不可比；公式契约是跨后端不变的。
     """
-    island, screen = _make_island(monkeypatch, metrics=["cpu", "mem", "network"])
+    island, screen = _make_island(monkeypatch, tmp_path, metrics=["cpu", "mem", "network"])
     try:
         # 从宽往窄搜「折掉 ≥1 段」的档（真实字体实测，不写死屏宽）
         plan = None
@@ -353,7 +353,7 @@ def test_all_text_layers_share_one_baseline(monkeypatch, tmp_path):
 
     from pet import sys_monitor as sm
 
-    island, _screen = _make_island(monkeypatch, metrics=["cpu", "mem"])
+    island, _screen = _make_island(monkeypatch, tmp_path, metrics=["cpu", "mem"])
     try:
         island._sys_pending = set()
         island._sys_monitor.sample = sm.SysSample(
@@ -393,7 +393,7 @@ def test_all_text_layers_share_one_baseline(monkeypatch, tmp_path):
 # ---------------------------------------------------------- 8. 细条与 squish
 def test_dock_strip_status_dot_keeps_margins(monkeypatch, tmp_path):
     """停靠细条（竖条）：状态点不顶边——下方 8px 边距、水平居中（同族缺陷守卫）。"""
-    island, _screen = _make_island(monkeypatch, dock_edge="left")
+    island, _screen = _make_island(monkeypatch, tmp_path, dock_edge="left")
     try:
         island.show()
         app.processEvents()
@@ -421,7 +421,7 @@ def test_dock_strip_status_dot_keeps_margins(monkeypatch, tmp_path):
 
 def test_squish_keeps_content_inside_capsule(monkeypatch, tmp_path):
     """squish=0.85（果冻压扁极限）时内容墨仍在形变后的胶囊轮廓行/列内（±1px）。"""
-    island, _screen = _make_island(monkeypatch)
+    island, _screen = _make_island(monkeypatch, tmp_path)
     try:
         island._update_size()
         app.processEvents()

@@ -1,0 +1,28 @@
+# 直播捕获模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# **没有代码模块**：它是一个重启级渲染拓扑开关（持久键 stream_capture_mode），
+# 唯一读取面是 pet/overlay_settings_command.stream_capture_mode_enabled，所以
+# entry 指向它。关闭无后台成本——模块化藏的是设置行与切换入口（设置页
+# clutter 治理）。menu_action_ids 刻意为空（没有右键菜单动作）。
+schema_version = 1
+
+[module]
+id = "stream_capture"
+name = "直播捕获"
+desc = "让 OBS 等直播软件能单独捕获桌宠窗口（兼容模式，重启后生效）。"
+category = "系统"
+batch = 4
+entry = "pet.overlay_settings_command"
+
+search_aliases = ["直播", "捕获", "OBS", "推流", "capture", "stream"]
+requires = []
+optional_deps = []
+menu_action_ids = []
+config_keys = ["stream_capture_mode"]
+needs_network = false
+needs_paid = false
+needs_external_process = false
+entry_names = ["常规页「直播捕获（高级）」与捕获兼容模式"]

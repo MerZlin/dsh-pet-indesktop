@@ -433,7 +433,10 @@ class TestWindowPredictivePrewarm:
         assert pred["name"] == "吃白饭"
         assert pred["context_anim"] == "写代码"
         assert lib.warmed == ["吃白饭"]           # 预热已掷
-        assert win.lib.movie("吃白饭").warm_calls == 1  # 首帧预热被触发
+        # 预热在 daemon 线程（library.warm_predicted），先等完成事件再读计数：
+        # 派发后立刻读只是赌后台线程抢在断言前跑完（本文件其余用例同样等）
+        _wait_until(lambda: win.lib.movie("吃白饭").warm_calls >= 1)
+        assert win.lib.movie("吃白饭").warm_calls == 1  # 首帧预热只跑一次
         assert pp.counts["made"] == 1
         win.close()
         app.processEvents()

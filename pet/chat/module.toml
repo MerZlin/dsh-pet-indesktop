@@ -1,0 +1,42 @@
+# AI 对话模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# config_keys 里的 "chat" 是整棵字典（provider / 历史预算 / 联网搜索），逐键
+# 小节见 .scratch/feature-modules/ENTRY-INVENTORY.md——那种字典抄进来只会制造
+# 两份会漂移的真相。needs_paid：主路径必须用户自备模型服务凭据。
+schema_version = 1
+
+[module]
+id = "chat"
+name = "AI 对话"
+desc = "和桌宠聊天，支持多套模型服务与联网搜索。"
+category = "智能"
+batch = 3
+entry = "pet.chat"
+
+search_aliases = ["对话", "AI", "聊天", "模型", "API", "chat", "llm"]
+requires = []
+optional_deps = []
+menu_action_ids = ["chat"]
+config_keys = [
+    "chat",
+    "chat_background",
+    "modern_chat_background",
+    "chat_background_opacity",
+    "chat_background_fill",
+    "modern_chat_background_opacity",
+    "modern_chat_background_fill",
+    "modern_chat_card_opacity",
+    "chat_bg_crops",
+    "chat_ui_style",
+    "chat_follow_pet",
+    "chat_always_on_top",
+    "system_notifications_enabled",
+    "hotkey_open_chat",
+]
+needs_network = true
+needs_paid = true
+needs_external_process = false
+entry_names = ["「AI 对话」聊天窗口与快捷聊天"]

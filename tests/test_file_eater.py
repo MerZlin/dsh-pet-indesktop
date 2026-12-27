@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
@@ -359,16 +360,18 @@ def test_eat_paths_stops_at_time_budget_in_one_slow_directory(tmp_path, monkeypa
     ticks = {"t": 0.0}
     monkeypatch.setattr(file_eater, "_SCAN_CLOCK", lambda: ticks["t"])
 
-    real_stat = Path.stat
+    real_stat = os.stat
 
-    def slow_stat(self, *args, **kwargs):
-        # 只让**被统计的文件**慢（``is_file``/``is_dir`` 内部同样走 ``Path.stat``，
-        # 一并计耗会把"还没开始统计就超预算"变成被测行为之外的事）。
-        if self.name.endswith(".bin"):
+    def slow_stat(file, *args, **kwargs):
+        # 只让**被统计的文件**慢：桩打在 ``os.stat``（系统调用边界）——3.14 的
+        # ``is_file``/``is_dir`` 直连 ``os.stat``、绕过 ``Path.stat``（issue #406），
+        # 而 3.13 的 ``Path.stat`` 也转调它，两版都命中。目录级的探测一并计耗会把
+        # "还没开始统计就超预算"变成被测行为之外的事，故只认 ``.bin`` 文件。
+        if isinstance(file, (str, os.PathLike)) and Path(file).name.endswith(".bin"):
             ticks["t"] += 0.3  # 每个文件 stat 花 0.3 秒（预算 2 秒）
-        return real_stat(self, *args, **kwargs)
+        return real_stat(file, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "stat", slow_stat)
+    monkeypatch.setattr(os, "stat", slow_stat)
     pet = _make_pet(tmp_path)
 
     result = FileEaterDropHandler(pet).eat_paths([str(folder)])
@@ -456,16 +459,16 @@ def test_eat_paths_stops_when_each_stat_is_slow(tmp_path, monkeypatch):
     ticks = {"t": 0.0}
     monkeypatch.setattr(file_eater, "_SCAN_CLOCK", lambda: ticks["t"])
 
-    real_stat = Path.stat
+    real_stat = os.stat
 
-    def slow_stat(self, *args, **kwargs):
-        # 只让**被统计的文件**慢：``is_file``/``is_dir`` 内部同样走 ``Path.stat``，
-        # 一并计耗会把"还没开始统计就超预算"变成被测行为之外的事。
-        if self.name.endswith(".bin"):
+    def slow_stat(file, *args, **kwargs):
+        # 只让**被统计的文件**慢（同样的 ``os.stat`` 边界口径）：3.14 的
+        # ``is_file``/``is_dir`` 直连 ``os.stat``，绕开 ``Path.stat``（issue #406）。
+        if isinstance(file, (str, os.PathLike)) and Path(file).name.endswith(".bin"):
             ticks["t"] += 1.0  # 每个文件 stat 花 1 秒（预算 2 秒）
-        return real_stat(self, *args, **kwargs)
+        return real_stat(file, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "stat", slow_stat)
+    monkeypatch.setattr(os, "stat", slow_stat)
     pet = _make_pet(tmp_path)
 
     result = FileEaterDropHandler(pet).eat_paths([str(root)])

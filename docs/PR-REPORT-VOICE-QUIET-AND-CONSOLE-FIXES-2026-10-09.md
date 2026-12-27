@@ -270,7 +270,7 @@
 - `pet/quiet_mode.py`：免打扰状态机完全没动（没有新档位、没有新配置键）。
 - `pet/frameseq_provision.py` 的 `_ffmpeg_argv` / 转换参数：阶段一固化参数禁止改动，
   本批只加窗口隐藏位。
-- `pet/voice_chime.py` 的纯逻辑层（`chime_slot` / `build_chime_sentence` / `next_chime_in_seconds`）：
+- `pet/voice/chime.py` 的纯逻辑层（`chime_slot` / `build_chime_sentence` / `next_chime_in_seconds`）：
   本批全是通道调度与排队语义，不涉报时判定本身。
 - 其它引用 `voice_chime` 的测试文件：测试隔离只修了实测复现的
   `tests/test_overlay_collision_toggle.py` 一处（同族其它文件未甄别，见 §七）。
@@ -459,7 +459,7 @@ $ QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_voice_chime_service.p
 
 ## 八、风险与回滚
 
-- **影响面**：全部集中在音频通道 `pet/voice_chime_service.py`（以及它的三处文案与一处
+- **影响面**：全部集中在音频通道 `pet/voice/chime_service.py`（以及它的三处文案与一处
   ffmpeg 标志位）。配置面零改动，菜单/设置页结构零改动。
   - 免打扰静音只影响「免打扰生效期间的语音报时 / 节日语音 / 外部播报」；
   - 占用判据与代次只影响「合成在飞 / 播放中 / 超时自愈」三个时点上的排队与补播决策；

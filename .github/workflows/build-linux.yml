@@ -22,7 +22,16 @@ permissions:
 
 jobs:
   build-linux:
-    runs-on: ubuntu-latest  # x86_64；PyInstaller 不支持交叉编译，必须在 Linux 上构建
+    timeout-minutes: 300
+    # issue #432（2026-11-10 定位）：Linux 包的 glibc 基线 = 构建机基线——
+    # PyInstaller 在 Linux 上会把构建机上解析到的系统库整份拷进 _internal/。
+    # ubuntu-latest 别名已整体漂到 24.04（glibc 2.38），Ubuntu 22.04 用户启动即
+    # `GLIBC_2.38 not found`（从第一个 Linux 包起就没在 22.04 上跑起来过）。
+    # 基线必须钉死在容器镜像上：jammy 全生命周期 glibc 恒为 2.35，而
+    # runs-on: ubuntu-22.04 那类托管镜像会被 GitHub 退役，退役即静默复发。
+    # 产物地板由 scripts/check_elf_symbol_floor.py 在 build_linux.sh 里硬门。
+    runs-on: ubuntu-latest  # x86_64 宿主；实际构建环境 = 下面的 22.04 容器
+    container: ubuntu:22.04  # = 发布基线：glibc 2.35 / libstdc++ GLIBCXX 3.4.30
     # 编码隔离（issue #26）：强制 UTF-8 模式，避免任何环节按 legacy 编码
     # 二次解码中文源码/资源（PYTHONIOENCODING 只解决控制台输出）。
     env:
@@ -30,29 +39,53 @@ jobs:
       PYTHONIOENCODING: utf-8
 
     steps:
+      # 必须排在 Checkout 之前：jammy 裸容器没有 git，actions/checkout 会退化成
+      # 「下载仓库 tarball 解压」——不留 .git 目录，后续 git rev-parse / 插件脚本的
+      # git clone 都会挂。容器内以 root 运行（无 sudo）。
+      # PySide6 在 Linux 上 import 需要系统 EGL/GL 等库；构建 Fcitx 插件还需要
+      # CMake、ECM 和 Qt6 私有开发头文件；binutils 的 readelf/nm 供 ELF 符号版本
+      # 门禁与插件自检，zstd 供 actions/cache，zip/unzip 供打包与校验步骤。
+      - name: Install container toolchain + system libraries (PySide6)
+        run: |
+          # noninteractive：tzdata 安装时会交互式询问地区，无 tty 的 CI 里必须关掉。
+          # tzdata 必须装：宿主 runner 自带完整 zoneinfo，裸容器没有——测试里的
+          # TZ=Asia/Shanghai + time.tzset() 会解析失败退回 UTC，差 8 小时。
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y pkg-config git perl binutils build-essential zip unzip zstd ca-certificates curl tzdata libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libfontconfig1 libdbus-1-3 fonts-noto-cjk cmake extra-cmake-modules qt6-base-dev qt6-base-private-dev libgl1-mesa-dev libxkbcommon-dev libxcb1-dev libx11-dev
+          # qt6-base-dev + libgl1-mesa-dev 必须显式写：jammy 的 qt6-base-private-dev
+          # 不连带它们（noble 连带，老 workflow 因此没写）——Fcitx 插件的
+          # find_package(Gui Widgets) 会先因缺 Qt6Gui/Qt6Widgets 的 cmake config、
+          # 再因 Qt6Gui 依赖 WrapOpenGL 缺 GL 头文件而两级失败。
+          # 容器内以 root 运行，工作区文件属主是宿主 runner 用户（UID 不同），
+          # git 会以 dubious ownership 拒绝 rev-parse —— 全局放行本工作区一次。
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           # 手动构建用 source_ref 指定要构建的树（三端对齐同一提交）；留空即回落
           # github.sha（= 事件默认检出的提交，tag 推送时就是该 tag 指向的提交）。
           ref: ${{ github.event.inputs.source_ref || github.sha }}
 
-      # PySide6 在 Linux 上 import 需要系统 EGL/GL 等库（裸 runner 没有）；
-      # 构建 Fcitx 插件还需要 CMake、ECM 和 Qt6 私有开发头文件。
-      - name: Install system libraries (PySide6)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libfontconfig1 libdbus-1-3 fonts-noto-cjk cmake extra-cmake-modules qt6-base-private-dev libxkbcommon-dev libxcb1-dev libx11-dev
+      # 不用 actions/setup-python（issue #432 的第二个元凶）：它的 CPython 工件
+      # 本身已被上游迁到 24.04 基线重编（libpython3.11.so.1.0 要求 GLIBC_2.38），
+      # 在 22.04 容器里连启动都过不了。uv 管的 CPython（python-build-standalone
+      # 系）实测 libpython 底线 GLIBC_2.17，且带校验和、不受上游重编漂移影响。
+      # venv bin 前置进 PATH 后，后续步骤与 build_linux.sh（PYTHON_BIN 默认取
+      # PATH 的 python3）零改动。
+      - name: Setup uv
+        # 精确 pin：setup-uv 上游不维护 vN 浮动主版本 tag（只有 vX.Y.Z），
+        # 写 @v10 会在 job 装配期直接解析失败。
+        uses: astral-sh/setup-uv@v10.3.3
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dependencies
+      - name: Create venv (uv CPython 3.11) and install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller pytest
+          uv python install 3.11
+          uv venv .venv-ci --python 3.11
+          uv pip install --python .venv-ci/bin/python -r requirements.txt pyinstaller pytest
+          echo "$PWD/.venv-ci/bin" >> "$GITHUB_PATH"
 
       # 记录「这次构建的是哪棵树 + 到底装了什么」：三端 artifact 能不能对上要看
       # SHA；而 requirements.txt 全是 `>=` 无上限、无 lock，三端各自解析最新
@@ -61,8 +94,7 @@ jobs:
         shell: bash
         run: |
           HEAD_SHA="$(git rev-parse HEAD)"
-          NODE_VERSION="$(node --version)"
-          python -m pip freeze > "$RUNNER_TEMP/pip-freeze.txt"
+          uv pip freeze --python .venv-ci/bin/python > "$RUNNER_TEMP/pip-freeze.txt"
           {
             echo "### ${{ runner.os }} 构建输入"
             echo ""
@@ -70,8 +102,8 @@ jobs:
             echo "- ref: ${{ github.ref }}"
             echo "- github.sha: ${{ github.sha }}"
             echo "- checkout HEAD: $HEAD_SHA"
-            echo "- python: $(python --version 2>&1)"
-            echo "- node: $NODE_VERSION"
+            echo "- python: $(python --version 2>&1)（uv 管理）"
+            echo "- 容器基线: ubuntu:22.04（glibc $(ldd --version | head -1)）"
             echo ""
             echo "<details><summary>pip freeze</summary>"
             echo ""
@@ -86,10 +118,57 @@ jobs:
       # 隔离成独立步骤——它们会让整个 pytest 进程原生崩溃（exit 139/access
       # violation），从而拖垮同一进程里其它测试的结果报告。隔离不掩盖失败：
       # 每一族照常判红，只额外给一次重跑机会（与门禁一致）。
+      # ubuntu:22.04 裸容器不预装 Rust：用 rustup 装 stable（与 Harness rust-toolchain.toml 一致），
+      # RUSTUP_HOME/CARGO_HOME 放 RUNNER_TEMP 并写进 GITHUB_ENV/GITHUB_PATH 供后续编译与 stage 共用。
+      - name: Install Rust toolchain (container)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RUSTUP_HOME="$RUNNER_TEMP/rustup" CARGO_HOME="$RUNNER_TEMP/cargo"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      # Harness 源码与产品 main 不同根历史：走仓库变量（缺省同 pr-test.yml 的钉死兜底），
+      # tag 推送时变量上下文可用。检出的源码供 cargo 编译与 stage 的源清单/契约核对使用。
+      - name: Checkout harness source (optional)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.HARNESS_REPO || 'MerZlin/dsh-pet-indesktop' }}
+          ref: ${{ vars.HARNESS_REF || 'ae50c45283e2452d53a057c8099f7f6dda56fd3a' }}
+          path: .harness-src
+          token: ${{ secrets.HARNESS_TOKEN || github.token }}
+
+      - name: Build harness engine (optional)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/.harness-src"
+          TARGET_DIR="$RUNNER_TEMP/harness-target"
+          (cd .harness-src && cargo build --release -p pet-harness --target-dir "$TARGET_DIR")
+          SUFFIX="${{ runner.os == 'Windows' && '.exe' || '' }}"
+          BIN_DIR="$RUNNER_TEMP/harness-bin"
+          mkdir -p "$BIN_DIR"
+          cp "$TARGET_DIR/release/pet-harness${SUFFIX}" "$BIN_DIR/pet-harness${SUFFIX}"
+          rm -rf "$TARGET_DIR"
+          SRC_DIR="$RUNNER_TEMP/harness-src"
+          rm -rf "$SRC_DIR"
+          mv .harness-src "$SRC_DIR"
+          git config --global --add safe.directory "$SRC_DIR"
+          echo "PET_HARNESS_BIN=$BIN_DIR/pet-harness${SUFFIX}" >> "$GITHUB_ENV"
+          echo "PET_HARNESS_SOURCE=$SRC_DIR" >> "$GITHUB_ENV"
+          echo "PET_HARNESS_SRC=$SRC_DIR" >> "$GITHUB_ENV"
+
+      - name: Harness reason-code registry
+        shell: bash
+        run: python scripts/ci_harness_registry.py --env-file "$GITHUB_ENV" --out "$RUNNER_TEMP/ci-pinned-reason-codes.json"
+
       - name: Pytest (main suite)
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q --ignore=tests/test_webm_reader_lifecycle.py --ignore=tests/test_webm_clip_lifecycle.py --ignore=tests/test_webm_first_frame_lock.py --ignore=tests/test_low_priority_warm_interaction_yield.py
+          PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
+        run: python scripts/ci_shards.py
 
       - name: Pytest (webm lifecycle family, isolated + one retry)
         env:

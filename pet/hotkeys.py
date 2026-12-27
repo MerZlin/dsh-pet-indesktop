@@ -25,12 +25,12 @@ from __future__ import annotations
 
 import ctypes
 import logging
-import os
 from typing import Callable, Optional
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QCoreApplication, QObject, QTimer
 
 from . import hotkey_spec
+from . import platform_facts
 from . import platform_win
 
 logger = logging.getLogger(__name__)
@@ -63,7 +63,7 @@ _LIVE_SERVICES: list = []
 
 def is_supported() -> bool:
     """当前平台能否注册系统级热键（只有 Windows 有这条路）。"""
-    return os.name == "nt"
+    return platform_facts.is_windows()
 
 
 class GlobalHotkeyService(QObject, QAbstractNativeEventFilter):

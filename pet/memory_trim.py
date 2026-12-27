@@ -24,13 +24,18 @@
    **读不出映像名**的进程按关键处理（认不出是不是名单里的进程就当成是，跳过）；
 5. 每个成功 ``OpenProcess`` 的句柄都在 ``finally`` 里 ``CloseHandle``——失败与
    提前跳过的路径同样收尾（单测钉死"打开 N 次 = 关闭 N 次"）；
-6. 权限不足的进程**安静跳过**并计入失败数，不抛异常、不打断整轮回收。
+6. 失败的进程**安静计数**（不抛异常、不打断整轮回收），但**不再笼统说成"无权限"**：
+   打开被拒 / 进程已退出 / 查询工作集失败 / 清理调用失败各计一份，每条都带着那一步
+   的 Windows 错误码（issue #377）；跳过原因同样分组计数，明细可重放。
 
 调用面
 ------
 纯编排：``trim_working_sets(api)`` + ``decide_target(...)``（真值表在单测里）；
 真机入口：``run_in_background(on_report, ...)``——后台线程跑一轮，结果经
 ``on_report`` 交回（在 worker 线程调用，调用方负责投递到 GUI 线程）。
+报告本身是**文案的唯一来源**：``TrimReport.text`` 是气泡汇总，``TrimReport.detail_text``
+是「查看详情」的明细；``remember()`` / ``last_report()`` 只是给菜单留一份最近的
+只读结果（不写盘、不起线程）。
 """
 from __future__ import annotations
 
@@ -38,9 +43,10 @@ import ctypes
 import logging
 import ntpath
 import os
-import sys
 import threading
 from dataclasses import dataclass
+
+from . import platform_facts
 
 log = logging.getLogger(__name__)
 
@@ -114,12 +120,107 @@ REASON_TRIM_FAILED = "trim-failed"
 ACTION_TRIM = "trim"
 ACTION_SKIP = "skip"
 
+#: 失败发生在**哪一步**（issue #377：错误码与操作阶段一起记在条目上）。
+STAGE_OPEN = "open"
+STAGE_QUERY = "query"
+STAGE_TRIM = "trim"
+
+#: 失败分类（气泡汇总与「查看详情」共用一份）：前四条是用户能据以行动的原因，
+#: 第五项只是"打开了但错误码既不是拒绝也不是已退出"的兜底——绝不冒充无权限。
+FAILURE_ACCESS_DENIED = "access-denied"
+FAILURE_PROCESS_GONE = "process-gone"
+FAILURE_QUERY_FAILED = "query-failed"
+FAILURE_TRIM_FAILED = "trim-failed"
+FAILURE_OPEN_FAILED = "open-failed"
+
+#: 汇总/详情的固定排序（同一组输入恒得同一串文字，逐字钉测试）。
+FAILURE_ORDER = (
+    FAILURE_ACCESS_DENIED,
+    FAILURE_PROCESS_GONE,
+    FAILURE_QUERY_FAILED,
+    FAILURE_TRIM_FAILED,
+    FAILURE_OPEN_FAILED,
+)
+
+FAILURE_LABELS = {
+    FAILURE_ACCESS_DENIED: "访问被拒绝",
+    FAILURE_PROCESS_GONE: "进程已退出",
+    FAILURE_QUERY_FAILED: "查询工作集失败",
+    FAILURE_TRIM_FAILED: "清理调用失败",
+    FAILURE_OPEN_FAILED: "打开进程失败",
+}
+
+#: 跳过原因的用户文案（详情里逐组出现；内部 id 不外露）。
+SKIP_ORDER = (
+    REASON_SYSTEM_CRITICAL,
+    REASON_TOO_SMALL,
+    REASON_FOREGROUND,
+    REASON_OWN_CHILD,
+    REASON_SELF,
+    REASON_NAME_FAILED,
+)
+
+SKIP_LABELS = {
+    REASON_SYSTEM_CRITICAL: "系统关键进程",
+    REASON_TOO_SMALL: "低于大小阈值",
+    REASON_FOREGROUND: "前台程序",
+    REASON_OWN_CHILD: "自己的子进程",
+    REASON_SELF: "桌宠自己",
+    REASON_NAME_FAILED: "读不到映像名",
+}
+
+# Windows 错误码（winerror.h）：只登记判据里真正用到的那几个。
+ERROR_ACCESS_DENIED = 5
+ERROR_INVALID_HANDLE = 6
+ERROR_INVALID_PARAMETER = 87
+ERROR_NOT_FOUND = 1168
+
+#: 错误码 → 系统消息里的中文说法（只用于详情文案；未登记的直接显示数字）。
+ERROR_CODE_LABELS = {
+    ERROR_ACCESS_DENIED: "拒绝访问",
+    ERROR_INVALID_HANDLE: "句柄无效",
+    ERROR_INVALID_PARAMETER: "参数错误",
+    ERROR_NOT_FOUND: "找不到元素",
+}
+
+#: 详情里逐项列出的上界：气泡按页翻，几十行会让用户翻很久才回到桌面。
+DETAIL_ITEM_LIMIT = 10
+
 _UNSET = object()
 
 
+def classify_failure(stage: str, error_code: int = 0) -> str:
+    """把"哪一步失败 + Windows 错误码"折成一个用户能读懂的分类。
+
+    打开阶段的错误码有诊断价值（同一个"打开失败"，``ERROR_ACCESS_DENIED`` = 权限
+    不足，``ERROR_INVALID_PARAMETER`` / ``ERROR_NOT_FOUND`` = 进程在枚举之后退出了），
+    所以在这一阶段按码细分。查询/清理两阶段按**阶段**归类，错误码原样挂在条目上——
+    那一步失败的具体码（含"拒绝访问"）在详情里照样看得见，不会被抹掉。
+    """
+    code = int(error_code or 0)
+    if stage == STAGE_OPEN:
+        if code == ERROR_ACCESS_DENIED:
+            return FAILURE_ACCESS_DENIED
+        if code in (ERROR_INVALID_PARAMETER, ERROR_NOT_FOUND):
+            return FAILURE_PROCESS_GONE
+        return FAILURE_OPEN_FAILED
+    if stage == STAGE_QUERY:
+        return FAILURE_QUERY_FAILED
+    if stage == STAGE_TRIM:
+        return FAILURE_TRIM_FAILED
+    return FAILURE_OPEN_FAILED
+
+
 def is_supported(platform: str | None = None) -> bool:
-    """平台分派（菜单可用性 / 编排水印共用同一判定）。"""
-    return (sys.platform if platform is None else platform) == "win32"
+    """平台分派（菜单可用性 / 编排水印共用同一判定）。
+
+    ``platform`` 只是给测试注入一个**平台字符串**的入口（``is_supported("darwin")``）；
+    没有注入时的真判据是 ``pet.platform_facts.is_windows()`` —— 全仓唯一的平台事实
+    来源（F5，见 ``pet/platform_facts.py`` 模块文档）。
+    """
+    if platform is None:
+        return platform_facts.is_windows()
+    return platform == "win32"
 
 
 def normalize_min_size_mb(value) -> float:
@@ -152,13 +253,56 @@ class ProcessInfo:
 
 @dataclass(frozen=True)
 class TrimDecision:
-    """单个进程的处置结论（真值表就是本对象的 ``action`` + ``reason``）。"""
+    """单个进程的处置结论（真值表就是本对象的 ``action`` + ``reason``）。
+
+    ``stage`` / ``error_code`` 只在失败条目上有意义：它们记的是"失败发生在哪一步、
+    那一步的 Win32 调用留下了什么错误码"（issue #377 要求，别再把所有失败读成权限）。
+    """
 
     pid: int
     name: str
     working_set_bytes: int
     action: str
     reason: str
+    error_code: int = 0
+    stage: str = ""
+
+    @property
+    def failure_kind(self) -> str:
+        """失败分类 id；非失败条目返回 ``""``。"""
+        if not self.stage:
+            return ""
+        return classify_failure(self.stage, self.error_code)
+
+
+def _counts(decisions, order, key) -> tuple[tuple[str, int], ...]:
+    """按 ``order`` 分组计数，丢掉 0 份的分类（顺序固定 ⇒ 文案可逐字比对）。"""
+    tally: dict[str, int] = {}
+    for decision in decisions:
+        name = key(decision)
+        if name:
+            tally[name] = tally.get(name, 0) + 1
+    return tuple((name, tally[name]) for name in order if tally.get(name))
+
+
+def _codes(decisions) -> tuple[int, ...]:
+    """一组失败条目里出现过的错误码（升序去重；0 = 那一步没留下码）。"""
+    return tuple(sorted({int(decision.error_code or 0) for decision in decisions}))
+
+
+def _code_text(codes) -> str:
+    if not codes:
+        return ""
+    parts = []
+    for code in codes:
+        label = ERROR_CODE_LABELS.get(code)
+        parts.append(f"错误码 {code}：{label}" if label else f"错误码 {code}")
+    return "、".join(parts)
+
+
+def _item_label(decision: TrimDecision) -> str:
+    name = str(decision.name or "").strip() or "未知进程"
+    return f"{name}（pid {decision.pid}）"
 
 
 @dataclass(frozen=True)
@@ -170,6 +314,9 @@ class TrimReport:
     failed: tuple[TrimDecision, ...] = ()
     supported: bool = True
     error: str = ""
+    #: 这一轮实际用的条件（详情里如实写出来，用户才看得懂"为什么这么多没处理"）
+    min_size_mb: float = DEFAULT_MIN_SIZE_MB
+    skip_foreground: bool = True
 
     @property
     def trimmed_count(self) -> int:
@@ -184,16 +331,89 @@ class TrimReport:
         return len(self.failed)
 
     @property
+    def failure_counts(self) -> tuple[tuple[str, int], ...]:
+        """失败分类 → 计数（只列非 0 项，顺序见 :data:`FAILURE_ORDER`）。"""
+        return _counts(self.failed, FAILURE_ORDER, lambda d: d.failure_kind)
+
+    @property
+    def skip_counts(self) -> tuple[tuple[str, int], ...]:
+        """跳过原因 → 计数（只列非 0 项，顺序见 :data:`SKIP_ORDER`）。"""
+        return _counts(self.skipped, SKIP_ORDER, lambda d: d.reason)
+
+    @property
     def text(self) -> str:
-        """气泡文案（口径固定，单测逐字钉住）。"""
+        """气泡汇总文案（口径固定，单测逐字钉住）。
+
+        **三个数字都带「个进程」**：这里数的是进程个数，不是释放了多少内存——
+        旧文案的裸数字会被读成兆字节（issue #377 第 1 条）。
+        """
         if not self.supported:
             return "回收内存只支持 Windows 系统"
         if self.error:
             return f"回收内存失败：{self.error}"
-        return (
-            f"已回收：{self.trimmed_count} 个进程，"
-            f"跳过 {self.skipped_count}，无权限 {self.failed_count}"
+        summary = (
+            f"已回收 {self.trimmed_count} 个进程，"
+            f"跳过 {self.skipped_count} 个进程，"
+            f"失败 {self.failed_count} 个进程"
         )
+        if not self.failed_count:
+            return summary
+        breakdown = "、".join(
+            f"{FAILURE_LABELS[kind]} {count}" for kind, count in self.failure_counts
+        )
+        return f"{summary}（{breakdown}）"
+
+    @property
+    def detail_text(self) -> str:
+        """「查看详情」气泡正文：分组原因 + 错误码 + 逐项清单（issue #377 第 2 条）。"""
+        if not self.supported:
+            return "回收内存只支持 Windows 系统"
+        if self.error:
+            return f"回收内存失败：{self.error}"
+        lines = [
+            "回收内存明细",
+            f"成功 {self.trimmed_count} 个进程 · "
+            f"跳过 {self.skipped_count} 个进程 · 失败 {self.failed_count} 个进程",
+        ]
+        threshold = normalize_min_size_mb(self.min_size_mb)
+        threshold_text = f"{threshold:g} MB"
+        lines.append(
+            f"本次条件：工作集不小于 {threshold_text} 才回收；"
+            + ("前台程序也处理" if not self.skip_foreground else "前台程序不处理")
+        )
+        if self.skip_counts:
+            lines.append("跳过原因：" + "、".join(
+                f"{SKIP_LABELS[reason]} {count} 个" for reason, count in self.skip_counts
+            ))
+        if self.failed_count:
+            by_kind: dict[str, list[TrimDecision]] = {}
+            for decision in self.failed:
+                by_kind.setdefault(decision.failure_kind, []).append(decision)
+            parts = []
+            for kind in FAILURE_ORDER:
+                group = by_kind.get(kind)
+                if not group:
+                    continue
+                codes = _codes(group)
+                parts.append(
+                    f"{FAILURE_LABELS[kind]} {len(group)} 个（{_code_text(codes)}）"
+                    if codes else f"{FAILURE_LABELS[kind]} {len(group)} 个"
+                )
+            lines.append("失败原因：" + "、".join(parts))
+        items = [
+            f"· {_item_label(decision)}：{FAILURE_LABELS[decision.failure_kind]}"
+            for decision in self.failed
+        ] + [
+            f"· {_item_label(decision)}：{SKIP_LABELS.get(decision.reason, decision.reason)}"
+            for decision in self.skipped
+        ]
+        if items:
+            lines.append("逐项：")
+            lines.extend(items[:DETAIL_ITEM_LIMIT])
+            hidden = len(items) - DETAIL_ITEM_LIMIT
+            if hidden > 0:
+                lines.append(f"…另有 {hidden} 个进程未列出")
+        return "\n".join(lines)
 
 
 def decide_target(
@@ -290,18 +510,38 @@ class Win32ProcessApi:
     """
 
     #: 类级判定按**宿主平台**：``run_in_background`` 在构造之前就用它决定要不要开工。
-    supported = sys.platform == "win32"
+    supported = platform_facts.is_windows()
 
     def __init__(self, kernel32=None, psapi=None, user32=None) -> None:
         self._kernel32 = kernel32 if kernel32 is not None else _load_library("kernel32")
         self._psapi = psapi if psapi is not None else _load_library("psapi")
         self._user32 = user32 if user32 is not None else _load_library("user32")
-        if kernel32 is not None and psapi is not None:
+        self._injected = kernel32 is not None and psapi is not None
+        self._last_error = 0
+        if self._injected:
             # 显式注入了 kernel32 + psapi：这一份实例自带整套 Win32 面（替身走的就是这条
             # 路），而本类的职责——缓冲区解析、句柄按指针语义判定、"打开必关闭"——与宿主
             # 平台无关。类级常量是"这台机器能不能自己加载 Win32 库"，对注入了库的实例不成立。
             self.supported = True
         self._configure_signatures()
+
+    def _capture_last_error(self) -> int:
+        """在失败的调用**紧后面**取 ``GetLastError``（再晚一步就被别的调用覆盖）。
+
+        注入替身时恒 0：``ctypes.get_last_error`` 是 ``WinDLL(use_last_error=True)``
+        的配套状态，纯 Python 替身根本不写它——把线程里**上一次别处**调用留下的值
+        当成这次失败的原因，等于凭空造一个错误码。
+        """
+        getter = getattr(ctypes, "get_last_error", None)
+        code = 0
+        if not self._injected and callable(getter):
+            code = int(getter())
+        self._last_error = code
+        return code
+
+    def last_error(self) -> int:
+        """最近一次失败的 Windows 错误码（0 = 那一步没留下码）。"""
+        return int(self._last_error)
 
     def _configure_signatures(self) -> None:
         """显式声明 restype：HANDLE 是 64 位指针，默认 ``c_int`` 返回值会把高位
@@ -362,7 +602,12 @@ class Win32ProcessApi:
         return [int(pid) for pid in buffer[:count] if pid]
 
     def open_process(self, pid: int) -> int:
-        return self._kernel32.OpenProcess(TRIM_ACCESS, 0, int(pid)) or 0
+        handle = self._kernel32.OpenProcess(TRIM_ACCESS, 0, int(pid)) or 0
+        if _invalid_handle(handle):
+            self._capture_last_error()
+        else:
+            self._last_error = 0
+        return handle
 
     def close_handle(self, handle) -> None:
         # 失效句柄不进 CloseHandle：CloseHandle(INVALID_HANDLE_VALUE) 是未定义行为
@@ -389,11 +634,18 @@ class Win32ProcessApi:
         if not self._psapi.GetProcessMemoryInfo(
             handle, ctypes.byref(counters), ctypes.sizeof(counters)
         ):
+            self._capture_last_error()
             return -1
+        self._last_error = 0
         return int(counters.WorkingSetSize)
 
     def empty_working_set(self, handle) -> bool:
-        return bool(self._psapi.EmptyWorkingSet(handle))
+        ok = bool(self._psapi.EmptyWorkingSet(handle))
+        if ok:
+            self._last_error = 0
+        else:
+            self._capture_last_error()
+        return ok
 
     def foreground_pid(self) -> int | None:
         hwnd = self._user32.GetForegroundWindow()
@@ -436,6 +688,17 @@ class Win32ProcessApi:
                     children.add(pid)
                     frontier.append(pid)
         return frozenset(children)
+
+
+def _last_error(api) -> int:
+    """读最近一次 Win32 调用失败的错误码；没有这个概念（替身/异常）时返回 0。"""
+    getter = getattr(api, "last_error", None)
+    if not callable(getter):
+        return 0
+    try:
+        return int(getter() or 0)
+    except Exception:  # pragma: no cover - 替身抛异常时按"没有错误码"处理
+        return 0
 
 
 def trim_working_sets(
@@ -491,14 +754,21 @@ def trim_working_sets(
         except Exception:
             handle = 0
         if not handle:
-            # 权限不足（受保护进程 / 其它会话 / 需要提权）：安静跳过，只计数
-            failed.append(TrimDecision(pid, "", 0, ACTION_TRIM, REASON_OPEN_FAILED))
+            # 打开失败：错误码**就在失败发生处**取，别等到最后再猜（后面的调用会覆盖
+            # 掉 GetLastError）。被拒绝与"枚举之后退出了"因此能分开计数。
+            failed.append(TrimDecision(
+                pid, "", 0, ACTION_TRIM, REASON_OPEN_FAILED,
+                error_code=_last_error(api), stage=STAGE_OPEN,
+            ))
             continue
         try:
             name = api.image_name(handle)
             size = api.working_set_bytes(handle)
             if size < 0:
-                failed.append(TrimDecision(pid, name, -1, ACTION_TRIM, REASON_QUERY_FAILED))
+                failed.append(TrimDecision(
+                    pid, name, -1, ACTION_TRIM, REASON_QUERY_FAILED,
+                    error_code=_last_error(api), stage=STAGE_QUERY,
+                ))
                 continue
             decision = decide_target(
                 ProcessInfo(pid, name, size, is_own_child=pid in children),
@@ -515,14 +785,21 @@ def trim_working_sets(
             except Exception:
                 log.debug("EmptyWorkingSet 调用异常 pid=%s", pid, exc_info=True)
                 ok = False
-            (trimmed if ok else failed).append(
-                decision if ok
-                else TrimDecision(pid, name, size, ACTION_TRIM, REASON_TRIM_FAILED)
-            )
+            if ok:
+                trimmed.append(decision)
+            else:
+                failed.append(TrimDecision(
+                    pid, name, size, ACTION_TRIM, REASON_TRIM_FAILED,
+                    error_code=_last_error(api), stage=STAGE_TRIM,
+                ))
         finally:
             api.close_handle(handle)
 
-    return TrimReport(tuple(trimmed), tuple(skipped), tuple(failed))
+    return TrimReport(
+        tuple(trimmed), tuple(skipped), tuple(failed),
+        min_size_mb=normalize_min_size_mb(min_size_mb),
+        skip_foreground=bool(skip_foreground),
+    )
 
 
 def run_in_background(
@@ -569,3 +846,29 @@ def run_in_background(
     thread = threading.Thread(target=worker, name="memory-trim", daemon=True)
     thread.start()
     return thread
+
+
+# ------------------------------------------------------- 上次结果（「查看详情」重放）
+_last_report: TrimReport | None = None
+
+
+def remember(report) -> None:
+    """记下最近一轮结果，供菜单里的「查看详情」重放（issue #377 第 2 条）。
+
+    只存**内存里的一份只读引用**：不写配置、不落盘、不新增线程。写入方是 GUI 线程
+    里的汇报槽（``pet/context_menus/shared.py::_MemoryTrimBridge._show_notice``），
+    读取方是同一线程的菜单建造器——赋值是原子的，不需要锁。
+    """
+    global _last_report
+    _last_report = report if isinstance(report, TrimReport) else None
+
+
+def last_report() -> TrimReport | None:
+    """最近一轮报告；还没跑过（或已被清掉）时为 ``None``。"""
+    return _last_report
+
+
+def clear_last_report() -> None:
+    """丢掉记录（进程退出/测试隔离用；不碰任何配置）。"""
+    global _last_report
+    _last_report = None

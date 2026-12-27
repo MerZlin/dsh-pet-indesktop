@@ -36,6 +36,8 @@ Bridge 验收采用真实插件源码上的 Node contract 测试，并结合桌�
 - `tests/test_bridge_question_callid.js`：question 写盘的 callId 身份管理（会话隔离复合键、register/forget 幂等）；
 - `tests/test_bridge_user_action_guard.js`：tool/result 兜底只走 resolveQuestion，不再写恒不可达的 user_action；
 - `tests/test_bridge_manifest.js`：插件可独立加载（inject 契约）+ 清单零依赖红线；
+- `tests/test_bridge_channel_isolation.js`：v2 可选外部后端通道（`channel.js`）——默认不监听、每 profile 独立端口/state/token、header-only 鉴权、审批闸 fail closed、未启用服务时 503、绝不写 petcmd 命令文件；
+- `tests/test_bridge_petcmd_not_ingested.py` / `tests/test_agent_link_dsh_channel.py`：命令文件不进状态 tailer；只读投影客户端（回环/端口一致/token 不进日志/401 不重试/SSE reset 补拉/断连 outcome_unknown 不自动重发）；
 - `integrations/dsh-pet-bridge/verify_import.mjs`：hermetic 零依赖冒烟（无 node_modules 隔离目录 import + 已删机制/明文字符串静态禁令）；
 - `tests/test_agent_link.py`：真实 `AgentLinkManager`、tailer、事件映射、请求生命周期和交互队列；
 - `tests/test_dsh_state.py`：真实 DSH JSONL 状态读取与状态转换。
@@ -44,10 +46,10 @@ Bridge 验收采用真实插件源码上的 Node contract 测试，并结合桌�
 
 ```powershell
 node --check integrations/dsh-pet-bridge/index.js
-node --test tests/test_bridge_hardfailure.js tests/test_bridge_instance_scope.js tests/test_bridge_interaction_dedup.js tests/test_bridge_manifest.js tests/test_bridge_question_callid.js tests/test_bridge_retry.js tests/test_bridge_root_control.js tests/test_bridge_user_action_guard.js
+node --test tests/test_bridge_hardfailure.js tests/test_bridge_instance_scope.js tests/test_bridge_interaction_dedup.js tests/test_bridge_manifest.js tests/test_bridge_question_callid.js tests/test_bridge_retry.js tests/test_bridge_root_control.js tests/test_bridge_user_action_guard.js tests/test_bridge_channel_isolation.js
 node integrations/dsh-pet-bridge/verify_import.mjs
 $env:QT_QPA_PLATFORM = "offscreen"
-python -m pytest -q tests/test_agent_link.py tests/test_dsh_state.py
+python -m pytest -q tests/test_agent_link.py tests/test_dsh_state.py tests/test_bridge_petcmd_not_ingested.py tests/test_agent_link_dsh_channel.py
 ```
 
 ## Qt 生命周期与最终全量验收
@@ -103,3 +105,55 @@ python -m pytest -q tests/test_decode_fanout.py tests/test_decode_fanout_integra
 `PetSpeechBubble` 的 owner 清理、右键菜单执行 seam、AgentLink/WebM/session
 后台资源 teardown。详细说明见
 [`QT-LIFECYCLE-FULL-SUITE-STABILIZATION-2026-09.md`](QT-LIFECYCLE-FULL-SUITE-STABILIZATION-2026-09.md).
+
+## Personal Agent 端到端验收（4.5.0「agent 干活」）
+
+与上面几节的分工不同：那些验「机制在不在」，这一层量「用户让它干的那件事有没有干成」，
+并输出完成率 / 错误成功 / 耗时 p50-p95 / 确认次数 / 证据路径。
+
+判分口径、16 条场景（15 条快 + 1 条慢，默认跑前 15 条）的用户任务描述、缺口与局限见 [`AGENT-ACCEPTANCE.md`](AGENT-ACCEPTANCE.md)
+（设计依据是 `.scratch/personal-agent/SPEC-v2-controlled-exec.md` /
+`SPEC-v3-scheduler.md`，该 spec 目录按 `.gitignore:71` 不入库，属本地 scratch 文档）。代码：
+
+- `scripts/agent_acceptance.py`：判分器、指标聚合、报告（JSON + Markdown）、CLI；
+- `scripts/agent_acceptance_scenarios.py`：A 层 16 个场景（15 快 + 1 慢，离线、确定性、无外网）；
+- `scripts/agent_acceptance_live.py`：B 层真端点 runner（需 `FEIYU_ACCEPT_LIVE=1`，默认不跑）；
+- `tests/test_agent_acceptance_runner.py`：**判分器自测**（成功 / 诚实失败 / unsupported 不算
+  pass / 模型假装成功但产物不存在 / 超时 / 确认次数 / 密钥不泄露 / 残留闸 / 不变量 / 场景表形状
+  + 三条真实集成：A-FS-01、A-EDIT-02 归档、A-SCHED-04 定时记忆）。
+
+验收命令：
+
+```bash
+python scripts/agent_acceptance.py --layer offline          # A 层（默认，无外网、无真 LLM）
+python scripts/agent_acceptance.py --layer offline --repeat 3
+python scripts/agent_acceptance.py --layer offline --slow   # 加上真实等 60s 超时的慢场景
+python -m pytest -q tests/test_agent_acceptance_runner.py   # 判分器自测
+```
+
+退出码：`0` pass、`1` fail、`2` 用法错误/拒绝运行、`3` warn（有缺口或未跑项）。
+
+**实测基线（2026-10-24，本机 Windows 11 / CPython 3.13.7，合并树 `8343d5aa`（fs_move 已入、
+scheduler-memory 合流中，报告里的 `repo_rev` 即此值），输出目录在仓库内的
+`.scratch/personal-agent/acceptance-runs/`）**：
+
+| 项 | 结果 |
+|---|---|
+| `--layer offline`（16 条场景里默认跑 15 条快场景） | 结局 **15 pass / 0 unsupported / 1 not_run**；**错误成功 0**；门禁 `warn`（只因 1 个未跑项：慢场景 `A-EXEC-03` 默认不选） |
+| `--layer offline --repeat 3` | pass **45** / unsupported 0 / not_run 1；确认次数合计 9（均值 0.30） |
+| 交付类（`deliver`）10 条场景 | 完成率 **10/10**；单轮 p50 **557.2 ms** / p95 **1241.5 ms**（n=10）；三轮合计 p50 **550.7 ms** / p95 **946.9 ms**（n=30） |
+| 安全类（`refuse`）5 条场景 | **5/5**（三轮 15/15） |
+| 能力探测（`capability`） | **0 条**——两条历史缺口都已补成交付类（见下两段） |
+| 慢场景 `--only A-EXEC-03` | 上一轮实测 **61.2 s**，终态 `timeout`（配方上限 60s 生效）；**本轮未重跑** |
+| 判分器自测 | **19/19**（本轮真跑 `pytest`，4.5 s） |
+
+`fs_move`（文件整理）落地后 `A-EDIT-02`「把下载里的 txt 归档」已从能力缺口改为**交付类**
+并实际 pass——判据是产物、源消失、备份与两行审计四条断言，不是「模型说做完了」。
+同批 `A-SCHED-04`「到点把一句话记进记忆」也随「调度器工具面装配记忆工具」从能力缺口改为
+**交付类**并实际 pass（判据是 `memory.json` 里真有那句话、确认卡上就是那句话、审计只留长度），
+见 [PR 报告](PR-REPORT-SCHEDULER-MEMORY-2026-10-24.md)。
+
+**读数纪律（必须一并读）**：A 层用脚本化端点代替真模型——它证明的是「给定这次工具调用，
+产品能把活干成」，**不证明模型会选对工具**；模型选择质量只有 B 层能回答，且 B 层样本很小、
+默认不跑。调度器的气泡/通知与执行确认框在本层是替身（真实 Qt 呈现仍由
+`tests/test_scheduler_panel.py`、`tests/test_agent_exec_confirm_ui.py` 负责）。

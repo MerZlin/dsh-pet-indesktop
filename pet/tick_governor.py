@@ -15,11 +15,19 @@
 - 重绘已与 tick 解耦（V-4 帧直驱），降档不掉动画帧率；行为控制器用
   累加 dt，降档只损失掷骰粒度（≤250ms，对 30s 量级阈值无感）。
 
-电源感知（M-1 补刀）：T1 的 42ms≈24fps 是电池预算下的降载，AC 供电时没
-有必要——用户硬指标是流畅度 > 负载（170Hz 屏实测"碰撞/非碰撞帧数没上去"）。
-``on_ac_power()`` 给出带 5s 缓存的电源状态（Windows
-``GetSystemPowerStatus``，POSIX 恒 AC），驱动器据此在 AC 下把 T1 提到 T0
-间隔（满速）；电池下 T1 保持 42ms 原语义。T0/T2/T3 与降档滞回全部不变。
+电源状态（``on_ac_power()``）**不再参与档位间隔决策**（C3C）：早先的"AC 供电时
+把 T1 提到 T0 间隔"是补丁而非 T1 的原始语义——T1 里动画帧由 clip 自己的定时器
+经 ``frameChanged`` 直驱上屏（V-4），tick 只是仿真拍，按屏幕刷新率跑是纯空转
+（实测 30 秒 1874 拍 vs 723 帧）。T1 因此恒为 ``42ms≈24fps, CoarseTimer``，
+AC 与电池一致。``on_ac_power()`` 作为带 5s 缓存的公共 API 保留（Windows
+``GetSystemPowerStatus``，POSIX 恒 AC），留待其它需要电源语义的调用点。
+
+非位移类的"满速需求"由需要它的那一方**逐拍请求**（C3C-FIX / Astra P1）：边缘探头
+的过渡期（ENTERING/STRAIGHTENING/RETURNING/STRAIGHTENED）调
+``PetSprite.note_tick_activity()`` → ``_kinetic_cb`` → 这里的 ``notify_kinetic()``，
+档位同步回 T0；``PEEKING`` 稳态与隐藏 pause 期间**不请求**，于是稳态落 T1、
+隐藏落 T3。**不要把 ``probe_active`` 之类稳态标志当活动判据**——那是把"会话还在"
+误读成"正在推进"，会让档位永久 T0。T0/T2/T3 与降档滞回全部不变。
 
 零 Qt：时钟与电源探针都可注入，offscreen 单测直接驱动（GetSystemPowerStatus
 在测试里打桩，不依赖真实供电）。
@@ -27,8 +35,9 @@
 from __future__ import annotations
 
 import logging
-import sys
 import time
+
+from . import platform_facts
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +46,7 @@ TIER_IDLE_ANIM = 1
 TIER_IDLE_STILL = 2
 TIER_OCCLUDED = 3
 
-#: 各档 tick 间隔（T0 除外——按屏幕刷新率动态计算，AC 下的 T1 同）
+#: 各档 tick 间隔（T0 除外——按屏幕刷新率动态计算）
 TIER_INTERVAL_MS = {
     TIER_IDLE_ANIM: 42,
     TIER_IDLE_STILL: 250,
@@ -46,6 +55,11 @@ TIER_INTERVAL_MS = {
 
 #: 运动/输入后保持 T0 的尾巴（碰撞余波、松手后的静止判定窗口）
 ACTIVE_HOLD_MS = 400.0
+#: 用户交互后**按刷新率满速**的尾巴（R3）：自驱运动（碰撞余波/漂移）只要 16ms
+#: 的仿真节奏就够了，真正吃满显示刷新率的只有"人在操作"这一刻。取值与
+#: ``ACTIVE_HOLD_MS`` 分开，是因为两者语义不同：档位（要不要醒着）vs 节奏
+#: （每拍跑多快）。
+USER_ACTIVE_HOLD_MS = 400.0
 #: 降档滞回：条件需连续成立这么久而非单次满足（防动画/碰撞尾声抖动）
 DOWNGRADE_HOLD_MS = 800.0
 #: "动画在播"判定：最近一次帧到达距今不超过它（24fps → 帧间隔 42ms，
@@ -54,9 +68,6 @@ ANIMATING_WINDOW_S = 0.5
 
 #: 电源状态缓存时长（s）：AC↔电池切换的感知延迟上界，也是查询频率上界
 POWER_CACHE_TTL_S = 5.0
-
-#: 平台判定（测试可替换：POSIX 无 ACLineStatus 概念，恒按 AC）
-IS_WINDOWS = sys.platform == "win32"
 
 _power_status_type = None
 
@@ -98,7 +109,7 @@ def _read_system_power_status():
     本函数是电源边界（真系统调用在 ``_windows_ac_line_status``）：测试打桩
     ``GetSystemPowerStatus`` 即替换本函数。
     """
-    if not IS_WINDOWS:
+    if not platform_facts.is_windows():
         return None
     return _windows_ac_line_status()
 
@@ -117,6 +128,8 @@ class TickGovernor:
         self._power_probe = power_probe
         self._tier = TIER_ACTIVE
         self._last_kinetic: float | None = None
+        #: 最近一次**用户输入**（按下/拖动/松手/右键/弹弓）的时刻；自驱运动不写它
+        self._last_user_kinetic: float | None = None
         self._quiet_since: float | None = None
         # 电源状态缓存（懒查询：构造/build 期零系统调用）
         self._ac: bool | None = None
@@ -152,6 +165,25 @@ class TickGovernor:
     def notify_kinetic(self) -> None:
         """记录一次运动/输入（set_pos 位移、velocity 写入、鼠标事件）。"""
         self._last_kinetic = self._clock()
+
+    def notify_user_kinetic(self) -> None:
+        """记录一次**用户输入**（R3）：只有它才把 tick 提到显示刷新率。
+
+        为什么要区分来源：真机实测 8 宠稳态里 62% 的样本是 T0（6 ms），而 8 只宠
+        的实际位移中位数只有 0–1 px/s——它们只是被碰撞/抛掷余波推着轻微漂移，
+        ``velocity≠0`` 就让整机按 170 Hz 跑仿真与合成（166 拍/秒、143 帧/秒），
+        而素材只有 24 fps。自驱运动按 16 ms 的仿真节奏足够；只有人在拖/甩/点时，
+        逐刷新率的位移才有人眼能看见的收益。
+        """
+        now = self._clock()
+        self._last_kinetic = now
+        self._last_user_kinetic = now
+
+    @property
+    def user_kinetic_recent(self) -> bool:
+        """最近 ``USER_ACTIVE_HOLD_MS`` 内是否有用户输入（节奏判定输入）。"""
+        last = self._last_user_kinetic
+        return last is not None and (self._clock() - last) * 1000.0 < USER_ACTIVE_HOLD_MS
 
     def evaluate(self, *, any_motion: bool, animating: bool, visible: bool) -> int:
         """评估并返回当前档位（升档立即、降档滞回）。

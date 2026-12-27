@@ -7,11 +7,11 @@
 扩展样式位 + 光标轮询）；Linux/macOS 上整屏 overlay 就是一个整屏输入区，桌面
 点击被整块吞掉。本模块把**同一套轮询协议**落到非 Windows 平台：
 
-- **轮询档位**与 Windows 控制器逐值相同（盒内 10ms / 盒外 50ms / 拖拽 100ms）；
-- **判定输入**相同（``window.mouse_through``、``window._press_global``、
-  ``isVisible()``、``mapFromGlobal`` + ``window._is_transparent_at(local)``）；
+- **轮询档位 / 判定真值表 / 拖拽降频 / 停表恢复**：与 Windows 控制器共用
+  ``pet/per_pixel_input.py`` 的同一份控制流（曾经各一份逐字副本，F5 R5）；
 - **落点**不同：Windows 写扩展样式位，这里写 Qt 窗口的
-  ``WA_TransparentForMouseEvents`` 属性 + ``Qt::WindowTransparentForInput`` 标志。
+  ``WA_TransparentForMouseEvents`` 属性 + ``Qt::WindowTransparentForInput`` 标志，
+  X11 上还写窗口**输入区域**。
 
 为什么两处都要写（Qt 6.8 源码证据 + 本机 offscreen 实测）：
 
@@ -31,14 +31,15 @@
    能用的原因（``QWidget::setWindowFlag`` 走 ``setParent`` 会重建原生窗口，
    全屏 overlay 上必然频闪）。
 
-分层：**该不该穿透**是纯函数 ``passthrough_decision``（离线可穷举），Qt 层只
-负责把窗口事实摊平喂进去、把结论落到窗口上。
+分层：**该不该穿透**是纯函数 ``passthrough_decision``（在 ``pet/per_pixel_input.py``，
+离线可穷举），Qt 层只负责把窗口事实摊平喂进去、把结论落到窗口上。
 
 **显示契约**（三拍，少一拍就会有一段「状态读起来对、平台侧其实没生效」）：
 
 1. ``showEvent`` 里 ``resume()`` 同步收敛一次——``show()`` 返回时穿透态已经正确，
    不必等 10ms 首拍定时器；
-2. ``resume()`` 同时排一次延迟对账 ``_reconcile_after_show``（``singleShot(0)``）：
+2. ``resume()`` 的最后一步（钩子 ``_after_resume``）排一次延迟对账
+   ``_reconcile_after_show``（``singleShot(0)``）：
    X11 上置顶标志触发的原生重建发生在 ``QXcbWindow::show()``，**晚于** showEvent；
    新窗口沿用旧的 ``m_transparent`` 缓存会让 ``setTransparentForMouseEvents(True)``
    早退、空输入区域不重建，而属性/标志/句柄可能全都读起来「已一致」。对账因此不看
@@ -54,11 +55,17 @@ Qt 是否处理该标志未验证。见交付报告「未实测项」。
 from __future__ import annotations
 
 import logging
-import sys
+import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, QRect, QTimer, Qt
 from PySide6.QtGui import QCursor
+
+from . import input_region
+from . import platform_facts
+from . import platform_x11_input
+from .per_pixel_input import PerPixelInputController
+from .per_pixel_input import passthrough_decision as passthrough_decision
 
 if TYPE_CHECKING:
     from .overlay_window import OverlayWindow
@@ -66,51 +73,27 @@ if TYPE_CHECKING:
 _TRANSPARENT_ATTR = Qt.WidgetAttribute.WA_TransparentForMouseEvents
 _TRANSPARENT_FLAG = Qt.WindowType.WindowTransparentForInput
 
-#: macOS 专用落窗短路开关（issue #314；模块级常量便于测试替换）。
-_IS_MACOS = sys.platform == "darwin"
 
-
-def passthrough_decision(*, mouse_through: bool, press_active: bool,
-                         visible: bool, inside_bounds: bool,
-                         transparent_pixel: bool) -> bool:
-    """该不该把窗口设成输入穿透（纯函数：与 Windows 控制器同一真值表）。
-
-    分支顺序即语义，与 ``platform_win.WindowsPerPixelInputController.
-    should_click_through`` 逐条对应：
-
-    1. ``mouse_through``（用户手动穿透开关）→ 恒穿透；
-    2. 拖拽中（``_press_global`` 非 None）或窗口不可见 → 恒不穿透
-       （拖拽期必须持续收到鼠标事件；隐藏窗口不收事件）；
-    3. 光标在窗口包围盒外 → 不穿透（那里的样式没有意义，且盒内判定要付
-       逐像素命中查询的钱）；
-    4. 否则看逐像素命中：光标处没有任何 sprite 的不透明像素 = 穿透到下层应用。
-    """
-    if mouse_through:
-        return True
-    if press_active or not visible:
-        return False
-    if not inside_bounds:
-        return False
-    return bool(transparent_pixel)
-
-
-class QtPerPixelInputController:
+class QtPerPixelInputController(PerPixelInputController):
     """非 Windows 逐像素输入穿透：Qt 属性 + 原生输入穿透标志 + 光标轮询。
 
-    单独成类而不是改 ``WindowsPerPixelInputController``：Windows 侧已经生产
-    验证（扩展样式位、句柄变化重放、低频校正都有实机依据），两边真正共用的只有
-    「轮询档位 + 判定真值表」，抽公共基类要动它，风险大于收益。跨平台一致性由
-    测试钉住（``tests/test_platform_passthrough.py`` 的真值表对齐用例）。
+    判定 / 定档 / 拖拽 / 轮询表生命周期在 ``pet/per_pixel_input.py``（两个平台
+    唯一一份）；本类只留 Qt 落点：Qt 属性 + 原生标志的读写、原生窗口句柄变化
+    的重放、X11 输入区域，以及显示后的延迟对账。跨平台一致性仍由
+    ``tests/test_platform_passthrough.py`` / ``tests/test_poll_near_pet.py`` 钉住。
     """
+
+    _LOG_NAME = "Qt"
 
     #: 显示后延迟对账的延迟拍数：0 = 下一事件循环拍，此时平台显示（X11 的
     #: ``QXcbWindow::show()`` 里可能还有一次置顶标志触发的原生重建）已完成。
     RECONCILE_DELAY_MS = 0
-    NORMAL_POLL_INTERVAL_MS = 10
-    #: 光标在窗口包围盒外：逐像素判定必然「无命中 → 穿透」，低频空转即可
-    #: （overlay 铺满整屏时，盒内判定还要每 tick 走一遍全部 sprite 的 alpha 查询）。
-    IDLE_POLL_INTERVAL_MS = 50
-    DRAG_POLL_INTERVAL_MS = 100
+
+    #: X11 输入区域的**形状重建**节拍（毫秒，A1）。形状是逐格采样 alpha 得来的
+    #: （``pet/input_region.py``），全屏 overlay 上每次重建随精灵数量线性增长，
+    #: 10ms 档没必要重算；区域一旦设上由 X 服务器原子命中，本拍不重建只是让
+    #: "刚出现的新像素"最多晚 100ms 变可点——比整窗开关的误判小得多。
+    REGION_REBUILD_MS = 100
 
     # 类级默认值：测试可以 ``object.__new__`` 绕过 __init__ 拼控制器（同
     # platform_win 惯例）。记的是上一次真写时用的**原生窗口句柄**（见
@@ -119,60 +102,37 @@ class QtPerPixelInputController:
     _applied_win_id: int | None = None
     #: 上一次真写的**目标态**（macOS 专用短路，见 ``_apply_through``）。
     _applied_state: bool | None = None
+    #: X11 输入区域（A1）：上一次落盘的穿透目标态（None = 还没写）。
+    _region_state: bool | None = None
+    #: X11 输入区域**判死**标志：探测失败或落盘失败后为真，之后每拍直接走整窗
+    #: 开关（回退是终态，不在死路上反复试）。
+    _region_unavailable: bool = False
+    #: 上一次重建形状的时刻（``time.monotonic()``，秒）。
+    _region_built_at: float = 0.0
 
+    # ---------------------------------------------------------------- Qt 落点
     def __init__(self, window: "OverlayWindow") -> None:
-        self._window = window
-        self._timer = QTimer(window)
-        self._timer.setInterval(self.NORMAL_POLL_INTERVAL_MS)
-        self._timer.timeout.connect(self.refresh)
-        self._timer.start()
+        super().__init__(window)
 
-    # ---------------------------------------------------------------- 判定（协议入口）
-    def should_click_through(self, global_pos: QPoint) -> bool:
-        win = self._window
-        mouse_through = bool(getattr(win, "mouse_through", False))
-        press_active = getattr(win, "_press_global", None) is not None
-        visible = bool(win.isVisible())
-        # 廉价事实先短路：命中判定要遍历全部 sprite 的粗筛+alpha 查询，只在
-        # 前三条都不短路时才算（顺序与 platform_win 相同）。
-        inside_bounds = False
-        transparent_pixel = False
-        if not mouse_through and not press_active and visible:
-            local = win.mapFromGlobal(global_pos)
-            inside_bounds = QRect(0, 0, win.width(), win.height()).contains(local)
-            if inside_bounds:
-                transparent_pixel = bool(win._is_transparent_at(local))
-        return passthrough_decision(
-            mouse_through=mouse_through, press_active=press_active,
-            visible=visible, inside_bounds=inside_bounds,
-            transparent_pixel=transparent_pixel)
+    def _cursor_pos(self) -> QPoint:
+        """当前光标位置（真 ``QCursor`` 读取点：测试 patch 的就是本模块的它）。"""
+        return QCursor.pos()
 
-    def _cursor_inside_window(self, global_pos: QPoint) -> bool:
-        """光标是否落在窗口包围盒内（两段式轮询的定档判据）。"""
-        win = self._window
-        local = win.mapFromGlobal(global_pos)
-        return QRect(0, 0, win.width(), win.height()).contains(local)
+    def _invalidate_through_cache(self) -> None:
+        """作废三种落点缓存：整窗落盘态、macOS 自记态、X11 输入区域态。"""
+        self._applied_win_id = None
+        self._applied_state = None
+        # 区域同样作废：显示阶段平台可能重建原生窗口，新 XID 上没有输入形状。
+        self._region_state = None
 
-    def _sync_poll_interval(self, inside: bool) -> None:
-        """按光标位置切档：盒内 10ms（逐像素跟手），盒外 50ms（低频）。
+    def _after_resume(self) -> None:
+        """显示后延迟对账：兜住「平台显示阶段又重建了原生窗口」。
 
-        拖拽中（``_press_global`` 非 None）不参与定档：100ms 档由
-        ``set_drag_active`` 独占（拖拽期判定恒 False，轮询只是保活）。
+        由 ``per_pixel_input.PerPixelInputController.resume`` 在重开轮询表之后
+        调用——对账只在"显示完成"这一拍有意义，与停表/恢复的对称性写在一处。
         """
-        if getattr(self._window, "_press_global", None) is not None:
-            return
-        target = (self.NORMAL_POLL_INTERVAL_MS if inside
-                  else self.IDLE_POLL_INTERVAL_MS)
-        if self._timer.interval() != target:
-            self._timer.setInterval(target)
-
-    def refresh(self) -> None:
-        try:
-            pos = QCursor.pos()
-            self._sync_poll_interval(self._cursor_inside_window(pos))
-            self._apply_through(self.should_click_through(pos))
-        except (AttributeError, OSError, RuntimeError):
-            logging.debug("更新 Qt 逐像素鼠标穿透失败", exc_info=True)
+        QTimer.singleShot(self.RECONCILE_DELAY_MS, self._window,
+                          self._reconcile_after_show)
 
     # ---------------------------------------------------------------- 落点（薄 Qt 层）
     @staticmethod
@@ -211,6 +171,8 @@ class QtPerPixelInputController:
         内被收敛回来。
         """
         win = self._window
+        if self._apply_region(enabled, force=force):
+            return True
         handle = win.windowHandle()
         win_id = self._handle_win_id(win, handle)
         recreated = self._applied_win_id is not None and self._applied_win_id != win_id
@@ -224,7 +186,7 @@ class QtPerPixelInputController:
             # 但属性侧（``WA_TransparentForMouseEvents``）在 macOS 同样可读
             # （纯 Qt 内存读），外部改写属性仍然走读回收敛——自记状态只替
             # 读不回的标志侧背书，不替读得回的属性侧背书。
-            if _IS_MACOS and not recreated:
+            if platform_facts.is_macos() and not recreated:
                 if (self._applied_state is not None
                         and bool(self._applied_state) == enabled
                         and bool(win.testAttribute(_TRANSPARENT_ATTR)) == enabled):
@@ -248,19 +210,130 @@ class QtPerPixelInputController:
         self._applied_state = enabled
         return True
 
-    def resume(self) -> None:
-        """隐藏后恢复（与 ``stop()`` 对称）：同步收敛一次、重开轮询表、排一次对账。
+    # ---------------------------------------------------------------- X11 输入区域（A1）
+    def _sprite_bounds(self, sprite) -> QRect | None:
+        """精灵绘制矩形（粗筛口径与 ``overlay_window.sprite_at`` 相同）。"""
+        getter = getattr(sprite, "paint_bounds", None)
+        rect = getter() if callable(getter) else getattr(sprite, "rect", None)
+        if callable(rect):
+            rect = rect()
+        if rect is None or rect.isNull() or rect.width() <= 0 or rect.height() <= 0:
+            return None
+        return rect
 
-        「显示即立刻写正确穿透态」是硬要求：显示后不能有一段时间按陈旧状态吞掉
-        点击。所以先作废缓存、同步 refresh 一次，再开表；最后排一次延迟对账兜住
-        「平台显示阶段又重建了原生窗口」（Major：X11 置顶标志的重建晚于 showEvent）。
+    def _sample_region(self) -> tuple[tuple[int, int, int, int], ...]:
+        """无 ``sprites`` 的窗口（legacy 单窗）：按窗口**自己的**逐像素判据采样。
+
+        复用 ``window._is_transparent_at``——**同一份判据**，所以区域与既有命中测试
+        不会分叉（"点得到的地方"与"画出来的地方"永远是同一个定义）。窗口是宠物
+        大小（几百像素），stride 4 下每拍几千次内存读，与 overlay 的逐精灵采样同量级。
+
+        判据缺失时按整窗可点处理：一个读不出形状的窗口多半就是不透明的小窗，此时
+        "整窗可点"与今天的行为最接近；反过来（整窗穿透）会让宠物彻底点不到。
         """
-        self._applied_win_id = None
-        self._applied_state = None
-        self.refresh()
-        self._timer.start()
-        QTimer.singleShot(self.RECONCILE_DELAY_MS, self._window,
-                          self._reconcile_after_show)
+        win = self._window
+        width, height = int(win.width()), int(win.height())
+        if width <= 0 or height <= 0:
+            return ()
+        probe = getattr(win, "_is_transparent_at", None)
+        if not callable(probe):
+            return ((0, 0, width, height),)
+        stride = input_region.DEFAULT_STRIDE
+        shape = input_region.sprite_shape(
+            lambda x, y, _probe=probe: 0 if _probe(QPoint(x, y)) else 255,
+            x=0, y=0, width=width, height=height, stride=stride)
+        return input_region.scaled_region(
+            input_region.input_region(shape), stride=stride, dx=0, dy=0)
+
+    def _shape_region(self) -> tuple[tuple[int, int, int, int], ...]:
+        """当前不透明区域（窗口局部像素坐标）：精灵逐个粗采样、并起来。
+
+        没有 ``sprites`` 的窗口（legacy 单窗 / 测试替身）见 :meth:`_sample_region`。
+        """
+        win = self._window
+        sprites = getattr(win, "sprites", None)
+        if sprites is None:
+            return self._sample_region()
+
+        stride = input_region.DEFAULT_STRIDE
+        rects: list[tuple[int, int, int, int]] = []
+        for sprite in list(sprites):
+            if not getattr(sprite, "visible", True):
+                continue
+            bounds = self._sprite_bounds(sprite)
+            if bounds is None:
+                continue
+            alpha_at = getattr(sprite, "alpha_at", None)
+            if not callable(alpha_at):
+                continue
+            # alpha_at 的坐标系是帧绘制矩形（与 overlay_window.sprite_at 同口径：
+            # 逆旋转以它为轴），所以采样前要把窗口坐标换算过去。
+            frame_rect = getattr(sprite, "rect", None)
+            frame_rect = frame_rect() if callable(frame_rect) else bounds
+            dx, dy = int(bounds.x()), int(bounds.y())
+            try:
+                shape = input_region.sprite_shape(
+                    lambda x, y, _a=alpha_at, _r=frame_rect: _a(
+                        QPoint(x - int(_r.x()), y - int(_r.y()))),
+                    x=dx, y=dy, width=int(bounds.width()),
+                    height=int(bounds.height()), stride=stride)
+            except (AttributeError, RuntimeError, ValueError):
+                # 单只精灵读不出来就跳过它：整块区域失败会让全屏变不可点。
+                continue
+            rects.extend(input_region.scaled_region(
+                input_region.input_region(shape), stride=stride, dx=dx, dy=dy))
+        return tuple(rects)
+
+    def _apply_region(self, enabled: bool, *, force: bool = False) -> bool:
+        """X11/XWayland：把目标态落成窗口**输入区域**。返回 True 表示已接管。
+
+        为什么区域比整窗开关好：命中测试在 X 服务器里做，没有"轮询还没落"的窗口期，
+        粒度也从不透明像素开始而不是整个窗口。代价是形状要采样（按
+        ``REGION_REBUILD_MS`` 节流），以及像素级边界有 ``DEFAULT_STRIDE`` 的量化。
+
+        返回 False 的两种情况，调用方会继续走整窗开关（今天的行为）：
+
+        - 不是 Linux / 已判死 / 扩展不可用——**回退是终态**，不再每拍重试；
+        - 本拍落盘失败或窗口 XID 过期——退回整窗开关**立刻**恢复安全态。
+
+        安全方向是单向的：整屏吞点击是发布阻断级问题，短暂多穿透一次只是少点一下。
+        """
+        if not platform_facts.is_linux() or self._region_unavailable:
+            return False
+
+        win = self._window
+        win_id = self._handle_win_id(win, win.windowHandle())
+        # 与整窗路径同款防御（见 ``_apply_through`` 的 ``recreated``）：平台重建原生
+        # 窗口时新 XID 上**没有**输入形状，而形状缺失 = 整窗可点 = 吞掉桌面点击。
+        # 所以句柄一变就必须真重放，不能信 ``_region_state``。
+        recreated = self._applied_win_id is not None and self._applied_win_id != win_id
+        now = time.monotonic()
+        stale = (now - self._region_built_at) * 1000.0 >= self.REGION_REBUILD_MS
+        if not force and not recreated and self._region_state == enabled:
+            # 穿透态（空区域）不随形状变化；不穿透态在节拍内沿用上一份形状。
+            if enabled or not stale:
+                return True
+
+        rects = () if enabled else self._shape_region()
+        result = platform_x11_input.apply_input_region(win_id, rects)
+        if not result.applied:
+            self._region_state = None
+            if result.reason != "window-gone":
+                # 真失败：判死，永久退回整窗开关（日志由 platform_x11_input 记一行）。
+                self._region_unavailable = True
+            return False
+
+        self._region_state = enabled
+        self._region_built_at = now
+        # 区域接管后 Qt 侧的整窗开关必须让位：属性/标志为真会把区域内的事件
+        # 也一并挡掉（那不是"穿透到桌面"，是"这只宠物点不到"）。
+        if bool(win.testAttribute(_TRANSPARENT_ATTR)):
+            win.setAttribute(_TRANSPARENT_ATTR, False)
+        handle = win.windowHandle()
+        if handle is not None and bool(handle.flags() & _TRANSPARENT_FLAG):
+            handle.setFlag(_TRANSPARENT_FLAG, False)
+        self._applied_win_id = win_id
+        return True
 
     def _reconcile_after_show(self) -> None:
         """显示完成后的强制对账：不看缓存，把当前目标态真重放一遍（见 ``_apply_through``）。
@@ -273,40 +346,7 @@ class QtPerPixelInputController:
         try:
             if not self._timer.isActive():
                 return
-            pos = QCursor.pos()
+            pos = self._cursor_pos()
             self._apply_through(self.should_click_through(pos), force=True)
         except (AttributeError, OSError, RuntimeError):
             logging.debug("显示后对账 Qt 逐像素穿透失败", exc_info=True)
-
-    def set_drag_active(self, active: bool) -> None:
-        """拖拽按下/松手时切换轮询频率。
-
-        拖拽（``_press_global`` 非 None）期间判定恒 False，每 10ms 轮询纯属空转：
-        降频到 100ms。松手后立即按光标位置重新定档（盒内 10ms / 盒外 50ms）并
-        强制刷新一次穿透态；非拖拽状态重复调用是 no-op。
-        """
-        if active:
-            if self._timer.interval() != self.DRAG_POLL_INTERVAL_MS:
-                self._timer.setInterval(self.DRAG_POLL_INTERVAL_MS)
-            return
-        if self._timer.interval() == self.NORMAL_POLL_INTERVAL_MS:
-            return
-        self._timer.setInterval(self.NORMAL_POLL_INTERVAL_MS)
-        self.refresh()
-
-    def stop(self) -> None:
-        """停表（隐藏/关闭），并清掉穿透态（``mouse_through`` 除外）。
-
-        缓存作废的理由同 Windows 侧：停表期间窗口可能被外部改写/重建，下次
-        refresh 必须重新读一遍真实状态。清穿透态是让「未显示」与「未穿透」对齐：
-        隐藏窗口留着穿透位没有意义，重新显示时由 ``resume``（同步收敛）与延迟对账
-        重新建立正确状态；用户手动穿透开关（``mouse_through``）是用户意愿，保留。
-        """
-        self._timer.stop()
-        self._applied_win_id = None
-        self._applied_state = None
-        if not bool(getattr(self._window, "mouse_through", False)):
-            try:
-                self._apply_through(False)
-            except (AttributeError, OSError, RuntimeError):
-                pass

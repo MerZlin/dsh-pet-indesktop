@@ -1,0 +1,32 @@
+<!doctype html>
+<!--
+  受控本地 HTML：**页面改版**的百度结果页形状 —— 结果容器还在，但解析器真正读的三样东西
+  里少了 `<h3>`（改版把标题换成了 `<div class="title">`）。
+
+  解析出 0 条，但**容器有 4 个**：这是「解析失败」，不是「没有结果」。把这一种报成
+  `empty` 是这一批要消掉的真实缺陷面（`H0-SOL-RULING` §4.3 第 5 条）。
+-->
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>测试查询_百度搜索</title>
+</head>
+<body>
+<div id="container">
+  <div class="result c-container" id="1" mu="https://www.example.com/a">
+    <div class="title"><a href="https://www.baidu.com/link?url=aaaa">改版后的标题节点</a></div>
+    <div class="c-abstract">摘要还在，但 h3 没了。</div>
+  </div>
+  <div class="result c-container" id="2" mu="https://www.example.com/b">
+    <div class="title"><a href="https://www.baidu.com/link?url=bbbb">改版后的标题节点</a></div>
+    <div class="c-abstract">摘要还在，但 h3 没了。</div>
+  </div>
+  <div class="result c-container" id="3" mu="https://www.example.com/c">
+    <div class="title"><a href="https://www.baidu.com/link?url=cccc">改版后的标题节点</a></div>
+  </div>
+  <div class="result-op c-container" id="4" mu="https://www.example.com/d">
+    <div class="title"><a href="https://www.baidu.com/link?url=dddd">改版后的标题节点</a></div>
+  </div>
+</div>
+</body>
+</html>

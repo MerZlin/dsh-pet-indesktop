@@ -90,9 +90,12 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from . import catalog
+from . import clip_protocol
 from . import mem_debug
 from . import perfstats
+from . import platform_facts
 from . import win_job
+from .clip_interval import IntervalPacing, IntervalState
 from .frame_cache import ByteBudgetLru
 
 logger = logging.getLogger(__name__)
@@ -1044,7 +1047,7 @@ def _meta_cache_file_lock():
         while True:
             try:
                 f.seek(0)
-                if os.name == "nt":
+                if platform_facts.is_windows():
                     import msvcrt
                     msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
                 else:
@@ -1112,7 +1115,7 @@ else:
     _IMPORT_ERROR = None
 
 
-class WebMClip(QObject):
+class WebMClip(IntervalPacing, QObject):
     """与窗口层期望的媒体播放器接口兼容的 webm 播放器。
 
     首帧预热可被**兄弟库取用**（``FIRST_FRAME_WARM_ADOPTABLE``）：同角色多宠时
@@ -1199,9 +1202,9 @@ class WebMClip(QObject):
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.setInterval(self._timer_interval())
         self._timer.timeout.connect(self._poll)
-        # 待落地的消费节拍间隔（见 _apply_interval）：运行中真变速时排到下一次
-        # timeout 落地，避免重设 QTimer 截断当拍倒计时。
-        self._pending_interval: int | None = None
+        # 待落地的消费节拍间隔（三方法见 pet/clip_interval.py 的 IntervalPacing）：
+        # 运行中真变速时排到下一次 timeout 落地，避免重设 QTimer 截断当拍倒计时。
+        self._interval_state = IntervalState()
         # 播放节拍暂停（O3）：隐藏/挂起期为 True——消费端定时器停摆（不再
         # _poll），播放位置/队列/显示图原地保留；reader 由有界帧队列背压自然
         # 停步。恢复走 resume()，从暂停处续播（绝不回第 0 帧、不重新拉进程）。
@@ -1289,6 +1292,9 @@ class WebMClip(QObject):
         self._destroyed_conn = self.destroyed.connect(
             lambda *_: WebMClip._destroyed_cleanup(self)
         )
+        # 契约自检：播放器在造出来的这一刻校验共同会话契约——任何后端改签名/
+        # 删成员都会在此带类名炸掉，而不是留到某条冷路径上静默退化。
+        clip_protocol.assert_clip(self)
 
     @staticmethod
     def _destroyed_cleanup(clip: "WebMClip") -> None:
@@ -1671,46 +1677,47 @@ class WebMClip(QObject):
         self._current_image = None
         self._current_pixmap = None
 
-    # ------------------------------------------------------------ lifecycle
-    def _apply_interval(self, interval: int) -> None:
-        """落地消费节拍间隔：同值不重设，运行中把新值排到下一次 timeout。
+    # --------------------------------------------------- 池级回收面（契约面）
+    def activity(self) -> clip_protocol.ClipActivity:
+        """播放器活动快照：``MovieLibrary.release_idle_frames`` 的唯一判据。
 
-        对运行中的 QTimer 重设 interval（``setInterval`` / ``start(ms)`` 同语义）
-        会**重开倒计时**：当拍已经走掉的时间被抹掉，下一帧被推迟最多一个整间隔。
-        飞行期 ``set_flight_anim_speed`` 每 ~4 个 tick（≈64ms）就写一次速率、每次
-        写入都跨过一个间隔档，于是帧交付被反复推迟（实机"上下飞帧数上不去"，
-        I1 真 QTimer 探针：每 64ms 写一次同值 → 2s 只交付 31 帧 vs 不写 47 帧）。
-
-        规则：目标间隔与当前一致 → 什么都不做（连 QTimer 都不碰）；真变了且帧表
-        正在运行 → 记在 ``_pending_interval``，由下一次 timeout（``_poll`` 入口）
-        落地——那一刻倒计时本来就要重开，零额外代价。帧表未运行时立即落地：
-        ``_switch()`` 在 ``movie.start()`` 之前设速率的老语义不变（否则新动画会
-        继续用默认 1x 间隔起播）。
+        三件事必须**一次取全**：它们在 GUI 线程上是同一瞬间的状态。分开问会让
+        调用方在两次读取之间看到撕裂的组合（例如排空了一个刚被 re-arm 续圈接管
+        的队列）。语义见 ``clip_protocol.ClipActivity``：在播 / reader 仍活着
+        （含圈末驻留等续圈的 reader）/ 是否软停驻留。
         """
-        interval = max(1, int(interval))
-        if interval == self._timer.interval():
-            self._pending_interval = None  # 目标已生效，撤掉排队的值
-            return
-        if self._timer.isActive():
-            self._pending_interval = interval
-            return
-        self._pending_interval = None
-        self._timer.setInterval(interval)
+        thread = self._thread
+        return clip_protocol.ClipActivity(
+            playing=self._running,
+            reader_alive=thread is not None and thread.is_alive(),
+            parked=self._soft_parked,
+        )
 
-    def _flush_pending_interval(self) -> None:
-        """把排队的间隔落地（由帧表 timeout 入口调用：倒计时刚重开，零代价）。"""
-        pending = self._pending_interval
-        if pending is None:
-            return
-        self._pending_interval = None
-        if pending != self._timer.interval():
-            self._timer.setInterval(pending)
+    def drain_buffered_frames(self) -> int:
+        """排空本代帧队列，返回释放的字节数（调用前提见 ``activity()``）。
 
-    def _set_interval_now(self, interval: int) -> None:
-        """立即落地间隔（帧表未运行 / 即将 start 的路径：没有倒计时要保）。"""
-        self._pending_interval = None
-        self._timer.setInterval(max(1, int(interval)))
+        队列只被本 clip 自己的 QTimer(_poll) 消费，且 ``start()`` 每次都重建
+        ``_queue``——停播且 reader 已退出时，队列里的帧物理上不可能再被读到，
+        下一次播放拿到的是全新队列。半销毁对象按"能拿多少算多少"处理：绝不把
+        异常抛给池级回收（一个坏 clip 不许拖垮整池）。
+        """
+        handle = self._queue
+        freed = 0
+        while True:
+            try:
+                item = handle.get_nowait()
+            except queue.Empty:
+                return freed
+            except Exception:
+                return freed  # 半销毁对象：能从队列里拿多少算多少
+            if item is None:
+                continue  # 圈末结束标记本身不占像素
+            try:
+                freed += len(item[0])
+            except Exception:
+                continue
 
+    # ------------------------------------------------------------ lifecycle
     def set_playback_speed(self, speed: float) -> None:
         self.playback_speed = max(0.1, float(speed))
         # _switch() 在 movie.start() 之前设置速率 → 未运行时必须立即落地，
@@ -1941,6 +1948,20 @@ class WebMClip(QObject):
         if self._park_loop_reader_if_natural_end():
             return
         self._hard_stop()
+
+    def clear_park(self) -> None:
+        """清除圈末软停驻留：下一次 ``start()`` 走 fresh start（不从圈边界续圈）。
+
+        契约见 ``clip_protocol.ParkClearable``。窗口切动画 / 原地重播要求"从头
+        播"，而 ``stop()`` 可能把本 clip 停在圈末驻留（见
+        ``_park_loop_reader_if_natural_end``）——驻留标记是本播放器的实现选择，
+        清除它因此也必须由本类给出明确入口，不能由窗口按字段名直接写。
+
+        只清驻留标记（与旧窗口直接写 ``_soft_parked = False`` 逐位等价）：reader
+        与 ffmpeg 此刻仍在圈边界驻留，``start()`` 会看到"非驻留"并走正常启动
+        路径（换代/新队列/重新拉起），驻留的旧 reader 由退役池按既有语义收尾。
+        """
+        self._soft_parked = False
 
     def _park_loop_reader_if_natural_end(self) -> bool:
         """圈末自然结束的软停：停消费节拍、保留循环 reader 与 ffmpeg 进程。
@@ -2894,9 +2915,9 @@ class WebMClip(QObject):
         if not got:
             logger.info('webm 圈边界宽限期满未续圈，reader 退出: %s', self.path)
             # 复审 P2-1：复位软停驻留标记——reader 退出后 clip 处于
-            # 「_running=False, _soft_parked=True」的死而未僵状态，hub 的
-            # 发布者存活判定会对死发布者说谎（reader 写、GUI 读，GIL 原子
-            # bool，与 _reader_parked 同构）。
+            # 「不在播但驻留位仍真」的死而未僵状态，hub 的发布者存活判定
+            # （``activity().parked``）会对死发布者说谎（reader 写、GUI 读，
+            # GIL 原子 bool，与 _reader_parked 同构）。
             self._soft_parked = False
             return False
         self._loop_gate.clear()
@@ -3030,7 +3051,7 @@ class WebMClip(QObject):
             if self._first_frame_lock.acquire(blocking=False):
                 try:
                     # 私有深拷贝入缓存：首帧缓存与显示槽之间不共享别名
-                    # （2026-09-22 崩溃消融实验，与 window.py:2089 同批）。
+                    # （2026-09-22 崩溃消融实验，与 ``window.py::PetWindow._rebuild_frame`` 同批）。
                     victims = self._store_first_frame(self._current_image.copy())
                 finally:
                     self._first_frame_lock.release()

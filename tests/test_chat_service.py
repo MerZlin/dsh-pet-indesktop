@@ -77,6 +77,51 @@ def test_concurrent_send_keeps_both_workers_in_set_and_cancels_old():
     assert len(service._workers) == 0
 
 
+def test_invalidated_request_never_broadcasts_or_extracts_memory():
+    app = _get_qapp()
+    service = ChatService(provider=FastFakeProvider())
+    cfg = ProviderConfig(provider_id="test", name="test", base_url="http://invalid", model="test")
+    cfg.memory_extract_text = "sentinel"
+    broadcasts = []
+    extracts = []
+    on_finished = lambda text: broadcasts.append(text)
+    service.register_global_finished(on_finished)
+    service.memory_extract_hook = lambda *args: extracts.append(args)
+    rid = service.send([], cfg, request_id="obsolete", request_acceptance=lambda _rid: True)
+    service.invalidate_current_request()
+    service._request_acceptance = lambda _rid: False
+    service._finished(rid, "late answer")
+
+    assert not broadcasts
+    assert not extracts
+    service.unregister_global_finished(on_finished)
+
+
+def test_listener_invalidation_preserves_accepted_completion():
+    _get_qapp()
+    service = ChatService(provider=FastFakeProvider())
+    cfg = ProviderConfig(provider_id="test", name="test", base_url="http://invalid", model="test")
+    cfg.memory_extract_text = "sentinel"
+    events = []
+    first = lambda text: (events.append(("listener-a", text)), service.invalidate_current_request())
+    second = lambda text: events.append(("listener-b", text))
+    service.register_global_finished(first)
+    service.register_global_finished(second)
+    rid = service.send(
+        [], cfg, request_id="role-switch",
+        request_acceptance=lambda _rid: True,
+        memory_extract_hook=lambda *args: events.append(("memory", args[1])),
+    )
+    service._finished(rid, "late answer")
+    assert service.accept_finished(rid)
+    service.unregister_global_finished(first)
+    service.unregister_global_finished(second)
+
+    assert events == [("memory", "late answer"), ("listener-a", "late answer"), ("listener-b", "late answer")]
+    service.shutdown()
+    QApplication.instance().processEvents()
+
+
 def test_worker_finished_removes_from_workers_set():
     app = _get_qapp()
     service = ChatService(provider=FastFakeProvider())
@@ -238,7 +283,8 @@ def test_provider_cancel_closes_blocking_response(monkeypatch):
     循环——阻塞 read 被 cancel_response 的 response.close() 解除，stream 循环退出。
 
     旧版全程未触被测对象（provider 构造即丢弃、断言的是测试自己调的 close）；
-    新版只在网络边界打桩（urllib.urlopen），生产 provider 的 stream 循环全真。
+    新版只在网络边界打桩（`http_util.dial`：模型主链路的唯一连接出口），
+    生产 provider 的 stream 循环全真。
     """
     from pet.chat import providers
     from pet.chat.providers import OpenAICompatibleProvider
@@ -262,7 +308,7 @@ def test_provider_cancel_closes_blocking_response(monkeypatch):
 
     fake_resp = BlockingFakeResponse()
     monkeypatch.setattr(
-        providers.urllib.request, "urlopen", lambda req, *a, **k: fake_resp
+        providers.http_util, "dial", lambda req, *a, **k: fake_resp
     )
 
     app = _get_qapp()

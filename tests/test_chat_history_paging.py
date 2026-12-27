@@ -176,7 +176,7 @@ def test_streaming_appends_at_bottom_regardless_of_paging(tmp_path):
         hidden_before = win._hidden_count
 
         win._bubble = win._add("assistant", "")
-        win._active_request_id = "req-1"
+        win._controller.active_request_id = "req-1"
         win._text = ""
         win._pending_output = ""
         win._started("req-1")
@@ -332,12 +332,12 @@ def test_delete_session_dialog_is_disposed(tmp_path, monkeypatch):
     """DeleteConversationDialog exec() 结束后必须 deleteLater（实测每次删除
     泄漏一个隐藏顶层窗）。"""
     _app()
-    from pet.chat import widgets as modern
+    from pet.chat import delete_confirm
 
     win, _session = _modern_window(tmp_path)
     try:
         created = []
-        real_dialog = modern.DeleteConversationDialog
+        real_dialog = delete_confirm.DeleteConversationDialog
 
         class SpyDialog(real_dialog):
             def __init__(self, *args, **kwargs):
@@ -345,9 +345,9 @@ def test_delete_session_dialog_is_disposed(tmp_path, monkeypatch):
                 created.append(self)
 
             def exec(self):
-                return modern.QDialog.DialogCode.Rejected  # 用户取消：不真删会话
+                return delete_confirm.QDialog.DialogCode.Rejected  # 用户取消：不真删会话
 
-        monkeypatch.setattr(modern, "DeleteConversationDialog", SpyDialog)
+        monkeypatch.setattr(delete_confirm, "DeleteConversationDialog", SpyDialog)
         assert win._delete_sessions((win.session.session_id,)) is False
         assert created, "对话框未被构造"
         # 取消路径也必须 dispose（exec 之后 deleteLater）；DeferredDelete 只在

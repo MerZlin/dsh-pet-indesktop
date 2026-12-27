@@ -1,0 +1,30 @@
+# 待办提醒模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# 菜单 todo_panel（pet/context_menus/registry.py）；条目不落配置，在
+# todo_items-<slot>.json。可选增强 voice：到点语音播报缺了只是不出声。
+schema_version = 1
+
+[module]
+id = "todo"
+name = "待办提醒"
+desc = "到点提醒待办事项，可提前几分钟通知并语音播报。"
+category = "生活"
+batch = 1
+entry = "pet.todo"
+
+search_aliases = ["待办", "提醒", "任务", "todo", "reminder"]
+requires = []
+optional_deps = ["voice"]
+menu_action_ids = ["todo_panel"]
+config_keys = [
+    "todo_reminder_enabled",
+    "todo_reminder_lead_minutes",
+    "todo_reminder_speak",
+]
+needs_network = false
+needs_paid = false
+needs_external_process = false
+entry_names = ["「待办提醒」面板与到点通知"]

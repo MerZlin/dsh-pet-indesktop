@@ -19,7 +19,7 @@
 
 在桌宠头顶气泡里显示当前播放歌曲的歌词，随播放进度滚动。
 
-### `pet/now_playing.py`（新增，284 行）
+### `pet/music/now_playing.py`（新增，284 行）
 
 用 Windows SMTC（`winrt-Windows.Media.Control`）读曲目与进度，并提供播放控制。
 

@@ -2,7 +2,7 @@
 """待办提醒：纯逻辑决策 + 条目存储 + GUI 线程调度服务。
 
 模块顶部为纯函数与纯文件 IO（零 Qt），可在无 Qt 环境导入测试；
-TodoReminderService 在 __init__ 内惰性导入 Qt（同 pet/proactive.py 约定），
+TodoReminderService 在 __init__ 内惰性导入 Qt（同 pet/proactive/__init__.py 约定），
 QTimer 全程运行在 GUI 线程，无跨线程对象。
 
 条目持久化在独立文件 todo_items[-<instance_id>].json（config.dir 下），
@@ -330,6 +330,10 @@ class TodoReminderService:
         self._items: list[dict] = []
         self._prefs: dict = {"enabled": True, "lead_minutes": 0}
         self._notify_enabled = True
+        #: 「条目/启用状态被用户改了」的通知口（可调用对象或 None）。**由装配方注入**：
+        #: 调度器接管待办 tick 时靠它重算下一次唤醒。本族不 import 调度器——它只知道
+        #: "我变了，叫一声"，谁在跑表是别人的事（进程序见 `set_change_notify`）。
+        self._change_notify = None
         self._timer = QTimer()
         self._timer.setInterval(self.TICK_INTERVAL_MS)
         self._timer.timeout.connect(self._on_tick)
@@ -338,10 +342,28 @@ class TodoReminderService:
         self.apply_config()
         # 启动即推进一次：登录自启等场景下宽限窗内的提醒不必等首个 30s tick
         self._on_tick()
+        # Personal Agent v3 §2.10-D1：调度器在场时由它驱动本服务的 tick（单一内核），
+        # 本服务不再自己跑 30s 表。接入失败/被回退时**保留旧行为**逐位不变。
+        attach = getattr(self._app, "attach_todo_tick_source", None)
+        if callable(attach):
+            try:
+                if attach(self):
+                    return
+            except Exception:
+                logger.exception("待办接入调度器失败（回退为独立 30s tick）")
         self._timer.start()
 
     def stop(self) -> None:
         self._timer.stop()
+
+    def start_own_tick(self) -> None:
+        """回退路径：起本服务自己的 30s 表（调度器接管失败/被关闭时用）。
+
+        v3 D1 的接管是单向的：调度器在场时本服务不跑表；它停下时必须有人把表交还回来，
+        否则提醒会静默停掉——"没人 tick"是比"两套都跑"更糟的失效模式。
+        """
+        if not self._timer.isActive():
+            self._timer.start()
 
     def apply_config(self) -> None:
         """重读偏好与条目（设置保存、面板保存后调用）。"""
@@ -365,18 +387,47 @@ class TodoReminderService:
         """当前条目（面板打开时以服务内副本为准，保存路径仍走 store）。"""
         return list(self._items)
 
-    def set_items(self, items: list[dict], *, save: bool = True) -> bool:
+    def set_change_notify(self, hook) -> None:
+        """注入/清除「条目被用户改了」的通知口（`callable` 或 ``None``）。
+
+        **为什么必须存在**：接管之后待办自己的 30s 表已经停了，下一次唤醒由调度器按
+        候选排。空态接管（一条条目都没有 / 没有未来候选）成功时候选集为空 ⇒ 表停；
+        用户随后新增一条未来待办，若没人通知重排，表就一直停着——保存成功、界面显示
+        "下一条"，到点什么都不响。判据只有本族有（"条目变了"），所以通知口由本族提供、
+        由装配方（`pet.scheduler.todo_adapter.TodoSource`）注入，方向仍是待办 → 无依赖。
+        """
+        self._change_notify = hook if callable(hook) else None
+
+    def _notify_items_changed(self) -> None:
+        """叫一声"条目变了"；通知口出错不许影响保存结论（保存已经落盘了）。"""
+        hook = self._change_notify
+        if not callable(hook):
+            return
+        try:
+            hook()
+        except Exception:  # noqa: BLE001 - 通知失败只少一次重排，不许炸掉面板保存
+            logger.exception("待办条目变更通知失败（本次没有重排唤醒）")
+
+    def set_items(self, items: list[dict], *, save: bool = True,
+                  notify: bool = True) -> bool:
         """面板保存入口：整体替换条目并立即落盘。返回是否成功落盘。
 
         **落盘成功才提交内存态**（失败返回 False，内存保持原样）：``_items`` 是
         提醒调度的真值源，留一份"没落盘却被当成已保存"的副本会出两层问题——提醒
         会为下次重读就消失的条目按时冒泡，且面板仍停在新建态（编辑器不关），用户
         再点一次保存就往内存里追加第二条。调用方（面板）据返回值保住草稿并提示。
+
+        ``notify`` 只对**用户可见变化**（新增/编辑/停用/删除/清空）为真：提交之后叫
+        一声，让当前 tick 宿主重算下一次唤醒。调度器自己 tick 时的盖戳写回
+        （`TodoSource.tick` → 这里）**不是**用户可见变化，必须传 ``False``——否则
+        「通知 → 重排 → tick → 盖戳 → 通知」就是一条自我递归。
         """
         cleaned = clean_todo_items(items)
         if save and not self._store.save(cleaned):
             return False
         self._items = cleaned
+        if notify:
+            self._notify_items_changed()
         return True
 
     def store_path(self):

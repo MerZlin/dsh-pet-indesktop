@@ -74,3 +74,22 @@ def test_listed_frames_is_none_and_type_safe(tmp_path):
     kept = FrameSeqClip([], name=None)          # 完全不带 _frames 属性
     assert kept.name is None
     assert _listed() - before == 0
+
+
+def test_gc_census_preserves_the_callers_gc_state():
+    """普查期间暂停自动 GC（避免别的线程的 COM 包装器析构落到当前线程），事后原样恢复。"""
+    import gc
+
+    was_enabled = gc.isenabled()
+    try:
+        gc.enable()
+        _listed()
+        assert gc.isenabled() is True
+        gc.disable()
+        _listed()
+        assert gc.isenabled() is False
+    finally:
+        if was_enabled:
+            gc.enable()
+        else:
+            gc.disable()

@@ -73,7 +73,7 @@ def read_counters() -> tuple[float, float] | None:
     """累计 (收字节, 发字节)；psutil 不可用时返回 None（槽显示空值，不抛）。
 
     延迟 import + 兜底：psutil 缺失 / 版本不含 net_io_counters 时，网络槽降级为
-    "读不到计数器"而不是让桌宠启动失败（同 ``pet/now_playing.py`` 的既有口径）。
+    "读不到计数器"而不是让桌宠启动失败（同 ``pet/music/now_playing.py`` 的既有口径）。
     """
     try:
         import psutil

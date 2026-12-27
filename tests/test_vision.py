@@ -181,6 +181,7 @@ def test_look_worker_receives_snapshot_and_does_not_mutate_shared_config(monkeyp
     from pet.chat.models import ProviderConfig, ChatSettings
     from pet.window import PetWindow
     from pet.config import Config
+    from pet.assistant import offthread
     from types import SimpleNamespace
 
     shared_provider = ProviderConfig.from_dict("test-p", {
@@ -199,6 +200,10 @@ def test_look_worker_receives_snapshot_and_does_not_mutate_shared_config(monkeyp
     )
     win._last_look_ts = 0.0
     win._look_busy = False
+    # 投递口是首次识屏时懒建的（`_look_port_for_use`，无 Chat 的构建里不导入
+    # `pet.assistant`）；本用例绕开构造（`__new__`），就手动钉一个，
+    # 好让 worker 的实参能被完整核对。
+    win._look_port = offthread.ResultPort()
     bubbles = []
     win.show_bubble = lambda msg, *a, **k: bubbles.append(msg)
     threads = []
@@ -208,12 +213,15 @@ def test_look_worker_receives_snapshot_and_does_not_mutate_shared_config(monkeyp
 
     assert len(threads) == 1
     passed_args = threads[0]["args"]
-    passed_provider, passed_system_prompt, passed_pet_name = passed_args
+    passed_provider, passed_system_prompt, passed_pet_name, passed_post = passed_args
     # 传递给 worker 的 provider 是快照，含有已解析的 key
     assert passed_provider.api_key == "sk-resolved-secret"
     assert passed_provider is not shared_provider
     # 自我识别提示用别名解析后的角色名
     assert passed_pet_name == "小鲸鱼"
+    # 第四件是投递口（记号句柄），不是窗口的任何绑定方法：worker 帧里不许有控件
+    assert callable(passed_post)
+    assert getattr(passed_post, "__self__", None) is not win
     # 共享对象未被污染改写
     assert shared_provider.api_key == "unresolved_or_empty"
 
@@ -279,4 +287,38 @@ def test_post_vision_messages_keeps_the_endpoint_and_key_discipline(monkeypatch)
         vision.post_vision_messages(messages, bare)
     assert "独立视觉服务未配置 API Key" in str(exc_info.value)
     assert captured == {}, "视觉 Key 缺失时绝不应发起请求（聊天 Key 不得外发）"
+
+
+def test_foreground_app_info_hides_own_process(monkeypatch):
+    """issue #369 P1：前台就是本进程时，不把自家窗口标题喂给视觉模型。
+
+    这时标题可能是用户刚输入的私人对话；而且"桌宠看见了自己"本身没有信息量。
+    """
+    import os
+
+    from pet import desktop_facts
+
+    monkeypatch.setattr(desktop_facts, "foreground_window_info", lambda: {
+        "pid": os.getpid(), "process": "python.exe", "title": "肥鱼助手 · 我的私人对话",
+        "hwnd": 1, "rect": (0, 0, 10, 10),
+    })
+    assert desktop_facts.foreground_app_info() == ""
+
+
+def test_foreground_app_info_keeps_other_process(monkeypatch):
+    """别的进程仍按原格式返回；拿不到 pid 的旧探针也不因本判据被吃掉。"""
+    import os
+
+    from pet import desktop_facts
+
+    monkeypatch.setattr(desktop_facts, "foreground_window_info", lambda: {
+        "pid": os.getpid() + 1, "process": "notepad.exe", "title": "笔记.txt",
+        "hwnd": 2, "rect": (0, 0, 10, 10),
+    })
+    assert desktop_facts.foreground_app_info() == "notepad.exe | 笔记.txt"
+
+    monkeypatch.setattr(desktop_facts, "foreground_window_info", lambda: {
+        "process": "legacy.exe", "title": "旧探针", "hwnd": 3, "rect": (0, 0, 1, 1),
+    })
+    assert desktop_facts.foreground_app_info() == "legacy.exe | 旧探针"
 

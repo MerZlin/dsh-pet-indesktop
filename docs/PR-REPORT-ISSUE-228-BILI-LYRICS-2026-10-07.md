@@ -75,7 +75,7 @@
 |---|---|---|
 | `pet/music_title.py`（新） | +398 / −0 | 纯函数**零 Qt**。`clean_web_title()`（站点后缀 / UP主段 / 噪声标签 / 书名号歌名 / 歌手就近段 / 不猜 haystack / 误伤退回）+ `parse_foobar_title()`（titleformat→正则：`%title%` / `%artist%` 取名、其它占位符通配、`[...]`→`(?:...)?`、`''` 字面量、`$if(...)` 按字面处理→匹配不上退回不猜）+ **空闲启发式**（标题只剩程序名/占位符即判「无曲目」；**分辨不出暂停**，见第七节）。已加入 `test_architecture` 的「纯逻辑模块零 Qt」名单。 |
 | `pet/foobar_playing.py`（新） | +166 / −0 | 进程检测（psutil，**2s TTL 缓存**）+ 窗口标题枚举（Win32 `EnumWindows`，只认 `GetWindow(hwnd, GW_OWNER)==0` 的可见顶层窗口——滤掉「参数选项」这类从属对话框，免得把 "Preferences" 当歌名；多条时取最长）+ `read_track()`。 |
-| `pet/now_playing.py` | +76 / −4 | 新增 `_read_foobar_playback()`；`_read_async` 在 `snapshot is None or not snapshot.playing` 时**才**问 foobar（SMTC 在播时一次都不问）；新增 `is_foobar_source()` 供调用方判断「别拿它覆盖 SMTC 跟踪位」；`get_now_playing()` 新增两个 **keyword-only** 参数（默认关，向后兼容）。 |
+| `pet/music/now_playing.py` | +76 / −4 | 新增 `_read_foobar_playback()`；`_read_async` 在 `snapshot is None or not snapshot.playing` 时**才**问 foobar（SMTC 在播时一次都不问）；新增 `is_foobar_source()` 供调用方判断「别拿它覆盖 SMTC 跟踪位」；`get_now_playing()` 新增两个 **keyword-only** 参数（默认关，向后兼容）。 |
 | `pet/music_lyric_controller.py` | +56 / −3 | `_foobar_lyrics_enabled()` / `_foobar_title_format()`（脏值按关/自动）；`_lyric_query()`（**只有浏览器才洗标题**）；`_sample_loop` 把两个键带给 `now_playing`；`_on_playback_ready` 里 `if not now_playing.is_foobar_source(app_id)` 才更新 `_tracked_app_id`。 |
 | `pet/config.py` | +26 / −0 | 两键四处登记（默认值 dict ＋ reload 白名单 ＋ `_normalize_pet_settings` ＋ `set()` 归一化名单）：布尔走 `_bool_or_default`（防 `"false"` 被 `bool()` 误开），格式串非字符串回落 `""` 并截到 **120 字**。 |
 | `pet/settings_pet_controls.py` | +16 / −0 | **Windows 才建** `foobar_lyrics_check` + `foobar_title_format_edit`（`setMaxLength(120)`），与 `music_browser_media_check` 同处、同平台条件。 |
@@ -230,7 +230,7 @@ $ fetch_lyrics(*clean_web_title(...))           → 44 行 / 87 行
 - **foobar 播放状态分辨不了（本路线的固有局限）**：窗口标题里**没有播放状态**，`parse_foobar_title`
   只能靠**启发式**——标题退回程序名（`_IDLE_RE`）或解析不出歌名时返回 `None`（"无曲目"）。
   因此**暂停是分辨不出来的**：暂停时标题仍是上一首 ⇒ **没在播时可能继续显示上一首**
-  （`now_playing.py:386-397` 已写明这条口径，配置键默认关、设置页文案也如实写了）。
+  （`music/now_playing.py:386-397` 已写明这条口径，配置键默认关、设置页文案也如实写了）。
   这正是本批推荐 **b 路线（装 `foo_mediacontrol` 走 SMTC）** 的原因——SMTC 给的是结构化
   播放状态，那条路没有这个局限。真机无 foobar 可验，见下。
 - **平台闸门**：非 Windows 不出现 foobar 设置行（`foobar_lyrics_supported()` 门）。
@@ -304,7 +304,7 @@ ImportError: cannot import name 'music_title'        # 红（模块尚不存在�
    时判「无曲目」。因此**暂停分辨不出来**（标题仍是上一首），**没在播时可能继续显示上一首**；
    某些配置下停止后标题也保留上一首，同样会误判为在播。这是选 a 路线的代价，也正是本批
    推荐 **b 路线（装 `foo_mediacontrol` 走 SMTC）** 的原因（SMTC 给结构化播放状态，无此局限）。
-   `now_playing.py:386-397` 与设置页文案都已如实写明。
+   `music/now_playing.py:386-397` 与设置页文案都已如实写明。
 3. **歌词气泡本体未拍到照**（真机只确认了日志取词成功 + 唱歌动画），见第五节。
 4. **气泡标题仍显示原始网页标题**（如 `我在唱《【4K修复】周杰伦 - 晴天MV…》`），取词才用
    清洗后的查询词——按「任务一 = 取词前处理」的口径刻意没改。是否也显示清洗后的歌名是

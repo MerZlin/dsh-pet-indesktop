@@ -194,7 +194,7 @@ class _Sprite:
 def _deliver_deletes(*objects) -> None:
     """逐对象定向派发 DeferredDelete（对象已销毁时静默跳过）。
 
-    仓库纪律（`tests/conftest.py:223-229`）：本仓**禁用**共享 QApplication 的全局
+    仓库纪律（`tests/conftest.py::_clear_click_sound_pool`）：本仓**禁用**共享 QApplication 的全局
     `processEvents()` 与进程级 `sendPostedEvents`——全局冲刷会把其他测试遗留的
     排队事件派发到已销毁对象上，是全量套件偶发 access violation 的既定机制。
     """
@@ -370,7 +370,7 @@ def test_drag_start_forces_immediate_bubble_sync(tmp_path):
 
 
 def test_release_forces_immediate_final_sync(tmp_path):
-    """松手终位立即同步（旧 window.py:3401）——不等 tick、不等节流补发。"""
+    """松手终位立即同步（legacy ``window.py``）——不等 tick、不等节流补发。"""
     shell, follower = _drag_env(tmp_path)
     sprite, overlay = shell.sprite, shell.overlay
     try:
@@ -410,7 +410,7 @@ def test_click_without_drag_does_not_force_sync(tmp_path):
 
 # ---------------------------------------------------------------- P2：缩放重排 / 锚点刷新
 def test_reflow_passes_new_pet_scale(tmp_path):
-    """可见气泡在缩放变更后按**新** pet_scale 重排（旧 window.py:1000-1004）。
+    """可见气泡在缩放变更后按**新** pet_scale 重排（legacy ``window.py``）。
 
     调用点在壳层/菜单侧：``sprite_menu_facade`` 改大小（经
     ``overlay_shell.on_sprite_scale_changed``）、``overlay_shell.switch_character``

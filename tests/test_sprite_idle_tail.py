@@ -16,7 +16,7 @@ duration``）先于圈末到达，此刻 ``_natural_end_pending=False``、
 两者都由宽限兜底。等到的是真正的圈末，随之而来的同 clip 重绑就落在软停 +
 re-arm 上（``stop()`` 的两道判据都真），既不杀进程也不截尾巴帧。
 
-证据链（``_process_frame`` 与 ``_loop_boundary``，webm_clip.py:2626-2629 /
+证据链（``_process_frame`` 与 ``_loop_boundary``，``webm_clip.py::WebMClip._process_frame`` / ``::WebMClip._loop_boundary`` /
 2407-2488）：末帧交付即置 ``_natural_end_pending``，reader 在标记入队后置
 ``_reader_parked`` 驻留等续圈（宽限 1.0s）——两者在「末帧已交付 + 一个帧间隔的
 finished 登记」那一刻都已成立，缺的只是把换绑推迟到那一刻。
@@ -165,6 +165,14 @@ class _Playback(QObject):
         signal = getattr(self, "finished", None)
         if signal is not None:
             signal.emit()
+
+    def jumpToFrame(self, _index):
+        """ClipProtocol 核心成员：替身不做真实跳帧，接受即成功。"""
+        return True
+
+    def set_playback_speed(self, speed):
+        """ClipProtocol 核心成员：记下倍率，替身不改变帧交付节拍。"""
+        self.playback_speed = float(speed)
 
 
 class ParkClip(_Playback):

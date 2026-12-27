@@ -9,13 +9,17 @@
 
 1. 微软会**下架音色**。老清单里 31 款有 10 款已经查不到（晓涵/晓辰/晓梦/晓墨/晓秋/
    晓睿/晓双/晓萱/晓颜/晓悠），配上它们只会得到 ``NoAudioReceived``——用户看到的是
-   「声音没了」，不是「音色不存在」。对策：``preflight()`` 拿**在线音色表**校验，
-   下线的自动换默认音色并给出说明；``synth()`` 里再兜一次底。
+   「声音没了」，不是「音色不存在」。对策：``preflight()`` 把音色分成**可用 / 已知
+   不可用 / 未知**三态（见该方法文档）——「已知不可用」换默认音色并给出说明，
+   「未知」保留用户设定（issue #450：ja-JP 这类清单外但真实可用的音色曾被当成已下架
+   静默换成晓晓）；``synth()`` 里再兜一次底。
 2. **连发请求会偶发** ``NoAudioReceived``（实测 en-US 那批间隔 6 秒重试全部成功，
    连发则整批失败）。对策：``synth()`` 内置重试 + 间隔，且主音色反复失败时退到默认音色。
 
 在线音色表通过 ``refresh_voice_list()`` 拉取并缓存（TTL ``VOICE_LIST_TTL_S``）；
 **它只允许在后台合成线程里调用**——``preflight()`` 跑在 GUI 线程，只看缓存/内置清单。
+缓存过期（超过 TTL）之后那份表**不再拥有判据权**：``live_voice_list()`` 一律返回
+``None``（未知），否则半天前的快照会把微软**刚上线**的音色判成已下架。
 
 失败诊断跟合成本体一起落在这里（``pet/tts_diagnostics``）：对用户只给分类后的人话，
 细节进日志，且**两边都不回显签名 URL、令牌与代理凭据**——provider 是本后端唯一的
@@ -48,7 +52,10 @@ MISSING_MESSAGE = missing_dependency_hint()
 #: 合成失败时的重试次数与间隔（避开连发限流；实测间隔重试能救回偶发的 NoAudioReceived）
 EDGE_RETRY_TIMES = 2
 EDGE_RETRY_DELAY_S = 1.5
-#: 在线音色表缓存时长
+#: 在线音色表缓存时长。它同时是**两件事**的时限，不是只有一件：①多久去重拉一次
+#: （``refresh_voice_list()`` 复用缓存）；②**多久之后这份表不再拥有判据权**
+#: （``live_voice_list()`` 过期即算未知）。两条判据共用同一个常数，否则会出现
+#: 「缓存还热、判据已过期」或反之，而那正是 issue #450 第二半的形态。
 VOICE_LIST_TTL_S = 6 * 3600
 
 
@@ -213,24 +220,67 @@ def bundled_voices() -> frozenset[str]:
 
 
 def known_voices() -> frozenset[str]:
-    """当前可用于校验的音色集合：有在线缓存就用在线表，否则退回内置表。
+    """当前可用于「认识这个音色吗」判定的集合：**有效的**在线表在手就用它，否则退回内置表。
+
+    它**只回答"熟不熟悉"**：不熟悉既不等于已下架，也不等于可用——那两件事由
+    ``preflight()`` 结合 ``live_voice_list()`` / ``DEPRECATED_VOICE_LABELS`` 判。
 
     **不联网**，可以放心在 GUI 线程（preflight）里调。
     """
+    live = live_voice_list()
+    return live if live is not None else _bundled_voices
+
+
+def live_voice_list(*, now: float | None = None) -> frozenset[str] | None:
+    """**仍然有效**的在线音色表快照；``None`` = 手上没有可作判据的在线知识。
+
+    ``None`` 的含义要读准：**不是"音色都下架了"，而是"这件事我说不了"**。三种情形都
+    归到这里：①还没取到；②取到的是空集合（``refresh_voice_list()`` 本就不缓存空结果）；
+    ③取到了、但已经放了超过 ``VOICE_LIST_TTL_S``。
+
+    第 ③ 条是 issue #450 的第二半：微软往表里加新音色时，我们手上可能还是半天前那份，
+    拿它判「不在表里 = 已下架」会把**刚上线**的音色静默换成默认音色——和当初把 ja-JP
+    判死是同一类错。过期的表只算未知：``preflight()`` 因此保留用户设定，真失败由
+    ``synth()`` 的先试后退兜底。这条路不会救回真下线的音色：它们在
+    ``DEPRECATED_VOICE_LABELS`` 里，命中即换默认音色，与在线表新旧无关。
+
+    这条判据只有这一个出处：``known_voices()`` 的退回内置、``refresh_voice_list()`` 的
+    「要不要重拉」、``preflight()`` 的「在线表算不算权威」都读它。**不联网**，可以在
+    GUI 线程（preflight）里调。``now`` 只给用例注入时钟，产品调用点一律省略。
+    """
+    clock = time.time() if now is None else float(now)
     with _voice_lock:
-        return _live_voices if _live_voices else _bundled_voices
+        live, fetched_at = _live_voices, _live_fetched_at
+    if not live:
+        return None
+    if clock - fetched_at >= VOICE_LIST_TTL_S:
+        return None
+    return live
+
+
+def _store_live_voices(voices) -> None:
+    """记住一份在线音色表，连同它的取回时刻（**落表**的唯一写入点；清空见
+    ``reset_voice_cache()``）。
+
+    两个字段必须一起写：只写表不写时刻，下一次读取会把它当成年深日久的旧表而丢掉
+    （issue #450 第二半判的就是"多久以前的表不算数"）。
+    """
+    global _live_voices, _live_fetched_at
+    with _voice_lock:
+        _live_voices = frozenset(voices)
+        _live_fetched_at = time.time()
 
 
 def refresh_voice_list(*, force: bool = False, timeout: float = 10.0) -> frozenset[str] | None:
     """拉一次微软在线音色表并缓存（**会联网**，只该在后台合成线程里调）。
 
-    失败/超时返回 ``None`` 并保留旧缓存（联网失败不该让报时跟着失败）。
+    失败/超时返回 ``None`` 并保留旧缓存（联网失败不该让报时跟着失败）——那份旧缓存在
+    ``VOICE_LIST_TTL_S`` 之后自然失效，不会再以"权威"的身份出现在 ``preflight()`` 里。
     """
-    global _live_voices, _live_fetched_at
-    now = time.time()
-    with _voice_lock:
-        if not force and _live_voices and now - _live_fetched_at < VOICE_LIST_TTL_S:
-            return _live_voices
+    if not force:
+        cached = live_voice_list()
+        if cached is not None:
+            return cached
     proxy = resolve_proxy()
     try:
         import edge_tts
@@ -245,9 +295,7 @@ def refresh_voice_list(*, force: bool = False, timeout: float = 10.0) -> frozens
         return None
     if not voices:
         return None
-    with _voice_lock:
-        _live_voices = voices
-        _live_fetched_at = now
+    _store_live_voices(voices)
     return voices
 
 
@@ -315,19 +363,41 @@ class EdgeTtsProvider(TtsProvider):
         return "" if edge_tts_available() else AVAILABILITY_CODE
 
     def preflight(self, values: dict) -> tuple[dict, str]:
-        """配置音色不在（缓存/内置）音色表里时换成默认音色，并给出面向用户的说明。
+        """音色分三态：可用原样返回、已知不可用换默认、未知保留用户设定。
 
-        跑在 GUI 线程：只看缓存/内置清单，**不联网**。真正的兜底在 ``synth()``。
+        「不在我们认识的那份清单里」**不等于**「微软下架了」（issue #450）：开机首次
+        报时发生在任何合成之前，那一刻在线音色表必然还没取到，内置清单是唯一的知识。
+        拿它当权威会把 ja-JP 这类清单外但真实可用的音色静默换成默认音色，还给出
+        错误归因。所以判据分三档：
+
+        - **可用**：``known_voices()`` 认识它（有效的在线表在手时以在线表为准，否则内置表）；
+        - **已知不可用**：有效的在线表在手且不含它，或它在我们维护的
+          ``DEPRECATED_VOICE_LABELS`` 里——换成默认音色并说明，与旧行为一致；
+        - **未知**：以上都不是（典型：在线表还没取到、或手上那份已经过期，且音色也不在
+          内置清单里）——保留用户的选择，只如实说"还没确认，真失败会兜底"。
+
+        跑在 GUI 线程：只读缓存，**不联网**。真正的兜底在 ``synth()``（先试用户选的
+        音色，失败再退默认音色）。
         """
         voice = clean_voice(values.get("voice"))
-        if edge_tts_available() and voice not in known_voices():
+        if not edge_tts_available() or voice in known_voices():
+            return values, ""
+        # 「在线表在手」= 有效期内（``live_voice_list()`` 自己判过期）。过期只算未知，
+        # 但下线名单是硬知识、与表的新旧无关，所以它单独成一条 or 分支。
+        if live_voice_list() is not None or voice in DEPRECATED_VOICE_LABELS:
             note = (
                 f"音色「{voice_label(voice)}」已不在微软在线音色表里（多半被下架了），"
                 f"本次改用默认音色「{voice_label(DEFAULT_VOICE)}」；"
                 "可在 设置 → 语音 → 语音报时 → 音色 里换一个可用的。"
             )
             return {**values, "voice": DEFAULT_VOICE}, note
-        return values, ""
+        note = (
+            f"暂时没能确认音色「{voice_label(voice)}」是否仍可用"
+            f"（手上的微软在线音色表还没取到或已过期），"
+            f"本次先按你的设定继续；万一合成失败会自动改用默认音色"
+            f"「{voice_label(DEFAULT_VOICE)}」。"
+        )
+        return values, note
 
     def synth(self, text: str, plan: dict, out_path) -> None:
         # 惰性导入：只在真的要合成的后台线程里付这笔 import 成本。
@@ -336,7 +406,8 @@ class EdgeTtsProvider(TtsProvider):
         except Exception as exc:  # noqa: BLE001 —— 统一转成「不可用」信号
             raise TtsUnavailable(AVAILABILITY_CODE, f"edge-tts 不可导入：{exc}") from exc
 
-        # 后台线程：有网就顺手刷新在线音色表（失败无所谓，用旧的）
+        # 后台线程：有网就顺手刷新在线音色表（失败无所谓：旧表留着续命，但它一过期就
+        # 只算未知，不会再拿半天前的快照判新音色「已下架」）
         refresh_voice_list()
 
         voice = clean_voice(plan.get("voice"))

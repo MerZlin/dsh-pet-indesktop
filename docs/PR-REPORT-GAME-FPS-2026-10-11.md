@@ -47,7 +47,7 @@
 | `resources/presentmon/LICENSE.txt` | **新增**（二进制 1067 B） | 同一 release 源码树的 MIT 原文，**逐字未改**；与源码树里那份的可证明同一性：本地 `git hash-object` = git blob `7ddce0e2636d1f6e0c21cfc0151e552c88062ccb` = v2.6.0 树中 `LICENSE.txt` 的 `sha` |
 | `scripts/verify_presentmon.py` | **新增 196 行** | 校验门：存在 + 文件名 = `game_fps.BACKEND_EXE_NAME` + sha256 = `game_fps.REQUIRED_SHA256` + PE 头机器类型 = x86-64。**期望值从产品模块 import**（不抄第二份字面量）；`--json` 便于机器读；支持 `--path` 以便同一实现校验产物里那一份 |
 | `tests/test_presentmon_packaging.py` | **新增 321 行 / 24 例** | 打包面测试：资源本体（只有那一个 x64 exe + 许可）、门有牙（截断／ARM64／改名／缺失四例真跑子进程判红）、构建接线（源码文本断言）、非 Windows 不捆、冻结布局契约（`sys._MEIPASS` 假布局）、文档与许可登记 |
-| `scripts/build_onedir.ps1` | **+29 / −0**（本批即为该文件全部未提交改动） | 三处：① PyInstaller **之前**跑校验门（非零 `throw`）；② `--add-data "resources\presentmon;resources\presentmon"`（四个 Windows 变体都有）；③ **产物里**再验一次（`_internal\resources\presentmon\<exe>`，文件名从 `pet/game_fps.py` 读，脚本里不写第二份字面量） |
+| `scripts/build_onedir.ps1` | **+29 / −0**（本批即为该文件全部未提交改动） | 三处：① PyInstaller **之前**跑校验门（非零 `throw`）；② `--add-data "resources\presentmon;resources\presentmon"`（四个 Windows 变体都有）；③ **产物里**再验一次（`_internal\resources\presentmon\<exe>`，文件名从 `pet/island/game_fps.py` 读，脚本里不写第二份字面量） |
 | `THIRD_PARTY_NOTICES.md` | **+56 / −0**（本批即为该文件全部未提交改动） | 新增第 6 节：来源仓库／release、版本、sha256、字节数、许可（MIT, Intel）、为什么不是 pip 依赖、分发边界（不装服务/驱动/注册表、仅 Windows、按需子进程）、随包位置、升级时必须同时改的四处、MIT 原文照抄 |
 | `docs/ONEDIR_PACKAGING.md` | **+34 / −1**（文件总 +103/−2，其余属其它批次） | 新增「随包分发的第三方二进制」小节（资源表、只 Windows、只有 x86-64、两道门各挡什么、升级要改哪里、手工取得方式与"构建不联网"的取舍）；冒烟清单加一条产物检查项 |
 | `docs/SETTINGS-CHANGE-GATES.md` | **+44 / −0**（文件总 +109/−1，其余属其它批次） | 新增 2026-10-11 变更记录：2 个进程级键 + `island_metrics` 的 `fps` 成员 + 3 行设置，按准入 6 条与准出 5 条逐项写清（键形态与安全契约、依赖与恢复、文案纪律、TDD 覆盖、真机布局、跨平台口径） |
@@ -66,7 +66,7 @@
 
 | 段 | 文件 | 来源 |
 |---|---|---|
-| 后端与探针 | `pet/game_fps.py`、`pet/fps_monitor.py`、`tests/test_game_fps.py`、`tests/test_fps_monitor.py`（写作时点行数 757 / 1159 / 522 / 1100；**同树有并行分工仍在改这几个文件，数字会再变**，本文不复述） | `.scratch/product-game-fps-20261011/HANDOFF.md`（含权限现场、性能实测、设计取舍与已知边界；**该交接的时点早于树的后续改动**，引用其 argv 等具体值前须复核——本文 §5.1 用的是作者自己复现的那条命令行） |
+| 后端与探针 | `pet/island/game_fps.py`、`pet/fps_monitor.py`、`tests/test_game_fps.py`、`tests/test_fps_monitor.py`（写作时点行数 757 / 1159 / 522 / 1100；**同树有并行分工仍在改这几个文件，数字会再变**，本文不复述） | `.scratch/product-game-fps-20261011/HANDOFF.md`（含权限现场、性能实测、设计取舍与已知边界；**该交接的时点早于树的后续改动**，引用其 argv 等具体值前须复核——本文 §5.1 用的是作者自己复现的那条命令行） |
 | 设置 | `pet/config.py`（2 个键的常量/默认/归一/reload 白名单/set 归一）、`pet/settings_network.py`（3 行 + 保存回写）、`pet/settings_search.py`（口语别名「帧数」）、`pet/settings_default_marks.py` 快照、`tests/test_settings_game_fps.py`（606 行 / 27 例）、`tests/test_settings_default_marks.py`、`tests/test_settings_copy_lint.py` | 见 [`SETTINGS-CHANGE-GATES.md`](SETTINGS-CHANGE-GATES.md) 2026-10-11 条；本文 §六 复跑了其中三个测试文件（79 passed） |
 | 岛接线 | `pet/island_segments.py`（`FPS` 段 id 与口径注释）、`pet/island_fps.py`（写作时点 603 行：段状态机 + 进程级唯一采集器宿主）、`pet/dynamic_island.py`（订阅/呈现接线） | 同上（设置页真机布局证据由本文作者复跑，见 §五） |
 
@@ -88,7 +88,7 @@
 
 ## 三、实现要点（打包与文档这一面）
 
-1. **单一真相源**：期望的文件名与摘要只有一份，在 `pet/game_fps.py`
+1. **单一真相源**：期望的文件名与摘要只有一份，在 `pet/island/game_fps.py`
    （`BACKEND_EXE_NAME` / `REQUIRED_SHA256` / `BACKEND_RELATIVE_DIR`）。校验门
    `import pet.game_fps` 取它们（该 import 链只有 `pet/__init__.py` + `pet/island_segments`，
    标准库，不拉 PySide6）；构建脚本要文件名也走 python 读常量；测试反过来断言门里
@@ -355,7 +355,7 @@ PARSE OK
 
 | 文件 | 行数 | 说明 |
 |---|---|---|
-| `scripts/verify_fps_helper.py` | **新增 508 行** | 助手随包完整性硬门：本体 ↔ 身份元数据 ↔ **内嵌 PresentMon 摘要**三者自洽；判据全部来自 `pet/fps_elevation_transport.py` / `pet/game_fps.py` / `pet/fps_elevation_protocol.py`（门里不写第二份字面量），零 Qt、不写盘 |
+| `scripts/verify_fps_helper.py` | **新增 508 行** | 助手随包完整性硬门：本体 ↔ 身份元数据 ↔ **内嵌 PresentMon 摘要**三者自洽；判据全部来自 `pet/fps_elevation_transport.py` / `pet/island/game_fps.py` / `pet/fps_elevation_protocol.py`（门里不写第二份字面量），零 Qt、不写盘 |
 | `tests/test_fps_helper_packaging.py` | **新增 646 行** | **44 条**：资源本体 / 嵌入摘要一致性 / 门有牙（11 种篡改 + 只有 `--self-test` 能抓的一条）/ 构建接线（含 `-SkipBuild` 的 PowerShell AST 结构断言）/ 冻结布局契约 / 文档登记 |
 | `scripts/build_onedir.ps1` | `+43 / −0` | 助手编译（`-SkipBuild` 时跳过）+ 源产物校验 + `--add-data "resources\fps-helper;…"` + **产物内校验（在 `if (-not $SkipBuild)` 块之外）**。与 `--add-data` 相关的行都不含第二个文件名字面量（名字从产品常量取） |
 | `docs/ONEDIR_PACKAGING.md` | 本批新增 41 行一节（文件累计 `+152 / −2`，含同日另一批的后端一节） | 「按需 UAC 采集助手：`resources/fps-helper/`」：谁产出它、三道校验收在哪、判据为什么不是"exe 在不在"、未签名/未提权/未验证边界；冒烟清单加两条 |
@@ -381,7 +381,7 @@ PARSE OK
   与**提权路径**（助手跑内嵌后端）会按不同版本出数——两条路径在界面上无从区分。
 
 所以本批的门判的是**三者自洽**：`助手本体` ↔ `身份元数据` ↔ `内嵌后端摘要 == 实际随包
-PresentMon 的 sha256 == pet/game_fps.py::REQUIRED_SHA256`。其中"内嵌摘要"有两层证据：
+PresentMon 的 sha256 == pet/island/game_fps.py::REQUIRED_SHA256`。其中"内嵌摘要"有两层证据：
 元数据里固化的值（可被篡改），以及 `--self-test` **真跑一次助手**读它**实测**出来的值
 （不可被元数据篡改，见 §9.4 的对照实验）。门**不锁某个具体哈希**——助手重新编译后哈希
 会变，锁的是"包内这三份东西自洽"，这样原生侧重建不会把门弄红。

@@ -37,7 +37,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
-import pet.vision as vision_mod
+from pet import desktop_facts
 import tests.test_overlay_window_capabilities as cap
 import tests.test_sprite_menu_facade as fac
 from pet.config import Config
@@ -217,7 +217,7 @@ def test_hidden_overlay_blocks_proactive_probe(tmp_path, monkeypatch):
         MultiWindowProxy(_Host(config, overlay_shell=shell)), config)
     shell.proactive_watcher = watcher
     probes: list = []
-    monkeypatch.setattr(vision_mod, "foreground_window_info",
+    monkeypatch.setattr(desktop_facts, "foreground_window_info",
                         lambda: (probes.append(1), None)[1])
     try:
         shell.overlay.show()
@@ -317,9 +317,9 @@ class _StubChatService:
         self.busy = False
         self.sent: list = []
 
-    def send(self, messages, config):
-        self.sent.append((messages, config))
-        return "req-1"
+    def send(self, messages, config, request_id=None):
+        self.sent.append((messages, config, {"request_id": request_id}))
+        return request_id or "req-1"
 
     def stop(self) -> None:
         pass
@@ -361,7 +361,8 @@ def test_quick_chat_enter_sends_through_existing_chat_service(tmp_path):
         quick.input.setText("主人今天也要加油")
         quick.input.returnPressed.emit()
         assert len(stub.sent) == 1
-        messages, _settings = stub.sent[0]
+        messages, _settings, kwargs = stub.sent[0]
+        assert kwargs["request_id"] == quick._active_request_id
         assert [m.get("content") for m in messages if m.get("role") == "user"] == [
             "主人今天也要加油"]
     finally:

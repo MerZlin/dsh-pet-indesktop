@@ -115,7 +115,7 @@ pet\festival_calendar.py:  from lunar_python import Lunar, Solar
 ModuleNotFoundError: No module named 'lunar_python'
 ```
 
-**根因**：新增的运行时依赖（`lunar-python`、`winrt-Windows.*`）**只在叶子模块里导入**（第三方历法库集中在 `festival_calendar.py` 一处，这是有意设计：换历法后端只动一个文件）。而 `ModernSettingsDialog.__init__` 在**导入期**就 import 设置页，于是所有"构造设置页"的用例全部在 import 阶段炸。CI 会执行 `pip install -r requirements.txt`，所以每个 PR 自己的 CI 都是绿的——**只有本机复现会踩**，而且表现酷似回归。
+**根因**：新增的运行时依赖（`lunar-python`、`winrt-Windows.*`）**只在叶子模块里导入**（第三方历法库集中在 `festival/calendar.py` 一处，这是有意设计：换历法后端只动一个文件）。而 `ModernSettingsDialog.__init__` 在**导入期**就 import 设置页，于是所有"构造设置页"的用例全部在 import 阶段炸。CI 会执行 `pip install -r requirements.txt`，所以每个 PR 自己的 CI 都是绿的——**只有本机复现会踩**，而且表现酷似回归。
 
 **判定手法（别再当合并问题排查）**：
 

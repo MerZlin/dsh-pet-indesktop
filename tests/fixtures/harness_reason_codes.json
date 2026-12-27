@@ -1,0 +1,59 @@
+{
+  "provenance": {
+    "command": "pet-harness reason-codes",
+    "engine": {
+      "name": "pet-harness",
+      "sha256": "0bd36d87e5a20db14a43e2367775304a15bd2611c3bfec2330c758b268e251fd",
+      "target": "x86_64-windows",
+      "version": "0.1.0"
+    },
+    "generatedAt": "2026-12-09T23:16:54Z",
+    "generator": "python scripts/ci_harness_registry.py --snapshot tests/fixtures/harness_reason_codes.json",
+    "origin": "source",
+    "source": "crates/pet-kernel/src/event.rs"
+  },
+  "schema": "pet-harness.reason-codes/1",
+  "terminals": {
+    "budget": [
+      "budget_tokens",
+      "budget_wall_clock",
+      "budget_cost",
+      "budget_user_limit",
+      "budget_repeat_fingerprint",
+      "budget_consecutive_failures",
+      "budget_no_effective_progress",
+      "budget_tool_resources"
+    ],
+    "cancelled": [
+      "user_cancelled",
+      "parent_cancelled",
+      "owner_destroyed",
+      "system_timeout",
+      "side_effect_unknown_unresolved",
+      "quiescence_pending"
+    ],
+    "completed": [
+      "completed_verified"
+    ],
+    "delivered_unverified": [
+      "delivered_without_criteria"
+    ],
+    "failed": [
+      "length_limit_exhausted",
+      "reasoning_only_no_text",
+      "empty_response",
+      "finalization_timeout",
+      "provider_error",
+      "budget_parent_exhausted",
+      "stream_idle_timeout",
+      "verification_failed",
+      "verification_inconclusive",
+      "tool_policy_denied",
+      "context_overflow_unrecoverable",
+      "side_effect_unknown_unresolved",
+      "interrupted_by_restart",
+      "storage_busy",
+      "internal_error"
+    ]
+  }
+}

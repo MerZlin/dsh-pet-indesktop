@@ -71,7 +71,6 @@ import ctypes
 import ctypes.wintypes as wintypes
 import logging
 import os
-import sys
 import threading
 import time
 import uuid
@@ -79,6 +78,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtGui import QColorSpace, QImage
+from .. import platform_facts
 
 log = logging.getLogger("dsh-pet-standalone")
 
@@ -403,7 +403,7 @@ _LIBS: dict[str, object] = {}
 
 def _platform_ok() -> bool:
     """本模块只在 Windows 上有实现；其余平台的一切入口都退化成"没有 HDR 通道"。"""
-    return sys.platform == "win32"
+    return platform_facts.is_windows()
 
 
 def _libs() -> dict[str, object]:

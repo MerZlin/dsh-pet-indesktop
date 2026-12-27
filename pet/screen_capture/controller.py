@@ -25,21 +25,25 @@
 
 本片不接翻译，也不复用主动识屏的 watcher：闭环的输入只有一次显式触发。
 
-**已知局限（本片有意留下，后续片再收）**：采集只覆盖**主屏**
-（:meth:`ScreenCaptureController._resolve_screen` 取 ``primaryScreen()``）。多屏下
-副屏上的内容不在冻结帧里，覆盖层也只铺在主屏——"多屏截全屏"需要跨屏的虚拟桌面
-几何与每屏一张底图，本片不做，遇到就是如实只抓主屏。
+**选屏**：抓哪块屏由**发起这一次截屏的位置**决定——光标所在的那块屏
+（:func:`screen_under_cursor`），且每次采集都现取
+（:meth:`ScreenCaptureController._resolve_screen`，不缓存上一轮的结论）；问不出来
+才回落主屏。
+
+**已知局限（本片有意留下，后续片再收）**：一次只覆盖**一块屏**。跨屏框选（一块
+底图铺满虚拟桌面、选区跨两屏）需要每屏一张底图与跨屏几何，本片不做——框选范围
+就是发起时所在的那一块屏。
 """
 
 from __future__ import annotations
 
 import logging
-import sys
 import time
 import weakref
 
 from PySide6.QtCore import QObject, Signal
 
+from .. import platform_facts
 from .host import WindowHider, visible_top_level_windows
 from .overlay import ACTION_ASK, ACTION_COPY, ACTION_OCR, ACTION_TRANSLATE, SelectionOverlay
 from .pixels import crop_selection, grab_screen_image, to_srgb8
@@ -47,7 +51,7 @@ from .session import CapturePhase, CaptureSession, SelectionRect
 
 log = logging.getLogger("dsh-pet-standalone")
 
-__all__ = ["ScreenCaptureController", "settle_before_grab"]
+__all__ = ["ScreenCaptureController", "screen_under_cursor", "settle_before_grab"]
 
 #: 覆盖层可能上报的动作闭集（置灰按钮不会到，但信号面不信 UI 层的保证）。
 _VALID_ACTIONS = frozenset({ACTION_OCR, ACTION_TRANSLATE, ACTION_ASK, ACTION_COPY})
@@ -81,7 +85,7 @@ def _flush_dwm() -> bool:
     显示模式、无桌面会话）时等一个不会来的合成周期可能等不到，这时该走按刷新率的兜底
     （本机 Win10/11 常态化合成，实测 DwmFlush 立即返回）。
     """
-    if sys.platform != "win32":
+    if not platform_facts.is_windows():
         return False
     try:
         import ctypes
@@ -181,6 +185,26 @@ def _weak_slot(target, name: str):
     return _call
 
 
+def screen_under_cursor():
+    """光标所在的那块屏（"这一次截屏是在哪发起的"）；问不出来返回 None。
+
+    选屏的判据是**发起位置**，不是主屏：在副屏上右键桌宠截一张，用户要的就是眼前
+    这一块。光标比"窗口在哪块屏"更贴近那个位置——覆盖层拓扑下桌宠根本没有一块属于
+    自己的窗（sprite 画在每屏一扇 ``OverlayWindow`` 里，``actions`` 的宿主面也只认
+    ``cfg`` / ``show_bubble`` / ``proactive_watcher`` / ``screen_capture_island``），
+    没有可信的窗口可问；而右键菜单本身就是在光标处弹出的。
+
+    问不出来（光标落在两屏之间的缝里、无桌面会话）返回 None，由调用方回落主屏。
+    """
+    from PySide6.QtGui import QCursor, QGuiApplication
+
+    try:
+        return QGuiApplication.screenAt(QCursor.pos())
+    except Exception:  # 没有光标实现/无 GUI 会话：这不是截图失败的理由
+        log.debug("快速识屏：读光标所在屏失败", exc_info=True)
+        return None
+
+
 class ScreenCaptureController(QObject):
     """一次「快速识屏」的宿主闭环。
 
@@ -188,6 +212,9 @@ class ScreenCaptureController(QObject):
     ``settler``），默认走真实实现；测试用假宿主即可在 offscreen 下把顺序与异常
     出口钉死。覆盖层只需要提供 ``action_requested`` / ``selection_cancelled``
     两个信号与 ``show()`` / ``close()``，不要求是 ``SelectionOverlay``。
+
+    抓哪块屏同样可注入：构造期给 ``screen`` ＝钉死那块屏（真机探针与既有用例）；
+    不给则由**每次采集发起时的位置**现判，见 :meth:`_resolve_screen`。
     """
 
     captured = Signal(object, object, object)   # (QImage 选区像素, SelectionRect 逻辑选区, 动作 id)
@@ -202,6 +229,9 @@ class ScreenCaptureController(QObject):
         self._grabber = grabber if grabber is not None else grab_screen_image
         self._overlay_factory = overlay_factory if overlay_factory is not None else SelectionOverlay
         self._screen = screen
+        #: 构造期给了 ``screen`` ⇒ 那是**钉死**的（真机探针与既有用例）；没给则每次
+        #: 采集现取"这次在哪块屏上发起"（见 :meth:`_resolve_screen`）。
+        self._screen_pinned = screen is not None
         #: hide→grab 之间的等帧器（``(screen) -> ms``）；``None`` = 不等。
         #: 真机探针靠它跑"修前/修后"对照（同一份源码，只换这一个注入件）。
         self._settler = settler if settler is not None else settle_before_grab
@@ -349,8 +379,19 @@ class ScreenCaptureController(QObject):
     # ---------------------------------------------------------------- 环境
 
     def _resolve_screen(self):
-        if self._screen is not None:
+        """这一次采集要抓的屏：注入的钉死，否则现取**发起位置**所在屏。
+
+        这里刻意**不复用**上一轮的结论（旧实现把解析结果留在 ``self._screen`` 里、
+        下次直接把它返回）：控制器是长期对象（``actions`` 缓存在宿主上，一次截图
+        会话横跨菜单寿命），于是首轮那块屏钉到进程退出——在副屏上发起也只抓到主屏，
+        显示器拔掉/换了分辨率后还会拿一块已经不存在的 ``QScreen`` 去抓帧。换屏
+        （光标落到另一块屏）必须让上一次的结论失效。
+        """
+        if self._screen_pinned:
             return self._screen
+        screen = screen_under_cursor()
+        if screen is not None:
+            return screen
         from PySide6.QtGui import QGuiApplication
 
         return QGuiApplication.primaryScreen()

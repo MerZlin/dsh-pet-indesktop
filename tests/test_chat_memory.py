@@ -43,6 +43,37 @@ def _qapp():
     return app or QApplication([])
 
 
+#: 钉住 `pet.chat.prompt` 模块时钟用的固定时刻由 fixture 现取（见下）。
+@pytest.fixture
+def frozen_prompt_clock(monkeypatch):
+    """把 `pet/chat/prompt.py::build_messages` 的 `datetime.now()` 钉成**一个**固定时刻。
+
+    为什么必须钉**模块时钟**而不是给某一次调用传 `now=`：这些用例要比的两份 system
+    一份来自**用例自己**的 `build_messages(...)`，另一份来自**产品真实发送链路**
+    （`send_message()` → worker 里装配提示词）。只给一边传参钉不住
+    （实测：污染下两份差一分钟，报 `09:26 != 09:27`）。
+
+    取值是**开工那一刻**的墙上时钟，不是写死的日期：`_TIME_NOTE` 里那段"距离上一条
+    消息已经过去约 …"只在间隔 ≥ 600 秒时才追加（`pet/chat/prompt.py:105`），而历史
+    消息的 `created_at` 来自另一个（没被钉的）时钟——钉成几天前的日期会让真实发送
+    路径多出这一段、与"空历史"的基线不再逐字节相同。钉在开工时刻 ⇒ 间隔≈0 ⇒
+    该段不出现，两边可比；同时整条用例内时钟不再走动，跨分钟也不会翻。
+    """
+    from pet.chat import prompt as chat_prompt
+
+    frozen = datetime.now().astimezone()
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is not None:
+                return frozen.astimezone(tz)
+            return frozen.replace(tzinfo=None)  # 与 `datetime.now()` 同形：本地朴素时刻
+
+    monkeypatch.setattr(chat_prompt, "datetime", _FrozenDatetime)
+    return frozen
+
+
 def _clock(start=datetime(2026, 10, 21, 12, 0, tzinfo=timezone.utc)):
     """每次调用前进 1 分钟的可注入时钟（created_at 顺序可控）。"""
     state = {"now": start}
@@ -291,7 +322,14 @@ def test_auto_apply_ops_does_not_refresh_implicit_stale_topic(tmp_path):
     path = tmp_path / "memory.json"
     stale_at = datetime.now().astimezone() - timedelta(days=TOPIC_ARCHIVE_DAYS + 1)
     old = ChatMemory(path, clock=lambda: stale_at)
-    topic, _ = old.add("那个鉴权 bug 用 token", layer="topic")
+    # P2（SPEC-v2c-dream §3）之后手动钉的 topic 不再因超期归档，所以这条用例的
+    # 样本必须用**自动来源**（apply_ops）造——被验证的语义（自动重申不得复活
+    # 隐式超期 topic）没有变化，变的只是样本来源。
+    assert old.apply_ops(
+        [{"op": "ADD", "text": "那个鉴权 bug 用 token", "layer": "topic"}],
+        source="auto") is True
+    topic = old.load()[0]
+    assert topic["source"] == "auto"
     before = next(
         e for e in json.loads(path.read_text(encoding="utf-8"))["entries"]
         if e["id"] == topic["id"])
@@ -314,15 +352,48 @@ def test_auto_apply_ops_does_not_refresh_implicit_stale_topic(tmp_path):
     assert recall([later.load()[0]], "token", turn_index=2).entries == ()
 
 
+def test_auto_apply_ops_exact_reassertion_revives_archived_fact(tmp_path):
+    """§11.2：fact 的**精确重申**（逐字相同）清软封存并刷新 updated_at。
+
+    只认逐字相等：同义改写（0.6）不得复活，归档 topic 仍只 +hits（硬归档）。
+    """
+    path = tmp_path / "memory.json"
+    mem = ChatMemory(path, clock=_clock())
+    fact, _ = mem.add("我住在城东的老小区", layer="fact")
+    assert mem.set_archived(fact["id"], True) is True
+    archived = mem.load()[0]
+    assert archived["archived"] is True and is_archived(archived) is True
+    # 逐字不等（多一个字）就不是"精确重申"：封存档位不变（同义改写最多 +hits）
+    mem.apply_ops([{"op": "ADD", "text": "我住在城东的老小区里"}], source="auto")
+    still = next(entry for entry in mem.load_raw() if entry["id"] == fact["id"])
+    assert still["archived"] is True
+    # 逐字重申 → 解封 + updated_at 刷新
+    assert mem.apply_ops([{"op": "ADD", "text": "我住在城东的老小区"}],
+                         source="auto") is True
+    revived = mem.load()[0]
+    assert "archived" not in revived
+    assert revived["updated_at"] != archived["updated_at"]
+    assert is_archived(revived) is False
+    # 归档 topic 仍不因自动重申复活（硬归档，§11.2 第二条）
+    topic, _ = mem.add("那个鉴权 bug 用 token", layer="topic")
+    assert mem.set_archived(topic["id"], True) is True
+    assert mem.apply_ops([{"op": "ADD", "text": "那个鉴权 bug 用 token"}],
+                         source="auto") is True
+    assert mem.load_grouped()["topic"][0]["archived"] is True
+
+
 def test_auto_apply_ops_can_still_forget_archived_topic(tmp_path):
-    """M1：FORGET（删除）是允许的——用户/模型要求忘掉归档条目。"""
+    """M1 + v2d P2-4：FORGET 对已封存条目仍然生效（归档判定不许挡住"忘掉"），
+    并把理由改写成 ``user_forget``——明确要求强于后台归档。"""
     path = tmp_path / "memory.json"
     mem = ChatMemory(path, clock=_clock())
     topic, _ = mem.add("那个鉴权 bug 用 token", layer="topic")
     assert mem.set_archived(topic["id"], True) is True
     assert mem.apply_ops(
         [{"op": "FORGET", "text": "那个鉴权 bug 用 token"}], source="auto") is True
-    assert mem.load() == []
+    stored = {entry["id"]: entry for entry in mem.load()}
+    assert stored[topic["id"]]["archived"] is True
+    assert stored[topic["id"]]["archived_reason"] == "user_forget"
 
 
 def test_auto_reaffirm_never_demotes_manual_user_layer(tmp_path):
@@ -354,7 +425,11 @@ def test_auto_reaffirm_never_renews_topic_activity(tmp_path):
     path = tmp_path / "memory.json"
     state = {"now": datetime(2026, 10, 21, 12, 0, tzinfo=timezone.utc)}
     mem = ChatMemory(path, clock=lambda: state["now"])
-    topic, _ = mem.add("那个鉴权 bug 用 token", layer="topic")
+    # P2 之后手动钉的 topic 永不归档，样本改用自动来源（语义不变，只换来源）。
+    assert mem.apply_ops(
+        [{"op": "ADD", "text": "那个鉴权 bug 用 token", "layer": "topic"}],
+        source="auto") is True
+    topic = mem.load()[0]
     created = topic["created_at"]
 
     for day in (13, 26, 39):
@@ -506,7 +581,10 @@ def test_build_messages_appends_memory_section():
         memory_text="【关于用户的记忆】\n- 我不吃辣",
     )
     system = messages[0]["content"]
-    assert system.endswith("【关于用户的记忆】\n- 我不吃辣")
+    assert "【关于用户的记忆】\n- 我不吃辣" in system
+    # v2d B6：记忆段在时间块之前，时间块是 system 最后一段（每分钟变的放最后）
+    assert system.index("【关于用户的记忆】") < system.index("【时间信息】")
+    assert system.rstrip().endswith("不要在回复中复述或模仿这种时间标记。")
 
 
 @pytest.mark.parametrize("memory_text", [None, "", "   "])
@@ -626,7 +704,7 @@ def test_legacy_window_remember_command_and_pin(tmp_path, monkeypatch):
         window.deleteLater()
 
 
-def test_begin_generation_injects_memory_into_system(tmp_path, monkeypatch):
+def test_begin_generation_injects_memory_into_system(tmp_path, monkeypatch, frozen_prompt_clock):
     """真实生成路径：首轮只注 user 快照；第二轮起 fact 按需命中；关开关回到基线。"""
     window, sent = _modern_window(tmp_path, monkeypatch)
     try:
@@ -639,16 +717,18 @@ def test_begin_generation_injects_memory_into_system(tmp_path, monkeypatch):
         assert "关于用户的记忆" in system
         assert "我不吃辣" in system
         assert "周三有课" not in system  # 首轮不命中 fact
+        window._controller.stop_active(discard=True)
         # 第二轮：带历史，fact 命中注入
         window.input.setPlainText("周三有课吗")
         window.send_message()
         assert len(sent) == 2
         second = sent[1][0][0]["content"]
         assert "周三有课" in second
+        window._controller.stop_active(discard=True)
         # 关开关：注入段为空，与无记忆逐字节一致
         window.config.set("chat_memory_enabled", False)
         baseline = window.prompt_builder.build_messages(
-            window.settings, window.character_id, [], "晚上吃什么"
+            window.settings, window.character_id, [], "晚上吃什么",
         )
         window.input.setPlainText("晚上吃什么")
         window.send_message()
@@ -710,29 +790,35 @@ def test_settings_key_adopted_on_reload(tmp_path, monkeypatch):
     assert config.get("chat_memory_enabled") is True  # 显式 null 不被采纳（不被覆盖成 None/关）
 
 
-def test_settings_memory_rows_claimed_in_ai_domain(tmp_path, monkeypatch):
-    """「AI 与对话」域「记忆」组：两行进 claim 清单、挂在域页上，不掉「待分类」。"""
+def test_settings_has_no_memory_entry_but_keys_stay(tmp_path, monkeypatch):
+    """「AI 与对话」域：批 10C W4 后**没有**「记忆」组/记忆行，但配置键全在。
+
+    旧断言盯的是"三行被 claim 且挂在域页上"；W4 把整组入口撤掉后，这条用例的
+    事实反过来：行对象不再存在（因此不可能被挂出、也不会掉「待分类」），而
+    `chat_memory_*` 的键与默认值照旧（配置兼容见 test_config_schema 与
+    tests/test_memory_weighting.py 的保存 round trip）。
+    """
     import pet.modern_settings_dialog as settings_mod
     from pet.config import Config
     from pet.modern_settings_dialog import ModernSettingsDialog, SettingRow
 
     _qapp()
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
-    dlg = ModernSettingsDialog(Config(tmp_path), include_ai=True)
+    dialog = ModernSettingsDialog(Config(tmp_path), include_ai=True)
     try:
-        pages = [dlg.pages.widget(i) for i in range(dlg.pages.count())]
+        pages = [dialog.pages.widget(i) for i in range(dialog.pages.count())]
         for key in ("chat_memory_enabled", "chat_memory_auto_extract", "chat_memory_manage"):
-            row = dlg.findChild(SettingRow, f"settingRow_{key}")
-            assert row is not None, key
-            assert any(page.isAncestorOf(row) for page in pages), key
+            assert dialog.findChild(SettingRow, f"settingRow_{key}") is None, key
         from PySide6.QtWidgets import QLabel
 
-        labels = [lb.text() for lb in dlg.findChildren(QLabel)]
-        assert "记忆" in labels
+        labels = [lb.text() for lb in dialog.findChildren(QLabel)]
+        assert "记忆" not in labels                 # 整组标题也不在
+        assert "记住用户的事" not in labels
         assert "待分类（开发期）" not in labels
+        assert pages                               # 域页本身照常构建
     finally:
-        dlg.close()
-        dlg.deleteLater()
+        dialog.close()
+        dialog.deleteLater()
 
 
 def test_settings_memory_manager_list_delete_and_clear(tmp_path, monkeypatch):
@@ -745,7 +831,13 @@ def test_settings_memory_manager_list_delete_and_clear(tmp_path, monkeypatch):
         dialog = page._open_memory_manager()
         try:
             assert dialog._row_count() == 2
-            # 单条删除
+            # 单条删除：先过二次确认（本用例测的是"删掉之后列表少一行"，不是确认面
+            # 本身；确认面由 test_chat_memory_delete_confirm.py 用真模态框钉住），
+            # 所以这里替用户点「是」。
+            monkeypatch.setattr(
+                "pet.chat.ai_settings_page.QMessageBox.question",
+                lambda *a, **k: _yes_button(a[3] if len(a) > 3 else None),
+            )
             dialog._delete_entry(first["id"])
             assert [e["text"] for e in mem.load()] == ["周三有课"]
             assert dialog._row_count() == 1
@@ -787,7 +879,10 @@ def test_memory_manager_groups_layers_changes_layer_and_restores_topic(tmp_path,
         path = memory_path(config.dir, "", str(config.get("character")))
         stale_at = datetime.now().astimezone() - timedelta(days=16)
         stale_mem = ChatMemory(path, clock=lambda: stale_at)
-        stale, _ = stale_mem.add("旧话题", layer="topic")
+        # P2 之后手动钉的 topic 不再自动归档，归档样本必须用自动来源造。
+        assert stale_mem.apply_ops(
+            [{"op": "ADD", "text": "旧话题", "layer": "topic"}], source="auto") is True
+        stale = stale_mem.load()[0]
         mem = ChatMemory(path)
         user, _ = mem.add("我不吃辣", layer="user")
         fact, _ = mem.add("周三有课", layer="fact")

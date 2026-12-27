@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""pet/island_bridge.py 的 offscreen 测试（4.3 前段：岛桥迁入 pet/ + 产品化）。
+"""pet/island/bridge.py 的 offscreen 测试（4.3 前段：岛桥迁入 pet/ + 产品化）。
 
 覆盖：
 - 核心桥 ``IslandCollisionBridge``（零 Qt，几何经参数喂入）：attach 注册 /

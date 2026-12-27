@@ -53,7 +53,6 @@ import ctypes
 import logging
 import math
 import re
-import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -67,6 +66,7 @@ from pet.island.segments import (
     STATE_UNSUPPORTED,
     UNKNOWN_TEXT,
 )
+from pet import platform_facts
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +155,7 @@ def _status_name(status: int) -> str:
 
 def _platform_supported() -> bool:
     """本模块的数据源只在 Windows 上存在（PDH / DXGI）。测试按此分支打桩。"""
-    return sys.platform == "win32"
+    return platform_facts.is_windows()
 
 
 def _safe_name(address: Any, base: int, end: int) -> str | None:
@@ -878,7 +878,11 @@ class GpuReader:
                 self._primed = False
                 logger.debug("GPU 采集：collect 失败", exc_info=True)
                 return _degraded(STATE_ERROR, f"{type(exc).__name__}: {exc}", now)
-            sample = self._after_collect(api, counter, now)
+            # 这一拍的时刻是**采集完成**那一刻，不是进门那一刻。冷启动打开 PDH query
+            # 可以花掉几十秒（实测 32.8s），把它算进采样间隔会让下一拍被判成"长停
+            # 恢复"→ 又重建一次基线，用户侧看到的是连读两拍都还是 sampling；样本的
+            # `sampled_at` 也会比真实数据早掉那几十秒。
+            sample = self._after_collect(api, counter, float(self._clock()))
         return sample
 
     # ------------------------------------------------------------ 内部

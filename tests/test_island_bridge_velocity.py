@@ -4,7 +4,7 @@
 根因：``sprite_collision._static_member_state`` 把岛（静态成员）速度写死
 ``vx=vy=0``，``add_static_member`` 也不收速度；求解器只认相对速度 → vn≈0 →
 冲量 j=0 → 只剩位置分离 = 平推。旧架构的岛速估计在
-``island_collision._update_motion``（overlay 拓扑下该 body 被旁路，app.py:2244）。
+``island_collision._update_motion``（overlay 拓扑下该 body 被旁路：legacy 的 app.py 装配段）。
 
 本文件覆盖：
 - 岛桥把采样出的岛速随 update_geometry → _sync → add_static_member 传进世界；

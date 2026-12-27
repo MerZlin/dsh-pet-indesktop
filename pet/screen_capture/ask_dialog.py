@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from PySide6.QtCore import QPoint, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtGui import QImage, QKeyEvent, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 from .brand_icons import load_ds_whale
 from .result_panel import _STYLES, resolve_style
 from .vision_bridge import VisionConversation
+from ..assistant import offthread
 
 log = logging.getLogger("dsh-pet-standalone")
 
@@ -81,15 +82,28 @@ class _Bubble(QLabel):
         self.setProperty("_side", side)
 
 
+def _ask_offthread(conversation, question: str, gen: int, post) -> bool:
+    """worker：在这个会话对象上问一次，把 `(代号, 答复, 失败理由)` 投回 GUI 线程。
+
+    线程帧里只有模块级函数、会话对象（纯 Python，`vision_bridge` 只碰 `QImage` 这种
+    值类型）、问题、代号和投递口——**没有窗口**。窗口可能在问话在飞时被关掉：
+    投递口认的是记号，属主没了就返回 False，`deliver` 记一句再丢，绝不抛进线程。
+    """
+    try:
+        reply = conversation.ask(question)
+    except Exception as exc:  # noqa: BLE001 - 失败理由必须回显给用户
+        log.exception("截图问答：发送失败")
+        reason = str(exc) or type(exc).__name__
+        return offthread.deliver(post, (int(gen), "", reason), what="截图问答结局")
+    return offthread.deliver(post, (int(gen), str(reply), ""), what="截图问答结局")
+
+
 class ScreenAskDialog(QFrame):
     """截图问答浮窗（每次 ``start_with_image`` 开新会话，窗口本体复用）。
 
     ``config`` 是宿主配置面（与 ``ChatVisionChannel`` 同一个 duck-type）；
     ``conversation_factory`` 是测试替身入口（默认 :class:`VisionConversation`）。
     """
-
-    _reply_ready = Signal(int, str)    # 后台线程 → GUI：（会话代号, 答复）
-    _reply_failed = Signal(int, str)   # 后台线程 → GUI：（会话代号, 失败理由）
 
     def __init__(self, config, parent: QWidget | None = None, *,
                  style: str | None = None, conversation_factory=None) -> None:
@@ -101,13 +115,18 @@ class ScreenAskDialog(QFrame):
         self._conversation = None
         self._sending = False
         # 会话代号：换图开新会话时 +1。旧会话还在路上的回复凭代号丢弃——否则旧答案
-        # 会落进新会话的消息列表、还会把新会话的发送锁解开（盲审 M2）。
+        # 会落进新会话的消息列表、还会把新会话的发送锁解开（盲审 M2）。代号是最便宜
+        # 的"这一次还在不在"记号：窗口关掉后没人接收，投递口自己就返回 False（纯数据，
+        # 不持窗口）。
         self._gen = 0
         self._context_note = ""   # 首轮随图发出的 OCR 参考文字（chip 文案要带上字数）
         self._drag_offset: QPoint | None = None
         self._user_pos: QPoint | None = None   # 用户拖过的位置（复用窗体时沿用）
         self._user_size: QSize | None = None
         self._pending_below = None             # start_with_image 带入的选区矩形
+        #: 后台答复的结局落点：线程里只有它的记号句柄（强引用在 GUI 侧登记表）。
+        self._reply_port = offthread.ResultPort(self)
+        self._reply_port.posted.connect(self._on_posted)
 
         self._style = resolve_style(style, self.palette())
         self._palette = _STYLES[self._style]
@@ -124,8 +143,6 @@ class ScreenAskDialog(QFrame):
         self._build()
         self._grip = QSizeGrip(self)
         self._grip.resize(16, 16)
-        self._reply_ready.connect(self._on_reply)
-        self._reply_failed.connect(self._on_error)
 
     # ---------------------------------------------------------------- 构建
 
@@ -351,28 +368,33 @@ class ScreenAskDialog(QFrame):
             return False
         text = self._input.text().strip()
         conversation = self._conversation
-        gen = self._gen   # 闭包捕获：回来时对不上代号就说明会话已经换了
+        gen = self._gen   # 这一次的会话代号：回来时对不上就说明会话已经换了
         question = text or "看看这块区域里是什么，说清内容，能给出判断或建议时就直接给。"
         self._append_bubble(question, "user")
         self._input.clear()
         self._set_sending(True)
         self._set_status("正在看图…")
+        # 线程帧里只有这次会话、问题、代号和一个投递口：`ask` 在这个会话对象上跑，
+        # 窗口本身一个字节都不进线程（窗口关掉后那一投被丢并记一句）。
         threading.Thread(
-            target=self._ask_worker, args=(conversation, question, gen),
+            target=_ask_offthread,
+            args=(conversation, question, gen, self._reply_port.port()),
             daemon=True, name="pet-screen-ask",
         ).start()
         return True
 
     # ---------------------------------------------------------------- 会话收口
 
-    def _ask_worker(self, conversation, question: str, gen: int) -> None:
+    def _on_posted(self, payload) -> None:
+        """GUI 线程：一条后台答复的结局到了（载荷只有纯数据）。"""
         try:
-            reply = conversation.ask(question)
-        except Exception as exc:
-            log.exception("截图问答：发送失败")
-            self._reply_failed.emit(gen, str(exc) or type(exc).__name__)
+            gen, reply, reason = payload
+        except (TypeError, ValueError):
             return
-        self._reply_ready.emit(gen, reply)
+        if reason:
+            self._on_error(int(gen), str(reason))
+            return
+        self._on_reply(int(gen), str(reply))
 
     def _on_reply(self, gen: int, reply: str) -> None:
         if gen != self._gen:

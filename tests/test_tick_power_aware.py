@@ -1,16 +1,20 @@
 # -*- coding: utf-8 -*-
-"""子项4 回归：AC 电源下的闲置升档（T1 = T0 间隔满速）。
+"""电源感知回归：AC/电池读数边界与 5s 缓存（C3C 起 T1 不再因 AC 升速）。
 
-根因（实机 M-1 T1=42ms≈24fps）：用户 170Hz 屏上"碰撞/非碰撞帧数没上去"，
-而用户硬指标是流畅度 > 负载；42ms 是电池预算下的降载，AC 供电时没有必要。
+历史（M-1 补刀）：T1 的 42ms≈24fps 曾被当成"电池预算下的降载"，于是 AC 供电
+时把 T1 提到 T0 间隔（≤16ms, PreciseTimer），理由是"流畅度 > 负载"。
+**C3C 撤回该补丁**：T1 里动画帧由 clip 自己的定时器经 ``frameChanged`` 直驱
+上屏（V-4），tick 只是仿真拍——AC 升速实测是纯空转（30 秒 1874 拍 vs 723 帧）。
+T1 因此恒为 42ms + CoarseTimer，与电源无关。
 
-验收三条：
+验收四条：
 1. ``GetSystemPowerStatus`` 边界按 ACLineStatus 判 AC/电池（打桩，不依赖真实
    供电）；POSIX 恒 AC 且不触碰 Win32 API；读数异常按 AC；
 2. 5s 缓存轮询：TTL 内只查一次，过期后重查；
-3. 档位语义：AC 下 T1 间隔 = T0 间隔（``tick_interval_ms`` V-6 公式，170Hz→6ms）
-   + PreciseTimer；电池下 T1 保持 42ms≈24fps + CoarseTimer；T0/T2/T3 不变；
-   AC↔电池切换（档位不变）在下一次 tick 复评时把间隔切过来。
+3. 档位语义：**T1 在 AC 与电池下都 = 42ms + CoarseTimer**（C3C 新口径）；
+   T0 = 满速 Precise、T2 = 250ms、T3 = 1000ms 全部不变；AC↔电池切换（档位不变）
+   **不再**改变 T1 间隔；
+4. 降档滞回不变：电池下静默到期照旧降到 T2。
 
 纪律：电源读数在 ``_windows_ac_line_status`` 边界打桩（真 API 只按平台分支
 调用）；时钟注入假钟验证 5s 缓存，不 sleep。
@@ -24,6 +28,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
+from pet import platform_facts
 from pet import tick_governor
 from pet.tick_driver import TickDriver
 from pet.tick_governor import (
@@ -70,7 +75,7 @@ def _driver(monkeypatch, rr: float = 170.0):
 # ---------------------------------------------------------------- 电源读数（GetSystemPowerStatus 打桩）
 def test_ac_line_status_maps_to_power_state(monkeypatch):
     """1=AC / 0=电池 / 255=未知 / 查询失败(None) → 未知按 AC（不误降档）。"""
-    monkeypatch.setattr(tick_governor, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
     for ac_line, expected in ((1, True), (0, False), (255, True), (None, True)):
         monkeypatch.setattr(
             tick_governor, "_windows_ac_line_status", lambda v=ac_line: v)
@@ -78,7 +83,7 @@ def test_ac_line_status_maps_to_power_state(monkeypatch):
 
 
 def test_posix_is_always_ac_and_skips_win32_api(monkeypatch):
-    monkeypatch.setattr(tick_governor, "IS_WINDOWS", False)
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: False)
 
     def _boom():
         raise AssertionError("非 Windows 不得触碰 GetSystemPowerStatus")
@@ -120,16 +125,23 @@ def test_ac_state_cached_for_5s():
 
 
 # ---------------------------------------------------------------- 档位语义
-def test_ac_t1_runs_at_t0_interval(monkeypatch):
-    """AC：T1 间隔 = T0 间隔（V-6 公式 170Hz→6ms），PreciseTimer 满速。"""
+def test_ac_t1_no_longer_runs_at_t0_interval(monkeypatch):
+    """C3C：AC 供电的 T1 不再提到满速，按 42ms≈24fps + CoarseTimer 跑。
+
+    改前这里断言"间隔 = T0 间隔（170Hz→6ms）+ PreciseTimer"；C3C 撤回该补丁
+    ——T1 里动画帧由 clip 自己的定时器直驱上屏，tick 只是仿真拍，按刷新率跑
+    是纯空转。T0/T2/T3 与本文件其余断言一字未改。
+    """
     driver, _clock = _driver(monkeypatch, 170.0)
     driver._governor._power_probe = lambda: True
 
     driver._apply_tier(TIER_IDLE_ANIM)
 
     assert driver.applied_tier == TIER_IDLE_ANIM
-    assert driver.timer.interval() == TickDriver.tick_interval_ms(170.0) == 6
-    assert driver.timer.timerType() == Qt.TimerType.PreciseTimer
+    assert driver.timer.interval() == TIER_INTERVAL_MS[TIER_IDLE_ANIM] == 42
+    assert driver.timer.timerType() == Qt.TimerType.CoarseTimer
+    # 满速口径仍在（只是不再作用于 T1）：170Hz→6ms
+    assert TickDriver.tick_interval_ms(170.0) == 6
 
 
 def test_battery_t1_keeps_m1_24fps_semantics(monkeypatch):
@@ -169,19 +181,19 @@ def test_v6_interval_formula_unchanged():
     assert TickDriver.tick_interval_ms(None) == 16
 
 
-def test_power_flip_reapplies_t1_interval_on_next_tick(monkeypatch):
-    """档位不变、电源翻面：下一次 tick 复评把 T1 间隔切到满速（≤5s 感知）。"""
+def test_power_flip_keeps_t1_interval(monkeypatch):
+    """档位不变、电源翻面：T1 间隔**不再改变**（C3C；改前会被 AC 提到满速）。"""
     from pet.tick_governor import DOWNGRADE_HOLD_MS
 
     driver, clock = _driver(monkeypatch, 170.0)
     state = {"ac": False}
     driver._governor._power_probe = lambda: state["ac"]
 
-    # 真实降档路径进 T1（电池）：静默计时 → 越过滞回 → 动画在播 ⇒ T1 = 42ms
+    # 真实降档路径进 T1：静默计时 → 越过滞回 → 动画在播 ⇒ T1 = 42ms
     driver.note_frame()
     driver._sync_tier()
     clock.advance(DOWNGRADE_HOLD_MS / 1000.0 + 0.1)
-    driver.note_frame()                      # "动画在播" → 目标档 T1
+    driver.note_frame()
     driver._sync_tier()
     assert driver.applied_tier == TIER_IDLE_ANIM
     assert driver.timer.interval() == 42
@@ -192,13 +204,13 @@ def test_power_flip_reapplies_t1_interval_on_next_tick(monkeypatch):
     driver._sync_tier()
 
     assert driver.applied_tier == TIER_IDLE_ANIM   # 档位没变
-    assert driver.timer.interval() == TickDriver.tick_interval_ms(170.0)
-    assert driver.timer.timerType() == Qt.TimerType.PreciseTimer
+    assert driver.timer.interval() == 42, "C3C：AC 不再把 T1 提到满速"
+    assert driver.timer.timerType() == Qt.TimerType.CoarseTimer
 
     state["ac"] = False
     clock.advance(POWER_CACHE_TTL_S + 0.1)
     driver.note_frame()
-    driver._sync_tier()                      # 拔电：回落 24fps 降载
+    driver._sync_tier()                      # 拔电：仍是 42ms
 
     assert driver.applied_tier == TIER_IDLE_ANIM
     assert driver.timer.interval() == 42

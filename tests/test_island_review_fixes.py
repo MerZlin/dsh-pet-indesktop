@@ -23,7 +23,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import tempfile
+import uuid
 
 from PySide6.QtCore import QEvent, QRect
 from PySide6.QtWidgets import QApplication
@@ -78,7 +78,7 @@ class _StubMonitor:
         self.closes += 1
 
 
-def _island(monkeypatch, *, metrics=(), **overrides):
+def _island(monkeypatch, tmp_path, *, metrics=(), **overrides):
     def factory(_self, interval):
         return _StubMonitor(interval)
 
@@ -86,7 +86,7 @@ def _island(monkeypatch, *, metrics=(), **overrides):
     monkeypatch.setattr(island_mod.DynamicIsland, "_make_sys_monitor", factory)
     monkeypatch.setattr(island_mod.DynamicIsland, "_current_screen",
                         lambda self: _FakeScreen())
-    cfg = Config(base=tempfile.mkdtemp())
+    cfg = Config(base=tmp_path / f"cfg-{uuid.uuid4().hex[:8]}")
     data = {"enabled": True, "show_icon": True, "show_name": True, "show_info": True,
             "info_mode": "time", "custom_text": "", "show_status": True,
             "style": "dark", "x": 400, "y": 300}
@@ -97,14 +97,14 @@ def _island(monkeypatch, *, metrics=(), **overrides):
 
 
 # ---------------------------------------------------------- R1-2 弹跳闸门
-def test_work_edge_bounce_respects_event_effects_and_quiet_mode(monkeypatch):
+def test_work_edge_bounce_respects_event_effects_and_quiet_mode(monkeypatch, tmp_path):
     """DSH 开工弹跳：默认弹；event_effects 关掉不弹；免打扰期间不弹。
 
     astra 应修 2：修复前 ``set_dsh_state`` 的工作上升沿无条件 ``_bounce()``，
     与 ``notify_event``/``bump`` 的开关语义形成两套（裁决稿 §一-7：禁弹跳，
     读数照常——状态点本身不受闸门影响，所以只拦弹跳不拦状态）。
     """
-    island = _island(monkeypatch)
+    island = _island(monkeypatch, tmp_path)
     try:
         bounces = []
         monkeypatch.setattr(island, "_bounce", lambda impulse=4.0: bounces.append(impulse))
@@ -114,7 +114,7 @@ def test_work_edge_bounce_respects_event_effects_and_quiet_mode(monkeypatch):
 
         # event_effects 关掉：换岛重测（配置在岛实例上）
         island.close()
-        island = _island(monkeypatch, event_effects=False)
+        island = _island(monkeypatch, tmp_path, event_effects=False)
         bounces.clear()
         monkeypatch.setattr(island, "_bounce", lambda impulse=4.0: bounces.append(impulse))
         island.set_dsh_state(DshState.WORKING.value)
@@ -127,7 +127,7 @@ def test_work_edge_bounce_respects_event_effects_and_quiet_mode(monkeypatch):
                 return True
 
         monkeypatch.setattr(quiet_mode, "shared_quiet_state", lambda: _Quiet())
-        island = _island(monkeypatch)
+        island = _island(monkeypatch, tmp_path)
         bounces.clear()
         monkeypatch.setattr(island, "_bounce", lambda impulse=4.0: bounces.append(impulse))
         island.set_dsh_state(DshState.WORKING.value)
@@ -138,7 +138,7 @@ def test_work_edge_bounce_respects_event_effects_and_quiet_mode(monkeypatch):
         island.close()
 
 
-def test_work_edge_bounce_reads_the_fullscreen_quiet_config(monkeypatch):
+def test_work_edge_bounce_reads_the_fullscreen_quiet_config(monkeypatch, tmp_path):
     """全屏那一半的弹跳闸必须读宿主配置，不许吃 ``suppression_active`` 的默认参数。
 
     ``quiet_also_on_fullscreen`` 关掉后全屏不算免打扰（quiet_mode 的口径：判据不
@@ -150,7 +150,7 @@ def test_work_edge_bounce_reads_the_fullscreen_quiet_config(monkeypatch):
     state.set_fullscreen(True)
     monkeypatch.setattr(quiet_mode, "shared_quiet_state", lambda: state)
 
-    island = _island(monkeypatch)
+    island = _island(monkeypatch, tmp_path)
     try:
         island.config.set("quiet_also_on_fullscreen", False)
         bounces = []
@@ -160,7 +160,7 @@ def test_work_edge_bounce_reads_the_fullscreen_quiet_config(monkeypatch):
     finally:
         island.close()
 
-    island = _island(monkeypatch)
+    island = _island(monkeypatch, tmp_path)
     try:
         island.config.set("quiet_also_on_fullscreen", True)
         bounces = []
@@ -172,10 +172,10 @@ def test_work_edge_bounce_reads_the_fullscreen_quiet_config(monkeypatch):
 
 
 # ---------------------------------------------------------- R1-3 squish 横向只鼓不缩
-def test_squish_stretch_never_narrows_the_shell(monkeypatch):
+def test_squish_stretch_never_narrows_the_shell(monkeypatch, tmp_path):
     """sy>1（拉伸期）外壳横向必须保持静止宽：内容不随形变，sx<1 会把宽岛的
     头像/状态点画到外壳外（astra 应修 3）。"""
-    island = _island(monkeypatch, metrics=["cpu", "mem", "network"],
+    island = _island(monkeypatch, tmp_path, metrics=["cpu", "mem", "network"],
                      custom_text="x" * 60, info_mode="custom")
     try:
         island._update_size()
@@ -194,14 +194,14 @@ def test_squish_stretch_never_narrows_the_shell(monkeypatch):
 
 
 # ---------------------------------------------------------- R1-4 FontChange 几何同步
-def test_font_change_commits_geometry_in_normal_mode(monkeypatch):
+def test_font_change_commits_geometry_in_normal_mode(monkeypatch, tmp_path):
     """FontChange 清缓存后，普通胶囊的窗口宽必须当刻与行计划一致（astra 应修 4：
     修复前要等 30s 心跳或其他事件才同步，期间绘制与几何脱节）。
 
     测试必须**真的换字体**（6.1sol 建议 5）：不换字体时新旧自然宽相同，
     删掉 ``_update_size()`` 这行断言也能过——那是假绿。
     """
-    island = _island(monkeypatch, metrics=["cpu", "mem"])
+    island = _island(monkeypatch, tmp_path, metrics=["cpu", "mem"])
     try:
         island.show()
         app.processEvents()
@@ -223,10 +223,10 @@ def test_font_change_commits_geometry_in_normal_mode(monkeypatch):
 
 
 # ---------------------------------------------------------- R1-5 卡片 hover 暂停收起
-def test_card_hover_pauses_auto_collapse(monkeypatch):
+def test_card_hover_pauses_auto_collapse(monkeypatch, tmp_path):
     """展开卡片：hover 暂停 15s 自动收起，离开重新倒计时（裁决稿 §一-10；
     astra 应修 5——修复前用户正读着卡片也会被定时器收掉）。"""
-    island = _island(monkeypatch, metrics=["cpu"])
+    island = _island(monkeypatch, tmp_path, metrics=["cpu"])
     try:
         island.show()
         app.processEvents()
@@ -260,10 +260,10 @@ def test_card_hover_pauses_auto_collapse(monkeypatch):
 
 
 # ---------------------------------------------------------- 附：内容键覆盖段模板
-def test_content_cache_key_covers_label_and_box_template(monkeypatch):
+def test_content_cache_key_covers_label_and_box_template(monkeypatch, tmp_path):
     """段模板分量（label/box_text）变化必须重建内容位图（astra 建议 1：
     修复前内容键只有 text/unit/state/severity，模板变化而文本不变时会拿旧位图）。"""
-    island = _island(monkeypatch, metrics=["cpu"])
+    island = _island(monkeypatch, tmp_path, metrics=["cpu"])
     try:
         island.show()
         app.processEvents()
@@ -300,13 +300,13 @@ def test_oversize_candidates_use_the_full_double_box_width(monkeypatch):
 
 
 # ---------------------------------------------------------- R2-2 起拖停淡化
-def test_starting_a_drag_stops_the_in_flight_fade(monkeypatch):
+def test_starting_a_drag_stops_the_in_flight_fade(monkeypatch, tmp_path):
     """「先淡化、后起拖」：起拖必须停掉进行中的淡化并跳终点帧（6.1sol 应修 3；
     修复前 _dragging 只拦新淡化，残影在拖拽中继续推进）。"""
     from PySide6.QtCore import QEvent, QPointF, Qt
     from PySide6.QtGui import QMouseEvent, QPixmap
 
-    island = _island(monkeypatch, metrics=["cpu"])
+    island = _island(monkeypatch, tmp_path, metrics=["cpu"])
     try:
         island.show()
         app.processEvents()
@@ -336,13 +336,13 @@ def test_starting_a_drag_stops_the_in_flight_fade(monkeypatch):
 
 
 # ---------------------------------------------------------- R2-3 部分折叠行的如实标注
-def test_partially_folded_device_row_is_marked_folded_not_live(monkeypatch):
+def test_partially_folded_device_row_is_marked_folded_not_live(monkeypatch, tmp_path):
     """只折内存（CPU 还在订阅）时，共享快照仍会顺带更新内存——卡片这行要标
     「已折叠 · N 秒前」，不能看起来与正常采样行一样（6.1sol 应修 4）。"""
     from pet import sys_monitor as sm
     from pet.island.segments import MEM
 
-    island = _island(monkeypatch, metrics=["cpu", "mem"])
+    island = _island(monkeypatch, tmp_path, metrics=["cpu", "mem"])
     try:
         # 找「只折 mem」的屏宽（真实字体实测搜索）
         screen = _FakeScreen(1400)
@@ -375,9 +375,9 @@ def test_partially_folded_device_row_is_marked_folded_not_live(monkeypatch):
 
 
 # ---------------------------------------------------------- ops5.5 M1：closeEvent 收口
-def test_close_event_closes_both_monitors(monkeypatch):
+def test_close_event_closes_both_monitors(monkeypatch, tmp_path):
     """窗口销毁时两条采样器必须主动 close（有界 join 的收口路径才走得到）。"""
-    island = _island(monkeypatch, metrics=["cpu", "network"])
+    island = _island(monkeypatch, tmp_path, metrics=["cpu", "network"])
     try:
         island.show()
         app.processEvents()
@@ -392,7 +392,7 @@ def test_close_event_closes_both_monitors(monkeypatch):
 
 
 # ---------------------------------------------------------- ops5.5 M3：退订清滞回
-def test_unsubscribing_a_metric_clears_its_hysteresis_memory(monkeypatch):
+def test_unsubscribing_a_metric_clears_its_hysteresis_memory(monkeypatch, tmp_path):
     """CPU 92(crit) 折掉 → 跌到 85 恢复：按新采样序列应判 warn，不按旧记忆保 crit。
 
     口径（与 E2 调和后）：**折叠保持** severity（chip 告警点的唯一来源），
@@ -404,7 +404,7 @@ def test_unsubscribing_a_metric_clears_its_hysteresis_memory(monkeypatch):
     from pet import sys_monitor as sm
     from pet.island.segments import CPU
 
-    island = _island(monkeypatch, metrics=["cpu", "mem"])
+    island = _island(monkeypatch, tmp_path, metrics=["cpu", "mem"])
     try:
         island.show()
         app.processEvents()
@@ -434,7 +434,7 @@ def test_unsubscribing_a_metric_clears_its_hysteresis_memory(monkeypatch):
 
 
 # ---------------------------------------------------------- 6.1sol #3：折叠不埋没故障
-def test_full_fold_preserves_the_last_sampling_error(monkeypatch):
+def test_full_fold_preserves_the_last_sampling_error(monkeypatch, tmp_path):
     """快照 error → 全折（收口袋、清快照）→ chip 告警与卡片原因不消失；恢复后清。"""
     import time as _time
 
@@ -442,7 +442,7 @@ def test_full_fold_preserves_the_last_sampling_error(monkeypatch):
     from pet import sys_monitor as sm
     from pet.island.segments import CPU, MEM
 
-    island = _island(monkeypatch, metrics=["cpu", "mem"])
+    island = _island(monkeypatch, tmp_path, metrics=["cpu", "mem"])
     try:
         island.show()
         app.processEvents()
@@ -492,9 +492,9 @@ def test_full_fold_preserves_the_last_sampling_error(monkeypatch):
 
 
 # ---------------------------------------------------------- C2：隐藏/显示的采样生命周期
-def test_hide_pauses_and_show_resumes_sys_sampling(monkeypatch):
+def test_hide_pauses_and_show_resumes_sys_sampling(monkeypatch, tmp_path):
     """hideEvent 停线程停表（保留订阅），showEvent 幂等恢复——隐藏即休眠的底座口径。"""
-    island = _island(monkeypatch, metrics=["cpu"])
+    island = _island(monkeypatch, tmp_path, metrics=["cpu"])
     try:
         island.show()
         app.processEvents()
@@ -512,7 +512,7 @@ def test_hide_pauses_and_show_resumes_sys_sampling(monkeypatch):
 
 
 # ---------------------------------------------------------- astra M3：半透明共用像素零抬升
-def test_fade_keeps_semi_transparent_shared_pixels_constant(monkeypatch):
+def test_fade_keeps_semi_transparent_shared_pixels_constant(monkeypatch, tmp_path):
     """单侧淡化对 α<1 的共用像素也必须是恒定的（astra 保底 M3）。
 
     修复前「旧图整张垫底 + 新图盖面」：共用半透明像素的合成
@@ -525,7 +525,7 @@ def test_fade_keeps_semi_transparent_shared_pixels_constant(monkeypatch):
 
     from pet import sys_monitor as sm
 
-    island = _island(monkeypatch, metrics=["cpu"])
+    island = _island(monkeypatch, tmp_path, metrics=["cpu"])
     try:
         island.show()
         app.processEvents()

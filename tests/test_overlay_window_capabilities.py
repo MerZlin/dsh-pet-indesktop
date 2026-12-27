@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QApplication
 
 from pet.overlay_peripherals import FullscreenCursorWatcher
 from pet.overlay_shell import OverlayShell
+from pet.tick_driver import TickDriver
 
 app = QApplication.instance() or QApplication([])
 
@@ -683,6 +684,12 @@ def test_refresh_rate_change_rewires_tick_interval(tmp_path, monkeypatch):
     shell.start()
     driver = shell.overlay.tick_driver
     assert driver._timer.interval() == 16
+    # R3 起 T0 分两种节奏：自驱运动 16ms、**用户交互**按刷新率。本用例钉的是
+    # "刷新率变化要重连"——把它放在用户交互节奏下才看得见 6ms ↔ 11ms 的跳变。
+    driver.note_user_kinetic()          # 60Hz 下公式仍是 16（<75Hz 口径）
+    assert driver._timer.interval() == 16
+    screen.set_refresh(90.0)
+    assert driver._timer.interval() == TickDriver.tick_interval_ms(90.0) == 11
     screen.set_refresh(180.0)
     assert driver._timer.interval() == 6
     shell._delete_runtime_marker()

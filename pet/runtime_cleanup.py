@@ -18,6 +18,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from . import platform_facts
 
 _MEI_NAME = re.compile(r"^_MEI\d+$")
 DEFAULT_STALE_AGE_SECONDS = 24 * 60 * 60
@@ -176,7 +177,7 @@ def _process_alive(pid: int) -> bool:
     Windows 的 ``os.kill`` 对非 0 信号是真结束进程（不是信号），因此这里直接
     拒绝执行；Windows 侧的在用判定由 `_dir_in_use` 的改名探测负责。
     """
-    if os.name == "nt" or pid <= 0 or pid == os.getpid():
+    if platform_facts.is_windows() or pid <= 0 or pid == os.getpid():
         return False
     try:
         os.kill(pid, 0)
@@ -285,7 +286,7 @@ def _dir_in_use(directory: Path) -> bool:
     POSIX 上 rename 恒成功、无法作为占用信号，改用归属标记里记录的写入进程
     是否仍在运行（PID 复用只会让我们保守跳过，方向是安全的）。
     """
-    if os.name != "nt":
+    if not platform_facts.is_windows():
         return _marker_pid_alive(directory)
     probe = directory.with_name(directory.name + ".probe")
     try:

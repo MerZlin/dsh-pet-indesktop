@@ -59,7 +59,7 @@ def repo_root() -> Path:
 
 
 def load_expectations():
-    """从 ``pet/game_fps.py`` 取期望值（名字 + 摘要 + 相对目录）——**单一真相源**。
+    """从 ``pet/island/game_fps.py`` 取期望值（名字 + 摘要 + 相对目录）——**单一真相源**。
 
     这里刻意 import 产品模块而不是抄一份常量：抄一份的下场是"改了产品没改门"或
     反过来，而这两件事都会让门失去意义。

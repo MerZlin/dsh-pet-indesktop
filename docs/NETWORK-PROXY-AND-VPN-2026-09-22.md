@@ -19,7 +19,7 @@
 | 功能 | 出口代码 | 端点 | 开着系统代理时的表现 | 结论 / 应对 |
 |---|---|---|---|---|
 | **歌词取词** | `pet/music_lyric.py` | `c.y.qq.com`、`lrclib.net`、`music.163.com` | 三源单次 **41.28 / 22.14 / 20.39 秒**，全部超过 `HTTP_TIMEOUT`（8s）→ 每首未缓存曲目都是 `0行, 耗时 9.00s`；直连 **0.58 / 0.83 / 0.25 秒** | **首选直连**（PR #181，`ProxyHandler({})`）；直连坏掉时**回退一次**系统代理（2026-10-16，见 §六），用户无需自己配 |
-| **TTS 语音合成**（语音报时 / 点击台词朗读 / 节日语音 / 设置页试听，edge-tts） | `pet/voice_chime_service.py`（`edge_tts.list_voices` 与 `Communicate`）、`pet/settings_standalone.py`（独立设置进程试听，同一条通道） | `speech.platform.bing.com`（Microsoft） | 音色列表端点**直连 2.08s 成功**；走代理 2.26s（也成功）——两者差异不大 | 两边都可用。**不要**为修歌词把它一起绕掉：海外用户/直连不稳的网络需要它走代理 |
+| **TTS 语音合成**（语音报时 / 点击台词朗读 / 节日语音 / 设置页试听，edge-tts） | `pet/voice/chime_service.py`（`edge_tts.list_voices` 与 `Communicate`）、`pet/settings_standalone.py`（独立设置进程试听，同一条通道） | `speech.platform.bing.com`（Microsoft） | 音色列表端点**直连 2.08s 成功**；走代理 2.26s（也成功）——两者差异不大 | 两边都可用。**不要**为修歌词把它一起绕掉：海外用户/直连不稳的网络需要它走代理 |
 | **本机 CosyVoice 语音预缓存**（可选，需自建服务） | `pet/self_talk_voice.py`（`DEFAULT_SERVER = "http://127.0.0.1:9880"`） | **本地** `127.0.0.1:9880` | 若代理把 localhost 也吃了 → `/health` 连不上、预缓存整批失败 | 代理设置里**必须保留** `localhost;127.*` 绕过（Windows 默认的 `ProxyOverride` 就含它，别删） |
 | **DSH / Harness 联动与本地探活** | `pet/dsh_responder.py`（`http://127.0.0.1:<port>`）、`pet/harness_launcher.py`（`socket.create_connection(("127.0.0.1", port))`） | **本地** | 同上：localhost 被代理 → 联动请求发不出去、Harness 端口探活误判 | 同上 |
 | **更新检查** | `pet/updater.py` | `api.github.com`、`cdn/fastly/gcore.jsdelivr.net`、`pan.quark.cn` | **jsdelivr 直连失败**（`WinError 10054 远程主机强迫关闭了一个现有的连接`），**走代理 1.45s 成功**；GitHub API 直连 0.69s / 走代理 1.41s 都可用 | 这一类**需要代理**（或把 jsdelivr 域名在分流里指向代理） |

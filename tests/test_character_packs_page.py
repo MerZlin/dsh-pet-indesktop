@@ -90,6 +90,34 @@ def test_build_content_without_registry_shows_hint(tmp_path, monkeypatch, qapp):
         qapp.processEvents()
 
 
+def test_installed_section_reads_the_dialog_config_dir(tmp_path, monkeypatch, qapp):
+    """那句「动作音效：N 段」扫的是对话框的 ``config.dir``（与播放器同一真源）。
+
+    实机症状：用户按文档把自定义 wav 放进配置目录、播放器真的在放，页面却报 0 段
+    —— 因为页面从角色根反推配置目录，而默认安装时素材在程序目录，两者不是一个目录。
+    """
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QLabel
+
+    monkeypatch.setenv("PET_PACK_DIR", str(tmp_path))
+    monkeypatch.setattr(page, "_registry_parts", lambda url: [])
+    _write_pack(tmp_path, "shenshen", "2.0.0-base-640x360")
+
+    config_dir = tmp_path / "userdata"
+    (config_dir / "sounds" / "actions").mkdir(parents=True)
+    (config_dir / "sounds" / "actions" / "走路.wav").write_bytes(b"RIFF0000WAVE")
+
+    dialog = SimpleNamespace(config=SimpleNamespace(dir=config_dir))
+    w = page.build_content(dialog)
+    try:
+        texts = [lb.text() for lb in w.findChildren(QLabel)]
+        assert "动作音效：已就绪 1 段（随角色包/自定义目录）" in texts, texts
+    finally:
+        w.deleteLater()
+        qapp.processEvents()
+
+
 def test_registry_fetch_is_size_capped(monkeypatch):
     """注册表拉取必须有体积上限（终审 B12：无上限 read 会被坏源拖死）。"""
     import io
@@ -334,3 +362,112 @@ def test_registry_falls_through_on_structurally_invalid_json(monkeypatch):
                                 "https://cdn.jsdelivr.net/good"])
     assert len(out) == 1, "好源必须被用到"
     assert len(calls) == 2, "结构不合法不许就此放弃镜像组"
+
+
+# ---------------------------------------------------------------- 「从本地文件安装」worker 存活兜底
+# 审计 P2-5：`_pick` 的 worker 曾经直接 `self.done.emit(...)`。卡片重建/控件销毁后
+# 那一下抛 "Signal source has been deleted"（`threading.excepthook` 一条未处理异常），
+# 结局丢失。修法：worker 只拿 `qt_delivery.live_signal` 造的 weakref 投递口。
+def test_a_local_install_result_that_lands_after_the_widget_is_gone_is_discarded(
+        tmp_path, monkeypatch, caplog, qapp):
+    import gc
+    import logging
+    import threading
+    import time
+    import weakref
+
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QFileDialog
+
+    started, release = threading.Event(), threading.Event()
+
+    def gated_install(archive, target):
+        started.set()
+        assert release.wait(10), "屏障没有被放行"
+        raise RuntimeError("安装被打断（测试屏障）")
+
+    monkeypatch.setattr(page, "pack_install_target", lambda cid, folder: tmp_path)
+    monkeypatch.setattr(page.pd, "install_part", gated_install)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName",
+        staticmethod(lambda *a, **k: (
+            "/tmp/shenshen-2.0.0-base-640x360.extra3.zip", "")))
+
+    installer = page._LocalInstaller()
+    ref = weakref.ref(installer)
+    caught: list = []
+    previous = threading.excepthook
+    threading.excepthook = caught.append
+    try:
+        installer._pick()
+        assert started.wait(10), "安装线程没有起来"
+        installer.deleteLater()
+        QCoreApplication.sendPostedEvents(installer, QEvent.Type.DeferredDelete)
+        del installer
+        gc.collect()
+        assert ref() is None, (
+            "worker 帧里还留着控件：最后一次 Python 释放会落在非 GUI 线程，"
+            "C++ 析构随之在那里发生")
+        with caplog.at_level(logging.INFO, logger="pet.qt_delivery"):
+            release.set()
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                qapp.processEvents()
+                if not any(t.name == "pack-local-install" and t.is_alive()
+                           for t in threading.enumerate()):
+                    break
+                time.sleep(0.005)
+    finally:
+        # 先放行并等 worker 收口，再换回原钩子：收尾那一刻的异常也要落进 `caught`。
+        release.set()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            qapp.processEvents()
+            if not any(t.name == "pack-local-install" and t.is_alive()
+                       for t in threading.enumerate()):
+                break
+            time.sleep(0.005)
+        threading.excepthook = previous
+
+    assert caught == [], f"工作线程把异常抛给了 threading.excepthook：{caught}"
+    said = [r.getMessage() for r in caplog.records if "本地素材安装结局" in r.getMessage()]
+    assert said and "丢弃" in said[-1], [r.getMessage() for r in caplog.records]
+
+
+def test_a_live_local_install_leaves_no_permanent_in_progress(tmp_path, monkeypatch, qapp):
+    """存活宿主的正常结局不许被兜底改掉：状态落在页上，按钮**恢复可点**。"""
+    import threading
+    import time
+
+    from PySide6.QtWidgets import QFileDialog
+
+    started, release = threading.Event(), threading.Event()
+
+    def gated_install(archive, target):
+        started.set()
+        assert release.wait(10)
+        raise RuntimeError("安装被打断（测试屏障）")
+
+    monkeypatch.setattr(page, "pack_install_target", lambda cid, folder: tmp_path)
+    monkeypatch.setattr(page.pd, "install_part", gated_install)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName",
+        staticmethod(lambda *a, **k: (
+            "/tmp/shenshen-2.0.0-base-640x360.extra3.zip", "")))
+
+    installer = page._LocalInstaller()
+    try:
+        installer._pick()
+        assert started.wait(10)
+        release.set()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            qapp.processEvents()
+            if installer.status().text().startswith("失败"):
+                break
+            time.sleep(0.005)
+        assert installer.status().text().startswith("失败："), installer.status().text()
+        assert installer.button().isEnabled(), "一次失败之后入口又永久置灰了"
+    finally:
+        installer.deleteLater()
+        qapp.processEvents()

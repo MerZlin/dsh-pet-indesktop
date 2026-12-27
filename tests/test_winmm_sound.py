@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pet import click_sound, sound_winmm
+from pet import click_sound, platform_facts, sound_winmm
 
 WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="winmm 仅 Windows")
 ROOT = Path(__file__).resolve().parents[1]
@@ -524,7 +524,7 @@ def test_scale_pcm16_halves_and_clips():
 
 def _qt_fallback_fixture(monkeypatch, pool, tmp_path):
     """把池的 Qt 侧换成可观测替身（wav 走 QSoundEffect）。"""
-    monkeypatch.setattr(click_sound, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
     monkeypatch.setattr(pool, "_qt_effects", {})
     monkeypatch.setattr(pool, "_qt_player_pool", [])
     monkeypatch.setattr(pool, "_qt_player_index", 0)
@@ -620,7 +620,7 @@ def test_uncached_compressed_audio_keeps_qt_path(tmp_path, monkeypatch):
     monkeypatch.setattr(pool, "_qt_effects", {})
     monkeypatch.setattr(pool, "_qt_player_pool", [])
     monkeypatch.setattr(pool, "_qt_player_index", 0)
-    monkeypatch.setattr(click_sound, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
     source = tmp_path / "Ya1.mp3"
     source.write_bytes(b"not-a-real-mp3")
 

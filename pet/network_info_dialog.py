@@ -33,10 +33,14 @@ from PySide6.QtWidgets import (
 )
 
 from . import network_info as info_mod
+from . import qt_delivery
 
 logger = logging.getLogger(__name__)
 
 _LOADING = "获取中…"
+
+#: 投递口在 GUI 侧登记表里的记号（worker 只认它，不碰 bridge）。
+_SURFACE_TOKEN = 1
 
 
 def _stylesheet(widget: QWidget) -> str:
@@ -109,7 +113,12 @@ def _stylesheet(widget: QWidget) -> str:
 
 
 class _FetchResult(QObject):
-    """后台取数的落点：结果回 GUI 线程（跨线程只走这一条 queued 信号）。"""
+    """后台取数的落点：结果回 GUI 线程（跨线程只走这一条 queued 信号）。
+
+    **挂在弹窗上**：C++ 析构由弹窗在 GUI 线程完成。worker 侧只拿
+    `borrowed_channel` 的记号句柄（登记表里现找），不持有本对象——关窗之后 worker
+    收尾时释放的只是那枚记号闭包。
+    """
 
     finished = Signal(object)
 
@@ -120,8 +129,13 @@ class NetworkInfoDialog(QDialog):
     def __init__(self, parent: QWidget | None = None, *, probe_factory=None) -> None:
         super().__init__(parent)
         self._probe_factory = probe_factory or info_mod.NetworkInfoProbe
-        self._bridge = _FetchResult()
+        self._surfaces = qt_delivery.SurfaceRegistry("network-info")
+        self._bridge = _FetchResult(self)
         self._bridge.finished.connect(self._apply_snapshot, Qt.ConnectionType.QueuedConnection)
+        self._surfaces.track(_SURFACE_TOKEN, self._bridge)
+        #: worker 侧只拿这个记号句柄（不持有任何 QObject）；弹窗没了它返回 False。
+        self._post = qt_delivery.borrowed_channel(
+            self._surfaces, _SURFACE_TOKEN, "finished")
         self._fetching = False
         self._snapshot: info_mod.NetworkInfoSnapshot | None = None
 
@@ -207,20 +221,20 @@ class NetworkInfoDialog(QDialog):
             value.setText(_LOADING)
         self.hint_label.setText("正在获取（每次打开只取一次，约 1KB）…")
 
+        # 线程里只拿这两样：取数器与投递口。**不许**闭包 `self`——本窗可能没有父窗
+        # （`app.py` 在 `self.win` 不是 QWidget 时给 None，Python 拥有 C++），线程抓着它
+        # 等于把它的最后一次释放交给那根线程（`pet/qt_delivery.py` 记的那族）。
+        probe_factory = self._probe_factory
+        post = self._post
+
         def worker() -> None:
             try:
-                snapshot = self._probe_factory().collect()
+                snapshot = probe_factory().collect()
             except Exception as exc:  # noqa: BLE001 - 后台异常必须回 GUI，不能静默
                 logger.debug("网络信息：取数失败", exc_info=True)
-                try:
-                    self._bridge.finished.emit(exc)
-                except RuntimeError:  # pragma: no cover - 窗口已销毁
-                    pass
+                post(exc)   # 属主已经销毁时投递口自己拒绝，不把 RuntimeError 抛进线程
                 return
-            try:
-                self._bridge.finished.emit(snapshot)
-            except RuntimeError:  # pragma: no cover - 窗口已销毁
-                pass
+            post(snapshot)
 
         threading.Thread(target=worker, daemon=True, name="pet-network-info").start()
 

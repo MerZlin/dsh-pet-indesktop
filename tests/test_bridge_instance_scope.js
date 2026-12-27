@@ -87,7 +87,7 @@ test("实例文件名带 pid，与 inst 是两个独立维度", () => {
 
 // ---- 回合号透传（sourceTurn）契约 ----
 // 整封镜像信封（user/message + turn/start + turn/end 被两个写者各写一份）在桌宠侧
-// （pet/dsh_state.py::TurnCompletionTracker）靠这个字段判「同一回合」——它必须**如实
+// （pet/agent_link/dsh_state.py::TurnCompletionTracker）靠这个字段判「同一回合」——它必须**如实
 // 透传** DSH 的 event.data.turn，取不到就整字段不写（旧桥/无 turn 的事件保持旧行为）。
 test("sourceTurn 取自 event.data.turn，取不到给空串", () => {
   assert.equal(inst.sourceTurnOf({ data: { turn: 7 } }), "7", "回合号以字符串形态落信封");

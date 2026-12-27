@@ -46,8 +46,10 @@ EXPECTED_CODE_LITERALS = (
 # 精简内置，random/events 已不进包（2026-10-22）。
 EXPECTED_FILENAME_NEEDLES = ("挠痒咯咯笑",)
 
-# 必须能按 UTF-8 严格解码的文本资源扩展名（webm/音频等二进制不在此列）
-TEXT_SUFFIXES = (".json", ".qss", ".txt", ".md")
+# 必须能按 UTF-8 严格解码的文本资源扩展名（webm/音频等二进制不在此列）。
+# .toml 是 4.5.0 起的模块声明（pet/*/module.toml，含中文名/描述/别名）：被按
+# GBK 二次转码后 tomllib 会在装载期直接抛错，等于启动失败，所以它必须过这道门。
+TEXT_SUFFIXES = (".json", ".qss", ".txt", ".md", ".toml")
 
 _PYC_HEADER = 16  # CPython 3.7+ pyc 文件头长度（magic + flags + mtime + size）
 

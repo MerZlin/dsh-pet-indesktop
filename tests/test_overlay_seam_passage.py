@@ -337,13 +337,15 @@ def test_switch_off_drag_stays_inside_the_started_screen(tmp_path, monkeypatch):
         hosts_mod._cleanup(shell)
 
 
-def test_drag_relaxes_the_clamp_domain_then_release_restores_the_activity_set(
+def test_drag_crosses_the_seam_without_leaving_the_activity_set(
         tmp_path, monkeypatch):
-    """拖拽全程放宽成**整窗**，松手恢复活动区集合。
+    """拖拽过缝：活动区集合**不**换成整窗，过缝由 ``set_pos`` 的过缝通行域现算。
 
     严域（多矩形）在身体框跨缝时会被逐点判定钳回最近那块屏——实机表现是先撞墙、
-    再突然瞬移过去，而不是顺着光标穿过去。放宽只对开关打开时生效（关闭时活动区本
-    来就只剩家那块屏，整窗宽松域会把宠放出去）。
+    再突然瞬移过去。放宽的执行点因此从"壳换域"下移到"每次写位置的现算"
+    （``window_placement.corridor_bounds``：左右按并集外接可横向穿缝，上下按身体
+    x 带的屏带），这样矮屏上向下拖也不会把身体放到副屏底边以下。放宽只在开关
+    打开时生效（关闭时活动区本来就只剩家那块屏，宠不许被放出去）。
     """
     a, b = _two_screens()
     _install(monkeypatch, [a, b])
@@ -360,13 +362,15 @@ def test_drag_relaxes_the_clamp_domain_then_release_restores_the_activity_set(
         overlay.mouseMoveEvent(_move(cursor - origin, cursor))
         _tick(shell)
         assert shell._screen_of_sprite(main) is b, "身体整块进副屏"
-        assert tuple(QRectF(r) for r in main._clamp_rects) == (
-            QRectF(shell._main_host.bounds),), "拖动中放宽成整窗"
+        assert tuple(QRectF(r) for r in main._clamp_rects) == expected, (
+            "活动区集合全程不变（放宽由 set_pos 逐次现算，不靠换域）")
         overlay.mouseReleaseEvent(_release(cursor - origin, cursor))
         _tick(shell)
-        assert tuple(QRectF(r) for r in main._clamp_rects) == expected, (
-            "松手恢复多矩形活动区")
+        assert tuple(QRectF(r) for r in main._clamp_rects) == expected
         assert shell._screen_of_sprite(main) is b
+        body = main.body_rect()
+        assert any(QRectF(rect).contains(body) for _screen, rect in shell._main_host.activity), (
+            "松手后身体必须完整落在某块真实屏上")
     finally:
         hosts_mod._cleanup(shell)
 

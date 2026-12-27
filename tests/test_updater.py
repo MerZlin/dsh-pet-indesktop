@@ -2,27 +2,10 @@
 """检查更新模块测试。"""
 
 import json
-import os
-from types import SimpleNamespace
 
+from pet import platform_facts
 from pet import updater
 
-
-def _ns_shim(real, **overrides):
-    """模块命名空间垫片：显式给出的成员覆盖，其余全部转发给真模块。
-
-    用法是 ``monkeypatch.setattr(updater, 'os', _ns_shim(os, name='nt'))``——只换
-    **被测模块里那个名字的绑定**。若写成 ``setattr(updater.os, 'name', …)``，改的
-    其实是**全局** os 模块：pathlib 的平台分派只看全局 ``os.name``，窗口期里 pytest
-    生成失败报告时会抛 ``NotImplementedError: cannot instantiate …Path``，整场
-    INTERNALERROR。转发而不是只给 ``name``，是因为同一窗口里被测模块的其它 ``os``
-    成员（``PathLike`` / ``environ`` …）仍要能用。
-    """
-    class _Shim(SimpleNamespace):
-        def __getattr__(self, item):
-            return getattr(real, item)
-
-    return _Shim(**overrides)
 
 
 def test_version_parts_and_is_newer():
@@ -174,6 +157,9 @@ def test_download_asset_verifies_size_and_sha256(tmp_path, monkeypatch):
     class Response:
         headers = {"Content-Length": str(len(payload))}
 
+        def __init__(self):
+            self._offset = 0
+
         def __enter__(self):
             return self
 
@@ -181,9 +167,14 @@ def test_download_asset_verifies_size_and_sha256(tmp_path, monkeypatch):
             return False
 
         def read(self, size=-1):
-            nonlocal payload
-            chunk, payload = payload, b""
-            return chunk
+            # 每次 open 一个**新实例**、各自有游标：B4 起 `download_asset` 会先问一次
+            # `resolve_github_asset`（Release → 签名 CDN 直链），替身不能只在第一次
+            # 吐出正文（那会把下载那一次饿死），也不能永远吐（读到超长）。
+            body = payload[self._offset:]
+            if size is not None and size >= 0:
+                body = body[:size]
+            self._offset += len(body)
+            return body
 
     monkeypatch.setattr(
         updater,
@@ -213,7 +204,7 @@ def test_download_asset_rejects_untrusted_origin(tmp_path):
 
 
 def test_select_windows_installer_supports_legacy_and_structured_assets(monkeypatch):
-    monkeypatch.setattr(updater, "os", _ns_shim(os, name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
     release = {
         "assets": {"dsh-pet-standalone-webm-setup.exe": "https://github.com/MerZlin/dsh-pet-indesktop/releases/download/v4.3.0/a.exe"},
         "asset_details": {},

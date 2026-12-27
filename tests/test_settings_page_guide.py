@@ -22,7 +22,7 @@ import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 import pytest
@@ -268,8 +268,11 @@ def test_agent_box_and_phrase_box_are_prebuilt_widgets_in_the_table(tmp_path, mo
 def test_voice_and_festival_domains_split_into_groups(tmp_path, monkeypatch):
     """语音报时与节日提醒各自**自建卡片**交给「语音」域：语音报时整组占一张平卡
     （含基础设置 / 合成后端折叠编排 / 凭据组 / 语音 / 台词歌词的全部行），节日提醒按
-    何时提醒 / 提醒哪些日子 / 怎么提醒 / 你的生日 / 少用项 分卡。行数与行归属一个不变
-    ——只是不再由本域按「一组行」拼小分组（那样页面容器会散架、分组标题会跟着丢）。"""
+    何时提醒 / 提醒哪些日子 / 怎么提醒 / 少用项 分卡。行数与行归属一个不变
+    ——只是不再由本域按「一组行」拼小分组（那样页面容器会散架、分组标题会跟着丢）。
+
+    2026-10-31：「你的生日」整卡随它的唯一一行撤除（死开关收口），这里的卡片清单与
+    行归属表同步去掉它；其余每张卡的每一行仍逐条钉住（断言强度不变）。"""
     dialog = _dialog(tmp_path, monkeypatch)
     try:
         # 「语音」域现在是一层自建容器：顶层放一张「语音报时」平卡 + 节日页自建的卡片组。
@@ -278,7 +281,7 @@ def test_voice_and_festival_domains_split_into_groups(tmp_path, monkeypatch):
         top = _top_level_titles(_content(dialog, "语音"))
         assert top[:1] == ["语音报时"], top
         all_titles = [label.text() for label in _content(dialog, "语音").findChildren(QLabel, "sectionTitle")]
-        for title in ("语音报时", "何时提醒", "提醒哪些日子", "怎么提醒", "你的生日", "少用项"):
+        for title in ("语音报时", "何时提醒", "提醒哪些日子", "怎么提醒", "少用项"):
             assert title in all_titles, f"「语音」域丢了卡片：{title}"
         # 语音报时整组：既有行一个不少，外加 provider 化带来的引擎/后端字段行。
         voice_rows = [row.objectName().replace("settingRow_", "")
@@ -301,9 +304,7 @@ def test_voice_and_festival_domains_split_into_groups(tmp_path, monkeypatch):
                      "festival_reminder_count", "festival_reminder_times"),
             "提醒哪些日子": ("festival_reminder_cn", "festival_reminder_solar_terms",
                         "festival_reminder_west"),
-            "怎么提醒": ("festival_reminder_speak", "festival_reminder_animation",
-                     "festival_reminder_show_quote"),
-            "你的生日": ("festival_birthday",),
+            "怎么提醒": ("festival_reminder_speak", "festival_reminder_show_quote"),
             "少用项": ("festival_custom_quotes_cn", "festival_custom_quotes_west",
                     "festival_preview"),
         }
@@ -541,9 +542,12 @@ def test_anchor_bar_converges_in_both_directions(tmp_path, monkeypatch):
     """
     dialog = _dialog(tmp_path, monkeypatch)
     try:
-        # 1000×1000 下「常规」装得下（534px < 视口），「语音」装不下（2456px）——
+        # 1100 高下「常规」装得下（实测 834px < 1022px 视口），「语音」装不下（2028px）——
         # 一个对话框里同时拿到短页与长页两个样本。
-        dialog.resize(1000, 1000)
+        # 高度要给足余量：4.5.0 给「常规」加了「回收内存」组（+约 220px），
+        # 1000 高只剩 88px 余量，别的用例改了全局字体/缩放就会翻成"装不下"，
+        # 于是这条几何前提在整套里偶发失败。样本条件不该卡在 80px 的边界上。
+        dialog.resize(1000, 1100)
         dialog.show()
         app.processEvents()
         # 一轮一个域（都停在**当前页**上：非当前页不参与布局，量不到真几何）。
@@ -740,6 +744,36 @@ def test_anchor_bar_converges_from_both_initial_states_inside_the_gap(tmp_path, 
             assert _visibility_history(bar) == [True] * 10, f"{start}：稳定态不许来回翻"
         finally:
             dialog.close()
+
+
+def test_anchor_bar_prunes_a_section_deleted_by_page_rebuild(tmp_path, monkeypatch):
+    """换域/换标签销毁旧块后，同步显隐不许再碰已销毁的 C++ 对象。
+
+    实际事故形态：旧块的 Show/Hide 还在事件队列里，``_sync_visibility`` 被叫醒时
+    目标 ``SettingsSection`` 已被 Qt 删除，``block.isHidden()`` 抛 RuntimeError，
+    一次事件链里连抛二十层。修法是同步前先摘掉死块与它对应的 chip。
+    """
+    import shiboken6
+
+    dialog = _dialog(tmp_path, monkeypatch)
+    try:
+        _page_widget, bar = _select(dialog, "AI 与对话")
+        assert isinstance(bar, settings_page_guide._SettingsAnchorBar)
+        before = len(bar._blocks)
+        assert before >= 2
+        dead = next(block for _title, block in bar._blocks if isinstance(block, SettingsSection))
+        dead.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()
+        assert not shiboken6.isValid(dead)
+
+        bar._sync_visibility()
+
+        assert len(bar._blocks) == before - 1
+        assert len(bar._chips) == before - 1
+        assert all(shiboken6.isValid(block) for _title, block in bar._blocks)
+    finally:
+        dialog.close()
 
 
 def test_anchor_bar_holds_across_jump_resize_and_domain_navigation(tmp_path, monkeypatch):
@@ -1114,7 +1148,10 @@ def test_pages_that_already_fit_get_no_past_end_padding(tmp_path, monkeypatch):
     """
     dialog = _dialog(tmp_path, monkeypatch)
     try:
-        dialog.resize(1600, 900)
+        # 1100 高：4.5.0 的「常规」页已长到 756px（1600 宽下），900 高只剩 66px
+        # 余量、"装得下"这个前提会被无关的全局字体/缩放差一点推翻。要让这条
+        # 判据问的还是"留白是否为 0"，就得给它一个真的装得下的窗口。
+        dialog.resize(1600, 1100)
         dialog.show()
         app.processEvents()
         for domain in ("常规", "文件识别"):

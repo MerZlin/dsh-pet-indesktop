@@ -111,14 +111,25 @@ def _install_winrt(monkeypatch, sessions) -> None:
 
 
 def _install_foobar(monkeypatch, parsed) -> list:
-    """装一个假 foobar 标题读取；返回调用记录（用于断言"根本没问它"）。"""
+    """装一个假窗口标题读取；返回调用记录（用于断言"根本没问它"）。
+
+    桩点在 ``read_track_with_source``（4.5 D2.1 扩表后的取数缝）：它带回**是哪台
+    播放器**给的曲目（``WindowTrack.exe``），``read_track`` 只是它的兼容读法。
+    """
     calls: list = []
 
-    def _read(title_format=""):
+    def _read(title_format="", **_audio_evidence):
+        # 4.5 D4.5-B1 起取数缝多了逐进程音频会话佐证（``audio`` / ``audio_available``）；
+        # 本文件钉的是"问不问它"与源优先级，佐证闸门自己的用例在
+        # tests/test_music_window_audio_gate.py。
         calls.append(title_format)
-        return parsed
+        if parsed is None:
+            return foobar_playing.WindowTrack(reason="测试替身：窗口里没有曲目。")
+        return foobar_playing.WindowTrack(
+            exe=foobar_playing.FOOBAR_EXE, title=parsed[0], artist=parsed[1]
+        )
 
-    monkeypatch.setattr(foobar_playing, "read_track", _read)
+    monkeypatch.setattr(foobar_playing, "read_track_with_source", _read)
     return calls
 
 
@@ -216,24 +227,29 @@ def test_foobar_sampling_survives_missing_winrt(monkeypatch):
 
 def test_read_track_prefers_longest_window_title(monkeypatch):
     """窗口标题里挑最长的一条：同一进程的皮肤/独立窗口标题通常更短。"""
-    monkeypatch.setattr(foobar_playing, "foobar_pids", lambda **kw: (4242,))
+    monkeypatch.setattr(
+        foobar_playing, "player_pids", lambda **kw: ((4242, "foobar2000.exe"),)
+    )
     monkeypatch.setattr(
         foobar_playing,
-        "_window_titles_for_pids",
-        lambda pids: ["foobar2000", "周杰伦 - 晴天"],
+        "_player_windows",
+        lambda pids: [(4242, "foobar2000"), (4242, "周杰伦 - 晴天")],
     )
     assert foobar_playing.read_track("") == ("周杰伦 - 晴天", "周杰伦 - 晴天")
 
 
 def test_read_track_returns_none_when_process_is_not_running(monkeypatch):
-    """进程不在就不枚举窗口（开销最低的那条短路）。"""
-    monkeypatch.setattr(foobar_playing, "foobar_pids", lambda **kw: ())
+    """进程不在就不枚举窗口（开销最低的那条短路），并给出人话原因。"""
+    monkeypatch.setattr(foobar_playing, "player_pids", lambda **kw: ())
     monkeypatch.setattr(
         foobar_playing,
-        "_window_titles_for_pids",
+        "_player_windows",
         lambda pids: pytest.fail("进程不在时不该枚举窗口"),
     )
     assert foobar_playing.read_track("") is None
+    found = foobar_playing.read_track_with_source("")
+    assert found.found is False
+    assert found.reason, "读不到时必须给出原因（修复前这里是静默的 None）"
 
 
 # ------------------------------------------------------- 控制器：跟踪位与取词词

@@ -49,6 +49,9 @@ import threading
 import time
 from collections import deque
 
+from . import clip_protocol
+from . import perf_stats
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -87,6 +90,9 @@ class _RingBuffer:
 
     def push(self, data, src_idx) -> None:
         with self._lock:
+            if perf_stats.ENABLED:        # C0：环满丢最旧帧（关闭态零分配）
+                if len(self._dq) >= self._capacity:
+                    perf_stats.note_fanout_drop()
             self._dq.append((data, src_idx))  # 满时 deque 自动 drop 最旧
             self._last_pushed_src = int(src_idx)
 
@@ -147,6 +153,9 @@ class _SourceSink:
             if not self._open:
                 return
             subs = list(self._subscribers)
+        if perf_stats.ENABLED:            # C0：扇出计数（源帧 + 每订阅者投递）
+            perf_stats.note_fanout_publish()
+            perf_stats.note_fanout_deliver(len(subs))
         for sub in subs:
             sub.ring.push(data, src_idx)
 
@@ -236,11 +245,15 @@ class _FanoutFeedSession:
         abort 时 reason ∈ {'handover','stop_all','watchdog'}（F1 透传）。"""
         with self._lock:
             if self._aborted:
+                if perf_stats.ENABLED:    # C0：poll 结果分布（关闭态零分配）
+                    perf_stats.note_fanout_feed("end")
                 return ("abort", None, None, self._abort_reason)
             if time.monotonic() > self._stall_deadline:
                 logger.warning(
                     'fanout feed 看门狗超时（%dms 无帧无 end），回退本地解码',
                     WATCHDOG_BUDGET_MS)
+                if perf_stats.ENABLED:
+                    perf_stats.note_fanout_feed("end")
                 return ("abort", None, None, 'watchdog')
         item = None
         # 跨线程可见性防护（一次原子取帧）：环空**未必**是真空——生产端可能恰在
@@ -259,6 +272,8 @@ class _FanoutFeedSession:
         if item is None and self._ring.last_pushed_src != before:
             item, _ = self._ring.pop_with_cursor()
         if item is None:
+            if perf_stats.ENABLED:        # C0：poll 空转
+                perf_stats.note_fanout_feed("none")
             return ("none", None, None, None)
         data, src = item
         src = int(src)
@@ -269,9 +284,13 @@ class _FanoutFeedSession:
                 # 逐位同语义）。
                 self._last_src = src
                 self.reset_stall()
+                if perf_stats.ENABLED:
+                    perf_stats.note_fanout_feed("end")
                 return ("end", None, None, None)
             self._last_src = src
             self.reset_stall()
+        if perf_stats.ENABLED:            # C0：取到一帧
+            perf_stats.note_fanout_feed("frame")
         return ("frame", data, src, None)
 
     def close(self) -> None:
@@ -429,10 +448,10 @@ class DecodeFanoutHub:
             self._set_feed_source(movie, None)
             self._set_pace_external(movie, False)
             return 'publish'
-        # F2：发布者已停（未运行且未软停驻留）或源处于自然圈末解散（draining）
-        # → 不订阅已死的源：释放它并按「无源首发窗」建新源（本窗起 reader）。
-        # 存活判定必须把软停驻留（_soft_parked）计入存活——驻留中将被 re-arm 的
-        # 窗口不是死发布者，判死会导致误释放/误建新源（TOCTOU）。
+        # F2：发布者已停（既不在播、也不在圈末软停驻留）或源处于自然圈末解散
+        # （draining）→ 不订阅已死的源：释放它并按「无源首发窗」建新源（本窗起
+        # reader）。存活判定见 _publisher_alive：软停驻留算存活——驻留中将被
+        # re-arm 的窗口不是死发布者，判死会导致误释放/误建新源（TOCTOU）。
         if source.draining or not self._publisher_alive(source.publisher):
             self._release_source(asset, source, source.publisher)
             source = _Source(asset, name, movie)
@@ -579,7 +598,10 @@ class DecodeFanoutHub:
     def _asset_of(movie, path) -> str | None:
         p = path
         if p is None:
-            p = getattr(movie, 'path', None)
+            # 公共成员探测 → 既有能力面：``SourcePathClip`` 就是"这一帧来自哪个
+            # 源文件"的声明，数据成员直读（同 library.py 的写法）。
+            p = movie.path if isinstance(
+                movie, clip_protocol.SourcePathClip) else None
             if p is None:
                 return None
         return os.fspath(p)
@@ -628,14 +650,22 @@ class DecodeFanoutHub:
     def _publisher_alive(publisher) -> bool:
         """发布者存活判定（F2 供 shareable_start 用）。
 
-        正在运行（``_running``）或软停驻留圈边界（``_soft_parked``，驻留中将被
-        re-arm 的窗口**必须**算存活，防 TOCTOU 误判死 → 误重新建源）都算存活。
-        缺这两个属性的对象（测试桩/无此机制）默认按存活处理（保守：宁可不释放
-        已死源，让订阅者走既有看门狗回退，也不误杀活源）。
+        在播（``activity().playing``）或停在圈末软停驻留（``activity().parked``）
+        都算存活：驻留中将被 re-arm 的窗口**必须**算存活，判死会导致 TOCTOU
+        误释放/误建新源。语义来自 ``clip_protocol.ClipActivity``——hub 问的是
+        "这个源还会再供帧吗"，那是契约问题，不该读播放器的私有字段。
+
+        缺该能力的对象（测试桩/无此机制）默认按存活处理（保守：宁可不释放已死
+        源、让订阅者走既有看门狗回退，也不误杀活源）。
+
+        ``reader_alive`` 刻意不参与：判定口径与改造前「运行中或驻留」逐位一致。
+        把它并进来会改变暂停中发布者的结局（旧口径判死 → 释放并重建源），那是
+        行为变更，不在本批范围。
         """
-        running = getattr(publisher, '_running', True)
-        parked = getattr(publisher, '_soft_parked', False)
-        return bool(running or parked)
+        activity = clip_protocol.clip_activity(publisher)
+        if activity is None:
+            return True
+        return bool(activity.playing or activity.parked)
 
     def _release_source(self, asset: str, source: _Source, publisher_movie) -> None:
         if self._sources.get(asset) is source:

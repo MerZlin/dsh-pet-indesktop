@@ -55,7 +55,7 @@
 | `pet/frameseq_provision.py` | +1005 / −72 | 帧序列供给；本轮只读 |
 | `pet/library.py` | +205 / −31 | movie 库/映射；本轮只读 |
 | `pet/overlay_shell.py` | +51 / −0 | overlay 拓扑 + **音效 warm（启动期预热 winmm 句柄）修复的载体**；本轮只读 |
-| `pet/island_bridge.py` | +41 / −6 | 岛几何桥；本轮只读 |
+| `pet/island/bridge.py` | +41 / −6 | 岛几何桥；本轮只读 |
 | `pet/slot_manager.py` | +17 / −5 | 槽位；本轮只读 |
 | `pet/app.py` | +9 / −0 | 应用层；本轮只读 |
 | `tools/convert_frameseq.py` | +8 / −4 | 帧序列转换器；本轮只读 |

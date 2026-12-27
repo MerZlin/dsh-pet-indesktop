@@ -1,4 +1,5 @@
 import os
+import sys
 import types
 
 import pytest
@@ -131,7 +132,7 @@ def test_harness_autostart_hint_has_no_markdown_and_names_the_real_stop_gate(tmp
       ``enable_chat`` + 本开关 + **DSH 联动开着**。联动没开时本开关单独是摆设
       （``test_autostart_gated_off_when_dsh_link_disabled`` 钉住行为），hint 若不写
       这一条，用户看到的就是「开了却什么都不发生」。
-    - **收口不止「退出 / 关闭 DSH 联动」两条路**：还有 ``pet/app.py:2136-2138`` 的
+    - **收口不止「退出 / 关闭 DSH 联动」两条路**：还有 ``pet/app.py::AppShell`` 里的
       **启动窗口补偿**——刚好在拉起探测期间关掉本项，那一次刚拉起的 web 会被立刻
       收掉（``test_autostart_stops_immediately_if_gate_flips_after_launch``）。稳态
       收口与这一次性补偿必须分开写，否则「关闭本项不会停掉已拉起的服务」在最容易
@@ -155,7 +156,7 @@ def test_harness_autostart_hint_has_no_markdown_and_names_the_real_stop_gate(tmp
     assert "关闭 DSH 联动" in text, "必须说清已在跑的 web 由谁收口"
     assert "只会停止" not in text, "不得声称关闭本开关会停掉已拉起的服务"
     # 自启的必要条件（app.py:2161-2165 的三条件合取）必须写出来
-    assert "同时开着 DSH 联动" in text, "必须写明联动不开则不自启，否则开关像个摆设"
+    assert "DSH 联动开着" in text, "必须写明联动不开则不自启，否则开关像个摆设"
     # 启动窗口补偿是收口的第三路，必须与稳态收口分开描述
     assert "例外" in text and "探测期间" in text, (
         "必须写明「拉起探测期间关掉本项会立刻收掉刚拉起的实例」这一例外"
@@ -367,9 +368,13 @@ def test_harness_target_hint_helper_keeps_both_platform_copies_verbatim():
     """自启目标说明的逐字文案住在 ``settings_pet_controls.harness_target_hint``。
 
     搬迁原因（2026-10-10）：``modern_settings_dialog`` 撞了行数预算，两句纯文案
-    选择挪到 ``settings_pet_controls``（``stream_capture_hint`` 同一先例）。两支
-    共用首句与末句，差别只在桌面端能不能自动拉起——本用例逐字钉住，搬迁不许
-    顺手改字（改字会同时骗过「暂不支持」的存在性断言）。
+    选择挪到 ``settings_pet_controls``（``stream_capture_hint`` 同一先例）。本用例
+    逐字钉住公共骨架，搬迁不许顺手改字（改字会同时骗过「暂不支持」的存在性断言）。
+
+    2026-10-26（issue #352）改的是**事实**不是骨架：原两句都写「也可以显式选择
+    打开 web 界面」，而自启恒传 ``open_browser=False``，web 目标在自启时与 service
+    同义。这里保留"公共骨架逐字"的钉法，把两句各自的事实断言换成真的成立的那两条
+    ——强断言不许放宽成"提到 web 就算数"。
     """
     from pet.settings_pet_controls import (
         HARNESS_TARGET_HINT_DESKTOP,
@@ -380,17 +385,23 @@ def test_harness_target_hint_helper_keeps_both_platform_copies_verbatim():
     assert harness_target_hint(True) == HARNESS_TARGET_HINT_DESKTOP
     assert harness_target_hint(False) == HARNESS_TARGET_HINT_UNSUPPORTED
     for hint in (HARNESS_TARGET_HINT_DESKTOP, HARNESS_TARGET_HINT_UNSUPPORTED):
-        assert hint.startswith(
-            "「自动」和「仅 dsh 服务」都会只拉起 dsh 后台服务（不打开界面）；"
-        ), "auto / service = 只起服务不进界面，这句两平台一字不差"
+        # 两平台共用骨架：三项同名 + 「结果相同」+ 只起服务 + 手动开页面那条路。
+        assert (
+            "「自动」「仅 dsh 服务」「dsh web 界面」三项在自启时结果相同："
+        ) in hint, "auto / service / web 三个目标在自启时同义，这句两平台一字不差"
+        assert "不打开界面" in hint
+        assert "启动 dsh web 界面" in hint and "手动打开" in hint
         assert "右键菜单的手动启动不受此设置影响。" in hint
         # 规范 §五：全局键必须写明作用域（本轮已修的「影响所有桌宠」不许回退）。
         assert "此设置影响所有桌宠。" in hint
-    assert "也可以显式选择打开 web 界面或桌面端。" in HARNESS_TARGET_HINT_DESKTOP
+    assert "只有「桌面端界面」会把界面打开" in HARNESS_TARGET_HINT_DESKTOP
     assert "暂不支持" not in HARNESS_TARGET_HINT_DESKTOP, "支持平台上不许出现「暂不支持」"
     assert "本平台暂不支持自动拉起桌面端（本版本仅 Windows）" in HARNESS_TARGET_HINT_UNSUPPORTED
-    assert "想在自启时进界面只能显式选「dsh web 界面」。" in HARNESS_TARGET_HINT_UNSUPPORTED
-    assert "也可以显式选择打开 web 界面或桌面端。" not in HARNESS_TARGET_HINT_UNSUPPORTED
+    assert "所以自启时一个界面都不会打开" in HARNESS_TARGET_HINT_UNSUPPORTED
+    # 两句都不许再出现「选 web 就进界面」这种兑现不了的话（issue #352 的根因）。
+    for hint in (HARNESS_TARGET_HINT_DESKTOP, HARNESS_TARGET_HINT_UNSUPPORTED):
+        assert "也可以显式选择打开 web 界面" not in hint
+        assert "想在自启时进界面只能显式选" not in hint
 
 
 @pytest.mark.parametrize("desktop_available", [True, False])
@@ -975,7 +986,7 @@ def test_windows_settings_has_no_orphan_macos_dock_toggle(tmp_path, monkeypatch)
     from pet.config import Config
 
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(settings_mod.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
     config = Config(tmp_path)
     config.set("show_dock_icon", False)
@@ -1006,7 +1017,7 @@ def test_linux_settings_has_no_orphan_windows_cursor_passthrough_toggle(tmp_path
     from pet.config import Config
 
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(settings_mod.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
     dialog = settings_mod.ModernSettingsDialog(Config(tmp_path), include_ai=False)
 
@@ -1134,29 +1145,45 @@ def test_animation_icon_applier_updates_action_and_cleans_worker():
 
 
 def test_build_scripts_bundle_menu_templates_and_chat_styles():
-    """三平台打包脚本必须包含菜单模板与聊天样式资源（防漏打包回归）。
+    """三平台打包必须包含菜单模板与聊天样式资源（防漏打包回归）。
 
     回归背景：Linux workflow 曾漏掉 pet/menu_templates（右键菜单在冻结版
     打不开）与 legacy/modern_styles.qss（聊天窗无样式）。
 
-    构建定义统一在本地脚本（scripts/build_*.sh / build_onedir.ps1），
-    CI workflow 只调用脚本不再内联打包命令，故资源断言指向脚本而非 workflow。
+    构建定义统一在本地脚本（scripts/build_*.sh / build_onedir.ps1），CI workflow 只调用
+    脚本不再内联打包命令。这些数据行如今由 ``scripts/packaging_datas.py`` 从 ``pet/``
+    派生（三端取同一份输出），所以判据改成「派生结果里有它 + 脚本里没有手写的第二份」。
     """
     from pathlib import Path
 
-    repo = Path(__file__).resolve().parents[1]
-    linux = (repo / "scripts" / "build_linux.sh").read_text(encoding="utf-8")
-    macos = (repo / "scripts" / "build_macos.sh").read_text(encoding="utf-8")
-    windows = (repo / "scripts" / "build_onedir.ps1").read_text(encoding="utf-8")
+    from tests.test_module_manifest import handwritten_add_data, load_packaging_datas
 
-    for name, text in (("build_linux.sh", linux), ("build_macos.sh", macos), ("build_onedir.ps1", windows)):
-        assert "menu_templates" in text, f"{name} 必须打包 pet/menu_templates"
-        assert "legacy_styles.qss" in text, f"{name} 必须打包 legacy_styles.qss"
-        assert "modern_styles.qss" in text, f"{name} 必须打包 modern_styles.qss"
+    repo = Path(__file__).resolve().parents[1]
+    datas = load_packaging_datas()
+    for variant in ("webm-chat", "webm"):
+        sources = {entry.source for entry in datas.entries_for(variant)}
+        assert any(source.startswith("pet/menu_templates/") for source in sources), (
+            f"{variant} 必须打包 pet/menu_templates")
+    chat_sources = {entry.source for entry in datas.entries_for("webm-chat")}
+    for style in ("pet/chat/legacy_styles.qss", "pet/chat/modern_styles.qss"):
+        assert style in chat_sources, f"chat 变体必须打包 {style}"
+    no_chat = {entry.source for entry in datas.entries_for("webm")}
+    assert not any(source.startswith("pet/chat/") for source in no_chat), (
+        "no-chat 变体不许带 chat 的数据（命名空间包会把声明判死）")
     # 兜底：默认菜单布局 JSON 必须能按资源方式读出来（右键菜单的唯一布局来源；
     # 旧版菜单退役后 pet/menu_templates 下只剩它）
     from pet.menu_layout import load_default_menu_layout
     assert load_default_menu_layout()["layout_id"] == "modern-default-v1"
+    # 三个构建脚本里不许再手写这些行
+    for name in ("build_linux.sh", "build_macos.sh", "build_onedir.ps1"):
+        handwritten = handwritten_add_data(repo / "scripts" / name, "menu_templates")
+        assert not handwritten, (
+            f"{name} 里仍有手写的菜单模板数据行（{handwritten}）——"
+            "只能从 scripts/packaging_datas.py 取")
+        handwritten = handwritten_add_data(repo / "scripts" / name, "_styles.qss")
+        assert not handwritten, (
+            f"{name} 里仍有手写的样式表数据行（{handwritten}）——"
+            "只能从 scripts/packaging_datas.py 取")
 
 
 def test_store_fun_asset_keeps_bundled_paths_relative(tmp_path):
