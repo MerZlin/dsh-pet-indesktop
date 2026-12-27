@@ -351,7 +351,9 @@ def test_installer_repoints_stale_bridge_link_and_drops_legacy_link(
     assert result.ok is True, result
     target = home / ".dsh" / "local-plugins" / "dsh-pet-bridge"
     assert Path(os.path.realpath(link)) == Path(os.path.realpath(target))
-    assert not legacy.exists() and not legacy.is_junction()
+    assert not os.path.lexists(legacy)
+    assert (stale / "index.js").read_text(encoding="utf-8") == "stale\n"
+    assert legacy_target.is_dir()
 
 
 # ---------------------------------------------------------------- 审批状态机 / 共享连接

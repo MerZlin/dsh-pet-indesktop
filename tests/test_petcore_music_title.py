@@ -498,7 +498,7 @@ def test_window_title_rejects_idle_player_names():
 
 # ---------------------------------------------------------------- 与主分支的等价性
 #
-# `title_clean.py` 是 `pet/music_title.py` 的移植件。两份实现同时留在仓库里，
+# `title_clean.py` 是 `pet/music/title.py` 的移植件。两份实现同时留在仓库里，
 # 靠"一次性差分脚本"守不住——今天开始由这条用例常驻把关：任何一边改了清洗口径
 # 而另一边没跟，这里立刻红。
 
@@ -532,8 +532,8 @@ _EQUIVALENCE_WINDOWS = (
 
 
 def test_port_stays_equivalent_to_the_main_branch_implementation():
-    """与 `pet/music_title.py` 逐条等价（清洗 + titleformat 解析各 15/7 组真值）。"""
-    from pet import music_title as legacy
+    """与 `pet/music/title.py` 逐条等价（清洗 + titleformat 解析各 15/7 组真值）。"""
+    from pet.music import title as legacy
 
     for title, artist in _EQUIVALENCE_TITLES:
         assert title_clean.clean_web_title(title, artist) == legacy.clean_web_title(

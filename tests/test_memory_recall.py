@@ -123,6 +123,7 @@ def test_load_grouped_is_four_groups_and_newest_first(tmp_path):
             NOW + timedelta(minutes=2),
             NOW + timedelta(minutes=3),
             NOW + timedelta(minutes=4),
+            NOW + timedelta(minutes=5),  # load_grouped 读取时也使用同一时钟
         ]
     )
     mem = ChatMemory(tmp_path / "memory.json", clock=lambda: next(ticks))
@@ -551,6 +552,16 @@ def test_archive_stale_topics_only_touches_topics():
     assert archive_stale_topics([stale_topic, old_fact], NOW) is True
     assert stale_topic["archived"] is True
     assert "archived" not in old_fact
+
+
+def test_load_uses_injected_clock_at_topic_archive_boundary(tmp_path):
+    moment = NOW
+    mem = ChatMemory(tmp_path / "memory.json", clock=lambda: moment)
+    mem.add("跨过归档期限", layer="topic")
+    moment = NOW + timedelta(days=TOPIC_ARCHIVE_DAYS, seconds=-1)
+    assert not mem.load()[0].get("archived")
+    moment += timedelta(seconds=1)
+    assert mem.load()[0]["archived"] is True
 
 
 def test_topic_auto_archive_persists_via_product_path(tmp_path):

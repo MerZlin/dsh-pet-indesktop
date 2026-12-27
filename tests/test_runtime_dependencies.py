@@ -100,6 +100,14 @@ def _distributions_for(module: str) -> list[str]:
     return hits
 
 
+def _is_declared(module: str, dists: list[str], declared: set[str]) -> bool:
+    providers = {_canonical(dist) for dist in dists}
+    # 部分平台的 PySide6 元包不含顶层文件，QtCore 由 Essentials 提供。
+    if module == "PySide6" and "pyside6-essentials" in providers:
+        providers.add("pyside6")
+    return bool(providers & declared)
+
+
 def test_pet_third_party_imports_are_declared():
     """pet/ 里 import 的第三方包，必须能在 requirements.txt 里找到（或列入白名单）。"""
     declared = _declared_requirement_names()
@@ -114,7 +122,7 @@ def test_pet_third_party_imports_are_declared():
         dists = _distributions_for(module)
         if not dists:
             continue  # 解析不出归属（例如仓库内相对路径注入的模块）
-        if not any(_canonical(dist) in declared for dist in dists):
+        if not _is_declared(module, dists, declared):
             undeclared.append(
                 f"{module} (发行包: {', '.join(sorted(dists))}) <- {', '.join(sorted(users))}"
             )
@@ -136,3 +144,10 @@ def test_psutil_is_declared_for_player_probe():
     from pet.music import now_playing
 
     assert callable(now_playing.player_process_running)
+
+
+def test_pyside_split_wheels_require_the_declared_metapackage():
+    wheels = ["PySide6_Addons", "PySide6_Essentials", "PySide6_Pdf", "PySide6_WebEngine"]
+    assert _is_declared("PySide6", wheels, {"pyside6"})
+    assert not _is_declared("PySide6", wheels, set())
+    assert not _is_declared("Other", wheels, {"pyside6"})

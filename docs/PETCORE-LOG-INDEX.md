@@ -281,3 +281,4 @@
 | L243 | 2026-12-23 | 第三轮线程与扩展生命周期审计 | 同步撤销定时器许可、保留单写者、限制跨卸载后台任务并丢弃过期结果。 | QtScheduler, feature, memory, music, AI, travel, worker |
 | L244 | 2026-12-23 | 线程修复复核 | 记忆排队时绑定源、关闭后拒绝写入、隔离长角色 ID，收回失败扩展的资源，限制音乐控制和设备枚举。 | memory, webhook, worker, scheduler, music |
 | L245 | 2026-12-24 | QQ 扩展重启 | 允许 Linux 和 macOS 重新绑定已关闭的回环监听，验证活动端口互斥，定时器测试显式投递 Qt 元调用。 | Webhook, TIME_WAIT, QQ, QtScheduler |
+| L247 | 2026-12-27 | 5.0 集成检查 | 接入 main，兼容 Python 3.11 目录联接，修复跨平台测试环境和日期假设。 | #471, DSH, junction, PySide6, libpulse, pytest |

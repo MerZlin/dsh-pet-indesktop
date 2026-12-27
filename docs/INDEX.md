@@ -153,6 +153,7 @@
 
 ## PR 报告存档
 
+- [PetCore 5.0 与主分支集成检查（2026-12-27）](PR-REPORT-PETCORE-471-2026-12-27.md) 记录 Python 3.11 目录联接、节假日数据、音频依赖及 Windows 分片。排查 #471 的跨平台回归时查阅。
 - [PetCore 本地 Webhook 重启与 Qt 定时器回归（2026-12-24）](PR-REPORT-PETCORE-WEBHOOK-RESTART-2026-12-24.md) 记录 Linux 和 macOS 同端口重启、Windows 互斥监听、Qt 排队调用及安装包自检。
 - [PetCore 第三轮线程及扩展生命周期审计（2026-12-23）](PR-REPORT-PETCORE-THREAD-REVIEW-2026-12-23.md) 记录定时器撤销、记忆隔离、启动失败回收与音乐线程配额的两轮验证。
 - [PetCore 搬迁后保留旧目录（2026-12-23）](PR-REPORT-PETCORE-ROOT-BACKUP-2026-12-23.md) 记录延迟重启的写入归属、历史待删记录处理、备份记录与指针提交顺序。修改目录搬迁和启动清理前必读。

@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -94,7 +95,12 @@ def _is_link(path: Path) -> bool:
         return True
     predicate = getattr(path, "is_junction", None)
     try:
-        return bool(predicate and predicate())
+        if predicate is not None:
+            return predicate()
+        # Python 3.11 没有 Path.is_junction。只认挂载点标签，不能把
+        # 普通目录或任意重解析点当作可摘除的目录链接。
+        return (os.name == "nt"
+                and path.lstat().st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT)
     except OSError:
         return False
 

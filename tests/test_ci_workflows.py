@@ -660,3 +660,13 @@ class TestWindowsShardRunner:
         for path in mod.IGNORES:
             assert f"--ignore={path}" in run, f"主套件步骤缺 {path}"
         assert len(mod.IGNORES) == 4 and len(set(mod.IGNORES)) == 4
+
+    def test_shards_keep_all_files_and_isolate_quiet_mode(self):
+        from scripts.ci_shards import partition
+
+        files = [f"tests/test_{i}.py" for i in range(19)]
+        files.insert(3, "tests/test_quiet_mode.py")
+        groups = partition(files)
+        assert ["tests/test_quiet_mode.py"] in groups
+        assert sorted(f for group in groups for f in group) == sorted(files)
+        assert all(groups)
