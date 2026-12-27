@@ -46,7 +46,7 @@ def _dispatch_deferred(*objects) -> None:
     进程级 ``sendPostedEvents(None, DeferredDelete)`` 被
     ``tests/conftest.py::_close_qt_top_level_widgets`` 否决：它会把别的测试/模块排下的
     删除任务集中引爆在当前用例上（全量套件偶发 0xC0000005、崩点随当前测试漂移的既定
-    机制）。这里照 ``tests/conftest.py:421-423`` 的 `sendPostedEvents` 做法，只给自己排下的
+    机制）。这里照 ``tests/conftest.py:428`` 的 `sendPostedEvents` 做法，只给自己排下的
     对象派发；同一形状的定向派发见 ``tests/test_overlay_topmost_watchdog.py:55`` 的 `_deliver_deletes`。
     """
     for obj in objects:

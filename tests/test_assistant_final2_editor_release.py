@@ -175,6 +175,7 @@ def test_unknown_editor_waits_for_acceptance(history, tmp_path, monkeypatch, sav
     assert panel._draft_store() is None and not panel._composer_owner().branch_id
     panel.set_input_text('  unsent  ')
     assert panel.add_attachments([rc._attachment(tmp_path, 'unsent.txt')])
+    assert wait_for_qt(lambda: not panel.preparing_attachments())
     panel._set_composer_cursor(3)
     before = panel._composer_state()
     client = lane.assistant().client()

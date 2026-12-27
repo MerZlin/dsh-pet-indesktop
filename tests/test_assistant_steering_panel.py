@@ -1111,7 +1111,8 @@ def test_fix_memory_extraction_gets_the_right_pair_for_each_turn(tmp_path):
 
         assert _pump_until(lambda: not panel._delivery_barriers)
         assert _contents(_flushed(panel, cfg)) == ["第一件事", "第一轮答完", "迟到的那句话", "后续答完"]
-        assert captured == [("第一件事", "第一轮答完"), ("迟到的那句话", "后续答完")], captured
+        # 每轮提炼各起一条后台线程并发跑，完成先后不定；钉住两对配对不串回合、不漏不重复。
+        assert sorted(captured) == sorted([("第一件事", "第一轮答完"), ("迟到的那句话", "后续答完")]), captured
     finally:
         _close_real(panel, service)
 

@@ -467,7 +467,8 @@ def _probe_open_tcp_socket(address, timeout, source_address, ctx):
 
 def _probe_tcp_connect(conn) -> None:
     ctx = conn._probe_ctx
-    rem = max(0.05, ctx["thread_deadline"] - time.monotonic())
+    stage_deadline = (ctx.get("flags") or {}).get("deadline") or ctx["thread_deadline"]
+    rem = max(0.05, stage_deadline - time.monotonic())
     sock = _probe_open_tcp_socket((conn.host, conn.port), rem, conn.source_address, ctx)
     conn.sock = sock
     try:

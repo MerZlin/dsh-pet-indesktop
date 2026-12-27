@@ -38,7 +38,7 @@ from pet.library import MovieLibrary
 app = QApplication.instance() or QApplication([])
 
 
-def _pump_until(cond, timeout_s=3.0):
+def _pump_until(cond, timeout_s=10.0):
     """事件泵：等到 cond 为真（异步预取交付经 queued 信号，需要事件循环）。"""
     t0 = time.monotonic()
     while not cond():

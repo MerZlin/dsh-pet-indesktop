@@ -1008,7 +1008,9 @@ def test_second_protocol_candidate_runs_after_first_timeout_not_starved():
     }
     t, got, done_ev = _run_bare_probe_thread(target)
     try:
-        assert done_ev.wait(10.0), "多候选探测线程未在 10s 内退出"
+        if not done_ev.wait(10.0):
+            _dump_thread_stacks("multi-candidate timeout")
+        assert done_ev.is_set(), "多候选探测线程未在 10s 内退出"
         assert got and got[0].ok, f"第二候选未被正常尝试：{got!r}"
         assert got[0].models == ["slow-but-valid"], got[0]
         assert len(hits) == 2, f"第二候选没有真实请求，服务端只收到 {len(hits)} 次：{hits}"

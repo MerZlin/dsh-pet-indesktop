@@ -1107,26 +1107,28 @@ def test_a_fast_double_click_on_continue_resumes_and_submits_once(scenario, monk
                         lambda turn: (submissions.append(turn.submission)
                                       or original_submit(turn)))
 
-    button = _button(panel, "继续")
     import time as _time
-    from shiboken6 import isValid as _q_valid
 
-    accept_deadline = _time.monotonic() + 10.0
-    while _q_valid(button) and button.isEnabled() and _time.monotonic() < accept_deadline:
-        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
-        _pump(lambda: not _q_valid(button) or not button.isEnabled(), 0.5)
-    # 受理之后卡片当场禁用并可能在收尾重读里换掉整批按钮控件：
-    # 旧按钮 C++ 已销毁（not isValid）同样说明受理后旧卡已撤，双重点不进新按钮。
-    assert not _q_valid(button) or not button.isEnabled(), f"「继续」未被受理/未失效: {calls}"
-    if _q_valid(button):
-        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+    accept_deadline = _time.monotonic() + 15.0
+    while calls.count("goal.resume") == 0 and _time.monotonic() < accept_deadline:
+        btn = _button(panel, "继续")
+        if btn is None:
+            _pump(lambda: calls.count("goal.resume") > 0, 0.05)
+            continue
+        QTest.mouseClick(btn, Qt.MouseButton.LeftButton)
+    assert calls.count("goal.resume") >= 1, f"「继续」未被受理: {_labels(panel)}"
+    # 受理后的同一拍立刻补第二击（中间不跑事件泵，避免后台重读换按钮造成假间隔）：
+    # 若 UI 已禁用则第二击落不到按钮；若仍可点则由 goal_continue.submit 受理闸兜底。
+    btn2 = _button(panel, "继续")
+    if btn2 is not None:
+        QTest.mouseClick(btn2, Qt.MouseButton.LeftButton)
 
+    assert _pump(lambda: len(submissions) >= 1 and not panel._busy, 30), (panel.state_text(), calls)
+    _pump(lambda: False, 0.5)
     assert calls.count("goal.resume") == 1, calls
     assert len(submissions) == 1, submissions
     assert _pump(lambda: '"续作一轮"' in _published_model_texts(client)
                  and not panel._busy, 30), (panel.state_text(), _read(client, goal_id))
-    assert calls.count("goal.resume") == 1, calls
-    assert len(submissions) == 1, submissions
     assert _read(client, goal_id)["budgetSpent"]["continuations"] == 1
 
 

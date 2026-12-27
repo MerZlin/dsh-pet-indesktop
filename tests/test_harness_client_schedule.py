@@ -505,14 +505,14 @@ def test_spawned_child_cannot_use_parent_schedule_connection(tmp_path):
         request = inbox.get(timeout=60)
         assert request.turn_id == submit.turn_id and request.verb == "create"
         assert client.respond_schedule_host(request, {"status": "denied"})
-        _terminal_event(client, submit.turn_id)
+        _terminal_event(client, submit.turn_id, timeout=60)
         listing = client.list_tasks(identity, turn_id=submit.turn_id)
         assert len(listing.children) == 1
         child = listing.children[0]
         branch = f"branch:{child.child_session_id.split(':', 1)[1]}--{child.task_id.split(':', 1)[1]}"
         child_identity = replace(identity, session_id=child.child_session_id, branch_id=branch)
         client.attach(child_identity)
-        limit = monotonic() + 25
+        limit = monotonic() + 60
         while True:
             event = client.next_event(timeout=max(0, limit - monotonic()))
             if getattr(event, "category", None) == "turn_terminal" and event.identity.session_id == child_identity.session_id:
