@@ -21,15 +21,10 @@
    monkeypatch（test_agent_link / test_proactive 已如此）。
 """
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import pytest
-
-# 4.5 单独导出时没有 PetCore 或其测试夹具。
-if (Path(__file__).parents[1] / "petcore").is_dir():
-    from tests.petcore_pytest import _no_real_tts_synthesis  # noqa: F401
-
 
 # 开发机 Qt 环境污染消毒（issue #323）：QT_PLUGIN_PATH 指向的旧版 Qt 插件会让
 # pytest 每个进程首扫插件打一条"Windows fatal exception"噪声——在 import 任何
@@ -676,3 +671,8 @@ def _drain_shared_harness_supervisors():
     reset = getattr(module, "reset_shared_supervisors_for_tests", None) if module else None
     if reset is not None:
         reset()
+
+
+# 两个版本在同一进程收集时，仅引入 PetCore 的防真合成夹具。
+if (Path(__file__).parents[1] / "petcore").is_dir():
+    from tests.petcore_pytest import _no_real_tts_synthesis  # noqa: F401

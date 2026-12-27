@@ -139,7 +139,7 @@ def test_resolve_failure_degrades(monkeypatch):
 
 
 # ---------------------------------------------------------------- 启用门（两门独立，旧契约）
-# 旧契约证据（exports/base-2786c15/pet/window.py:770-783 / 3510 / 3526）：
+# 旧契约证据（``git show 2786c15:pet/window.py`` 第 770–783、3515、3526 行）：
 # ``click_sound_enabled`` 与 ``collision_sound_enabled`` 各管一路、缺省都是 True；
 # 且门判在**真正 play_sound 之前**（:3515 点击 / :3526 碰撞）——本播放器把播放推到
 # 下一轮事件循环，故同一判定必须落在延迟回调里。
@@ -273,7 +273,7 @@ def test_pack_id_mutated_in_place_resolves_new_source(monkeypatch):
 
 
 # ---------------------------------------------------------------- 碰撞音量（旧用户契约）
-# 旧契约（exports/base-2786c15/pet/window.py:786-791 / 3524-3540）：
+# 旧契约（``git show 2786c15:pet/window.py`` 第 786–791、3525–3540 行）：
 # 碰撞音量 = ``collision_sound_volume``（缺省 0.70，0~1 由 config 层 clamp），
 # 每次碰撞**同一音量**、与撞击强度无关；点击音量是另一个键。
 # 注：本仓 sprite 架构曾有的"轻档 0.45 / 重档 0.9"两档表达已于本次修正删除，
@@ -374,7 +374,7 @@ def test_collision_volume_unparsable_falls_back_to_default(monkeypatch, bad):
 
 
 # ---------------------------------------------------------------- 音源口径（旧契约）
-# 旧契约（exports/base-2786c15/pet/window.py:3514-3523 点击 / :3525-3540 碰撞）：
+# 旧契约（``git show 2786c15:pet/window.py`` 第 3514–3523 行点击，第 3525–3540 行碰撞）：
 # 点击门 = ``resolve_click_sound_candidates`` 的第一个候选；碰撞门 =
 # ``resolve_click_sound_pair`` 优先（duck 包 = press/ya1，解析时已同步转码成 wav，
 # winmm 直放），未命中才 ``choose_sound`` 随机。新版此前两路共用

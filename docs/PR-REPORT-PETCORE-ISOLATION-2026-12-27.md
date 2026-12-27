@@ -261,35 +261,35 @@ Windows x64，CPython 3.12.10、PySide6 6.12.0、Pillow 13.0.0。用 `python .sc
 
 ### 基线与冲突
 
-- 上游已将 [#463](https://github.com/MerZlin/dsh-pet-indesktop/pull/463) 的 `59380fea` 合入 `main@28d4dc2f`，两棵文件树相同。这里只把主分支同步到 [#471](https://github.com/MerZlin/dsh-pet-indesktop/pull/471) 的草稿分支。
+- 上游已将 [#463](https://github.com/MerZlin/dsh-pet-indesktop/pull/463) 的 `59380fea` 合入 `main@28d4dc2f`，两棵文件树相同。随后主分支的 `c72535df` 补齐了 4.5 助手技能与许可证。这里只把主分支同步到 [#471](https://github.com/MerZlin/dsh-pet-indesktop/pull/471) 的草稿分支。
 - 在共同起点 `34d810b1` 上用 `git merge-tree --write-tree --name-only` 分别比较 `44b09a60`、`e8b6f19d` 与 `59380fea`。拆分前 43 个重叠路径中 23 个文件冲突。拆分后 23 个重叠路径中还剩 3 个文件、4 处冲突。
-- `pet/app.py` 的窗口退出流程、`pet/chat/memory.py` 的归档时钟和 `tests/test_balance.py` 的两处日期边界均按 4.5 处理。`git ls-files -u` 无输出。`git diff --cached 28d4dc2f -- pet/ integrations/ scripts/build_onedir.ps1 scripts/ci_shards.py` 为空。同步后的 PR 与原 4.5 改动还触及 13 个相同路径，包含文档、测试环境和源码清单，这些都已完成合并。
+- `pet/app.py` 的窗口退出流程、`pet/chat/memory.py` 的归档时钟和 `tests/test_balance.py` 的两处日期边界均按 4.5 处理。`git ls-files -u` 无输出。`git diff --cached c72535df -- pet/ integrations/ scripts/build_onedir.ps1 scripts/ci_shards.py` 为空。同步后的 PR 与原 4.5 改动还触及 16 个相同路径，包含文档、测试环境和源码清单，这些都已完成合并。
 - 对齐前的 `e8b6f19d` 已通过[独立调度的四组检查](https://github.com/MerZlin/dsh-pet-indesktop/actions/runs/52079801685)。对齐后的自动结果以当前 PR 的检查为准。
 
 ### 修改文件说明
 
-前两列来自 `git diff --no-renames --numstat 34d810b1 e8b6f19d` 和 `git diff --cached --no-renames --numstat 28d4dc2f`，显示 PR 相对各自基线的净贡献。第三列为 `git diff --cached --no-renames --numstat e8b6f19d`，含上游在共享文件上的改动。仅列本次修改、合并的共享文件和撤回的补丁。其余仅由 4.5 引入的改动由 #463 记录，5.0 未变部分沿用前文和原有报告。
+前两列来自 `git diff --no-renames --numstat 34d810b1 e8b6f19d` 和 `git diff --cached --no-renames --numstat c72535df`，显示 PR 相对各自基线的净贡献。第三列为 `git diff --cached --no-renames --numstat e8b6f19d`，含上游在共享文件上的改动。仅列本次修改、合并的共享文件和撤回的补丁。其余仅由 4.5 引入的改动由 #463 记录，5.0 未变部分沿用前文和原有报告。
 
-| 路径 | 同步前的 PR | 同步后的 PR | 对上一提交的增删 | 本轮处理与原因 |
+| 路径 | 同步前的 PR | 同步后的 PR | 相对 e8b6f19d 的增删 | 本轮处理与原因 |
 | --- | ---: | ---: | ---: | --- |
 | `.github/workflows/pr-test.yml` | ＋22 / −2 | ＋13 / −2 | ＋66 / −43 | 修改。保留 4.5 的 Rust 引擎、四分片与隔离族。另跑 5.0 的桥接和全部 Python 测试，过滤只对后续主套件生效。 |
-| `.gitignore` | ＋19 / −0 | ＋19 / −0 | ＋6 / −0 | 修改。合并上游忽略项，继续隔离多个输出根。 |
+| `.gitignore` | ＋19 / −0 | ＋19 / −0 | ＋10 / −0 | 修改。合并上游忽略项，继续隔离多个输出根。 |
 | `AGENTS.md` | ＋16 / −0 | ＋16 / −0 | ＋1620 / −13 | 修改。保留 4.5 工程约定及 PetCore 文档指针。 |
 | `README.md` | ＋2 / −0 | ＋2 / −0 | ＋9 / −4 | 修改。保留双方入口，让两版各自可查。 |
 | `THIRD_PARTY_NOTICES.md` | ＋47 / −0 | ＋47 / −0 | ＋27 / −1 | 修改。合并上游许可内容，保留 5.0 的分发说明。 |
 | `docs/INDEX.md` | ＋282 / −0 | ＋282 / −0 | ＋246 / −17 | 修改。保留主分支索引并更新本报告的 4.5 与预热回归摘要。 |
-| `docs/ONEDIR_PACKAGING.md` | ＋127 / −0 | ＋138 / −3 | ＋372 / −22 | 修改。说明空技能目录的适用范围、独立输出与两个 Windows 构建的校验入口，更新安装向导位置。 |
+| `docs/ONEDIR_PACKAGING.md` | ＋127 / −0 | ＋138 / −3 | ＋372 / −22 | 修改。说明仓库提供的助手技能、独立输出与两个 Windows 构建的校验入口，更新安装向导位置。 |
 | `docs/PETCORE-ARCHITECTURE-MAP.md` | ＋489 / −0 | ＋489 / −0 | ＋1 / −1 | 修改。修正构建图中的向导链接，指向独立目录。 |
 | `docs/PETCORE-ARCHITECTURE.md` | ＋541 / −0 | ＋541 / −0 | ＋3 / −3 | 修改。一并修正安装脚本和信任标记的来源。 |
-| `docs/PETCORE-GUIDE.md` | ＋252 / −0 | ＋260 / −0 | ＋9 / −1 | 修改。补全两套构建命令、4.5 引擎前提与共享素材范围。 |
-| `docs/PETCORE-LOG-INDEX.md` | ＋288 / −0 | ＋295 / −0 | ＋7 / −0 | 修改。登记 L252 至 L258，按关键词可查。 |
-| `docs/PETCORE-LOG.md` | ＋8221 / −0 | ＋8260 / −0 | ＋39 / −0 | 修改。记录对齐、线程归属、后端校验、Qt 事件、独立测试、表情说明及安装入口的依据。 |
+| `docs/PETCORE-GUIDE.md` | ＋252 / −0 | ＋259 / −0 | ＋8 / −1 | 修改。补全两套构建命令、4.5 引擎前提与共享素材范围。 |
+| `docs/PETCORE-LOG-INDEX.md` | ＋288 / −0 | ＋297 / −0 | ＋9 / −0 | 修改。登记 L252 至 L260，按关键词可查。 |
+| `docs/PETCORE-LOG.md` | ＋8221 / −0 | ＋8273 / −0 | ＋52 / −0 | 修改。记录对齐、线程归属、后端校验、Qt 事件、独立测试、表情说明、安装入口及仓库守卫的依据。 |
 | `docs/PETCORE-MOD-DEVELOPMENT.md` | ＋730 / −0 | ＋730 / −0 | ＋1 / −1 | 修改。在第三方扩展说明中标明官方安装入口。 |
 | `docs/PETCORE-MOD-FORMAT.md` | ＋857 / −0 | ＋858 / −0 | ＋3 / −2 | 修改。记录默认表情说明与用户清单的位置，更新附加组件的安装入口。 |
 | `docs/PETCORE-POSIX.md` | ＋176 / −0 | ＋179 / −0 | ＋3 / −0 | 修改。明确 POSIX 构建也只读取约定的公共素材。 |
 | `docs/PETCORE-ROADMAP.md` | ＋583 / −0 | ＋583 / −0 | ＋1 / −1 | 修改。修正安装需求指向的脚本路径。 |
 | `docs/PETCORE-SPEC.md` | ＋1416 / −0 | ＋1416 / −0 | ＋1 / −1 | 修改。把安装目录约定链接到现用脚本。 |
-| `docs/PR-REPORT-PETCORE-ISOLATION-2026-12-27.md` | ＋256 / −0 | ＋407 / −0 | ＋151 / −0 | 修改。保留历史实测，追加 4.5 集成、双包和完整门禁结果。 |
+| `docs/PR-REPORT-PETCORE-ISOLATION-2026-12-27.md` | ＋256 / −0 | ＋453 / −0 | ＋197 / −0 | 修改。保留历史实测，追加 4.5 集成、双包和完整门禁结果。 |
 | `docs/SETTINGS-CHANGE-GATES.md` | ＋2 / −0 | ＋2 / −0 | ＋977 / −5 | 修改。保留 4.5 的设置变更规则和原有的 5.0 指针。 |
 | `packaging/petcore/ChineseSimplified.isl` | 无 | ＋417 / −0 | ＋417 / −0 | 本轮新增。复用原翻译文件，5.0 脚本可按文件名加载。 |
 | `packaging/petcore/petcore.iss` | 无 | ＋260 / −0 | ＋260 / −0 | 本轮新增。修正两层相对路径，继续支持指定输入输出及未勾选时跳过扩展。 |
@@ -304,26 +304,52 @@ Windows x64，CPython 3.12.10、PySide6 6.12.0、Pillow 13.0.0。用 `python .sc
 | `scripts/build_petcore.ps1` | ＋351 / −0 | ＋341 / −0 | ＋10 / −20 | 修改。校验源文件后才转帧，检查冻结包后才签名，缺件时中止，调用专属安装入口。 |
 | `scripts/build_petcore_posix.py` | ＋311 / −0 | ＋311 / −0 | ＋1 / −1 | 修改。添加文件时保持其父目录，确保图标仍在 assets 下。 |
 | `scripts/prepare_petcore_assets.py` | ＋82 / −0 | ＋87 / −0 | ＋9 / −4 | 修改。只复制约定素材并保留子目录结构，按选择表单独准备帧。 |
+| `scripts/smoke_petcore_webkit.py` | ＋145 / −0 | ＋145 / −0 | ＋1 / −1 | 修改。探针文件由脚本现场创建，标注其相对入口属于运行时数据。 |
 | `scripts/source_manifest.py` | 无 | ＋1 / −1 | ＋557 / −0 | 上游新增。从 4.5 源码清单中排除 dist-petcore，避免把构建顺序写进摘要。 |
 | `scripts/verify_petcore_presentmon.py` | 无 | ＋23 / −0 | ＋23 / −0 | 本轮新增。5.0 校验值取自本版 FPS 模块，复用只读的文件检查函数。 |
-| `tests/conftest.py` | ＋2 / −0 | ＋5 / −0 | ＋90 / −11 | 修改。仅在源码树含 PetCore 时加载离线语音夹具，让旧版单独导出后也能收集测试。 |
+| `tests/conftest.py` | ＋2 / −0 | ＋6 / −1 | ＋92 / −13 | 修改。仅在源码树含 PetCore 时加载离线语音夹具，让旧版单独导出后也能收集测试。在文件尾载入，避免改变既有取证行号。 |
+| `tests/petcore_mod_entries.py` | 无 | ＋7 / −0 | ＋7 / −0 | 本轮新增。集中保存五种重复的 Mod 入口，注明其单冒号是协议组成部分。 |
+| `tests/product_e2e_baseline.json` | 无 | ＋21 / −0 | ＋2877 / −0 | 上游新增。登记此次新增的 15 个可静态识别的面板和进程用例。 |
 | `tests/test_examples_static_checks.py` | 无 | ＋8 / −3 | ＋342 / −0 | 上游新增。保留所有 JSON、链接和推送检查，避免用 4.5 配置清洗器解析 5.0 的清单与资源。 |
+| `tests/test_petcore_ai_browser_mod.py` | ＋325 / −0 | ＋326 / −0 | ＋3 / −2 | 修改。浏览器扩展的入口加载和清单断言共用包级工厂样例。 |
+| `tests/test_petcore_ai_mod.py` | ＋1703 / −0 | ＋1704 / −0 | ＋3 / −2 | 修改。聊天扩展的两次独立载入使用相同的包级工厂标识。 |
+| `tests/test_petcore_ai_startup.py` | ＋451 / −0 | ＋452 / −0 | ＋2 / −1 | 修改。启动检查使用聊天包入口，避免把清单值当作源码符号。 |
 | `tests/test_petcore_candidate_packaging.py` | ＋323 / −0 | ＋379 / −0 | ＋59 / −3 | 修改。更新安装向导测试路径。验证素材隔离、CI 过滤范围和后端两次校验，在无旧版子进程中检查真实文件、缺失和截断。 |
-| `tests/test_petcore_divination_runtime.py` | ＋306 / −0 | ＋309 / −0 | ＋6 / −3 | 修改。记住本例的签卡，仅派发它们的销毁事件。 |
+| `tests/test_petcore_chime_mod.py` | ＋506 / −0 | ＋507 / −0 | ＋2 / −1 | 修改。时钟扩展声明与包级入口对照，保留清单校验。 |
+| `tests/test_petcore_distribution_contracts.py` | ＋211 / −0 | ＋212 / −0 | ＋2 / −1 | 修改。分发合约的扩展示例使用工厂文件入口。 |
+| `tests/test_petcore_divination.py` | ＋142 / −0 | ＋143 / −0 | ＋2 / −1 | 修改。占卜样例从原扩展包加载同一个工厂。 |
+| `tests/test_petcore_divination_runtime.py` | ＋306 / −0 | ＋310 / −0 | ＋9 / −5 | 修改。记住本例的签卡，仅派发它们的销毁事件。入口改用同值的清单样例。 |
+| `tests/test_petcore_dlc_installers.py` | ＋508 / −0 | ＋509 / −0 | ＋5 / −4 | 修改。四个下载资源测试使用相同的包级 create 入口。 |
+| `tests/test_petcore_dlc_ui.py` | ＋939 / −0 | ＋940 / −0 | ＋3 / −2 | 修改。两个可安装资源的测试包复用入口样例。 |
 | `tests/test_petcore_example_mods.py` | ＋91 / −0 | ＋93 / −0 | ＋5 / −3 | 修改。按目录枚举所有示例清单，检查 ID、功能类型和入口，保留原有加载与安装回归。 |
+| `tests/test_petcore_extensions_nav.py` | ＋514 / −0 | ＋515 / −0 | ＋2 / −1 | 修改。导航试验用的扩展声明引用工厂文件样例。 |
+| `tests/test_petcore_feature.py` | ＋136 / −0 | ＋137 / −0 | ＋5 / −4 | 修改。分别复用根文件和包级入口，继续验证错误处理与包内导入。 |
+| `tests/test_petcore_festival.py` | ＋139 / −0 | ＋140 / −0 | ＋2 / −1 | 修改。节日扩展加载的工厂值沿用公共样例。 |
+| `tests/test_petcore_festival_calendar.py` | ＋420 / −0 | ＋421 / −0 | ＋2 / −1 | 修改。日历测试保持原节日扩展路径，工厂值与节日加载一致。 |
 | `tests/test_petcore_frameseq_clip.py` | ＋84 / −0 | ＋94 / −0 | ＋14 / −4 | 修改。在本文件构造迟到的退役确认，脱离旧版辅助文件后仍可验证。 |
-| `tests/test_petcore_installer.py` | ＋144 / −0 | ＋158 / −0 | ＋18 / −4 | 修改。新回归覆盖构建入口、默认输入输出、图标、翻译与信任标记。 |
+| `tests/test_petcore_installer.py` | ＋144 / −0 | ＋159 / −0 | ＋20 / −5 | 修改。新回归覆盖构建入口、默认输入输出、图标、翻译与信任标记。入口改用同值的清单样例。 |
 | `tests/test_petcore_installer_mods_opt_in.py` | ＋123 / −0 | ＋123 / −0 | ＋1 / −1 | 修改。在迁移后的脚本验证勾选任务与扩展目录对应。 |
+| `tests/test_petcore_loader.py` | ＋181 / −0 | ＋182 / −0 | ＋2 / −1 | 修改。加载器测试通过常量填充扩展入口，避免将相对路径误判为仓库引文。 |
+| `tests/test_petcore_manifest.py` | ＋265 / −0 | ＋266 / −0 | ＋4 / −3 | 修改。复用正常入口，非法绝对路径保留独立样例及行内说明。 |
+| `tests/test_petcore_market_install.py` | ＋532 / −0 | ＋533 / −0 | ＋4 / −3 | 修改。三个扩展市场的模拟清单共用工厂值，版本与执行模式保持独立。 |
+| `tests/test_petcore_market_ui.py` | ＋384 / −0 | ＋385 / −0 | ＋2 / −1 | 修改。市场面板沿用工厂文件样例，识别为扩展数据。 |
 | `tests/test_petcore_meme_images.py` | ＋149 / −0 | ＋168 / −0 | ＋19 / −0 | 修改。覆盖内置图集与用户同名目录，防止自定义图集被内置描述覆盖。 |
-| `tests/test_petcore_mods_reload.py` | ＋218 / −0 | ＋219 / −0 | ＋8 / −7 | 修改。定时器的排队调用只发给调度桥，保留所有者取消与剩余定时器断言。 |
+| `tests/test_petcore_mods_reload.py` | ＋218 / −0 | ＋220 / −0 | ＋17 / −15 | 修改。定时器的排队调用只发给调度桥，保留所有者取消与剩余定时器断言。入口改用同值的清单样例。 |
+| `tests/test_petcore_mods_trust.py` | ＋131 / −0 | ＋132 / −0 | ＋2 / −1 | 修改。信任边界测试复用包级工厂值，保留真实信任文件判定。 |
 | `tests/test_petcore_posix_packaging.py` | ＋210 / −0 | ＋214 / −0 | ＋5 / −1 | 修改。固定公共目录和图标的相对路径，拒绝整体引入 assets，检查表情清单归属。 |
+| `tests/test_petcore_reminder_layout.py` | ＋51 / −0 | ＋52 / −0 | ＋2 / −1 | 修改。提醒布局样例使用待办扩展的包级工厂。 |
 | `tests/test_petcore_sac_signing.py` | ＋55 / −0 | ＋55 / −0 | ＋1 / −1 | 修改。从独立入口检查签名开关和卸载器约定。 |
+| `tests/test_petcore_self_talk.py` | ＋820 / −0 | ＋821 / −0 | ＋2 / −1 | 修改。自语扩展测试使用工厂文件样例。 |
 | `tests/test_petcore_setup_sync.py` | ＋115 / −0 | ＋115 / −0 | ＋1 / −1 | 修改。迁移检查路径，保留升级同步断言。 |
 | `tests/test_petcore_souvenirs.py` | ＋324 / −0 | ＋330 / −0 | ＋8 / −2 | 修改。只销毁本例窗口、会话和按钮，并检查会话和按钮均失效。 |
-| `tests/test_petcore_todo_runtime.py` | ＋132 / −0 | ＋132 / −0 | ＋1 / −1 | 修改。只向当前待办面板派发退出事件，保留重复开关后的状态断言。 |
-| `tests/test_petcore_travel_mod.py` | ＋1042 / −0 | ＋1042 / −0 | ＋1 / −1 | 修改。在新脚本核验旅行扩展的可选任务。 |
+| `tests/test_petcore_todo.py` | ＋125 / −0 | ＋126 / −0 | ＋2 / −1 | 修改。待办模块工厂加载与布局测试共用同一声明。 |
+| `tests/test_petcore_todo_runtime.py` | ＋132 / −0 | ＋133 / −0 | ＋3 / −2 | 修改。只向当前待办面板派发退出事件，保留重复开关后的状态断言。入口改用同值的清单样例。 |
+| `tests/test_petcore_travel_mod.py` | ＋1042 / −0 | ＋1043 / −0 | ＋3 / −2 | 修改。在新脚本核验旅行扩展的可选任务。入口改用同值的清单样例。 |
+| `tests/test_petcore_url_install.py` | ＋568 / −0 | ＋569 / −0 | ＋2 / −1 | 修改。从 URL 安装的清单沿用包级 create 样例。 |
 | `tests/test_petcore_webm_metadata.py` | 无 | ＋100 / −0 | ＋100 / −0 | 本轮新增。三个冷缓存进程用例，覆盖释放、关闭后保留、继续播放及第二个播放器复用缓存。 |
+| `tests/test_product_e2e_manifest.py` | 无 | ＋1 / −1 | ＋247 / −0 | 上游新增。仅同步工具生成的规模和日期注释，保留所有判据。 |
 | `tests/test_source_manifest.py` | 无 | ＋2 / −0 | ＋612 / −0 | 上游新增。在输出根和工作目录各放一个生成文件，防止清单再次吸收它们。 |
+| `tests/test_sprite_sound.py` | 无 | ＋3 / −3 | ＋48 / −6 | 上游新增。只修正三处历史注释，指定 2786c15 的文件与行号，避免两个 window.py 混淆。 |
 | `assets/big_blue_fat_fish/meme-manifest.json` | ＋149 / −0 | 无 | ＋0 / −149 | 撤回新增文件。移出公共目录，防止 4.5 收到专供 5.0 的表情说明。 |
 | `packaging/ChineseSimplified.isl` | ＋417 / −0 | 无 | ＋0 / −417 | 撤回新增文件。中文翻译随 5.0 向导移至同一子目录。 |
 | `packaging/petcore.iss` | ＋260 / −0 | 无 | ＋0 / −260 | 撤回新增文件。移除根目录的第二个脚本，保留 4.5 的通用入口。 |
@@ -353,7 +379,7 @@ Windows x64，CPython 3.12.10、PySide6 6.12.0、Pillow 13.0.0。用 `python .sc
 
 ### 构建隔离与回归
 
-- 旧版仍由 `scripts/build_onedir.ps1` 构建。4.5 对 `assets/skills` 有本机依赖。干净导出时 PyInstaller 报找不到该目录，在独立构建树创建空目录后通过。测试包不携带额外助手技能。旧版源码清单测试先复现输出目录混入，排除 `dist-petcore` 后相关检查 99 通过、3 跳过。
+- 旧版仍由 `scripts/build_onedir.ps1` 构建。在 `28d4dc2f` 上，4.5 对 `assets/skills` 有本机依赖。干净导出时 PyInstaller 报找不到该目录，在独立构建树创建空目录后通过。第一轮测试包不携带助手技能。`c72535df` 已解决缺件，最新测试包随带 27 个技能。旧版源码清单测试先复现输出目录混入，排除 `dist-petcore` 后相关检查 99 通过、3 跳过。
 - 5.0 保留共享角色、声音、聊天图片、彩蛋图片、图标、Hermes 桥及第三方二进制。两个构建脚本只读明确列出的素材，角色内部的相对路径与大小写保持原样。注入 `assets/skills/demo/SKILL.md` 和 `assets/local-only.txt`，Windows 暂存与 POSIX 资源测试先出现 2 个失败，收窄清单后 39 项通过。
 - 无旧应用的导出树第一次走完整 Windows 流程，经过 38 段转帧后在 `scripts/verify_presentmon.py` 导入 `pet.island`，报 `ModuleNotFoundError: No module named 'pet'`。新增 2 个用例先失败。5.0 改为用自己的 `fps` 常量调用只读文件校验，提前检查源文件，再检查冻结目录。`python -E -S -X utf8 -m scripts.verify_petcore_presentmon <根目录>` 对真文件返回 0，对丢失和截断各返回 1。未启动 PresentMon 或 ETW，未验证真实游戏帧率。
 - 无帧缓存套件初次运行到 91% 停滞。`uv tool run py-spy dump --pid <本次测试进程> --native` 显示主线程在 `QObject::connectImpl` 等待 `QBasicMutex`，`pet-warm-meta` 在 `QObject::~QObject` 等待 `PyGILState_Ensure`。释放及存活两种用例先复现后台持有对象和跨线程写入，再加入关闭后仍持有对象的用例。改为只在 GUI 线程解引用并检查清理状态。三例使用独立进程、同步事件和真实 FFmpeg。去掉旧版的测试助手后，帧序列迟到回执的断言也在独立目录中执行。
@@ -362,6 +388,9 @@ Windows x64，CPython 3.12.10、PySide6 6.12.0、Pillow 13.0.0。用 `python .sc
 - `python -m pytest -q tests/test_examples_static_checks.py tests/test_petcore_example_mods.py` 原先把 `examples/petcore-mods/ai.agent/mod.json` 解释为 4.5 主配置。旧版的配置清洗只针对对应示例，5.0 用真实加载器校验 13 份示例清单。所有示例仍做 JSON 解析和 Markdown 链接检查。结果从 `1 failed, 52 passed` 变为 `53 passed in 3.42s`。夹具新增一次目录检查，配置检查按路径分类，5.0 的清单断言由 10 份增加到 13 份，均只在测试中执行。
 - 4.5 的原守卫要求 `packaging/` 下只有 `dsh-pet.iss`。原入口并存时报错。新增的 5.0 路径回归也先复现失败。将向导、中文翻译和信任标记移到 `packaging/petcore/`，调整图标、输入输出和 13 组可选扩展的相对路径。`python -m pytest -q tests/test_installer_variants.py tests/test_petcore_{installer,installer_mods_opt_in,candidate_packaging,sac_signing,setup_sync,travel_mod}.py` 结果为 `146 passed in 95.02s`。本机 Windows PowerShell 使用 CP936 输出错误信息，测试进程用 `PYTHONUTF8=0` 读取子进程管道。默认 UTF-8 错读时留下了 `UnicodeDecodeError`，未修改 OS 或旧版测试。
 - 分别在共仓和无 5.0 的两个来源打包 4.5。对比 PyInstaller 归档和 SHA256 后发现 636 个应用模块、DSH 文件一致，共仓多带了一份 `assets/big_blue_fat_fish/meme-manifest.json`。将其移入 `petcore/assets/` 下同名目录。表情与打包回归由 2 例失败变为 129 项通过。
+
+- 4.5 的流程清单按文件扫描真实面板和进程调用。两个守卫在首次检测时指出 3 个新增文件。用 `python -B -m tests.product_e2e_manifest --update` 生成差异，逐个复核了 `ThanksPanel` 13 项、`DownloadPanel` 1 项以及独立元数据子进程 1 项。变更只增加这 15 个名称，基线从 314 个文件 2,226 项到 317 个文件 2,241 项。运行 `python -m pytest -q tests/test_product_e2e_manifest.py tests/test_real_e2e_manifest.py` 得到 `25 passed in 93.17s`。该清单用于共仓测试，并不进入 4.5 应用。
+- 引用守卫最初报告 54 处漂移。48 处为扩展包单冒号协议数据，将反复出现的 5 个值集中维护。对 26 个测试文件按 `ast.parse` 还原常量与新增导入，逐文件比对 `ast.dump`，结果完全一致。保留两处现场文件及非法输入的原始示例并在行内注明用途。另两处由夹具插入位置改变导致，调整夹具登记位置后恢复。其余四处是历史声音契约，按 `git show 2786c15:pet/window.py` 对照原文件后写明版本与行号。未修改两个扫描器。运行 `test_reference_citations.py`、`test_sprite_sound.py` 和 `test_assistant_pump_scope_guard.py` 得 `63 passed in 45.57s`。独立运行引用入口的 26 个 PetCore 测试文件得 `449 passed in 48.74s`。
 
 
 ### 性能分析
@@ -405,3 +434,20 @@ Windows x64，CPython 3.12.10、PySide6 6.12.0、Pillow 13.0.0。用 `python .sc
 
 - `python .scratch/pack-45.py onedir` 和 `python .scratch/pack-45.py petcore` 只打包各自的应用目录，排除工作目录和 Python 缓存，检查 ZIP 的 CRC、路径与 EXE 内容。4.5 的 `dsh-pet-standalone-webm-chat-portable.zip` SHA256 为 `ed5319fb69ae7255a140190bc4a1bd158d81161984a2d7f06ae38a003d94fa87`，5.0 的 `dsh-pet-core-portable.zip` 为 `796587f247ab213ff36c825d9df6ba3c11cabb78ee0be720ffbd01d056d9af78`。
 - `python .scratch/isolated_desktop.py <构建树>/.scratch/check-zip.ps1` 在 Windows 隔离桌面使用真实 Qt 插件，分别解压后用同一个空临时用户目录启动。真实顶层窗口首次可见时间为 5.0 的 0.89 秒（461 × 259）和 4.5 的 1.76 秒（1,536 × 912），各 1 次。两边同时可见。5.0 生成 `config.json` 与 `petcore.lock`，4.5 在自己的目录生成 `config-slot-0.json` 与 `overlay-instance.lock`。输出 `concurrent windows and separate profiles OK`，结束测试后两边剩余子进程均为 0。这里检查的是窗口可见性和目录隔离，没有进行人工交互验收或真实关机。未签名、未制作安装器、未原生打包 macOS 与 Linux。
+
+### 独立构建对照
+
+- 将 `git ls-tree -r --name-only 28d4dc2f` 对应的源文件单独导出，再用同一套 PyInstaller、Rust 后端和 106 组帧缓存构建一次。两边使用空技能目录。对照树的 4.5 构建耗时 339.4 秒，移出表情说明后共仓再构建用时 379.22 秒，程序和设置窗口分别在 2.6 秒、2.4 秒可见。
+- `python .scratch/audit-control-final.py` 比较两个 `PYZ.pyz` 中所有 `pet` 模块，按相对路径和 SHA256 比对素材、DSH 桥和后端。记录为 `pet modules 636 different 0`、`assets 2718 2718 0`、`integrations/dsh-pet-bridge 6 6 0`、`resources/presentmon 2 2 0`。两个 Harness 摘要一致。整仓清单有 3,550 条，含 370 条 PetCore 源码路径摘要，单独导出的清单为 2,570 条，含 0 条 PetCore 路径。
+
+### 合仓后的 PetCore 验证（含主线技能，2026-12-27）
+
+以下记录以 `c72535df` 为主线基准。上面的无技能构建留作历史对照。Windows x64 上脚本和检查均在单独工作目录执行。未签名、安装或上传二进制产物。
+
+- Python 3.13.17、PySide6 6.12.1，运行 `python -m pytest -q --noconftest -p tests.petcore_pytest tests/test_petcore_*.py`，测试文件由 shell 展开。合仓树得到 `3766 passed, 4 skipped in 455.37s`。剥离旧引擎、旧桥、共仓夹具与本地帧缓存后独立导出 2,263 个文件，得到 `3766 passed, 4 skipped in 374.89s`。JUnit 用例名和收集清单逐项一致。Windows 隔离桌面用原生 Qt 补跑窗口层级用例，`1 passed in 4.42s`。另 3 项要求 X11 或 Cocoa，本机不具备相应桌面。
+- 16 个低优先级计算进程下连续三轮，起始 CPU 采样均为 100%。每轮用 Python 3.11 和 3.13 分别运行上述隔离命令，范围为 WebM 元数据、动画、窗口、会话、扩展、安装和打包等 23 个文件，每次 190 项全过。按轮次的 3.11 / 3.13 耗时分别为 60.58 / 69.26、52.79 / 36.19、51.23 / 35.34 秒。负载进程残留 0。两套 `node --test` 桥接检查分别通过 27、63 项，两次 `verify_import.mjs` 通过。
+- 全仓收集 28,063 项。`python scripts/ci_shards.py` 的四片首轮日志是 `passed=24117 failed=48 skipped=57 missing_reports=0`，隔离族 3 项通过。逐项核对 24,225 条启动记录，另跑 41 项 WebM 和 27 项低优先级预热，连同 PetCore 的 3,770 项，与收集清单无遗漏、无重复。通过清单、引用和 Qt 夹具修复，以及 Windows 短临时路径、长路径专用目录、解释器和 PowerShell 编码对照，原 48 个失败节点均有后续通过的 JUnit 记录。重跑整套时本地临时路径参数被转义到仓库内，触发 4.5 的工作区保护，已中止并改用仓库外目录复测。此处仅报告分批覆盖及定向复测，完整集成结果见 PR 自动检查。
+- `pwsh -File scripts/build_petcore.ps1 -Clean -OutputRoot <新目录> -PythonPath <构建解释器>` 从空帧缓存构建 5.0，用时 1,499.81 秒。`--check --strict` 的问题列表为空，38 组无损帧序列共 9,158 帧，另 68 段使用 WebM。以 `CArchiveReader` 读取成品，336 个 PetCore 模块、0 个旧版模块，未带入助手技能和 Harness。解码、表情和打包模块的指令与源码编译结果匹配。
+- 在相同构建环境中比对主线独立包与共仓 4.5 包，636 个旧版模块、6 项 DSH、2 项后端文件和 Harness 摘要相同。3,119 份素材只有 `assets/characters/shenshen/videos/move_strides.json` 不同。共仓版本为左转奔跑增加 `segments`（0、56、104、240），移除此字段后逐项相等。主线技能 401 个文件均一致。此处只验证包内容，不认定所有旧版交互已验收。
+- 对两个便携 ZIP 校验 CRC、路径与 EXE 后解压，在同一 Windows 隔离桌面、同一空用户目录并发启动。5.0 有 9,846 个文件，774.84 MiB，SHA256 `2853b6a0b6b85b2019a7874dc70f16738e7e1b52e458232d1ea7c4e163688f61`。4.5 有 4,258 个文件，359.34 MiB，SHA256 `404bd25ea29d60050e772b21dd02d35ec73f11d4f9d17e8226e4784c6f8f5aa1`。窗口分别在 1.32 秒与 1.84 秒可见，各测一次。输出 `concurrent windows and separate profiles OK`，配置和进程锁各自独立，结束后残留子进程均为 0。
+- 对比 12 月 21 日帧缓存，同一批 38 段原片的 SHA256、帧数和帧率一致。WebP 从 Q70 v5 变为无损 v6，帧目录从 130,423,396 增至 514,517,372 字节，增加 366.30 MiB。本轮保留现有编码。以上测量的是便携 ZIP 和目录，不推算 Setup 大小。

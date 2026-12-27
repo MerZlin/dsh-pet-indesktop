@@ -5,6 +5,7 @@ from pathlib import Path
 
 from petcore.mods import state
 from petcore.mods.loader import load_mods
+from tests import petcore_mod_entries as mod_entries
 
 
 def write_pack(base: Path, payload: dict, files: dict[str, str] | None = None) -> Path:
@@ -39,7 +40,7 @@ def feature_payload(mod_id: str = "feature.clock", **overrides) -> dict:
         "version": "1.0.0",
         "api_version": "1",
         "execution": "host-only",
-        "entrypoint": "host/factory.py:create_host",
+        "entrypoint": mod_entries.FACTORY_CREATE_HOST,
     }
     payload.update(overrides)
     return payload

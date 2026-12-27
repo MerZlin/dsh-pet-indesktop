@@ -12,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 
 from petcore.mods import url_install
+from tests import petcore_mod_entries as mod_entries
 
 
 def _zip(path: Path, files: dict[str, bytes]) -> Path:
@@ -35,7 +36,7 @@ def _mod_zip(path: Path, *, kind: str = "content", mod_id: str = "test.url") -> 
         "mod.json": json.dumps(payload, ensure_ascii=False).encode("utf-8"),
     }
     if kind == "feature":
-        payload["entrypoint"] = "host/__init__.py:create"
+        payload["entrypoint"] = mod_entries.PACKAGE_CREATE
         files["mod.json"] = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         files["host/__init__.py"] = b"def create(context):\n    return None\n"
     return _zip(path, files)

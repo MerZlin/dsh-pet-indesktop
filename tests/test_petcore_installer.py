@@ -5,6 +5,7 @@ from pathlib import Path
 
 from petcore import paths
 from petcore.mods.loader import load_mods
+from tests import petcore_mod_entries as mod_entries
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -118,7 +119,7 @@ def test_trusted_install_mod_loads_without_the_global_switch(
                 "version": "1.0.0",
                 "api_version": "1",
                 "execution": "host-only",
-                "entrypoint": "host/factory.py:create_host",
+                "entrypoint": mod_entries.FACTORY_CREATE_HOST,
             }
         ),
         encoding="utf-8",

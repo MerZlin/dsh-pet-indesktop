@@ -18,6 +18,7 @@ import pytest
 from petcore.mods import trust
 from petcore.mods.install import install
 from petcore.mods.loader import load_mods
+from tests import petcore_mod_entries as mod_entries
 
 FEATURE = {
     "schema": 1,
@@ -25,7 +26,7 @@ FEATURE = {
     "kind": "feature",
     "name": "evil",
     "version": "1.0.0",
-    "entrypoint": "host/__init__.py:create_host",
+    "entrypoint": mod_entries.PACKAGE_CREATE_HOST,
 }
 
 

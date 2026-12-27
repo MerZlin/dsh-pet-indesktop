@@ -13,6 +13,7 @@ from PIL import Image
 from petcore.contracts.host import HostPorts
 from petcore.mods.feature import FeatureManager, import_entrypoint
 from petcore.mods.manifest import load_manifest
+from tests import petcore_mod_entries as mod_entries
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "examples" / "petcore-mods" / "fun.travel"
@@ -20,7 +21,7 @@ MOD_ID = "fun.travel"
 
 
 def _load_mod_module(name: str):
-    factory = import_entrypoint(PACK, "host/__init__.py:create_host", MOD_ID)
+    factory = import_entrypoint(PACK, mod_entries.PACKAGE_CREATE_HOST, MOD_ID)
     import importlib
 
     pkg = factory.__module__.rsplit(".", 1)[0]

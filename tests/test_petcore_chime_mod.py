@@ -29,6 +29,7 @@ from petcore.contracts.speech import (
 )
 from petcore.mods import feature as feature_mod
 from petcore.mods.manifest import load_manifest
+from tests import petcore_mod_entries as mod_entries
 
 MOD_DIR = Path(__file__).resolve().parents[1] / "examples" / "petcore-mods" / "voice.chime"
 HOST_PKG = "petcore_chime_test_host"
@@ -468,7 +469,7 @@ def test_manifest_and_feature_load_with_menu_and_settings():
     assert manifest.id == "voice.chime"
     assert manifest.version == "1.1.1"
     assert manifest.execution == "host-only"
-    assert manifest.entrypoint == "host/__init__.py:create_host"
+    assert manifest.entrypoint == mod_entries.PACKAGE_CREATE_HOST
 
     manager = feature_mod.FeatureManager(HostPorts())
     diagnostics = manager.load(

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from petcore.contracts.host import HostPorts
 from petcore.mods.feature import FeatureManager
+from tests import petcore_mod_entries as mod_entries
 
 
 class FakePresentation:
@@ -50,7 +51,7 @@ def test_bad_entrypoint_is_a_diagnostic(tmp_path: Path) -> None:
     pack.mkdir()
     (pack / "factory.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
     manager = FeatureManager(HostPorts())
-    diagnostics = manager.load(pack=pack, owner="bad", entrypoint="factory.py:create_host")
+    diagnostics = manager.load(pack=pack, owner="bad", entrypoint=mod_entries.ROOT_FACTORY_CREATE_HOST)
     assert diagnostics
     assert "bad" not in manager.features
 
@@ -71,7 +72,7 @@ def test_package_entrypoint_resolves_relative_imports(tmp_path: Path) -> None:
     )
     manager = FeatureManager(HostPorts())
     diagnostics = manager.load(
-        pack=pack, owner="pkg-mod", entrypoint="host/__init__.py:create_host"
+        pack=pack, owner="pkg-mod", entrypoint=mod_entries.PACKAGE_CREATE_HOST
     )
     assert diagnostics == []
     assert "pkg-mod" in manager.features
@@ -95,7 +96,7 @@ def test_failing_package_entrypoint_leaves_no_sys_modules_entry(tmp_path: Path) 
     )
     manager = FeatureManager(HostPorts())
     diagnostics = manager.load(
-        pack=pack, owner="bad-pkg", entrypoint="host/__init__.py:create_host"
+        pack=pack, owner="bad-pkg", entrypoint=mod_entries.PACKAGE_CREATE_HOST
     )
     assert diagnostics
     assert "RuntimeError" in diagnostics[0]
@@ -130,7 +131,7 @@ def test_partially_started_feature_revokes_runtime_and_owned_timer(tmp_path, mon
         lambda context: FeatureDefinition(owner=context.owner, runtime_factory=lambda ctx: Runtime())
     ))
     manager = FeatureManager(HostPorts(scheduler=Scheduler()))
-    assert manager.load(pack=tmp_path, owner="demo", entrypoint="factory.py:create_host")
+    assert manager.load(pack=tmp_path, owner="demo", entrypoint=mod_entries.ROOT_FACTORY_CREATE_HOST)
     assert manager.features == {}
     assert "stop" in calls
     assert ("cancel", "demo") in calls

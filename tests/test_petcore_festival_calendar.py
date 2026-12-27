@@ -17,7 +17,8 @@ import pytest
 import importlib
 from pathlib import Path
 from petcore.mods.feature import import_entrypoint
-_factory = import_entrypoint(Path(__file__).resolve().parents[1] / "examples/petcore-mods/fun.festival", "host/__init__.py:create_host", "fun.festival")
+from tests import petcore_mod_entries as mod_entries
+_factory = import_entrypoint(Path(__file__).resolve().parents[1] / "examples/petcore-mods/fun.festival", mod_entries.PACKAGE_CREATE_HOST, "fun.festival")
 _package = _factory.__module__.rsplit(".", 1)[0]
 F = importlib.import_module(_package + ".festival")
 C = importlib.import_module(_package + ".festival_calendar")

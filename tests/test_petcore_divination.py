@@ -8,10 +8,11 @@ import pytest
 
 from petcore.config import Config
 from petcore.mods.feature import import_entrypoint
+from tests import petcore_mod_entries as mod_entries
 
 
 def modules():
-    factory = import_entrypoint(Path('examples/petcore-mods/fun.divination'), 'host/__init__.py:create_host', 'fun.divination')
+    factory = import_entrypoint(Path('examples/petcore-mods/fun.divination'), mod_entries.PACKAGE_CREATE_HOST, 'fun.divination')
     package = factory.__module__.rsplit('.', 1)[0]
     return (importlib.import_module(package + '.divination'), importlib.import_module(package + '.store'))
 

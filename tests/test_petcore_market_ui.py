@@ -17,6 +17,7 @@ from petcore.market import model, verify
 from petcore.market.source import IndexFetch, IndexFetchError
 from petcore.ui.settings.page_extensions import ExtensionsPage
 from petcore.ui.settings.page_market import MarketPage
+from tests import petcore_mod_entries as mod_entries
 from tests.test_petcore_settings import FakeHost
 
 
@@ -36,7 +37,7 @@ def _make_zip(path: Path, mod_id: str, version: str, payload: str, *, kind="cont
         "core_requires": ">=0.1.0,<1.0.0",
     }
     if kind == "feature":
-        manifest["entrypoint"] = "host/factory.py:create"
+        manifest["entrypoint"] = mod_entries.FACTORY_CREATE
         manifest["execution"] = "host-only"
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("mod.json", json.dumps(manifest, ensure_ascii=False))

@@ -19,12 +19,13 @@ from petcore.config import Config
 from petcore.contracts.screen import RegionPick, ScreenCapture
 from petcore.mods.feature import import_entrypoint
 from petcore.mods.manifest import load_manifest
+from tests import petcore_mod_entries as mod_entries
 
 MOD_DIR = Path(__file__).resolve().parents[1] / "examples" / "petcore-mods" / "ai.chat"
 
 
 def _create_host(context):
-    factory = import_entrypoint(MOD_DIR, "host/__init__.py:create_host", "ai.chat")
+    factory = import_entrypoint(MOD_DIR, mod_entries.PACKAGE_CREATE_HOST, "ai.chat")
     return factory(context)
 
 
@@ -552,7 +553,7 @@ def test_manifest_uses_a_package_entrypoint() -> None:
     manifest, problems = load_manifest(MOD_DIR)
     assert problems == []
     assert manifest is not None
-    assert manifest.entrypoint == "host/__init__.py:create_host"
+    assert manifest.entrypoint == mod_entries.PACKAGE_CREATE_HOST
 
 
 def test_runtime_module_is_qt_and_network_free() -> None:

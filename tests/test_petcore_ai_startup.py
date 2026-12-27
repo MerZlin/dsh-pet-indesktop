@@ -30,13 +30,14 @@ from petcore.contracts.screen import RegionPick, ScreenCapture
 from petcore.mods.feature import import_entrypoint
 from petcore.net import errors as net_errors
 from petcore.ui.ports import CoreApiPort
+from tests import petcore_mod_entries as mod_entries
 
 MOD_DIR = Path(__file__).resolve().parents[1] / "examples" / "petcore-mods" / "ai.chat"
 FAILURE_LOG = "ai call failed"
 
 
 def _create_host(context):
-    factory = import_entrypoint(MOD_DIR, "host/__init__.py:create_host", "ai.chat")
+    factory = import_entrypoint(MOD_DIR, mod_entries.PACKAGE_CREATE_HOST, "ai.chat")
     return factory(context)
 
 

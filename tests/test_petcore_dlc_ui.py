@@ -30,6 +30,7 @@ from petcore.ui.settings.page_dlc import (
 )
 from petcore.ui.settings.style import DARK, LIGHT
 from petcore.ui.settings.page_extensions import ExtensionsPage
+from tests import petcore_mod_entries as mod_entries
 from tests.test_petcore_settings import _host
 
 
@@ -459,7 +460,7 @@ def test_custom_dir_feature_mod_hot_reload_syncs_extensions_and_navigates(
         "core_requires": ">=0.1.0,<2.0.0",
         "author": "official",
         "execution": "host-only",
-        "entrypoint": "host/__init__.py:create_host",
+        "entrypoint": mod_entries.PACKAGE_CREATE_HOST,
         "capabilities": ["settings.read"],
     }
     host_code = (
@@ -729,7 +730,7 @@ def test_real_core_host_load_user_mods_accepts_custom_dlc_dir(app, tmp_path: Pat
         "core_requires": ">=0.1.0,<2.0.0",
         "author": "official",
         "execution": "host-only",
-        "entrypoint": "host/__init__.py:create_host",
+        "entrypoint": mod_entries.PACKAGE_CREATE_HOST,
         "capabilities": ["settings.read"],
     }
     code = (

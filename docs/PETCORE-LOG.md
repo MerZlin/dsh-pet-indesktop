@@ -8258,3 +8258,16 @@ Windows 上 `python -m pytest -q` 互动相关 96 passed，分批全仓 12212 pa
 
 - 4.5 的 `test_packaging_holds_exactly_one_generic_iss` 发现两个入口。将 5.0 的 `petcore.iss`、中文翻译和随附扩展信任标记移到 `packaging/petcore/`。同步调整构建命令、图标、默认输入输出、13 组可选扩展及升级源的相对路径。原有 `packaging/dsh-pet.iss` 和 4.5 的测试均保留原样。
 - 新增路径回归先在旧入口报错，迁移后两个版本的安装相关测试共 146 项通过。外部构建根仍由 `-OutputRoot` 指定。编译检查与交付边界见[独立构建报告第十节](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。
+
+## L259 同步助手技能与测试清单（2026-12-27）
+
+- `main@c72535df` 提供 `assets/skills/` 的 401 个文件。移除构建说明里创建空目录的临时步骤。5.0 继续只取公开素材列表。4.5 的助手、技能与许可文件保持主分支原样。
+- 4.5 新增的产品流程守卫识别了 13 个致谢面板用例、下载面板和独立 WebM 探测。运行 `python -B -m tests.product_e2e_manifest --update`，逐条核对 15 个新增名称，未删除原有记录。两个清单的守卫共 25 项通过。
+- 代码引用检查最初发现 54 处漂移。将 26 个测试文件复用的 5 种扩展入口字符串统一在 `tests/petcore_mod_entries.py` 声明，注明属于清单数据。还原这些常量后的语法树与原用例一致。运行时生成的探针和非法绝对路径样例保留本地说明。共用夹具登记移到文件尾，三处音效注释按 `git show 2786c15:pet/window.py` 核实历史行号。未修改引用扫描规则，专项 63 项及入口测试 449 项通过。
+- 逐文件说明、对照构建与验证结果见[独立构建报告第十节](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。
+
+## L260 合仓后复核 PetCore 交付（2026-12-27）
+
+- 主线基准 `c72535df`。在 L259 之后仅更新本日志、索引与[独立构建报告第十节](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)，三处分别增加 6、1、12 行。未改变动画编码或旧版业务代码。
+- `python -m pytest -q --noconftest -p tests.petcore_pytest tests/test_petcore_*.py` 在合仓和独立树各 3,766 通过、4 跳过，原生 Windows 补过 1 项。双解释器三轮满载各 190 项通过。两套便携包在临时用户目录同时启动，5.0 未带入 4.5 模块和技能。
+- 全仓首次分片的 48 个失败节点均已定向复测通过。详见报告中的运行边界与文件对照。完整合并提交以 GitHub 的 PR 自动结果为准。

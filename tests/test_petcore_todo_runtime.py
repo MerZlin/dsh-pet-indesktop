@@ -7,12 +7,13 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent
 from petcore.mods.feature import import_entrypoint
+from tests import petcore_mod_entries as mod_entries
 from tests.petcore_reminder_support import Harness
 
 
 @pytest.fixture
 def setup(tmp_path):
-    factory = import_entrypoint(Path('examples/petcore-mods/reminder.todo'), 'host/__init__.py:create_host', 'reminder.todo')
+    factory = import_entrypoint(Path('examples/petcore-mods/reminder.todo'), mod_entries.PACKAGE_CREATE_HOST, 'reminder.todo')
     package = factory.__module__.rsplit('.', 1)[0]
     runtime = importlib.import_module(package + '.runtime')
     h = Harness(tmp_path)

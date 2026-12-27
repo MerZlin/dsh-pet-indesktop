@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 
 from petcore.market import install, model, verify
+from tests import petcore_mod_entries as mod_entries
 
 
 def _manifest(mod_id: str, kind: str, version: str, **extra) -> dict:
@@ -193,7 +194,7 @@ def test_feature_packages_need_the_global_permission(tmp_path):
     artifact = _make_zip(
         tmp_path,
         "feature.zip",
-        _manifest("fun.feature", "feature", "1.0.0", execution="host-only", entrypoint="host/factory.py:create"),
+        _manifest("fun.feature", "feature", "1.0.0", execution="host-only", entrypoint=mod_entries.FACTORY_CREATE),
         "code",
     )
     package, version = _package(_document("fun.feature", "1.0.0", artifact, kind="feature"))
@@ -216,7 +217,7 @@ def test_worker_feature_requires_a_restart_and_skips_reload(tmp_path):
     artifact = _make_zip(
         tmp_path,
         "worker.zip",
-        _manifest("fun.worker", "feature", "1.0.0", execution="worker", entrypoint="host/factory.py:create"),
+        _manifest("fun.worker", "feature", "1.0.0", execution="worker", entrypoint=mod_entries.FACTORY_CREATE),
         "code",
     )
     package, version = _package(_document("fun.worker", "1.0.0", artifact, kind="feature"))
@@ -324,7 +325,7 @@ def test_market_download_uses_hardened_fetch_with_limits_for_feature(tmp_path):
             "feature",
             "1.0.0",
             execution="host-only",
-            entrypoint="host/factory.py:create",
+            entrypoint=mod_entries.FACTORY_CREATE,
         ),
         "one",
     )

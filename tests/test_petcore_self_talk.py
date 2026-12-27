@@ -14,6 +14,7 @@ from petcore import paths
 from petcore.config import Config, DEFAULTS
 from petcore.contracts.host import HostPorts
 from petcore.mods import feature as feature_mod
+from tests import petcore_mod_entries as mod_entries
 
 SELF_TALK_PACK = paths.builtin_features_dir() / "fun.self-talk"
 CLICK_TALK_PACK = paths.builtin_features_dir() / "fun.click-talk"
@@ -154,7 +155,7 @@ def app():
 def _load_feature(pack: Path, owner: str, ports: HostPorts, config):
     manager = feature_mod.FeatureManager(ports, host=FakeHost(config))
     diagnostics = manager.load(
-        pack=pack, owner=owner, entrypoint="host/factory.py:create_host"
+        pack=pack, owner=owner, entrypoint=mod_entries.FACTORY_CREATE_HOST
     )
     assert diagnostics == []
     return manager.features[owner]

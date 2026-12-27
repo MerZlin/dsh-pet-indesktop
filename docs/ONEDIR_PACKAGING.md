@@ -746,8 +746,8 @@ qtbase.git 取并覆盖，最终链接改写回 PySide6 自带 Qt——该脚本
 `petcore/integrations/dsh-pet-bridge/` 和 `integrations/dsh-pet-bridge/`，5.0 显式排除旧版 `pet` 包。
 参见[构建命令](PETCORE-GUIDE.md#候选构建)与[实测结果](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。
 
-4.5 的 `assets/skills` 由助手声明，Git 默认忽略。PyInstaller 6.22.3 找不到该目录时会中止。
-本地构建不带附加技能的测试包可预建空目录。正式分发前按[技能来源说明](BUNDLED-SKILLS-PROVENANCE-2026-11-26.md)检查内容和许可。
+4.5 的 `assets/skills` 由助手声明，技能目录、`NOTICE` 与许可文件随主分支提供。
+打包前按[技能来源说明](BUNDLED-SKILLS-PROVENANCE-2026-11-26.md)检查内容和许可。
 PetCore 不读取该目录，4.5 生成源码清单时也跳过 `dist-petcore/`。
 
 PetCore 构建脚本读取

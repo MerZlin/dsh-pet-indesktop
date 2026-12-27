@@ -7,12 +7,13 @@ from pathlib import Path
 import pytest
 
 from petcore.mods.feature import import_entrypoint
+from tests import petcore_mod_entries as mod_entries
 
 PACK = Path(__file__).resolve().parents[1] / 'examples/petcore-mods/reminder.todo'
 
 @pytest.fixture
 def domain():
-    factory = import_entrypoint(PACK, 'host/__init__.py:create_host', 'reminder.todo')
+    factory = import_entrypoint(PACK, mod_entries.PACKAGE_CREATE_HOST, 'reminder.todo')
     package = factory.__module__.rsplit('.', 1)[0]
     return importlib.import_module(package + '.model')
 

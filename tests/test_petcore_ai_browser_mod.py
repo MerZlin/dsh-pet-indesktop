@@ -14,6 +14,7 @@ import pytest
 from petcore.contracts.host import HostPorts
 from petcore.mods import feature as feature_mod
 from petcore.mods.manifest import load_manifest
+from tests import petcore_mod_entries as mod_entries
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "examples" / "petcore-mods" / "tool.ai-browser"
@@ -25,7 +26,7 @@ VIEW_READY = ("", "runtime")
 
 @pytest.fixture(scope="module")
 def mod():
-    factory = feature_mod.import_entrypoint(PACK, "host/__init__.py:create_host", MOD_ID)
+    factory = feature_mod.import_entrypoint(PACK, mod_entries.PACKAGE_CREATE_HOST, MOD_ID)
     assert callable(factory)
     return types.SimpleNamespace(
         factory=factory,
@@ -200,7 +201,7 @@ def test_manifest_is_valid_and_contributions_pair_up(mod):
     assert manifest.id == MOD_ID
     assert manifest.kind == "feature"
     assert manifest.api_version == "1"
-    assert manifest.entrypoint == "host/__init__.py:create_host"
+    assert manifest.entrypoint == mod_entries.PACKAGE_CREATE_HOST
     assert manifest.version == "2.0.0"
 
     manager = feature_mod.FeatureManager(HostPorts())

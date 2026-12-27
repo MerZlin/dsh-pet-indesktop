@@ -7,12 +7,13 @@ from types import SimpleNamespace
 import pytest
 from petcore.config import Config, GLOBAL_CONFIG_KEYS
 from petcore.mods.feature import import_entrypoint
+from tests import petcore_mod_entries as mod_entries
 from tests.petcore_reminder_support import Harness
 
 
 @pytest.fixture
 def setup(tmp_path):
-    factory = import_entrypoint(Path('examples/petcore-mods/fun.festival'), 'host/__init__.py:create_host', 'fun.festival')
+    factory = import_entrypoint(Path('examples/petcore-mods/fun.festival'), mod_entries.PACKAGE_CREATE_HOST, 'fun.festival')
     module = importlib.import_module(factory.__module__.rsplit('.', 1)[0] + '.runtime')
     h = Harness(tmp_path)
     now = [datetime(2032, 2, 29, 9)]

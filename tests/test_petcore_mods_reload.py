@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from petcore.mods.feature import FeatureManager, import_entrypoint
+from tests import petcore_mod_entries as mod_entries
 
 
 @pytest.fixture(scope="module")
@@ -34,7 +35,7 @@ def _write_mod(root: Path, owner: str = "demo.owner") -> Path:
                 "kind": "feature",
                 "name": owner,
                 "version": "1.0.0",
-                "entrypoint": "host/__init__.py:create_host",
+                "entrypoint": mod_entries.PACKAGE_CREATE_HOST,
             }
         ),
         encoding="utf-8",
@@ -49,17 +50,17 @@ def test_reimport_reads_new_submodule_code(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (pack / "host" / "runtime.py").write_text("VERSION = 'v1'\n", encoding="utf-8")
-    assert import_entrypoint(pack, "host/__init__.py:create_host", "demo.owner")() == "v1"
+    assert import_entrypoint(pack, mod_entries.PACKAGE_CREATE_HOST, "demo.owner")() == "v1"
 
     # 换成不同长度的内容：同秒同长度的重写会命中 `.pyc` 的 mtime+size 校验。
     (pack / "host" / "runtime.py").write_text("VERSION = 'v2-updated'\n", encoding="utf-8")
     # 没有清 sys.modules 时这里仍是 v1——正是 AUD-14 的现场。
-    assert import_entrypoint(pack, "host/__init__.py:create_host", "demo.owner")() == "v1"
+    assert import_entrypoint(pack, mod_entries.PACKAGE_CREATE_HOST, "demo.owner")() == "v1"
 
     from petcore.ui.app import CoreHost
 
     CoreHost._drop_modules_under(pack)  # noqa: SLF001 - 卸载/重载复用的清理入口
-    assert import_entrypoint(pack, "host/__init__.py:create_host", "demo.owner")() == "v2-updated"
+    assert import_entrypoint(pack, mod_entries.PACKAGE_CREATE_HOST, "demo.owner")() == "v2-updated"
 
 
 def test_drop_modules_only_touches_the_given_tree(tmp_path: Path) -> None:
@@ -89,7 +90,7 @@ def test_system_exit_in_a_mod_becomes_a_diagnostic(tmp_path: Path) -> None:
     )
     manager = FeatureManager(object())
     diagnostics = manager.load(
-        pack=pack, owner="evil.exit", entrypoint="host/__init__.py:create_host", config={}
+        pack=pack, owner="evil.exit", entrypoint=mod_entries.PACKAGE_CREATE_HOST, config={}
     )
     assert diagnostics and "SystemExit" in diagnostics[0]
     assert manager.features == {}
@@ -102,7 +103,7 @@ def test_keyboard_interrupt_still_propagates(tmp_path: Path) -> None:
     )
     manager = FeatureManager(object())
     with pytest.raises(KeyboardInterrupt):
-        manager.load(pack=pack, owner="intr", entrypoint="host/__init__.py:create_host", config={})
+        manager.load(pack=pack, owner="intr", entrypoint=mod_entries.PACKAGE_CREATE_HOST, config={})
 
 
 def test_scheduler_cancel_owner_stops_timers(app) -> None:
@@ -155,7 +156,7 @@ def test_zip_install_does_not_leave_a_trust_marker(tmp_path: Path) -> None:
                     "kind": "feature",
                     "name": "demo",
                     "version": "1.0.0",
-                    "entrypoint": "host/__init__.py:create_host",
+                    "entrypoint": mod_entries.PACKAGE_CREATE_HOST,
                 }
             ),
         )
@@ -197,7 +198,7 @@ def create_host(ctx):
                       worker=WorkerNoticePort(workers, lambda *_: None, scheduler))
     manager = FeatureManager(ports, host)
     try:
-        assert manager.load(pack=pack, owner="demo", entrypoint="factory.py:create_host") == [
+        assert manager.load(pack=pack, owner="demo", entrypoint=mod_entries.ROOT_FACTORY_CREATE_HOST) == [
             "demo: RuntimeError: partial"
         ]
         host.scheduler.call_later(0, lambda: host.events.append("late"))

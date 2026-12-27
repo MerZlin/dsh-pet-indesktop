@@ -1,0 +1,19 @@
+Bundled skills for dsh-pet assistant
+
+This directory ships third-party skill documents (SKILL.md and accompanying resources) bundled into dsh-pet.
+Each skill subdirectory carries its license text in LICENSE or LICENSE.txt.
+
+Sources:
+- chrome-devtools-mcp 1.10.5 (Apache-2.0, https://github.com/ChromeDevTools/chrome-devtools-mcp):
+  a11y-debugging, chrome-devtools, chrome-devtools-cli, cookie-debugging, debug-optimize-lcp,
+  memory-leak-debugging, troubleshooting
+- modern-web-guidance 0.0.197 (Apache-2.0, GoogleChrome/modern-web-guidance):
+  chrome-extensions, modern-web-guidance
+- superpowers (MIT, https://github.com/obra/superpowers):
+  brainstorming, dispatching-parallel-agents, executing-plans, finishing-a-development-branch,
+  receiving-code-review, requesting-code-review, subagent-driven-development, superpowers,
+  systematic-debugging, test-driven-development, using-git-worktrees, using-superpowers,
+  verification-before-completion, writing-plans, writing-skills
+- kimi-word, kimi-pdf, kimi-excel: see LICENSE.txt in each directory.
+
+See docs/BUNDLED-SKILLS-PROVENANCE-2026-11-26.md for the provenance ledger.

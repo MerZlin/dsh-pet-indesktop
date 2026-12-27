@@ -6,6 +6,7 @@ import pytest
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from petcore.mods.feature import import_entrypoint
+from tests import petcore_mod_entries as mod_entries
 from tests.petcore_reminder_support import Harness
 from tests.test_petcore_reminder_ports import wait_for
 
@@ -18,7 +19,7 @@ from tests.test_petcore_reminder_ports import wait_for
 @pytest.mark.parametrize('width', [232, 600])
 def test_embedded_reminder_page_controls_fit_compact_and_wide(tmp_path, owner, name, width):
     h = Harness(tmp_path)
-    factory = import_entrypoint(Path('examples/petcore-mods') / owner, 'host/__init__.py:create_host', owner)
+    factory = import_entrypoint(Path('examples/petcore-mods') / owner, mod_entries.PACKAGE_CREATE_HOST, owner)
     module = import_module(factory.__module__.rsplit('.', 1)[0] + '.settings_page')
     shell = QWidget()
     shell.setFixedSize(width, 600)

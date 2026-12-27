@@ -8,12 +8,13 @@ import pytest
 from PySide6.QtCore import QCoreApplication, QEvent
 
 from petcore.mods.feature import import_entrypoint
+from tests import petcore_mod_entries as mod_entries
 from tests.petcore_reminder_support import Harness
 from tests.test_petcore_reminder_ports import wait_for
 
 
 def module(name='runtime', owner='fun.divination'):
-    factory = import_entrypoint(Path('examples/petcore-mods') / owner, 'host/__init__.py:create_host', owner)
+    factory = import_entrypoint(Path('examples/petcore-mods') / owner, mod_entries.PACKAGE_CREATE_HOST, owner)
     return importlib.import_module(factory.__module__.rsplit('.', 1)[0] + '.' + name)
 
 
@@ -279,7 +280,7 @@ def test_blocked_prewarm_is_not_replaced_across_feature_reload(tmp_path):
     h.speech.synthesize = synthesize
     manager = FeatureManager(h.ports)
     args = dict(pack=Path('examples/petcore-mods/fun.divination'),
-                owner='fun.divination', entrypoint='host/__init__.py:create_host')
+                owner='fun.divination', entrypoint=mod_entries.PACKAGE_CREATE_HOST)
     try:
         assert not manager.load(**args)
         assert entered.wait(10)

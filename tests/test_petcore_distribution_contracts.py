@@ -20,6 +20,7 @@ from petcore.contracts.market import PackageOrigin, writes_trusted_marker
 from petcore.market import install as market_install
 from petcore.market import model, verify
 from petcore.net.market_transport import fetch_artifact
+from tests import petcore_mod_entries as mod_entries
 
 
 def test_archive_limits_reject_non_positive_and_bool():
@@ -137,7 +138,7 @@ def _manifest(mod_id: str, kind: str, version: str) -> dict:
         "core_requires": ">=0.1.0,<1.0.0",
     }
     if kind == "feature":
-        document["entrypoint"] = "host/factory.py:create"
+        document["entrypoint"] = mod_entries.FACTORY_CREATE
         document["execution"] = "host-only"
     return document
 

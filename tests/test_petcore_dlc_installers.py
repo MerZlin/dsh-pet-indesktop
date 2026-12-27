@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 
 from petcore.dlc import installers, model, state
+from tests import petcore_mod_entries as mod_entries
 
 
 def _sha256(data: bytes) -> str:
@@ -127,7 +128,7 @@ def test_feature_mod_gate_and_trusted_marker_stripped(tmp_path: Path) -> None:
         "core_requires": ">=0.2.0,<2.0.0",
         "author": "official",
         "execution": "host-only",
-        "entrypoint": "host/__init__.py:create",
+        "entrypoint": mod_entries.PACKAGE_CREATE,
         "capabilities": ["speech.present"],
     }
     raw = _zip_bytes(
@@ -308,7 +309,7 @@ def test_custom_install_base_dir_lifecycle_and_safe_marker_uninstall(tmp_path: P
         "core_requires": ">=0.2.0,<2.0.0",
         "author": "official",
         "execution": "host-only",
-        "entrypoint": "host/__init__.py:create",
+        "entrypoint": mod_entries.PACKAGE_CREATE,
     }
     raw_feat = _zip_bytes(
         {
@@ -404,7 +405,7 @@ def test_discover_setup_and_local_installed_mods_reflected_in_effective_map_and_
                 "core_requires": ">=0.1.0,<1.0.0",
                 "author": "official",
                 "execution": "host-only",
-                "entrypoint": "host/__init__.py:create",
+                "entrypoint": mod_entries.PACKAGE_CREATE,
             }
         ),
         encoding="utf-8",
@@ -425,7 +426,7 @@ def test_discover_setup_and_local_installed_mods_reflected_in_effective_map_and_
                 "core_requires": ">=0.4.0,<1.0.0",
                 "author": "official",
                 "execution": "host-only",
-                "entrypoint": "host/__init__.py:create",
+                "entrypoint": mod_entries.PACKAGE_CREATE,
             }
         ),
         encoding="utf-8",

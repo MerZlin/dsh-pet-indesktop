@@ -50,7 +50,7 @@ def exercise(bundle, url):
         probe.mkdir(parents=True)
         source = bundle / "Contents/Resources/mods/tool.ai-browser/mod.json"
         data = json.loads(source.read_text(encoding="utf-8"))
-        data.update(id="aa.webtest", entrypoint="probe.py:create_host")
+        data.update(id="aa.webtest", entrypoint="probe.py:create_host")  # citation-exempt 运行时生成的 Mod 入口
         (probe / "mod.json").write_text(json.dumps(data), encoding="utf-8")
         shutil.copyfile(__file__, probe / "probe.py")
         executable = bundle / "Contents/MacOS/dsh-pet-core"

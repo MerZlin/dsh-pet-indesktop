@@ -5,6 +5,7 @@ from pathlib import Path
 
 from petcore import __version__ as CORE_VERSION
 from petcore.mods.manifest import load_manifest, parse_version, version_satisfies
+from tests import petcore_mod_entries as mod_entries
 
 
 def write_pack(base: Path, payload: dict, files: dict[str, str] | None = None) -> Path:
@@ -41,7 +42,7 @@ def feature_payload(**overrides):
         "version": "1.0.0",
         "api_version": "1",
         "execution": "host-only",
-        "entrypoint": "host/factory.py:create_host",
+        "entrypoint": mod_entries.FACTORY_CREATE_HOST,
         "capabilities": ["sound.play"],
     }
     payload.update(overrides)
@@ -160,7 +161,7 @@ def test_executable_file_in_content_pack_rejected(tmp_path):
 
 
 def test_content_pack_rejects_entrypoint(tmp_path):
-    pack = write_pack(tmp_path / "pack", content_payload(entrypoint="host/factory.py:create"))
+    pack = write_pack(tmp_path / "pack", content_payload(entrypoint=mod_entries.FACTORY_CREATE))
     manifest, diagnostics = load_manifest(pack)
     assert manifest is None
     assert any("must not declare entrypoint" in item for item in diagnostics)
@@ -169,7 +170,7 @@ def test_content_pack_rejects_entrypoint(tmp_path):
 def test_feature_entrypoint_must_be_relative(tmp_path):
     pack = write_pack(
         tmp_path / "pack",
-        feature_payload(entrypoint="C:/evil.py:create"),
+        feature_payload(entrypoint="C:/evil.py:create"),  # citation-exempt 非法绝对路径样例
         {"host/factory.py": ""},
     )
     manifest, diagnostics = load_manifest(pack)

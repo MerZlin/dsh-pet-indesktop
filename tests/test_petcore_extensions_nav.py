@@ -22,6 +22,7 @@ from petcore.mods.manifest import load_manifest
 from petcore.ui.settings.base import SettingsPage
 from petcore.ui.settings.dialog import SettingsDialog
 from petcore.ui.settings.page_mods import ModsPage
+from tests import petcore_mod_entries as mod_entries
 from tests.test_petcore_settings import FakeHost
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "petcore-mods"
@@ -369,7 +370,7 @@ def _write_pack(root: Path, extra: dict | None = None) -> Path:
         "name": "Demo one",
         "version": "1.0.0",
         "api_version": "1",
-        "entrypoint": "host/factory.py:create_host",
+        "entrypoint": mod_entries.FACTORY_CREATE_HOST,
     }
     payload.update(extra or {})
     (pack / "mod.json").write_text(
