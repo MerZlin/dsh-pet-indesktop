@@ -22,6 +22,7 @@ permissions:
 
 jobs:
   build-linux:
+    timeout-minutes: 300
     # issue #432（2026-11-10 定位）：Linux 包的 glibc 基线 = 构建机基线——
     # PyInstaller 在 Linux 上会把构建机上解析到的系统库整份拷进 _internal/。
     # ubuntu-latest 别名已整体漂到 24.04（glibc 2.38），Ubuntu 22.04 用户启动即
@@ -51,7 +52,7 @@ jobs:
           # TZ=Asia/Shanghai + time.tzset() 会解析失败退回 UTC，差 8 小时。
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
-          apt-get install -y git perl binutils build-essential zip unzip zstd ca-certificates curl tzdata libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libfontconfig1 libdbus-1-3 fonts-noto-cjk cmake extra-cmake-modules qt6-base-dev qt6-base-private-dev libgl1-mesa-dev libxkbcommon-dev libxcb1-dev libx11-dev
+          apt-get install -y pkg-config git perl binutils build-essential zip unzip zstd ca-certificates curl tzdata libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libfontconfig1 libdbus-1-3 fonts-noto-cjk cmake extra-cmake-modules qt6-base-dev qt6-base-private-dev libgl1-mesa-dev libxkbcommon-dev libxcb1-dev libx11-dev
           # qt6-base-dev + libgl1-mesa-dev 必须显式写：jammy 的 qt6-base-private-dev
           # 不连带它们（noble 连带，老 workflow 因此没写）——Fcitx 插件的
           # find_package(Gui Widgets) 会先因缺 Qt6Gui/Qt6Widgets 的 cmake config、
@@ -63,6 +64,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           # 手动构建用 source_ref 指定要构建的树（三端对齐同一提交）；留空即回落
           # github.sha（= 事件默认检出的提交，tag 推送时就是该 tag 指向的提交）。
           ref: ${{ github.event.inputs.source_ref || github.sha }}
@@ -116,10 +118,57 @@ jobs:
       # 隔离成独立步骤——它们会让整个 pytest 进程原生崩溃（exit 139/access
       # violation），从而拖垮同一进程里其它测试的结果报告。隔离不掩盖失败：
       # 每一族照常判红，只额外给一次重跑机会（与门禁一致）。
+      # ubuntu:22.04 裸容器不预装 Rust：用 rustup 装 stable（与 Harness rust-toolchain.toml 一致），
+      # RUSTUP_HOME/CARGO_HOME 放 RUNNER_TEMP 并写进 GITHUB_ENV/GITHUB_PATH 供后续编译与 stage 共用。
+      - name: Install Rust toolchain (container)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RUSTUP_HOME="$RUNNER_TEMP/rustup" CARGO_HOME="$RUNNER_TEMP/cargo"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      # Harness 源码与产品 main 不同根历史：走仓库变量（缺省同 pr-test.yml 的钉死兜底），
+      # tag 推送时变量上下文可用。检出的源码供 cargo 编译与 stage 的源清单/契约核对使用。
+      - name: Checkout harness source (optional)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.HARNESS_REPO || 'MerZlin/dsh-pet-indesktop' }}
+          ref: ${{ vars.HARNESS_REF || 'ae50c45283e2452d53a057c8099f7f6dda56fd3a' }}
+          path: .harness-src
+          token: ${{ secrets.HARNESS_TOKEN || github.token }}
+
+      - name: Build harness engine (optional)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/.harness-src"
+          TARGET_DIR="$RUNNER_TEMP/harness-target"
+          (cd .harness-src && cargo build --release -p pet-harness --target-dir "$TARGET_DIR")
+          SUFFIX="${{ runner.os == 'Windows' && '.exe' || '' }}"
+          BIN_DIR="$RUNNER_TEMP/harness-bin"
+          mkdir -p "$BIN_DIR"
+          cp "$TARGET_DIR/release/pet-harness${SUFFIX}" "$BIN_DIR/pet-harness${SUFFIX}"
+          rm -rf "$TARGET_DIR"
+          SRC_DIR="$RUNNER_TEMP/harness-src"
+          rm -rf "$SRC_DIR"
+          mv .harness-src "$SRC_DIR"
+          git config --global --add safe.directory "$SRC_DIR"
+          echo "PET_HARNESS_BIN=$BIN_DIR/pet-harness${SUFFIX}" >> "$GITHUB_ENV"
+          echo "PET_HARNESS_SOURCE=$SRC_DIR" >> "$GITHUB_ENV"
+          echo "PET_HARNESS_SRC=$SRC_DIR" >> "$GITHUB_ENV"
+
+      - name: Harness reason-code registry
+        shell: bash
+        run: python scripts/ci_harness_registry.py --env-file "$GITHUB_ENV" --out "$RUNNER_TEMP/ci-pinned-reason-codes.json"
+
       - name: Pytest (main suite)
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q --ignore=tests/test_webm_reader_lifecycle.py --ignore=tests/test_webm_clip_lifecycle.py --ignore=tests/test_webm_first_frame_lock.py --ignore=tests/test_low_priority_warm_interaction_yield.py
+          PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
+        run: python scripts/ci_shards.py
 
       - name: Pytest (webm lifecycle family, isolated + one retry)
         env:
