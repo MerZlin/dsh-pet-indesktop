@@ -167,7 +167,7 @@ jobs:
         if: runner.os != 'Windows'
         run: python -m pytest -q ${{ runner.os == 'Linux' && '--capture=tee-sys' || '' }} --ignore=tests/test_webm_reader_lifecycle.py --ignore=tests/test_webm_clip_lifecycle.py --ignore=tests/test_webm_first_frame_lock.py --ignore=tests/test_low_priority_warm_interaction_yield.py
 
-      # Windows 主套件走分片（scripts/ci_shards.py：静默模式独立，其余按收集序八等分）：
+      # Windows 主套件走分片（scripts/ci_shards.py：静默模式和内存回收各自独立，其余八等分）：
       # 2026-10-13 起 hosted runner（Python 3.11.9 toolcache + PySide6 6.12.0）单进程
       # 整跑在 ~2/3 处反复 access violation（崩点漂移的堆腐蚀签名，mac/Linux/本机
       # 6.11.2 均不复现；main 同样受累）。分片让每个进程的堆状态从头开始，腐蚀没有

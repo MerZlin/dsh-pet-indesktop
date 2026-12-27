@@ -282,3 +282,4 @@
 | L244 | 2026-12-23 | 线程修复复核 | 记忆排队时绑定源、关闭后拒绝写入、隔离长角色 ID，收回失败扩展的资源，限制音乐控制和设备枚举。 | memory, webhook, worker, scheduler, music |
 | L245 | 2026-12-24 | QQ 扩展重启 | 允许 Linux 和 macOS 重新绑定已关闭的回环监听，验证活动端口互斥，定时器测试显式投递 Qt 元调用。 | Webhook, TIME_WAIT, QQ, QtScheduler |
 | L247 | 2026-12-27 | 5.0 集成检查 | 接入 main，兼容 Python 3.11 目录联接，修复跨平台测试环境和日期假设。 | #471, DSH, junction, PySide6, libpulse, pytest |
+| L248 | 2026-12-27 | Windows 测试隔离 | 单独执行内存回收测试，验证回调桥在 GUI 线程销毁。 | #471, Python 3.13, Qt, memory_trim |

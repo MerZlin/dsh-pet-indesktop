@@ -71,3 +71,22 @@ Windows 原生异常的栈顶在静默模式用例清理阶段。进程隔离缩
 ## 八、风险与回滚
 
 保留分支历史和旧插件目录。回滚安装器兼容改动会使 Python 3.11 再次无法识别旧联接。CI 分片和音频环境可独立回滚，均不写用户配置。
+
+## 九、第二轮改进
+
+[首轮正式检查](https://github.com/MerZlin/dsh-pet-indesktop/actions/runs/52057027934) 的 Windows 3.11、Ubuntu 和 macOS 通过。Windows 3.13 分片 3 在 `test_memory_trim.py:966` 处理全局事件时访问冲突。以 `e0b260dc` 为基线，本轮只调整测试、工作流和记录。
+
+| 文件 | 增删 | 目的 |
+| --- | --- | --- |
+| `tests/test_memory_trim.py` | +17/−5 | 保留 GUI 引用，等到真实 worker 的回调桥销毁，核对销毁线程与单次气泡。只对本例对象投递延迟删除。 |
+| `scripts/ci_shards.py` | +4/−5 | 内存回收与静默模式各运行在独立进程中，任意一组失败均阻止通过。 |
+| `tests/test_ci_workflows.py` | +3/−1 | 验证两组隔离和完整覆盖，旧分片函数下新增断言失败。 |
+| `.github/workflows/pr-test.yml` | +1/−1 | 同步分片说明。 |
+| `docs/PETCORE-LOG.md` | +5/−0 | 添加 L248，记录故障范围。 |
+| `docs/PETCORE-LOG-INDEX.md` | +1/−0 | 增加检索入口。 |
+| 本报告 | +19/−0 | 追加实测、风险和后续验证，无文件增删。 |
+
+- 实机 Windows 11、Python 3.13.17、PySide6 6.12.1 执行 `python -m pytest -q @.scratch/shard3.txt --tb=short`。使用原分片 83 个文件，1,564 通过、3 跳过，159.92 秒，本机未复现原生异常。无法据此认定访问冲突根因。
+- 更改后 `python -m pytest -q tests/test_memory_trim.py tests/test_ci_workflows.py --tb=short` 在 3.11 和 3.13 各通过 121 项。3.13 执行 `python .scratch/load313.py`，16 个计算进程、每轮开始时 CPU 100%，组合 memory_trim、quiet_mode、memory_recall、chat_window_lifecycle 和 ci_workflows，三轮各 253 通过，17.28、15.75、18.36 秒。
+- 同机执行 `python .scratch/perf.py`，675 文件分为 10 组，7 组各 1,000 次，单次中位数 44.998 微秒。Windows 每次门禁新增一个顺序 pytest 进程。应用新增常驻对象、线程、磁盘和网络请求均为 0。
+- `python .scratch/final313.py` 沿用第一轮全仓方法，12 组全部退出 0，最长 413.87 秒。675 个文件收集及执行 13,090 项，13,065 通过，25 跳过。独立内存回收组 57 通过，用时 2.16 秒。

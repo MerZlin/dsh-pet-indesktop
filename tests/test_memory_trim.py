@@ -19,6 +19,7 @@ import threading
 import time
 
 import pytest
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QMenu
 
 from pet import memory_trim
@@ -957,13 +958,24 @@ def test_unsupported_platform_click_reports_instead_of_crashing(app, monkeypatch
     action = shared_mod.add_memory_trim(menu, pet)
     assert action is None
 
+    # 保留本次桥的 GUI 引用，等真实 worker 的报告和完成信号都送达。
+    before = set(shared_mod._MEMORY_TRIM_BRIDGES)
     shared_mod.trigger_memory_trim(pet)
-    # 这条走**真实** run_in_background：报告在 worker 线程产生、经队列信号回 GUI
-    # 线程，故等气泡而不是 processEvents 一次就断言。
-    assert _wait_until(app, lambda: bool(pet.bubbles)), "不支持平台也该有可见反馈"
-    assert "Windows" in pet.bubbles[0]
+    bridge, = shared_mod._MEMORY_TRIM_BRIDGES - before
+    destroyed = []
+    bridge.destroyed.connect(lambda: destroyed.append(threading.get_ident()))
+
+    def finished():
+        if not destroyed:
+            app.sendPostedEvents(bridge, QEvent.Type.DeferredDelete)
+        return bool(destroyed)
+
+    assert _wait_until(app, finished), "回收内存报告桥未在 GUI 线程释放"
+    assert destroyed == [threading.get_ident()]
+    assert len(pet.bubbles) == 1 and "Windows" in pet.bubbles[0]
     menu.close()
-    app.processEvents()
+    menu.deleteLater()
+    app.sendPostedEvents(menu, QEvent.Type.DeferredDelete)
 
 
 def test_config_less_host_still_gets_documented_defaults(app, monkeypatch):
