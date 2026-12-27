@@ -57,7 +57,6 @@ from packaging.version import InvalidVersion, Version
 MINIMUM_MODULES = (
     "edge_tts",
     "edge_tts.communicate",
-    "edge_tts.util",
     "tabulate",
     "aiohttp",
     "aiohttp.client",
