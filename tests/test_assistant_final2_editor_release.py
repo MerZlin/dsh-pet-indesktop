@@ -177,6 +177,8 @@ def test_unknown_editor_waits_for_acceptance(history, tmp_path, monkeypatch, sav
     assert panel.add_attachments([rc._attachment(tmp_path, 'unsent.txt')])
     assert wait_for_qt(lambda: not panel.preparing_attachments())
     panel._set_composer_cursor(3)
+    assert wait_for_qt(lambda: not panel._busy and lane.turn is None and lane.pending_question() is None,
+                       budget=15)
     before = panel._composer_state()
     client = lane.assistant().client()
     seen = []
@@ -214,7 +216,7 @@ def test_unknown_editor_waits_for_acceptance(history, tmp_path, monkeypatch, sav
         assert lane.turn is None and not panel._busy
         assert panel._composer_state() == before
         assert not panel._composer_owner().branch_id and not panel._stash_draft()
-    assert seen == [before]
+    assert seen == [before], (seen, panel._busy, lane.turn, lane.pending_question(), panel.input_text())
     assert main.read().draft.text == 'main draft'
     assert registry.read_bytes() == b'{'
     if saved:

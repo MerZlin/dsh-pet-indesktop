@@ -118,7 +118,7 @@ def test_a_stalled_attachment_prepare_says_how_to_retry(tmp_path, monkeypatch):
 def test_progress_keeps_renewing_the_stall_window(tmp_path, monkeypatch):
     """**还在动就不算迟到**：总耗时超过阈值很多倍，但每一步都在报进展 → 照常成功。
 
-    这一条是"不要裸墙钟"的判据：整段累计口径在这里必然红（0.6 s > 0.25 s）。
+    这一条是"不要裸墙钟"的判据：整段累计口径在这里必然红（1.2 s > 0.8 s）。
     """
     panel, _service, _cfg = _panel(tmp_path)
     try:
@@ -127,22 +127,22 @@ def test_progress_keeps_renewing_the_stall_window(tmp_path, monkeypatch):
 
         def moving(paths, *, on_progress=None):
             for _ in range(6):
-                time.sleep(0.08)          # 单步 80 ms，远小于阈值
+                time.sleep(0.2)           # 单步 200 ms（含满载 CI 余量），远小于 800 ms 窗口
                 if on_progress is not None:
                     on_progress()
             return panel_mod.AttachmentSendPayload(prompt="读完了")
 
         monkeypatch.setattr(panel_mod, "prepare_send_payload", moving)
-        monkeypatch.setattr(prepare_wait, "stall_window", lambda: 0.25)
+        monkeypatch.setattr(prepare_wait, "stall_window", lambda: 0.8)
 
         started = time.perf_counter()
         outcome = panel._prepare_attachments([document])
         elapsed = time.perf_counter() - started
 
         assert outcome.payload is not None, (
-            f"还在推进却被砍了（{elapsed:.2f}s，阈值 0.25s）：{outcome.reason}")
+            f"还在推进却被砍了（{elapsed:.2f}s，阈值 0.8s）：{outcome.reason}")
         assert outcome.payload.prompt == "读完了"
-        assert elapsed > 0.25, "这一段本来就该比阈值长，否则这条用例不证明任何事"
+        assert elapsed > 0.8, "这一段本来就该比阈值长，否则这条用例不证明任何事"
     finally:
         panel.deleteLater()
         _pump_deferred()

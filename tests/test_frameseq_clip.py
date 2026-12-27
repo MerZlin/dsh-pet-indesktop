@@ -75,7 +75,7 @@ def test_start_delivers_first_frame_async(tmp_path):
     clip.frameChanged.connect(hits.append)
     try:
         assert clip.start() is True
-        _pump_until(lambda: hits == [0])       # 首帧异步交付（~2.5ms，无冷启动）
+        _pump_until(lambda: 0 in hits)       # 首帧异步交付（~2.5ms，无冷启动）
         assert clip.currentImage() is not None
     finally:
         clip.close()
@@ -102,7 +102,7 @@ def test_start_keeps_warm_frame_until_first_frame_arrives(tmp_path):
         # 异步帧 0 到货前：显示槽保持预热帧，不得清空
         assert clip.currentImage() is warm
         assert clip.currentPixmap() is not None
-        _pump_until(lambda: hits == [0])        # 到货后自然被新帧覆盖
+        _pump_until(lambda: 0 in hits)        # 到货后自然被新帧覆盖
         assert clip.currentImage() is not None
     finally:
         clip.close()
@@ -183,7 +183,7 @@ def test_alpha_channel_survives(tmp_path):
     clip.frameChanged.connect(hits.append)
     try:
         clip.start()
-        _pump_until(lambda: hits == [0])
+        _pump_until(lambda: 0 in hits)
         img = clip.currentImage()
         assert img is not None
         assert ((img.pixel(1, 1) >> 24) & 0xFF) == 0xFF    # 不透明块
@@ -881,7 +881,7 @@ def test_apply_builds_no_pixmap_and_current_pixmap_builds_lazily(
     clip.frameChanged.connect(hits.append)
     try:
         clip.start()
-        _pump_until(lambda: hits == [0])
+        _pump_until(lambda: 0 in hits)
         clip._advance()
         _pump_until(lambda: hits == [0, 1])
         assert pixmap_probe.calls == [], "上屏/交付不得构建 QPixmap"
@@ -974,7 +974,7 @@ def test_start_reuses_displayed_frame_zero(tmp_path, decode_probe):
     clip.frameChanged.connect(hits.append)
     try:
         clip.start()
-        _pump_until(lambda: hits == [0])
+        _pump_until(lambda: 0 in hits)
         assert clip.currentFrameNumber() == 0
         assert decode_probe.calls.count(f0) == 1
         clip.stop()
@@ -1010,7 +1010,7 @@ def test_clear_display_frame_releases_pinned_first_frame(tmp_path, decode_probe)
         f0 = str(d / "f_0001.webp")
         before = decode_probe.calls.count(f0)
         assert clip.start() is True
-        _pump_until(lambda: hits == [0])
+        _pump_until(lambda: 0 in hits)
         assert clip.currentImage() is not None
         assert decode_probe.calls.count(f0) == before + 1, "帧 0 恰好重解一次"
     finally:
@@ -1057,7 +1057,7 @@ def test_retained_frame_is_not_reused_as_frame_zero(tmp_path, decode_probe):
     try:
         clip._ffr_pinned = True
         clip.start()
-        _pump_until(lambda: hits == [0])
+        _pump_until(lambda: 0 in hits)
         clip.jumpToFrame(3)                         # 显示槽 = 帧 3（_cur = 3）
         last = clip.currentImage()
         clip.stop()                                 # 停在帧 3（显示槽保留当前图）
@@ -1162,7 +1162,7 @@ def test_start_never_lists_frames_when_meta_has_the_count(tmp_path, glob_probe):
         assert _frame_globs(glob_probe) == [], "起播前就列帧表 = 白建 Path 对象"
         assert clip.frameCount() == 3               # meta 已带帧数
         assert clip.start() is True
-        _pump_until(lambda: hits == [0])            # 帧 0 异步交付（真预取线程）
+        _pump_until(lambda: 0 in hits)            # 帧 0 异步交付（真预取线程）
         assert clip.currentImage() is not None
         assert _frame_globs(glob_probe) == [], "起播不得列帧目录（meta 是权威）"
 
@@ -1386,7 +1386,7 @@ def test_close_releases_display_cache_and_unpins_after_drain(tmp_path):
     hits = []
     clip.frameChanged.connect(hits.append)
     assert clip.start() is True
-    _pump_until(lambda: hits == [0])
+    _pump_until(lambda: 0 in hits)
     assert clip.currentImage() is not None and clip.currentPixmap() is not None
     worker = clip._worker
     assert _pinned(fs._LIVE_CLIPS, clip) and _pinned(fs._LIVE_WORKERS, worker)

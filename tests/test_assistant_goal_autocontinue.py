@@ -1107,24 +1107,24 @@ def test_a_fast_double_click_on_continue_resumes_and_submits_once(scenario, monk
                         lambda turn: (submissions.append(turn.submission)
                                       or original_submit(turn)))
 
-    import time as _time
+    from shiboken6 import isValid as _q_valid
 
-    accept_deadline = _time.monotonic() + 15.0
-    while calls.count("goal.resume") == 0 and _time.monotonic() < accept_deadline:
-        btn = _button(panel, "继续")
-        if btn is None:
-            _pump(lambda: calls.count("goal.resume") > 0, 0.05)
-            continue
-        QTest.mouseClick(btn, Qt.MouseButton.LeftButton)
-    assert calls.count("goal.resume") >= 1, f"「继续」未被受理: {_labels(panel)}"
-    # 受理后的同一拍立刻补第二击（中间不跑事件泵，避免后台重读换按钮造成假间隔）：
-    # 若 UI 已禁用则第二击落不到按钮；若仍可点则由 goal_continue.submit 受理闸兜底。
-    btn2 = _button(panel, "继续")
-    if btn2 is not None:
-        QTest.mouseClick(btn2, Qt.MouseButton.LeftButton)
+    # 等上一轮收尾/后台准备全部空闲再点第一击：goal_continue.submit 在 owner._busy 或
+    # lane.turn 未清时会按设计拒收（retry_after），那不是双击本身要测的行为。
+    assert _pump(lambda: not panel._busy and lane.turn is None
+                 and not panel.goal_conversation_card._busy, 10), (
+        panel._busy, lane.turn, _labels(panel))
+    button = _button(panel, "继续")
+    assert button is not None, _labels(panel)
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+    # 受理之后卡片当场禁用：第二次点击连信号都发不出来（真正的"只提交一次"还有
+    # `goal_continue.submit` 的受理闸兜第二道）。
+    assert not _q_valid(button) or not button.isEnabled(), (
+        "第一次点完「继续」未当场失效", panel.goal_conversation_card._notice.text(), calls)
+    if _q_valid(button):
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
 
-    assert _pump(lambda: len(submissions) >= 1 and not panel._busy, 30), (panel.state_text(), calls)
-    _pump(lambda: False, 0.5)
+    assert _pump(lambda: len(submissions) >= 1, 10), calls
     assert calls.count("goal.resume") == 1, calls
     assert len(submissions) == 1, submissions
     assert _pump(lambda: '"续作一轮"' in _published_model_texts(client)
