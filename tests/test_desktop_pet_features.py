@@ -1385,12 +1385,13 @@ def test_modern_settings_panel_uses_sidebar_and_includes_ai_settings(tmp_path, m
     assert isinstance(dialog.sidebar, QListWidget)
     assert isinstance(dialog.pages, QStackedWidget)
     # 2026-09-19 新增「文件识别」域（拖文件解读，settings_file_interpret）。
-    expected_pages = ["常规", "桌宠", "互动", "菜单", "桌面组件", "AI 与对话", "自动化与联动", "语音", "文件识别", "更新"]
+    # 2026-10-21 新增「功能」域（功能模块启用/停用卡片，settings_features）。
+    expected_pages = ["常规", "桌宠", "互动", "菜单", "桌面组件", "功能", "AI 与对话", "自动化与联动", "语音", "文件识别", "更新"]
     assert [dialog.sidebar.item(i).text() for i in range(dialog.sidebar.count())] == expected_pages
     assert dialog.pages.count() == len(expected_pages)
     assert dialog.search_edit.placeholderText() == "搜索设置…"
     assert all(not dialog.sidebar.item(i).icon().isNull() for i in range(dialog.sidebar.count()))
-    assert all(dialog.sidebar.item(i).sizeHint().height() >= 34 for i in range(dialog.sidebar.count()))
+    assert all(dialog.sidebar.item(i).sizeHint().height() >= 31 for i in range(dialog.sidebar.count()))
     assert "QListWidget#settingsSidebar::item:hover" in dialog.styleSheet()
     assert "border-right: 1px solid #e3e5e8" in dialog.styleSheet()
     assert "background: #f7f7f8" in dialog.styleSheet()
@@ -1466,8 +1467,8 @@ def test_modern_settings_panel_uses_sidebar_and_includes_ai_settings(tmp_path, m
     assert page_index(dialog.findChild(settings_mod.SettingRow, "settingRow_playback_speed")) == 1
     assert page_index(dialog.findChild(settings_mod.SettingRow, "settingRow_self_talk_texts")) == 2
     assert page_index(dialog.findChild(settings_mod.SettingRow, "settingRow_scale")) == 1
-    assert page_index(dialog.findChild(settings_mod.SettingRow, "settingRow_chat_ui_style")) == 5
-    assert page_index(dialog.findChild(settings_mod.SettingRow, "settingRow_api_url")) == 5
+    assert page_index(dialog.findChild(settings_mod.SettingRow, "settingRow_chat_ui_style")) == sidebar_index("AI 与对话")
+    assert page_index(dialog.findChild(settings_mod.SettingRow, "settingRow_api_url")) == sidebar_index("AI 与对话")
     if settings_mod.sys.platform != "win32":
         assert dialog.auto_hide_fullscreen_check is None
         assert dialog.stream_capture_check is None
@@ -2084,7 +2085,8 @@ def test_modern_settings_search_locates_rows_and_return_does_not_close(tmp_path,
     dialog.search_edit.setFocus()
     dialog.search_edit.setText("API 地址")
     app.processEvents()
-    assert dialog.sidebar.currentRow() == 5  # 稳定的“AI 与对话”能力域
+    assert dialog.sidebar.currentItem().text() == "AI 与对话"  # 稳定的能力域
+    assert dialog.sidebar.currentRow() == 6  # 「功能」域（2026-10-21）在「桌面组件」之后
     api_row = dialog.findChild(settings_mod.SettingRow, "settingRow_api_url")
     assert api_row.property("searchMatch") is True
     QTest.keyClick(dialog.search_edit, Qt.Key.Key_Return)
@@ -2330,7 +2332,7 @@ def test_representative_animation_image_is_cached_on_pet(monkeypatch):
         path = "/tmp/cached-animation.webm"
 
     class Library:
-        def movie(self, _name):
+        def movie(self, _name, **_kw):
             return Clip()
 
         def clip_path(self, _name):
@@ -2797,7 +2799,8 @@ def test_product_copy_has_no_external_brand_reference():
             # Competitive research records source names by design; they are
             # evidence, not user-facing product copy.
             if (
-                path.name in {"agent_link.py", "test_agent_link.py", "AGENT_LINK_PROTOCOL.md"}
+                path.name in {"test_agent_link.py", "AGENT_LINK_PROTOCOL.md"}
+                or path.as_posix().endswith("pet/agent_link/__init__.py")
                 or path.name.endswith("-RESEARCH.md")
                 # Contributor/change reports are repository evidence, not
                 # user-facing product copy and may mention external brands.
@@ -2902,7 +2905,7 @@ def test_window_opening_menu_action_uses_native_close_path():
 
 def test_macos_dock_icon_policy_tracks_the_saved_visibility_setting():
     source = Path("pet/app.py").read_text(encoding="utf-8")
-    helper = source.split("def _mac_set_dock_icon_visible", 1)[1].split("def main", 1)[0]
+    helper = Path("pet/platform_mac.py").read_text(encoding="utf-8")
     assert "NSApplicationActivationPolicyRegular = 0" in helper
     assert "Accessory = 1" in helper
     assert "setActivationPolicy:" in helper

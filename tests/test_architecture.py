@@ -294,7 +294,20 @@ WINDOW_PY_LINE_BUDGET = 4671
 # 交互，没有新页面/新控件组可拆，按「拆不动则校准到实测」处理。
 # 2026-10-19 上调到 2600（同一处再 +6：`eventFilter` 加修饰键闸门——只拦裸键/小键盘键，
 # 带 Ctrl/Alt/Shift 的 ↑↓ 透传，避免抢走输入法候选导航）。仍是键盘边界，同上处理。
-MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2600
+# 2026-10-20 上调到 2606：新增「角色与素材」页。**页面本体拆到
+# pet/character_packs_page.py**（按本文件预算注释的规矩：新页面不许在上帝类里堆代码），
+# 这里只加 6 行接线（import + _add_page + 3 行注释）。实测 2606。
+# 2026-10-21 上调到 2620：新增「功能」域（功能模块启用/停用卡片）。**页面本体拆到
+# pet/settings_features.py**，本文件净 +14：`_features_page` 初始化与构造接线、
+# `domain_content` 一行、`_write_config` 末尾统一 save 前的 staged 写回委托。
+# 实测 2620。
+# 2026-10-21 上调到 2664：期 3 模块门控（voice 语音闸 + music 音乐闸）叠加后实测
+# 2664。**前一笔已达 2653（期 3a voice 提交未同步校准，预算从 2637 起就红了）**，
+# 本次一并校准；差值来自「按激活挂出/跳键」的分支行（每组 3~5 行，无新增页面）。
+# 按文件约定只随实测校准，不为达标压行（拆分仍是待办）。
+# 2026-10-22 上调到 2722：AI 域新增「场景扮演」组的一行 claim（roleplay_enabled /
+# roleplay_scene），行本体在 _AiSettingsPage。实测 2722。
+MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2722  # 2026-10-22：场景扮演组 claim 一行
 
 
 def _read(name: str) -> str:
@@ -313,24 +326,24 @@ def test_pure_logic_modules_do_not_import_qt():
     # network_info.py 是弹窗的数据层（属地解析/连通性/文案），同样零 Qt。
     for name in (
         "collision.py", "physics.py",
-        "festival_calendar.py", "festival_data.py", "festival.py",
-        "festival_quotes_cn.py", "festival_quotes_west.py",
-        "festival_quotes_west_movie.py", "festival_quotes_west_game.py",
-        "festival_quotes_west_song.py", "overlay_settings_command.py",
+        "festival/calendar.py", "festival/data.py", "festival/__init__.py",
+        "festival/quotes_cn.py", "festival/quotes_west.py",
+        "festival/quotes_west_movie.py", "festival/quotes_west_game.py",
+        "festival/quotes_west_song.py", "overlay_settings_command.py",
         # 「回收内存」(#210)：过滤真值表与 ctypes 薄封装必须零 Qt——后台线程里
         # 跑的就是这一层，单测也在无 Qt 的替身上验（ctypes 全 mock）。
         "memory_trim.py",
         "net_monitor.py", "network_info.py",
         # 2026-10-07 加入 music_title：标题清洗/解析是取词链路的前处理，规则要能
         # 脱离 Qt 单独跑真值表（误伤防护的用例都是纯字符串）。
-        "music_title.py",
+        "music/title.py",
         # 2026-10-07 加入 island_segments/sys_monitor（灵动岛段契约 P1）：段注册
         # 契约与 CPU/内存采样核心必须零 Qt——采样跑在后台线程，测宽靠调用方
         # 注入的 QFontMetrics（依赖注入，本模块不 import PySide6）。
         # 2026-10-07 加入 island_layout（P1 Slice D2 下沉）：段数据/落位/收缩流水线
         # 是纯几何，度量对象同样注入——收缩逐级触发/逆序恢复这些规则要能在没有
         # 窗口、没有真实字体、没有屏幕的替身上直接验，就必须零 Qt。
-        "island_segments.py", "sys_monitor.py", "island_layout.py",
+        "island/segments.py", "sys_monitor.py", "island/layout.py",
     ):
         src = _read(name)
         assert "PySide6" not in src, f"{name} 引入了 Qt 依赖，破坏纯函数层定位"
@@ -564,7 +577,7 @@ def _overlay_new_path_modules() -> tuple[str, ...]:
     不会因为"忘了加名单"漏掉一次回潮。
     """
     patterns = ("overlay_*.py", "sprite_*.py", "tick_*.py")
-    names = {"pet_sprite.py", "island_bridge.py"}
+    names = {"pet_sprite.py", "island/bridge.py"}
     for pattern in patterns:
         names.update(p.name for p in PET_DIR.glob(pattern))
     return tuple(sorted(names))
@@ -595,7 +608,7 @@ def test_window_private_surface_frozen():
     """S2 收口成果：window 私有成员跨模块访问在以下文件中必须保持零命中。"""
     pattern = re.compile(r"(?:win|pet|window)\._[a-z]")
     offenders = []
-    for rel in ("app.py", "agent_link.py"):
+    for rel in ("app.py", "agent_link/__init__.py"):
         for lineno, line in enumerate(_read(rel).splitlines(), 1):
             if pattern.search(line):
                 offenders.append(f"{rel}:{lineno}: {line.strip()}")

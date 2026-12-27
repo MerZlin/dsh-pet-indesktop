@@ -27,7 +27,7 @@ import pytest
 
 from pet import config as config_mod
 from pet.config import Config
-from pet.island_segments import CPU, NETWORK
+from pet.island.segments import CPU, NETWORK
 
 # reload() 白名单键集合现状快照（与 pet/config.py reload() 的
 # "for key in (...)" 元组一致；任何增删必须同步更新本快照）。
@@ -53,6 +53,10 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "chat_background_opacity",
         "chat_bg_crops",
         "chat_follow_pet",
+        "chat_memory_auto_extract",
+        "chat_memory_extract_interval",
+        "chat_memory_enabled",
+        "chat_reply_voice_enabled",
         "chat_ui_style",
         "click_show_balance",
         "click_show_self_talk",
@@ -82,6 +86,7 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "edge_probe_enabled",
         "experimental_shared_decode",
         "facing",
+        "feature_activation",
         "ffmpeg_recycle_minutes",
         "first_frame_cache_max_mb",
         "game_fps_process",
@@ -129,6 +134,10 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "quiet_also_on_fullscreen",
         "quiet_minutes_default",
         "bubble_text_scale",
+        # 2026-10-22 场景扮演 3 键（每宠键；默认关 / 场景与人物留空）
+        "roleplay_cast",
+        "roleplay_enabled",
+        "roleplay_scene",
         "rx",
         "ry",
         "scale",
@@ -226,6 +235,18 @@ SPECIAL_CASED_KEYS = frozenset({"version", "proactive_screen", "agent_link", "ch
 # `test_settings_default_marks` 的「冻结集」抓到——补齐后白名单 153。
 # 2026-10-18 加待办语音播报 1 键（todo_reminder_speak，默认 False：复用语音报时的
 # 音频通道，不新增语速/音色/音量键），白名单 154。
+# 2026-10-20 加助手回复朗读 1 键（chat_reply_voice_enabled，默认 False：同样复用
+# 语音报时的音频通道，只念对话不念歌词），白名单 155。
+# 2026-10-21 加功能模块激活 1 键（feature_activation，默认 None=未判定，由
+# pet/feature_activation 一次性迁移写回 {version, enabled}；NULL 接受键），白名单 156。
+# 2026-10-22 加对话全局记忆 1 键（chat_memory_enabled，默认 True：档 A 手动钉记忆的
+# 注入总开关；非 NULL 接受键，盘上显式 null 回退默认），白名单 157。
+# 2026-10-22 加记忆自动提炼 1 键（chat_memory_auto_extract，默认 True：档 B 回复后
+# 静默提炼，关 = 只保留手动钉；非 NULL 接受键），白名单 158。
+# 2026-10-21 加提炼频率 1 键（chat_memory_extract_interval，默认 5=每 5 轮提炼
+# 一次；共创者定稿的 token 成本闸），白名单 159。
+# 2026-10-22 加场景扮演 3 键（roleplay_enabled / roleplay_scene / roleplay_cast；
+# 每宠键，默认关/空），白名单 162。
 DEFAULTS_SNAPSHOT = RELOAD_WHITELIST_SNAPSHOT | SPECIAL_CASED_KEYS
 
 
@@ -308,7 +329,7 @@ def _dirty_music_cost_config(tmp_path):
 
 def test_dirty_music_and_cost_keys_are_normalized(tmp_path):
     """脏 config.json 加载后：布尔判真、数值有类型且落在可用区间内。"""
-    from pet.music_lyric_controller import LEAD_MAX_SECONDS, LEAD_MIN_SECONDS
+    from pet.music.lyric_controller import LEAD_MAX_SECONDS, LEAD_MIN_SECONDS
 
     cfg = _dirty_music_cost_config(tmp_path)
 
@@ -655,7 +676,7 @@ def test_dirty_music_and_cost_config_does_not_break_settings_page(tmp_path):
     from PySide6.QtWidgets import QApplication
 
     from pet.modern_settings_dialog import ModernSettingsDialog
-    from pet.music_lyric_controller import LEAD_MAX_SECONDS, LEAD_MIN_SECONDS
+    from pet.music.lyric_controller import LEAD_MAX_SECONDS, LEAD_MIN_SECONDS
 
     QApplication.instance() or QApplication([])
     cfg = _dirty_music_cost_config(tmp_path)
@@ -765,7 +786,7 @@ def test_music_player_paths_accepts_all_registered_players(tmp_path):
 
 def test_music_player_paths_keys_track_registry(tmp_path):
     """清洗键集 = 注册表键集（不许在 config 里另抄一份固定键表）。"""
-    from pet import music_players
+    from pet.music import players as music_players
 
     assert set(music_players.player_keys()) == {"netease", "qqmusic", "kugou", "soda"}
     payload = {key: f"D:/{key}/player.exe" for key in music_players.player_keys()}

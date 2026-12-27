@@ -80,7 +80,7 @@ class FakeLibrary:
         self._clip = clip
         self.no_mirror: set[str] = set()
 
-    def movie(self, name):
+    def movie(self, name, **_kw):
         return self._clip
 
 
@@ -600,7 +600,7 @@ def test_sprite_bounds_inset_by_body_box(monkeypatch):
     """
     from pet import catalog
 
-    monkeypatch.setattr(catalog, "character_body_box", lambda _cid: (100, 60, 400, 330))
+    monkeypatch.setattr(catalog, "character_body_box", lambda _cid, *a, **k: (100, 60, 400, 330))
     sprite = _make_sprite()
     c = ThrowPhysicsController(BOUNDS)
     assert c._sprite_bounds(sprite) == (-50.0, -30.0, 600.0, 435.0)
@@ -721,3 +721,48 @@ def test_landing_warm_skips_clip_without_warm_api():
 
     assert sprite.interaction_state == INTERACTION_THROWN   # 飞行不受影响
     assert clip._ffr_landing_pinned is True                 # pin 与预热独立
+
+
+# ---------------------------------------------------------------- 跨屏抛掷（issue #319）
+def test_thrown_crosses_screens_in_multi_rect_domain():
+    """跨屏活动区（常态多矩形域）：抛掷边界按身体带取并集——并列双屏的
+    右墙在副屏右缘，飞行直接穿缝（overlay 拓扑恢复 legacy #186 的能力）。"""
+    screens = [QRectF(0, 0, 1920, 1040), QRectF(1920, 0, 1920, 1040)]
+    controller = ThrowPhysicsController(QRectF(0, 0, 3840, 1040))
+    sprite = _make_sprite((1500.0, 100.0))
+    sprite.set_clamp_rects(screens)
+    sprite.interaction_state = INTERACTION_THROWN
+    sprite.set_velocity(QPointF(5000, -800))  # 高速向右
+
+    for _ in range(10):
+        controller.tick([sprite], 0.016)
+
+    assert sprite.pos.x() > 1920 - 320  # 穿过主屏右缘（320 = sprite 外接宽）
+    assert sprite.velocity.x() > 0.0    # 没有在主屏右墙反弹回头
+
+
+def test_thrown_crosses_staggered_hole_and_settles_on_screen():
+    """错位拼接：正对空洞的那条带不再是墙——band 语义已退役为过缝通行
+    （cross-screen-corridor SPEC，2026-10-22）：抛掷穿缝，落地时身体在空洞
+    里则吸附到最近的屏。"""
+    # 副屏整体下移 520px：y=100 处 x>1920 是空洞——旧语义在这里挡墙
+    screens = [QRectF(0, 0, 1920, 1040), QRectF(1920, 520, 1920, 1040)]
+    controller = ThrowPhysicsController(QRectF(0, 0, 3840, 1560))
+    sprite = _make_sprite((1500.0, 100.0))
+    sprite.set_clamp_rects(screens)
+    sprite.interaction_state = INTERACTION_THROWN
+    sprite.set_velocity(QPointF(5000, -800))
+
+    for _ in range(10):
+        controller.tick([sprite], 0.016)
+    assert sprite.pos.x() > 1920.0  # 穿缝而过，没有在主屏右缘被挡回
+
+    ticks = 0
+    while sprite.interaction_state == INTERACTION_THROWN and ticks < 4000:
+        sprite.advance(0.016)
+        controller.tick([sprite], 0.016)
+        ticks += 1
+    body_center_x = sprite.pos.x() + 160
+    body_center_y = sprite.pos.y() + 90
+    assert any(r.contains(body_center_x, body_center_y) for r in screens), \
+        f"落地后身体中心仍在空洞里: ({body_center_x}, {body_center_y})"

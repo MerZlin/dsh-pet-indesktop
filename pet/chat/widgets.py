@@ -39,7 +39,10 @@ from PySide6.QtWidgets import (
 )
 
 from .geometry import best_position_near_pet
+from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
+from .memory import ChatMemory, MemoryPayload, memory_payload, parse_remember_command
+from .memory_extract import schedule_extraction
 from .models import ChatMessage
 from .pet_link import PetChatLink
 from .prompt import PromptBuilder, load_character_manifest
@@ -59,6 +62,10 @@ MAX_IMAGE_BYTES = 10 * 1024 * 1024          # 单张图片 10MB 上限
 MAX_IMAGE_TOTAL_BYTES = 20 * 1024 * 1024     # 图片总大小 20MB 上限
 MAX_TEXT_TOTAL_CHARS = 200_000               # 文本总长 20 万字符上限
 _TEXT_EXTENSIONS = {".txt", ".md", ".json", ".csv", ".py", ".log", ".yaml", ".yml", ".xml"}
+
+# 历史消息分页：首屏只渲染最新一页，更早的由顶部「加载更早消息」行逐页取回。
+# 全量一次性渲染在 870 条会话上实测同步 ~3s + 事件排空数秒（AppHang 根因）。
+_PAGE_SIZE = 50
 
 
 def _attachment_is_image(path: Path) -> bool:
@@ -234,6 +241,8 @@ class SessionListRow(QFrame):
     def _show_menu(self) -> None:
         menu = QMenu(self)
         menu.setObjectName("session-action-menu")
+        # popup 后无人持有菜单引用：关闭即销毁，否则每次右键泄漏一个顶层菜单
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         # 浅色小菜单（深色聊天主题下仍为浅色，属已知小瑕疵；无 QSS 覆盖）。
         # color 必须显式给出：深色系统 palette 文字为白色，白底上看不见。
         menu.setStyleSheet(
@@ -369,6 +378,7 @@ class ChatTitleBar(QFrame):
 
 class MessageBubble(QFrame):
     retry_requested = Signal()
+    pin_requested = Signal()  # 「钉为记忆」：把气泡原文写进对话全局记忆（pet/chat/memory）
 
     def __init__(self, role: str, content: str = "", character_id: str = "", parent=None):
         super().__init__(parent)
@@ -478,6 +488,9 @@ class MessageBubble(QFrame):
         tools = QHBoxLayout(self.tools)
         tools.setContentsMargins(0, 0, 0, 0)
         tools.setSpacing(2)
+        self.pin_button = _chat_tool_button(self.tools, "message-pin-button", "pin", "钉为记忆")
+        self.pin_button.clicked.connect(self.pin_requested)
+        tools.addWidget(self.pin_button)
         self.copy_button = _chat_tool_button(self.tools, "message-copy-button", "copy", "复制")
         self.copy_button.clicked.connect(
             lambda: QApplication.clipboard().setText(self._raw_text)
@@ -942,7 +955,9 @@ class ChatComposer(QFrame):
         self.notice.emit(message)
         if getattr(self, "hint", None) is not None:
             self.hint.setText(message)
-            QTimer.singleShot(5000, lambda: self.hint.setText("内容会保存到当前角色的本地会话"))
+            # 带上下文对象：hint 销毁（聊天窗关闭即销毁）时定时器自动取消，
+            # 不再回调到已删控件（关闭即销毁前窗口永不销毁，此隐患是潜伏态）
+            QTimer.singleShot(5000, self.hint, lambda: self.hint.setText("内容会保存到当前角色的本地会话"))
 
     def _refresh_attachments(self) -> None:
         while self.attachment_layout.count():
@@ -1079,7 +1094,12 @@ class ChatWindow(QDialog):
         self._resize_edges: set[str] = set()
         self._resize_global_start: QPoint | None = None
         self._resize_start_geometry: QRect | None = None
+        # 关闭即销毁（见 lifecycle.release_window_when_idle）。**不挂
+        # WA_DeleteOnClose**：Qt 那一条会在 close() 里无条件 deleteLater，可能
+        # 赶在在飞 worker 退出之前把窗口（连同 worker 的宿主对象）删掉；销毁
+        # 时机必须由 lifecycle 判定，所以这里只留生命周期标记。
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self._release_scheduled = False
         # 无边框圆角窗：窗口自身透明（QSS #chat-window 背景同步置 transparent），
         # 只显示圆角的 phone-shell，去掉窗外一圈方形背景（浅色系统白框/深色系统黑框）
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -1093,9 +1113,18 @@ class ChatWindow(QDialog):
         self.store = SessionStore(config.dir, getattr(config, "instance_id", ""))
         self.session = self._get_session()
         self.service = ChatService(parent=self)
+        self.service.memory_extract_hook = self._schedule_memory_extract
         self.pet_link = PetChatLink(pet_window)
         self._bubble: MessageBubble | None = None
         self._bubbles: list[MessageBubble] = []
+        # 历史分页状态：未渲染的更早消息条数 / 顶部加载行 / 批量加载守卫
+        # （批量期间 _add 不做全量宽度刷新、不排逐条 singleShot）
+        self._hidden_count = 0
+        self._load_earlier_row: QPushButton | None = None
+        self._bulk_loading = 0
+        # prepend 视口锚点：(锚点气泡, 锚点相对视口顶部的偏移)；内容高度异步
+        # 继续长时由 rangeChanged 反复追平，用户滚动/贴底/清会话时解除
+        self._prepend_anchor: tuple | None = None
         self._text = ""
         self._active_request_id: str | None = None
         self._last_user_text = ""
@@ -1704,12 +1733,94 @@ class ChatWindow(QDialog):
 
     def _load(self) -> None:
         self._clear_message_rows()
-        for message in self.session.messages:
-            bubble = self._add(message.role, message.content)
-            if message.reasoning or message.activity:
-                bubble.restore_thinking(message.reasoning, message.activity)
-        self._set_empty_state(not bool(self.session.messages))
+        messages = self.session.messages
+        self._hidden_count = max(0, len(messages) - _PAGE_SIZE)
+        self._bulk_loading += 1
+        try:
+            if self._hidden_count:
+                self._insert_load_earlier_row()
+            for message in messages[-_PAGE_SIZE:]:
+                bubble = self._add(message.role, message.content)
+                if message.reasoning or message.activity:
+                    bubble.restore_thinking(message.reasoning, message.activity)
+        finally:
+            self._bulk_loading -= 1
+        self._set_empty_state(not messages)
+        # 批量结束统一一次全量宽度刷新（批量期间每条只设自己的宽度，消 O(n²)）
+        self._update_bubble_widths()
         self._bottom()
+
+    def _insert_load_earlier_row(self) -> None:
+        row = QPushButton(self.timeline_host)
+        row.setObjectName("load-earlier-button")
+        row.setCursor(Qt.CursorShape.PointingHandCursor)
+        row.clicked.connect(self._load_earlier)
+        self.message_host_layout.insertWidget(0, row, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._load_earlier_row = row
+        self._update_load_earlier_row()
+
+    def _update_load_earlier_row(self) -> None:
+        if self._load_earlier_row is not None:
+            self._load_earlier_row.setText(f"加载更早消息（还有 {self._hidden_count} 条）")
+
+    def _remove_load_earlier_row(self) -> None:
+        row = self._load_earlier_row
+        self._load_earlier_row = None
+        if row is not None:
+            self.message_host_layout.removeWidget(row)
+            row.deleteLater()
+
+    def _load_earlier(self) -> None:
+        """把再往前一页插入到已有气泡之上；视口锚定在原第一条，不滚回底部。"""
+        if self._hidden_count <= 0:
+            return
+        messages = self.session.messages
+        start = max(0, self._hidden_count - _PAGE_SIZE)
+        chunk = messages[start:self._hidden_count]
+        anchor = self._bubbles[0] if self._bubbles else None
+        anchor_y = anchor.y() if anchor is not None else 0
+        bar = self.scroll.verticalScrollBar()
+        old_value = bar.value()
+        self._bulk_loading += 1
+        try:
+            for message in reversed(chunk):
+                self._prepend(
+                    message.role, message.content,
+                    reasoning=message.reasoning, activity=message.activity,
+                )
+            self._hidden_count = start
+            if self._hidden_count:
+                self._update_load_earlier_row()
+            else:
+                self._remove_load_earlier_row()
+        finally:
+            self._bulk_loading -= 1
+        self._set_empty_state(False)
+        self._update_bubble_widths()
+        if anchor is not None:
+            # 视口锚定：prepend 后内容高度会异步继续长（气泡折行/渲染），单次
+            # 补偿会被后续布局甩飞——挂起锚点，由 rangeChanged 反复追平。
+            self._prepend_anchor = (anchor, anchor_y - old_value)
+            QTimer.singleShot(0, self, self._apply_prepend_anchor)
+
+    def _prepend(self, role: str, text: str, *, reasoning: str = "", activity: list[str] | None = None) -> MessageBubble:
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        bubble = MessageBubble(role, text, self.character_id)
+        bubble.pin_requested.connect(lambda bubble=bubble: self._pin_bubble(bubble))
+        if reasoning or activity:
+            bubble.restore_thinking(reasoning, activity)
+        if role == "user":
+            row.addStretch(1)
+            row.addWidget(bubble)
+        else:
+            row.addWidget(bubble)
+            row.addStretch(1)
+        index = 1 if self._load_earlier_row is not None else 0
+        self.message_host_layout.insertLayout(index, row)
+        self._bubbles.insert(0, bubble)
+        self._set_bubble_width(bubble)
+        return bubble
 
     def _clear_message_rows(self) -> None:
         while self.message_host_layout.count() > 1:
@@ -1717,6 +1828,9 @@ class ChatWindow(QDialog):
             self._delete_layout_item(item)
         self._bubbles.clear()
         self._bubble = None
+        self._load_earlier_row = None
+        self._hidden_count = 0
+        self._prepend_anchor = None
 
     @staticmethod
     def _delete_layout_item(item) -> None:
@@ -1738,12 +1852,14 @@ class ChatWindow(QDialog):
     def _set_empty_state(self, empty: bool) -> None:
         self.message_stack.setCurrentWidget(self.empty_page if empty else self.timeline_host)
         self.empty_state.setVisible(empty)
-        QTimer.singleShot(0, self, self._update_conversation_height)
+        if not self._bulk_loading:
+            QTimer.singleShot(0, self, self._update_conversation_height)
 
     def _add(self, role: str, text: str) -> MessageBubble:
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         bubble = MessageBubble(role, text, self.character_id)
+        bubble.pin_requested.connect(lambda bubble=bubble: self._pin_bubble(bubble))
         if role == "user":
             row.addStretch(1)
             row.addWidget(bubble)
@@ -1753,6 +1869,11 @@ class ChatWindow(QDialog):
         self.message_host_layout.insertLayout(self.message_host_layout.count() - 1, row)
         self._bubbles.append(bubble)
         self._set_empty_state(False)
+        if self._bulk_loading:
+            # 批量加载（_load / 加载更早）：每条只设自己的宽度，全量宽度刷新、
+            # 高度重算与贴底由批量末尾统一做一次，消 O(n²) 与定时器风暴。
+            self._set_bubble_width(bubble)
+            return bubble
         self._update_bubble_widths()
         QTimer.singleShot(0, self, self._update_conversation_height)
         # 新内容必须入视：旧实现只挂 _update_conversation_height，从不贴底，
@@ -1791,18 +1912,21 @@ class ChatWindow(QDialog):
         self.chat_main_layout.invalidate()
         self.message_host_layout.invalidate()
 
-    def _update_bubble_widths(self) -> None:
+    def _set_bubble_width(self, bubble: MessageBubble) -> None:
         available = max(
             320,
             self.scroll.viewport().width() - 2 * self.message_horizontal_margin,
         )
+        if bubble.role == "assistant":
+            bubble.setMinimumWidth(available)
+            bubble.setMaximumWidth(available)
+        else:
+            bubble.setMinimumWidth(0)
+            bubble.setMaximumWidth(max(220, int(available * 0.66)))
+
+    def _update_bubble_widths(self) -> None:
         for bubble in self._bubbles:
-            if bubble.role == "assistant":
-                bubble.setMinimumWidth(available)
-                bubble.setMaximumWidth(available)
-            else:
-                bubble.setMinimumWidth(0)
-                bubble.setMaximumWidth(max(220, int(available * 0.66)))
+            self._set_bubble_width(bubble)
 
     def _remove_bubble(self, bubble: MessageBubble | None) -> None:
         if bubble is None:
@@ -1820,6 +1944,9 @@ class ChatWindow(QDialog):
         if bubble in self._bubbles:
             self._bubbles.remove(bubble)
         bubble.deleteLater()
+        if bubble is self._bubble:
+            # 悬挂引用防护：删掉的流式气泡不能再被下一轮 _started/_activity 碰到
+            self._bubble = None
         self._set_empty_state(not self._bubbles)
 
     def _refresh_sessions(self) -> None:
@@ -1828,6 +1955,14 @@ class ChatWindow(QDialog):
             self.session = self._new_session()
             sessions = [self.session]
         self.session_list.blockSignals(True)
+        # QListWidget.clear() 不销毁 setItemWidget 挂上的行控件（viewport 子控件
+        # 随每次刷新单调增长，实测泄漏）：先显式摘件再 deleteLater。
+        for old_row in range(self.session_list.count()):
+            old_item = self.session_list.item(old_row)
+            old_widget = self.session_list.itemWidget(old_item)
+            if old_widget is not None:
+                self.session_list.removeItemWidget(old_item)
+                old_widget.deleteLater()
         self.session_list.clear()
         def session_order(value):
             try:
@@ -1995,7 +2130,10 @@ class ChatWindow(QDialog):
         if not sessions:
             return False
         dialog = DeleteConversationDialog(len(sessions), self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        # exec 返回后无人持有对话框引用：隐藏顶层窗每次删除泄漏一个，显式销毁
+        dialog.deleteLater()
+        if not accepted:
             return False
 
         deleting_ids = {session.session_id for session in sessions}
@@ -2082,6 +2220,14 @@ class ChatWindow(QDialog):
         text = self.input.toPlainText().strip()
         if not text and not self.composer.attachment_paths:
             return
+        remember = parse_remember_command(text)
+        if remember is not None:
+            # 「记住：……」指令（中英文冒号都认）：不发给模型，写全局记忆并给一条
+            # 确认气泡（零网络）；指令与确认都入会话记录，落盘后随历史参与后续对话。
+            self.input.clear()
+            self.composer.clear_attachments()
+            self._handle_remember_command(text, remember)
+            return
         attachment_names = [path.name for path in self.composer.attachment_paths]
         attachment_context = self.composer.attachment_prompt()
         image_payloads = self.composer.image_payloads()
@@ -2109,6 +2255,68 @@ class ChatWindow(QDialog):
         self._add("user", display_text)
         self._last_user_text = request_text
         self._begin_generation(request_text, image_payloads=image_payloads)
+
+    def _chat_memory(self) -> ChatMemory:
+        """当前角色的对话全局记忆（与会话文件同目录；按需构造——实例很轻，锁按路径共享）。"""
+        return ChatMemory(self.store.root / self.character_id / "memory.json")
+
+    def _schedule_memory_extract(self, user_text: str, reply_text: str, provider, provider_config) -> None:
+        """档 B：回复完成后的静默记忆提炼（护栏/后台线程都在 memory_extract 内）。"""
+        schedule_extraction(
+            config=self.config,
+            memory_path=self.store.root / self.character_id / "memory.json",
+            user_text=user_text, reply_text=reply_text,
+            provider=provider, provider_config=provider_config)
+
+    def _memory_injection(self) -> MemoryPayload:
+        """本轮注入快照；chat_memory_enabled 关 / 无记忆 → 空 payload。
+
+        v2b：改用显式 payload（user 快照 + 全量条目 + note_hits），不再依赖
+        线程暂存；记忆文件的读仍在 GUI 线程（既有行为），命中回写只入队。
+        """
+        return memory_payload(
+            self._chat_memory(),
+            bool(self.config.get("chat_memory_enabled", True)),
+        )
+
+    def _handle_remember_command(self, display_text: str, command: str) -> None:
+        """「记住：……」指令落记忆 + 确认气泡；存储/读回失败如实告知，不静默。"""
+        if command:
+            result = self._chat_memory().add(command)
+            if result is None:
+                reply = "这条我没存下来（记忆文件正被占用），稍后再试一次？"
+            else:
+                _entry, created = result
+                reply = f"好，我记住了：{command}" if created else f"这条我本来就记得：{command}"
+        else:
+            reply = "要记点什么？在「记住：」后面写上内容，比如「记住：我不吃辣」。"
+        # 与 send_message 同款的原子「读-追加-提交」（吸收外部写入时整页重载）
+        synced, absorbed = self.store.append_messages(
+            self.session, [ChatMessage("user", display_text), ChatMessage("assistant", reply)]
+        )
+        if synced is None:
+            self.session.messages.append(ChatMessage("user", display_text))
+            self.session.messages.append(ChatMessage("assistant", reply))
+        else:
+            self.session = synced
+            if absorbed:
+                self._load()
+                self._refresh_sessions()
+        self._add("user", display_text)
+        self._add("assistant", reply)
+
+    def _pin_bubble(self, bubble: MessageBubble) -> None:
+        """气泡工具条「钉为记忆」：原文写入当前角色的全局记忆（source=manual），
+        反馈走输入区提示条（与附件超限提示同一通道），不弹窗打断。"""
+        text = (bubble.content or "").strip()
+        if not text:
+            return
+        result = self._chat_memory().add(text, source="manual")
+        if result is None:
+            self.composer._flash_notice("这条没钉上（记忆文件正被占用），稍后再试")
+        else:
+            _entry, created = result
+            self.composer._flash_notice("已钉为记忆" if created else "这条已在记忆里")
 
     def retry_last(self) -> None:
         if self.service.busy:
@@ -2141,7 +2349,18 @@ class ChatWindow(QDialog):
         self.store.save(self.session)
         config = self.settings.active_config
         config.api_key = self.config.resolve_api_key(config)
-        messages = self.prompt_builder.build_messages(self.settings, self.character_id, self.session.messages[:-1], text)
+        messages = self.prompt_builder.build_messages(
+            self.settings,
+            self.character_id,
+            self.session.messages[:-1],
+            text,
+            memory_payload=self._memory_injection(),
+            # 每宠键：config 可能是 slot 路由视图，必须从 get 逐键读（chat_settings()
+            # 转发主配置，读不到这只宠的场景卡）。
+            roleplay_enabled=bool(self.config.get("roleplay_enabled", False)),
+            roleplay_scene=str(self.config.get("roleplay_scene", "") or ""),
+            roleplay_cast=str(self.config.get("roleplay_cast", "") or ""),
+        )
         if image_payloads:
             messages[-1]["content"] = [{"type": "text", "text": text}, *image_payloads]
         self._last_user_payload = messages[-1].get("content") if image_payloads else None
@@ -2366,6 +2585,7 @@ class ChatWindow(QDialog):
         """
         if self._auto_scrolling:
             return
+        self._prepend_anchor = None  # 用户接管滚动：解除 prepend 视口锚定
         following = self._is_near_bottom()
         self._stream_follow_output = following
         if not following:
@@ -2375,8 +2595,33 @@ class ChatWindow(QDialog):
 
     def _on_scroll_range_changed(self, _minimum: int, _maximum: int) -> None:
         """内容高度变化后补上未完成的贴底（布局晚于写入的最大值在此追平）。"""
+        if self._prepend_anchor is not None:
+            # prepend 锚定优先于贴底：用户正在读更早的历史
+            self._apply_prepend_anchor()
+            return
         if self._scroll_pin and self._stream_follow_output:
             self._apply_bottom()
+
+    def _apply_prepend_anchor(self) -> None:
+        """把视口追平到 prepend 前的锚点气泡位置（加载更早消息不跳屏）。"""
+        pending = self._prepend_anchor
+        if pending is None:
+            return
+        anchor, offset = pending
+        try:
+            self.message_host_layout.activate()
+            anchor_y = anchor.y()
+        except RuntimeError:
+            self._prepend_anchor = None  # 锚点气泡已随会话切换销毁
+            return
+        bar = self.scroll.verticalScrollBar()
+        target = max(0, anchor_y - offset)
+        if bar.value() != target:
+            self._auto_scrolling = True
+            try:
+                bar.setValue(target)
+            finally:
+                self._auto_scrolling = False
 
     def _bottom(self, *, always: bool = False) -> None:
         """把会话钉到最新内容底部，并在布局随后长高时继续跟到底。
@@ -2386,6 +2631,7 @@ class ChatWindow(QDialog):
         """
         if always:
             self._stream_follow_output = True
+        self._prepend_anchor = None  # 显式贴底：解除 prepend 视口锚定
         self._scroll_pin = True
         self._apply_bottom()
         QTimer.singleShot(0, self, self._apply_bottom)
@@ -2518,13 +2764,20 @@ class ChatWindow(QDialog):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        # 窗口是复用的（关闭=隐藏）：每次从菜单/灵动岛打开都回到最新一条回复，
-        # 而不是停在上次关闭时的位置。系统自发的 show（如从最小化还原）保留阅读位置。
+        # 每次打开都是新构造的窗口（关闭即销毁）；仍保留这一手兜底：show 之后
+        # 回到最新一条回复，而不是停在（可能的）旧滚动位置。系统自发的 show
+        # （如从最小化还原）保留阅读位置。
         if not event.spontaneous():
             self._bottom(always=True)
 
-    def closeEvent(self, event) -> None:
-        """关闭=隐藏并复用窗口：收尾本轮回复、停止生成、解除桌宠位置监听，避免泄漏。"""
+    def done(self, result: int) -> None:
+        """所有收口路径（X / Esc / reject）统一「收尾 + 收起即销毁」。
+
+        Esc 走 ``reject() → done()``，**不经过 closeEvent**——收尾（落库未排空的
+        回复、停止生成、解除桌宠位置监听）必须和销毁一样挂在这个公共出口上，
+        只写 closeEvent 会让 Esc 留下指向已销毁窗口的监听器（发版终审 A1）。
+        ``WA_DeleteOnClose`` 只覆盖 ``close()``，所以销毁也排在这里。
+        """
         # 模型已完成、打字机仍在排空时关窗：worker 已回收，service.stop() 既
         # 不取消任何东西也不会补发 stopped 信号，而定时器一停 _pending_finish_text
         # 就再没有落库机会——回复丢失、重开后按钮仍卡在「停止」。故先按完成路径
@@ -2534,5 +2787,14 @@ class ChatWindow(QDialog):
         self._typewriter_timer.stop()
         self.service.stop()
         self.set_pet_window(None)
-        self.hide()
-        event.ignore()
+        super().done(result)
+        release_window_when_idle(self, self.service)
+
+    def closeEvent(self, event) -> None:
+        """收尾与销毁统一在 ``done()``（X 与 Esc 的公共出口），这里只转发。
+
+        ``super().closeEvent`` 在窗口可见时走 ``reject()`` → ``done()``。
+        **不要先 hide 再调 super**——QDialog 的 closeEvent 只在 ``isVisible()``
+        时 reject，先隐藏就既不发明 finished 也不走销毁，槽位会留下死对象。
+        """
+        super().closeEvent(event)

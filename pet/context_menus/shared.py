@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QMenu
 
 from .. import autostart as autostart_mod
 from .. import catalog
+from .. import feature_activation
 from ..harness_launcher import launch_harness_gui
 from ..updater import QUARK_PAN_URL as QUARK_PAN_URL, REPO_URL as REPO_URL
 from .icons import fitted_pet_pixmap_icon, pet_avatar_menu_icon, vector_menu_icon
@@ -1108,19 +1109,37 @@ def add_harness(menu: QMenu, pet, *, icons: bool = True):
     return submenu
 
 
+def _music_gated() -> bool:
+    """音乐模块未激活 → True（右键音乐动作的**回调**闸）。
+
+    菜单层已按激活快照投影（``registry.available_ids``，九条动作都在
+    ``features.music.menu_action_ids`` 里），这里兜底绕过菜单的直达回调：
+    旧布局残留、用户编排里的陈旧节点、外部调用都不该在模块停用后还能建控制器
+    或起后台线程。``is_active`` 在快照未冻结（测试/工具）时恒真，行为与旧版一致。
+    """
+    from .. import feature_activation
+
+    if feature_activation.is_active("music"):
+        return False
+    log.info("音乐模块未激活，忽略右键音乐动作")
+    return True
+
+
 def _music_controller(pet):
     """取歌词控制器。**不**在这里创建——仅打开菜单不该装一套定时器。
 
     必须校验类型而不是只判断 None：宿主可能用 ``__getattr__`` 兜底返回任意
     对象（测试替身就这么干），那样会把一个无关对象当成控制器。
     """
-    from ..music_lyric_controller import MusicLyricController
+    from ..music.lyric_controller import MusicLyricController
 
     controller = getattr(pet, "_music_lyric", None)
     return controller if isinstance(controller, MusicLyricController) else None
 
 
 def _skip_track(pet, direction: str) -> bool:
+    if _music_gated():
+        return False
     controller = _music_controller(pet)
     if controller is None:
         return False
@@ -1137,6 +1156,8 @@ def music_mode_active(pet) -> bool:
 
 def set_music_mode(pet, on: bool) -> None:
     """临时进入/退出音乐模式（仅本次运行，不写设置）。"""
+    if _music_gated():
+        return
     controller = _music_controller(pet)
     if controller is None:
         installer = getattr(pet, "install_music_lyric", None)
@@ -1208,8 +1229,11 @@ def _launch_player_and_play(player_key: str, pet) -> None:
     6s+），以前这段跑在 GUI 线程，点一下菜单就卡住。找不到时不静默 return，
     而是经 queued 信号回 GUI 线程弹气泡说明可以在配置文件里手动指定路径。
     """
-    from .. import music_players, now_playing
+    from ..music import players as music_players, now_playing
 
+    if _music_gated():
+        # 模块未激活：连桥与 worker 线程都不建（启动播放器/轮询 SMTC 全不做）
+        return
     label = music_players.player_label(player_key)
     manual = ""
     paths_cfg = pet.cfg.get("music_player_paths", {})
@@ -1264,13 +1288,20 @@ def _run_off_main(callable_) -> None:
     threading.Thread(target=callable_, name="music-menu", daemon=True).start()
 
 
+def _run_music_off_main(callable_) -> None:
+    """音乐菜单回调的线程入口：模块未激活时连后台线程都不起（媒体控制整条不建）。"""
+    if _music_gated():
+        return
+    _run_off_main(callable_)
+
+
 def add_music_pause(menu: QMenu, pet, *, icons: bool = True):
     """音乐子菜单：暂停 / 播放。"""
-    from .. import now_playing
+    from ..music import now_playing
 
     return add_action(
         menu, "让人家歇一会儿嘛（暂停 / 播放）", "pause" if icons else None,
-        lambda: _run_off_main(now_playing.toggle_play_pause), close_on_trigger=True,
+        lambda: _run_music_off_main(now_playing.toggle_play_pause), close_on_trigger=True,
     )
 
 
@@ -1278,7 +1309,7 @@ def add_music_next(menu: QMenu, pet, *, icons: bool = True):
     """音乐子菜单：切歌。"""
     return add_action(
         menu, "给主人换一首（切歌）", "play" if icons else None,
-        lambda: _run_off_main(lambda: _skip_track(pet, "next")), close_on_trigger=True,
+        lambda: _run_music_off_main(lambda: _skip_track(pet, "next")), close_on_trigger=True,
     )
 
 
@@ -1286,7 +1317,7 @@ def add_music_prev(menu: QMenu, pet, *, icons: bool = True):
     """音乐子菜单：切到上一首。"""
     return add_action(
         menu, "人家想再听刚才那首（上一首）", "play" if icons else None,
-        lambda: _run_off_main(lambda: _skip_track(pet, "previous")), close_on_trigger=True,
+        lambda: _run_music_off_main(lambda: _skip_track(pet, "previous")), close_on_trigger=True,
     )
 
 
@@ -1305,6 +1336,8 @@ def _align_lyric(pet, kind: str) -> bool:
     **纯内存操作，必须留在 GUI 线程**（其余音乐菜单项走 ``_run_off_main`` 是因为
     它们要调 WinRT）。这里只改 LyricTracker 的本地时钟基准，微秒级。
     """
+    if _music_gated():
+        return False
     controller = _music_controller(pet)
     if controller is None:
         return False
@@ -1387,8 +1420,12 @@ def _music_player_builder(player_key: str):
     """
 
     def build(menu: QMenu, pet, *, icons: bool = True):
-        from .. import music_players
+        from ..music import players as music_players
 
+        if _music_gated():
+            # 模块未激活：不建条目、不读路径缓存、不起后台浅扫（菜单层已投影过滤，
+            # 这是绕过菜单直调建造器的兜底）
+            return None
         label = music_players.player_label(player_key)
         manual = ""
         paths_cfg = pet.cfg.get("music_player_paths", {})
@@ -1508,7 +1545,14 @@ def trigger_memory_trim(pet) -> None:
     过滤与安全红线全在 ``pet/memory_trim.py``（纯逻辑，零 Qt）；这里只做三件事：
     读配置、起 worker、把结果经队列信号送回 GUI 线程弹气泡。**菜单点击路径必须
     立刻返回**——枚举几百个进程 + 逐个 OpenProcess 放在 GUI 线程跑就是卡菜单。
+
+    ``system_tools`` 模块未激活：本函数是「回收内存」的唯一执行落点（注册表投影
+    之外还有 builder 直调与旧布局残留两条路），不读配置、不起 ``memory-trim``
+    线程、不枚举进程。
     """
+    if not feature_activation.is_active("system_tools"):
+        log.info("系统工具模块未激活，忽略「回收内存」请求")
+        return
     from .. import memory_trim
 
     cfg = getattr(pet, "cfg", None)
@@ -1540,9 +1584,14 @@ def add_memory_trim(menu: QMenu, pet, *, icons: bool = True):
 
     自己 / 当前前台 / 自己的子进程 / 系统关键进程一律不碰（见
     ``pet/memory_trim.py`` 的模块 docstring）；这里只负责菜单项与触发。
+
+    ``system_tools`` 模块未激活整条不建——与平台门同址（builder 是注册表投影
+    之外的第二条入口，只挡注册表会被直调路径绕过）。
     """
     from .. import memory_trim
 
+    if not feature_activation.is_active("system_tools"):
+        return None
     if not memory_trim.is_supported():
         return None
     return add_action(

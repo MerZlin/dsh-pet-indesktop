@@ -106,16 +106,38 @@ instance launcher, child-pet taskkill cleanup, runtime-marker live consumers) wa
 deleted in Phase 4.4b; `tests/test_architecture.py` guards that the retired modules
 stay gone and are never imported again. Collision math is pure (`pet/collision.py`
 + `pet/sprite_collision.py`); the island's stadium clamp lives in
-`sprite_collision.capsule_circles` via `pet/island_bridge.py`.
+`sprite_collision.capsule_circles` via `pet/island/bridge.py`.
 
-`pet/multi_window_shared.py` is always on: one process-wide agent_link /
-proactive / fullscreen watcher fanned out to every window or sprite. Under the
-overlay topology the shared fullscreen watcher is not started (the overlay shell
-owns its own `FullscreenCursorWatcher`). The DSH bridge directory has exactly one
-reader: `DshMonitor` (one `DirGlobTailer` + one polling thread; parsed records feed
-both the signal dispatch and the pure 8-state converger in `pet/dsh_state.py`,
-with the DSH port probe folded into the same thread), started by
-`AgentLinkManager.apply_config` only while `agent_link.dsh` is enabled.
+`pet/multi_window_shared.py` is always on, but its members are now conditional:
+the agent_link manager and proactive watcher exist only while their feature
+module is active (see below); the process-wide fullscreen watcher is fan-out to
+every window or sprite (under the overlay topology it is not started — the
+overlay shell owns its own `FullscreenCursorWatcher`). The DSH bridge directory
+has exactly one reader: `DshMonitor` (one `DirGlobTailer` + one polling thread;
+parsed records feed both the signal dispatch and the pure 8-state converger in
+`pet/agent_link/dsh_state.py`, with the DSH port probe folded into the same thread),
+started by `AgentLinkManager.apply_config` only while `agent_link.dsh` is
+enabled.
+
+**Feature-module activation layer (2026-10-21, `pet/features.py` +
+`pet/feature_activation.py`).** Non-core capabilities (weather, divination,
+todo, festival, voice, music, chat, file_interpret, vision, proactive,
+agent_link, dynamic_island, quick_launch, system_tools) are gated by a global
+`feature_activation` set in `config.json` (`{"version": 1, "enabled": [...]}`;
+`null` = undecided → one-time migration: upgrades inherit everything, fresh
+installs get pure core). The main process freezes a snapshot before any
+optional service is built (`decide_and_freeze` in `pet/app.py`'s main
+startup); the settings process freezes from the on-disk pending set
+(`freeze_for_settings_process`). All three gate layers share one predicate,
+`feature_activation.is_active(fid)` (unfrozen → always true; unknown id →
+true; frozen → hard-dependency-resolved membership): menu projection in
+`context_menus/registry.available_ids` (layout resolution drops empty
+submenus and never writes the filtered tree back), settings pages (inactive
+modules' tabs/groups/pages are not constructed and never written back;
+claimed-but-unmounted to stay out of the 待分类 leftovers), and execution
+seams (services are not constructed — gate before construction, not stop
+after — timers/threads/hotkeys/precaches stay off). Gating tests:
+`tests/test_feature_modules_gating.py`.
 
 ## Change discipline
 
@@ -242,11 +264,15 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   `floor_faint_alpha`), the build-time material gate
   (`scripts/check_frameseq_bundle.py`, whose grade constants must stay
   byte-identical to the runtime ones), or when deciding whether frame-sequence
-  material must be re-generated. Current grade is `unblend-white-v5` (v3 is
-  history); v4 (hole restore) is suspended and is **not** a grade.
+  material must be re-generated. Current grade is `unblend-white-v6`
+  (**lossless**, 2026-10-20 起；v5/v3 are history — see
+  `docs/PR-REPORT-ASSET-ARCH-LOSSLESS-2026-10-19.md` for the lossless switch and
+  its bit-exact verification); v4 (hole restore) is suspended and is **not** a
+  grade. The runtime grade string, the build gate, and the material on disk must
+  all agree — a mismatch means the material is re-generated, never the constant.
 - Read `docs/ONEDIR_PACKAGING.md` §「随包分发的第三方二进制」and
   `docs/PR-REPORT-GAME-FPS-2026-10-11.md` when touching the game-FPS chain
-  (`pet/game_fps.py`, `pet/fps_monitor.py`, `pet/island_fps.py`), the bundled
+  (`pet/island/game_fps.py`, `pet/island/fps_monitor.py`, `pet/island/fps.py`), the bundled
   PresentMon backend under `resources/presentmon/` (Windows-only, x64-only,
   digests gated by `scripts/verify_presentmon.py` at build time; never installed
   as an MSI/service), or the `fps` member of `island_metrics` and the two
@@ -280,7 +306,7 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   (all three sources timed out) on 2026-09-22, while jsdelivr update checks only
   work *through* the proxy. Lyric requests try direct first and fall back to the
   system proxy exactly once — only on a transport failure or HTTP 500/502/504,
-  sharing `fetch_lyrics`' single deadline budget (`pet/music_lyric.py`:
+  sharing `fetch_lyrics`' single deadline budget (`pet/music/lyric.py`:
   `_build_opener` / `_may_switch_to_proxy` / `_fallback_proxy` /
   `_attempt_timeout`; 404/429/503 and other definitive answers never switch
   routes, and neither does any response carrying `Retry-After`). The fallback

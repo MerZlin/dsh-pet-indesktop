@@ -118,7 +118,7 @@ class FakeLibrary:
         self._clip = clip
         self.no_mirror: set[str] = set()
 
-    def movie(self, name):
+    def movie(self, name, **_kw):
         return self._clip
 
 
@@ -173,6 +173,20 @@ def test_tick_interval_from_refresh_rate():
     assert OverlayWindow._tick_interval_ms(144.0) == 7
     assert OverlayWindow._tick_interval_ms(90.0) == 11
     assert OverlayWindow._tick_interval_ms(60.0) == 16
+
+
+def test_overlay_does_not_activate_or_accept_keyboard_focus():
+    """The always-on-top overlay must not steal another app's IME focus."""
+    overlay = OverlayWindow()
+    try:
+        flags = overlay.windowFlags()
+        assert flags & Qt.WindowType.WindowDoesNotAcceptFocus
+        assert overlay.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        # Keep the widget focus policy for the slingshot/Esc path; the shell's
+        # application event filter remains the production fallback.
+        assert overlay.focusPolicy() != Qt.FocusPolicy.NoFocus
+    finally:
+        overlay.close()
 
 
 def test_sprite_at_z_order_and_alpha_threshold():
@@ -263,7 +277,7 @@ class PoolLibrary:
             clip.image.fill(0xFF336699)
             self._clips[name] = clip
 
-    def movie(self, name):
+    def movie(self, name, **_kw):
         return self._clips[name]
 
     def duration(self, name):
@@ -525,7 +539,7 @@ class _FrameseqLibrary:
         self._clip = clip
         self.no_mirror: frozenset[str] = frozenset()
 
-    def movie(self, _name):
+    def movie(self, _name, **_kw):
         return self._clip
 
 

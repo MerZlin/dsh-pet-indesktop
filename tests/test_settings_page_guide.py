@@ -28,7 +28,8 @@ from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea, QV
 import pytest
 
 import pet.modern_settings_dialog as settings_mod
-from pet import settings_music, settings_page_guide
+from pet import settings_page_guide
+from pet.music import settings as settings_music
 from pet.config import Config
 from pet.modern_settings_dialog import ModernSettingsDialog, SettingRow, SettingsSection
 from pet.settings_widgets import CollapsibleGroup, SettingsTabContainer
@@ -1164,7 +1165,9 @@ def test_anchor_bar_rebuilds_when_the_in_page_tab_changes(tmp_path, monkeypatch)
         app.processEvents()
         page, bar = _select(dialog, "桌宠")
         tabs = page.findChild(SettingsTabContainer)
-        assert tabs.keys() == ("display_music", "motion_collision")
+        # 2026-10-20：「桌宠」域新增「角色与素材」标签页（角色包清单 + 分件下载），
+        # 契约随之变化——这里同步期望值，不是放宽断言。
+        assert tabs.keys() == ("display_music", "motion_collision", "character_packs")
 
         assert tabs.currentKey() == "display_music"
         assert [chip.text() for chip in _chips(bar)] == [

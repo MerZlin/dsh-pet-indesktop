@@ -26,6 +26,25 @@ import sys
 import pytest
 
 
+# 开发机 Qt 环境污染消毒（issue #323）：QT_PLUGIN_PATH 指向的旧版 Qt 插件会让
+# pytest 每个进程首扫插件打一条"Windows fatal exception"噪声——在 import 任何
+# 被测代码之前清掉（conftest 的 pytest 加载时机早于测试模块）。
+try:
+    from pet.qt_plugin_sanitizer import sanitize_plugin_path as _spp
+
+    _spp()
+except Exception:  # 消毒失败不挡测试
+    pass
+
+
+@pytest.fixture
+def non_macos_overlay_topology(monkeypatch):
+    """同 DPR 单窗算法族显式选择非 macOS，平台分支由 macOS 专项覆盖。"""
+    import pet.overlay_shell as overlay_mod
+
+    monkeypatch.setattr(overlay_mod, "_IS_MACOS", False, raising=False)
+
+
 @pytest.fixture(autouse=True)
 def _mute_qt_audio(monkeypatch):
     try:
@@ -102,6 +121,20 @@ def _no_real_tts_synthesis():
         speech_service, "RETRY_DELAY_S", 0.0
     ):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_feature_activation_snapshot():
+    """功能模块激活快照是进程级全局：走 main() 的用例会真冻结（全新目录 =
+    新装纯核心 []），不回收会污染同进程后续全部用例（设置页模块行整批缺席，
+    期 5 全量曾因此 88 红）。每个用例前后都恢复到「未冻结 = 全激活」默认态；
+    门控用例在测试体内自行 freeze_snapshot_for_tests。
+    """
+    from pet import feature_activation as fa
+
+    fa.reset_snapshot_for_tests()
+    yield
+    fa.reset_snapshot_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -237,7 +270,7 @@ def drop_stale_chime_quiet_listeners() -> None:
     """
     try:
         from pet import quiet_mode
-        from pet.voice_chime_service import VoiceChimeService
+        from pet.voice.chime_service import VoiceChimeService
     except Exception:
         return
     try:
@@ -278,7 +311,7 @@ def _no_filesystem_player_scan(monkeypatch):
     随套件进度漂移。需要真实扫描语义的用例自行 monkeypatch
     （test_music_player_cache.py 全部用例自带打桩，不受影响）。
     """
-    from pet import music_players
+    from pet.music import players as music_players
 
     monkeypatch.setattr(music_players, "_search", lambda key: None)
     yield

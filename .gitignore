@@ -103,3 +103,5 @@ dist-android/
 
 # 素材包应用内下载的默认落地目录（桌宠目录下开 tmp）
 /tmp/
+# 素材包构建产物（发布门输出，发布到 Release 后即可删）
+dist-packs/
