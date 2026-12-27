@@ -19,7 +19,7 @@
 
 **默认关**（`chat_reply_voice_enabled: False`）：关着时不建对象、不订阅、不建定时器，行为与基线逐字节一致。
 
-**一个与上游 PR 描述的差异（如实登记）**：原始 PR 描述里有"把既有 `_channel_idle()` 提成公开 `channel_idle()`（+12 行）"一条。核对基线发现**上游早已有公开只读属性** `VoiceChimeService.channel_idle`（`pet/voice_chime_service.py:675`），故此条**不需要改**，本 PR 未动 `voice_chime_service.py` 一个字符，朗读直接消费既有公开面。
+**一个与上游 PR 描述的差异（如实登记）**：原始 PR 描述里有"把既有 `_channel_idle()` 提成公开 `channel_idle()`（+12 行）"一条。核对基线发现**上游早已有公开只读属性** `VoiceChimeService.channel_idle`（`pet/voice/chime_service.py:675`），故此条**不需要改**，本 PR 未动 `pet/voice/chime_service.py` 一个字符，朗读直接消费既有公开面。
 
 ## 二、修改文件说明
 

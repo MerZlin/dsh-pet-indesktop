@@ -209,7 +209,7 @@ def build(output, fcitx_build_dir=None):
             "--distpath", str(output), "--workpath", str(output / ".work"),
             "--specpath", str(output), "--paths", str(ROOT)]
     for resource in (*DATA_DIRS, *DATA_FILES):
-        destination = resource if resource in DATA_DIRS else "."
+        destination = resource if resource in DATA_DIRS else Path(resource).parent.as_posix()
         args += ["--add-data", f"{ROOT / resource}:{destination}"]
     for module in ("petcore", "edge_tts", "keyring", "lunar_python", "rapidocr"):
         args += ["--collect-all", module]

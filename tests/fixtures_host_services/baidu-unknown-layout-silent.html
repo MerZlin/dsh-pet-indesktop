@@ -1,0 +1,19 @@
+<!doctype html>
+<!--
+  受控本地 HTML（X2 §16.8，2026-11-18）：**既没有已知容器、也没有任何"有/没有结果"字样**
+  的一页（客户端渲染的外壳）。
+
+  这是"结构未知"的最纯粹形态：解析器读不出东西、容器计数为 0、空态标志也没有。旧代码在这一页
+  上报 `empty` + 「页面正常」——"页面正常"这句话没有任何证据支撑，它只是"解析器什么都没认出来"
+  的另一种说法。X2 之后这种页必须降级成"结构不认识"（`parse_error`），不许报成"没有结果"。
+-->
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>小组件 最新版</title>
+</head>
+<body>
+<div id="app-root" data-render="client"></div>
+<noscript>请开启 JavaScript 后重试</noscript>
+</body>
+</html>

@@ -417,7 +417,7 @@ flowchart TB
 
 | 平台 | 构建入口 | 输出产物 | 实测状态与边界（截至 2026-11-23） |
 |---|---|---|---|
-| **Windows** | [`scripts/build_petcore.ps1`](../scripts/build_petcore.ps1) + [`packaging/petcore.iss`](../packaging/petcore.iss) + [`dsh-pet-core.spec`](../dsh-pet-core.spec) | onedir 目录 + Inno Setup 安装包 | 需 `verify_presentmon.py` + `--check --strict` + 签名；本机 SAC 强制模式会拦截新建未认证 exe（源码运行完全正常） |
+| **Windows** | [`scripts/build_petcore.ps1`](../scripts/build_petcore.ps1) + [`packaging/petcore/petcore.iss`](../packaging/petcore/petcore.iss) + [`dsh-pet-core.spec`](../dsh-pet-core.spec) | onedir 目录 + Inno Setup 安装包 | 需 `verify_presentmon.py` + `--check --strict` + 签名；本机 SAC 强制模式会拦截新建未认证 exe（源码运行完全正常） |
 | **Linux** | [`scripts/build_petcore_linux.sh`](../scripts/build_petcore_linux.sh) | `dsh-pet-core-linux-x86_64.tar.gz` | Ubuntu 22.04 基线（PySide6 6.11.3），含 Fcitx 插件校验与 ELF/GIO 隔离；已验 Ubuntu 24.04 GNOME Wayland+xcb |
 | **macOS** | [`scripts/build_petcore_macos.sh`](../scripts/build_petcore_macos.sh) | 目标 `dsh-pet-core-macos-arm64.app.zip` | Intel macOS 15.8.2 / Qt 6.12.0 源码验收通过；缺 Apple Silicon 真机验证 arm64 `.app` 与公证 |
 

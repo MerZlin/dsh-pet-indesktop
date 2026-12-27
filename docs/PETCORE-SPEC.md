@@ -169,7 +169,7 @@ petcore/
 27. **安装向导每次都显示目录页**：`DisableDirPage=no`、`UsePreviousAppDir=yes`；
     检测到同 `AppId` 已安装时预选上次安装路径。不得使用 `DisableDirPage=auto`
     把目录页藏掉，也不得把选装扩展装到用户数据目录。规则出处：
-    `packaging/petcore.iss` 顶部注释 + 本条。
+    `packaging/petcore/petcore.iss` 顶部注释 + 本条。
 28. **Core 内置特性不是可选扩展**：`fun.click-talk`、`fun.self-talk`、
     `tool.quick-launch`、`tool.quiet-mode`、`tool.links`、`tool.memory-trim`、
     `tool.network-info` 由 Core 无条件加载，不参与安装/停用/卸载；它们的

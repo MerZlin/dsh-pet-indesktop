@@ -65,20 +65,20 @@ $ git diff --numstat ffc80a6 HEAD
 
 ### 新增：设置页编排
 
-- **`pet/voice_chime_tts_panel.py`** — 后端参数行的折叠编排：当前后端平铺，其余后端
+- **`pet/voice/chime_tts_panel.py`** — 后端参数行的折叠编排：当前后端平铺，其余后端
   各占一个可展开折叠头。折叠状态挂在**行**上（`_reveal_fold` 回调），因为这些行稍后
   会被「语音」域搬进一张平卡，容器活不下来。
 - **`pet/festival_settings_panel.py`** — 节日提醒页的「常用项平铺 + 少用项折叠」编排。
 
 ### 改动：服务层与纯逻辑层
 
-- **`pet/voice_chime.py`**（+145/−14）— 后端清单与默认值来自注册表；新增
+- **`pet/voice/chime.py`**（+145/−14）— 后端清单与默认值来自注册表；新增
   `clean_backend` / `synth_ext` / `synth_attempts`；`default_chime_config()` 按
   provider 的 `fields` 生成（加后端不会漏登记）；`normalize_chime_config()` 产出
   `providers` 字段值表，同时**保留** `voice`/`rate`/`pitch`/`mimo_*` 历史平铺键
   （既有调用点与设置页不必改）；`cache_key` 改按 provider 的 `flavor()` 取键，
   换后端/音色不会再播到上一个后端的缓存。
-- **`pet/voice_chime_service.py`**（+168/−270）— `_TTSWorker` 改为照尝试序列逐个
+- **`pet/voice/chime_service.py`**（+168/−270）— `_TTSWorker` 改为照尝试序列逐个
   合成、第一个成功的写盘回调；新增 `_usable_attempts` / `_secret_values` /
   `_cache_path` / `_announce_once`。**上游全部播放侧机制原样保留**（合成代次作废、
   通道判据 `_channel_idle`、看门狗、免打扰闸、原子换名与临时文件台账）——它们与
@@ -89,7 +89,7 @@ $ git diff --numstat ffc80a6 HEAD
 
 ### 改动：设置页与配置
 
-- **`pet/voice_chime_settings.py`**（+302/−71）— 「语音引擎」下拉与每个后端的参数行
+- **`pet/voice/chime_settings.py`**（+302/−71）— 「语音引擎」下拉与每个后端的参数行
   全部照 `TtsProvider.fields` 生成（控件类型、标题、提示、依赖隐藏都在 provider 里
   声明），本文件不再写死任何后端；密码字段单独进「要你自己去拿的凭据」组，只写钥匙串、
   不落 config.json。
@@ -287,7 +287,7 @@ $ .venv\Scripts\python.exe -m pytest tests/test_voice_chime_service.py \
 
 | 冲突文件 | 取法 | 为什么 |
 |---|---|---|
-| `pet/voice_chime_service.py` | 取本支（`--ours`），再把 main 的 `missing_dependency_hint()` 一处调用接回 | edge 合成整段已进 `pet/tts/edge.py`，main 在服务层加的 edge 实现属于被接管的旧位置；但 287 的**缺组件提示**（认得出打包版，不再让用户 `pip install`）必须留下 |
+| `pet/voice/chime_service.py` | 取本支（`--ours`），再把 main 的 `missing_dependency_hint()` 一处调用接回 | edge 合成整段已进 `pet/tts/edge.py`，main 在服务层加的 edge 实现属于被接管的旧位置；但 287 的**缺组件提示**（认得出打包版，不再让用户 `pip install`）必须留下 |
 | `tests/test_architecture.py` | 两侧注释历合并，预算按 merge 后**实测**重设为 2533 | 该支的 2508 与 main 的 2526 都已被取代：`wc -l pet/modern_settings_dialog.py` = 2526 + 净增 7 = **2533** |
 | `.gitignore` | 两侧条目并集 | 该支的 `dist-onedir-alt/` 与 main 的 android 构建/签名产物都要继续忽略 |
 | `tests/test_voice_chime_edge_voice.py` | 取删除（本支已按 provider 拆分删掉它），把 main 改过的那条断言迁进 provider 层用例 | main 只改了它一条断言（失败消息要说人话），本支把该文件拆进了 `test_tts_edge.py` |
@@ -504,13 +504,13 @@ $ PYTHONPATH=D:/dsh-pet-pr267-deps-728 python scripts/verify_bundle_tts.py --env
    真实出声路径（那要真的响一声），播放侧承重仍靠既有用例。
 5. **`pet/tts/base.py` 声称的架构守卫**在第一轮其实不存在，本轮才补上（见 5.1）；
    说明这类「文档写了、机器没守」的缺口值得单独扫一遍。
-6. **同一份音色真相仍有两份副本（已核实，本轮不改）**：`pet/voice_chime.py` 里还留着
+6. **同一份音色真相仍有两份副本（已核实，本轮不改）**：`pet/voice/chime.py` 里还留着
    `VOICE_OPTIONS`（36 条）/ `DEPRECATED_VOICE_LABELS` / `voice_label()`，与
    `pet/tts/edge.py` 的那一份**逐条相同**（已用脚本逐项比对：条数 36 vs 36、集合相等、
    `voice_label` 对全部 36 条结果一致），且**产品代码已无人读它们**（只剩
    `tests/test_voice_chime.py` / `test_voice_chime_service.py` 按老路径导入做断言；
    `pet/` 之外零引用）。这正是本 PR 报告第一节所说的「同一份逻辑留两处副本，改动漏一处
    就会分叉」——今天还没分叉，但下一次改音色清单只改一处就会。**本轮不顺手删**：
-   它超出了「合并 main」的范围，且会动 `pet.voice_chime` 的模块面；建议作为独立小刀处理
+   它超出了「合并 main」的范围，且会动 `pet.voice.chime` 的模块面；建议作为独立小刀处理
    （同文件第 84–98 行已有现成写法：`MIMO_VOICE_OPTIONS = _mimo_provider.MIMO_VOICE_OPTIONS`、
    `voice_label = _edge_provider.voice_label` 即可，消费方与用例一并指过去）。

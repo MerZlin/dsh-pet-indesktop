@@ -29,7 +29,7 @@
 | 文件 | 增删 | 改动意图 |
 |---|---|---|
 | `pet/tts_secrets.py` | +16 / −5 | `available()`（只判「keyring 模块在不在」）换成 `persisted()`：**回读钥匙串**判断这条凭据是不是真的存住了。前者在「模块在、系统拒绝写」时返回 True，正是界面敢说「已保存」的来源；后者是唯一能区分「钥匙串里有」与「只在本进程内存」的判据。模块文档同步写明内存兜底**跨进程不可见**，以及这是所有变体都要带 keyring 的原因 |
-| `pet/voice_chime_settings.py` | +21 / −5 | ① `_apply_secret()` 不再丢掉 `tts_secrets.set()` 的返回值：写失败弹一次 `QMessageBox.warning`（「系统钥匙串不可用：这个 Key 没能保存上，只留在本进程的内存里——重启就没了，其他进程读不到它。」）；② `_secret_state()` 改用 `persisted()`，三态：还没设置 / 已保存 / **没能保存上（只在本进程内存，重启就没了）**，删掉「已保存（仅本次运行）」；③ 模块文档同步 |
+| `pet/voice/chime_settings.py` | +21 / −5 | ① `_apply_secret()` 不再丢掉 `tts_secrets.set()` 的返回值：写失败弹一次 `QMessageBox.warning`（「系统钥匙串不可用：这个 Key 没能保存上，只留在本进程的内存里——重启就没了，其他进程读不到它。」）；② `_secret_state()` 改用 `persisted()`，三态：还没设置 / 已保存 / **没能保存上（只在本进程内存，重启就没了）**，删掉「已保存（仅本次运行）」；③ 模块文档同步 |
 | `scripts/verify_bundle_tts.py` | +6 / −0 | 产物侧兜底清单 `MINIMUM_MODULES` 加 `keyring`（含一条为什么在列的注释）：三端在 PyInstaller **之后**都跑这份清单，任何变体少带 keyring 即以退出码 4 中止。只钉脚本里的 `--collect-all keyring` 不够——`--collect-all` 在收集不到时只打一行 WARNING 就继续，这正是这个脚本存在的理由 |
 | `scripts/build_onedir.ps1` | +29 / −5 | `$excludes` 的 no-chat 分支只剩 `pet.chat`；`$keyringCollect` 去掉 `if ($noChat)` 分叉（四变体无条件收集）；PyInstaller 参数里新增 `--add-data "LICENSE;."` 与 `--add-data "THIRD_PARTY_NOTICES.md;."`（内联，便于一眼看见）；头部 DESCRIPTION 补一段 |
 | `scripts/build_linux.sh` | +14 / −3 | no-chat 变体 `excludes` 由 `pet.chat,keyring` 改成 `pet.chat`；`--collect-all keyring` 从 `*-chat` 条件分支移进无条件的 `args` 数组；新增 `--add-data "LICENSE:."` / `"THIRD_PARTY_NOTICES.md:."` |
@@ -65,9 +65,9 @@
 | `pet/chat/*`、`Config.resolve_api_key`、`SecretStore`、`_migrate_plaintext_keys_to_keyring` | chat 侧「keyring 写失败 → 明文留内存 + 弹窗」是既有哲学（`tests/test_requested_regressions.py::test_ai_page_warns_when_keyring_unavailable`），本轮**不改 settings 哲学**：只把 TTS 凭据那条链路的**谎话**改成实话 |
 | `scripts/build_*.sh|ps1` 里 `--collect-all keyring` 的**收集方式** | 保持与 chat 变体一致（那是已发布配置）；`--collect-all` 会把 keyring 自己的 dev 模块一起收进来（本机实测 +约 58 MB，见 §四），最小改法见 §七的后续项 |
 | `packaging/dsh-pet.iss` | 安装器整目录拷贝 onedir，`--add-data` 落进 `_internal` 即随安装包分发，无需新条目 |
-| `pet/voice_chime_service.py` | 服务侧读凭据的路径（`_secret_values`）本来就走 `tts_secrets.get`，本轮不需要改；收费后端「没配 Key」的提示文案也照旧 |
+| `pet/voice/chime_service.py` | 服务侧读凭据的路径（`_secret_values`）本来就走 `tts_secrets.get`，本轮不需要改；收费后端「没配 Key」的提示文案也照旧 |
 | `README.md` | 里面的凭据口径都是 chat 的（「API Key 优先使用系统钥匙串」），与本轮无关；第 58 行「无 Chat 版完全不携带 AI 对话依赖」说的是**不加载聊天子系统**，keyring 是凭据存储依赖（chat 与语音报时的收费后端都用它），本轮让它随四个变体走不改变那句话的语义。README 没有文档化收费 TTS 后端，用户可见差异只有包体 |
-| `pet/config.py`、`pet/voice_chime.py` | 配置键、清洗、默认值一个字都没动——本轮改的是"凭据能不能存住"和"打包带不带它"，不是配置模型 |
+| `pet/config.py`、`pet/voice/chime.py` | 配置键、清洗、默认值一个字都没动——本轮改的是"凭据能不能存住"和"打包带不带它"，不是配置模型 |
 
 ## 三、实现要点
 

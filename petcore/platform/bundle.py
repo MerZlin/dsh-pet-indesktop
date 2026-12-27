@@ -8,14 +8,19 @@ import re
 import sys
 from pathlib import Path
 
+# Only these shared assets belong in PetCore. A 4.5 build tree can also
+# contain local assistant skills and other files outside the checkout.
+ASSET_DIRS = ("big_blue_fat_fish", "characters", "chat", "sounds")
+ASSET_FILES = ("icon.ico",)
 DATA_DIRS = (
-    "assets", "petcore/assets", "petcore/integrations", "integrations/hermes-pet-bridge",
+    *(f"assets/{name}" for name in ASSET_DIRS),
+    "petcore/assets", "petcore/integrations", "integrations/hermes-pet-bridge",
     "petcore/menu_templates", "petcore/community/data",
     "petcore/builtin", "resources/rapidocr_models",
 )
-DATA_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md")
+DATA_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md", *(f"assets/{name}" for name in ASSET_FILES))
 REQUIRED_FILES = DATA_FILES + (
-    "assets/icon.ico",
+    "petcore/assets/big_blue_fat_fish/meme-manifest.json",
     "petcore/assets/sounds/duck/Ya1.wav",
     "petcore/assets/sounds/duck/Ya2.wav",
     "petcore/assets/sounds/Deep!Seek!/Deep.wav",

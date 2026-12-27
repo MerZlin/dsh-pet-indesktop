@@ -215,7 +215,7 @@ def test_role_sync_refresh_does_not_wash_a_form_edit_baseline(tmp_path):
     同一个 ``SlotRoutedConfig`` 类型既是应用的 slot0 读视图，也是设置页的表单视图
     （独立进程里各有一份）。刷新若顺手重钉代次基线，外部 reset 之后表单里那份旧
     控件值就会被放行落盘——那正是 pinned-token 契约要挡的事（见
-    ``tests/test_settings_slot_config_route.py::test_form_edit_generation_is_pinned_*``）。
+    ``tests/test_settings_slot_config_route.py::test_form_edit_generation_is_pinned_against_an_external_reset``）。
     """
     import pytest
 

@@ -36,6 +36,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import json
 
+import pytest
+from PySide6.QtCore import QSize
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication
 
@@ -95,7 +97,7 @@ MUSIC_LABELS = (
 )
 CHAT_GATED_LABELS = ("AI 对话", "看看屏幕", "主动识屏", "DeepSeek 余额")
 # Windows 专有项：主动识屏 v1 依赖 win32 前台窗口/截屏能力（vision.py /
-# proactive.py 仅 win32 起监视器），菜单注册处 shared.add_proactive_menu 与
+# proactive/__init__.py 仅 win32 起监视器），菜单注册处 shared.add_proactive_menu 与
 # registry proactive_screen 均按 sys.platform == "win32" 门控——posix 上
 # 两侧建造器都不产出该项，期望模板须按平台分流（test_menu_layout.py 同先例）。
 WIN32_ONLY_LABELS = ("主动识屏",)
@@ -339,6 +341,7 @@ def test_menu_is_grouped_under_submenus(tmp_path):
 
 
 # ---------------------------------------------------------------- 2. 显式清单
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单对等断言包含 Windows 专属音乐/识屏条目")
 def test_required_entries_all_present(tmp_path):
     # 歌词四件套按 `music_lyric_enabled` 门控（注册表 available 过滤，默认关）：
     # 要断言完整音乐子菜单就得把功能打开，与 test_menu_layout 同口径。
@@ -390,6 +393,7 @@ def test_ai_settings_stays_merged_into_pet_settings_entry(tmp_path):
         shell._delete_runtime_marker()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单对等断言包含 Windows 专属音乐/识屏条目")
 def test_music_menu_lyric_align_availability_matches_the_registry(tmp_path):
     """音乐子菜单装有「歌词对齐」，且可用性语义与新版注册表逐点一致。
 
@@ -440,6 +444,7 @@ def test_music_menu_lyric_align_availability_matches_the_registry(tmp_path):
         win.close()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单对等断言包含 Windows 专属音乐/识屏条目")
 def test_capabilities_exposed_in_the_overlay_menu(tmp_path):
     shell, _instance, _config = _make_overlay(tmp_path)
     try:
@@ -458,13 +463,14 @@ def test_capabilities_exposed_in_the_overlay_menu(tmp_path):
         shell._delete_runtime_marker()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单对等断言包含 Windows 专属音乐/识屏条目")
 def test_music_submenu_offers_every_player_a_launch_entry(tmp_path):
     """overlay 侧音乐子菜单给每个播放器一条「打开…给主人放歌」入口。
 
-    酷狗 / 汽水是后补的（此前只有网易云 / QQ音乐）：入口少了就是"用户按名字找不到
-    那个能放歌的项"。文案按 ``music_players`` 注册表逐键核对，不手抄标签（避免与
-    注册表漂移，也让四个键的映射抄错时立刻红）；窗口侧同一棵树由
-    ``test_menu_tree_matches_reference_petwindow`` 的逐项包含 + 兄弟顺序保证同源。
+    酷狗 / 汽水 / 波点是后补的（此前只有网易云 / QQ音乐）：入口少了就是"用户按名字
+    找不到那个能放歌的项"。文案与条目数都按 ``music_players`` 注册表逐键核对，不手抄
+    标签也不写死条数（注册表加播放器时这里不用改，抄错键/少一条才红）；窗口侧同一棵
+    树由 ``test_menu_tree_matches_reference_petwindow`` 的逐项包含 + 兄弟顺序保证同源。
     """
     from pet.music import players as music_players
 
@@ -477,11 +483,12 @@ def test_music_submenu_offers_every_player_a_launch_entry(tmp_path):
     finally:
         shell._delete_runtime_marker()
 
-    for key in ("netease", "qqmusic", "kugou", "soda"):
+    for key in music_players.player_keys():
         expected = f"打开{music_players.player_label(key)}给主人放歌"
         assert expected in labels, f"音乐子菜单缺 {key} 的启动入口：{labels}"
     launch = [text for text in labels if text.startswith("打开")]
-    assert len(launch) == len(set(launch)) == 4, f"启动入口重复或数量不对：{launch}"
+    assert len(launch) == len(set(launch)) == len(music_players.player_keys()), (
+        f"启动入口重复或数量与注册表（{len(music_players.player_keys())} 个播放器）不符：{launch}")
 
 
 def test_divination_entry_appears_when_app_shell_provides_the_callback(tmp_path):
@@ -587,6 +594,7 @@ def test_network_info_entry_enabled_by_default(tmp_path):
 
 
 # ---------------------------------------------------------------- 4. 音乐服务门
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单对等断言包含 Windows 专属音乐/识屏条目")
 def test_music_group_hidden_when_service_unavailable(tmp_path, monkeypatch):
     shell, _instance, _config = _make_overlay(tmp_path)
     try:
@@ -829,6 +837,10 @@ def test_open_full_menu_at_rebuilds_menu_at_position(tmp_path, monkeypatch):
     anchor = shell.overlay.mapToGlobal(shell.sprite.rect().center())
 
     class _Menu:
+        """菜单替身：避让算式会读 ``sizeHint``/子菜单宽度，收口会调
+        ``findChildren``——替身按真实契约补齐（此前缺这两个方法时
+        ``release_menu_tree`` 在 Qt 槽边界抛 AttributeError 被静默吞掉）。"""
+
         def exec(self, pos):
             seen.append(("exec", QPoint(pos)))
 
@@ -837,6 +849,18 @@ def test_open_full_menu_at_rebuilds_menu_at_position(tmp_path, monkeypatch):
 
         def pos(self):
             return QPoint(anchor)
+
+        def sizeHint(self):  # noqa: N802 - Qt 命名
+            return QSize(160, 120)
+
+        def minimumSizeHint(self):  # noqa: N802 - Qt 命名
+            return QSize(160, 120)
+
+        def findChildren(self, *_types):  # noqa: N802 - Qt 命名
+            return []
+
+        def setLayoutDirection(self, _direction):  # noqa: N802 - Qt 命名
+            return None
 
     try:
         target_sprite = shell.sprite
@@ -938,6 +962,8 @@ def test_look_screen_throttles_and_syncs_reply(tmp_path, monkeypatch):
             pass
 
     try:
+        monkeypatch.setattr("pet.chat.models.SecretStore.available", True)
+        monkeypatch.setattr("pet.chat.models.SecretStore.get", lambda self, ref: "test-vision-key")
         monkeypatch.setattr("pet.overlay_shell.threading.Thread", _Thread)
         assert shell.on_look_synced is not None
         shell.show_bubble  # 确保气泡面存在（首次冒泡惰性建气泡）

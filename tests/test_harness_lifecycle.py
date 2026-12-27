@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from pet import harness_launcher as hl
+from pet import platform_facts
 
 
 @pytest.fixture(autouse=True)
@@ -408,6 +409,83 @@ def test_start_action_threads_target_to_launch_harness(monkeypatch):
     del app
 
 
+def test_gui_desktop_already_without_window_is_actionable(monkeypatch):
+    """issue #359 场景 B 的用户侧：不能只给 6 秒气泡，必须给可操作的恢复路径。"""
+    from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+
+    app = QApplication.instance() or QApplication([])
+    seen: dict = {}
+
+    def fake_exec(self):
+        seen["text"] = self.text()
+        seen["informative"] = self.informativeText()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    monkeypatch.setattr(
+        hl, "launch_harness", lambda **kw: ("already", hl.DESKTOP_ALREADY_NO_WINDOW))
+
+    class _Pet(QWidget):
+        """真实调用方传的是宿主窗口（QWidget），模态框的父窗口须是真的 QWidget。"""
+
+        def __init__(self):
+            super().__init__()
+            self.bubbles: list = []
+
+        def show_bubble(self, text, duration=0):
+            self.bubbles.append(text)
+
+    pet = _Pet()
+    hl.launch_harness_gui(pet, action="start", target="desktop")
+    import time
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and not seen:
+        app.processEvents()
+        time.sleep(0.01)
+    assert seen, "「有进程没界面」必须给出用户可见的反馈"
+    assert "可显示的窗口" in seen["text"]
+    assert "5~10 秒后再点一次" in seen["informative"], "恢复步骤要写清怎么做"
+    assert "任务管理器" in seen["informative"], (
+        "实机验证里进程会长时间驻留（关闭窗口后 60s 仍在），必须有兜底恢复路径")
+    assert pet.bubbles == [], "这种状态不能只用一闪而过的气泡说完（原 issue 的核心）"
+    del pet, app
+
+
+def test_gui_desktop_window_raised_says_so_without_dialog(monkeypatch):
+    """场景 A：窗口真被唤起 → 气泡说明「已切到前台、没有重复启动」，不弹模态框。"""
+    from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+
+    app = QApplication.instance() or QApplication([])
+    dialogs: list = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: dialogs.append(1) or 0)
+    monkeypatch.setattr(
+        hl, "launch_harness", lambda **kw: ("already", hl.DESKTOP_ALREADY_WINDOW))
+
+    class _Pet(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.bubbles: list = []
+
+        def show_bubble(self, text, duration=0):
+            self.bubbles.append((text, duration))
+
+    pet = _Pet()
+    hl.launch_harness_gui(pet, action="start", target="desktop")
+    import time
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and not pet.bubbles:
+        app.processEvents()
+        time.sleep(0.01)
+    assert pet.bubbles, "唤起成功也要说明发生了什么"
+    text, duration = pet.bubbles[0]
+    assert "切到前台" in text and "没有重复启动" in text
+    assert duration >= 6000, "这条消息不能一闪而过"
+    assert dialogs == [], "窗口已到前台时不必再弹模态框"
+    del pet, app
+
+
 def test_stop_harness_path_is_reachable_from_module_public_names():
     """菜单/上层只依赖这些名字，改名要连测试一起改。"""
     for name in (
@@ -681,11 +759,14 @@ _REAL_TERMINATE_PROCESS_TREE = hl._terminate_process_tree
 def _patch_posix(monkeypatch, calls, *, pgid=4321, own_pgrp=9999):
     """命名空间级假 os/signal：只换本函数用到的成员，不动全局 os.name
     （pathlib 等会按 os.name 实例化路径类）；Windows 的 signal 没有
-    SIGKILL，钉一个带齐常量的假 signal（sig 用 15/9 断言）。"""
+    SIGKILL，钉一个带齐常量的假 signal（sig 用 15/9 断言）。
+
+    平台分支本身走 ``pet.platform_facts``（唯一事实来源）：这里显式钉
+    "不是 Windows"，不再靠假 ``os.name`` 间接翻面。"""
     import types
 
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: False)
     monkeypatch.setattr(hl, "os", types.SimpleNamespace(
-        name="posix",
         getpgid=lambda pid: pgid,
         getpgrp=lambda: own_pgrp,
         killpg=lambda pg, sig: calls.append(("pg", pg, sig)),

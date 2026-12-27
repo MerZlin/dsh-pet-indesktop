@@ -160,7 +160,8 @@ def test_probe_constants_are_finite_and_ordered():
 
 
 def test_os_request_happens_on_probe_thread_not_the_caller(monkeypatch):
-    """契约 1：门被问时，OS 请求发生在探针线程，调用线程一次 SMTC 都不查。
+    """契约 1：门被问时，OS 请求发生在后台线程（探针调度 + 专用读线程），
+    调用线程一次 SMTC 都不查。
 
     消融可判别：把 `_ensure_session_probe` 换成"当场同步采一次"，调用线程名就会
     出现在记录里，本用例立即红——这正是主线程阻塞窗口那条红线的守门人。
@@ -172,11 +173,10 @@ def test_os_request_happens_on_probe_thread_not_the_caller(monkeypatch):
     assert _wait_until(lambda: records), "探针应在一个宽预算内完成首次采样"
 
     assert caller not in records, f"调用线程自己查了 SMTC：{records}"
-    # 只断言「非空且每一次采样都在探针线程」：产品采样间隔是 20ms，而等待窗口
-    # 只保证"看到第一条记录"，合法地可能已经采到两次（CI 实测
-    # `['smtc-session-probe', 'smtc-session-probe']`）——钉死成恰好一次是测试过严，
-    # 不是产品缺陷。调用线程出现在记录里（同步采样消融态）仍然立刻红。
-    assert set(records) == {"smtc-session-probe"}, records
+    # 只断言「非空且每一次采样都在**后台读线程**」：读取现在由 ``now_playing``
+    # 的专用读线程执行（``_bounded_read``，同步 COM 卡死只有另一条线程能数期限），
+    # 探针线程只负责调度。判据的严格度没变——仍然不许出现在调用线程上。
+    assert set(records) == {"smtc-read"}, records
 
 
 def test_fresh_cache_read_never_touches_the_os(monkeypatch):
@@ -282,3 +282,46 @@ def test_gate_uses_probe_facts_and_takes_effect_without_resampling(monkeypatch):
         lambda: now_playing.song_session_accepted(False) is False
     ), "浏览器会话 + 开关关 → 探针应给出否决"
     assert now_playing.song_session_accepted(True) is True, "开关打开 → 同一份事实判为放行"
+
+
+# ------------------------------------------------- 采样线程发布会话事实（#404）
+#
+# 探针线程存在的理由是"主线程不能同步查 SMTC"。而歌词/会话采样（1s 一拍）本来
+# 就摸的是同一份数据：让它把事实直接交出去，探针就不必再自己枚举一遍。两条契约：
+# 事实能直接用；开关改判仍然即时（发布的是事实，不是判定）。
+
+
+def test_playback_sample_publishes_facts_for_the_gate(monkeypatch):
+    """采样线程采到的会话事实，探针线程不必再采一次就能用。
+
+    消融可判别：不发布时 ``song_session_accepted`` 只能返回 ``None``（"还没有
+    事实"→放行），本用例立刻红。
+    """
+    _install(monkeypatch, sessions=[_Session("MSEdge", PLAYING, MUSIC)])
+
+    now_playing._run_sync(now_playing._read_async(None, allow_browser=True))
+
+    assert now_playing.song_session_accepted(True) is True, "发布的是事实 → 开关开则放行"
+    assert now_playing.song_session_accepted(False) is False, "同一份事实 → 开关关则否决"
+
+
+def test_probe_reuses_facts_published_by_the_playback_sampler(monkeypatch):
+    """采样线程刚发布过，探针本拍不许再发一次 OS 请求（重复枚举 = #404 的白开销）。
+
+    消融可判别：去掉"刚发布过就跳过"这一支，探针会在每个 TTL 上自己枚举一次，
+    记录里出现 ``smtc-session-probe`` → 红。
+    """
+    # 比夹具更快/更慢都要重设：这里要让"发布间隔 ≪ TTL"，才测得到复用。
+    ttl = 0.1
+    monkeypatch.setattr(now_playing, "SESSION_PROBE_TTL_SECONDS", ttl)
+    monkeypatch.setattr(now_playing, "SESSION_VERDICT_STALE_SECONDS", ttl * 2)
+    records = _install(monkeypatch, sessions=[_Session("MSEdge", PLAYING, MUSIC)])
+
+    for _ in range(10):
+        now_playing._run_sync(now_playing._read_async(None, allow_browser=True))
+        now_playing.song_session_accepted(True)  # 拉起/续命探针
+        time.sleep(ttl * 0.2)                    # 发布间隔 0.02s ≪ 0.1s
+
+    probe_calls = [r for r in records if r == "smtc-session-probe"]
+    assert probe_calls == [], f"采样线程刚发布的会话事实没被复用：{probe_calls}"
+    assert now_playing.song_session_accepted(True) is True, "复用的事实仍然可用"

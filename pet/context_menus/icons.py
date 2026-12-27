@@ -7,8 +7,10 @@ from math import cos, pi, sin
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBitmap, QBrush, QColor, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRegion
+from PySide6.QtGui import QBrush, QColor, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QLineEdit, QMenu, QStyle
+
+from ..icon_pixmap import cropped_alpha_bounds
 
 
 CUSTOM_ICON_SUFFIXES = frozenset({
@@ -441,6 +443,18 @@ def vector_menu_icon(menu: QMenu, name: str, size: int | None = None) -> QIcon:
         painter.drawEllipse(QRectF(1.5, 1.5, 13.0, 13.0))
         painter.drawPoint(QPointF(8.0, 5.0))
         painter.drawLine(QPointF(8.0, 7.5), QPointF(8.0, 11.0))
+    elif name == "shield":
+        # 盾形（"授权 / 免确认"的语义面）：一段护符轮廓 + 里面一道对勾
+        path.moveTo(8.0, 1.4)
+        path.lineTo(13.6, 3.4)
+        path.lineTo(13.6, 8.2)
+        path.cubicTo(13.6, 11.4, 11.0, 13.6, 8.0, 14.6)
+        path.cubicTo(5.0, 13.6, 2.4, 11.4, 2.4, 8.2)
+        path.lineTo(2.4, 3.4)
+        path.closeSubpath()
+        painter.drawPath(path)
+        painter.drawLine(QPointF(5.6, 8.0), QPointF(7.2, 9.6))
+        painter.drawLine(QPointF(7.2, 9.6), QPointF(10.6, 6.1))
     elif name == "external_link":
         painter.drawLine(QPointF(8.0, 2.0), QPointF(14.0, 2.0))
         painter.drawLine(QPointF(14.0, 2.0), QPointF(14.0, 8.0))
@@ -527,16 +541,20 @@ def fitted_pet_pixmap_icon(menu: QMenu, source: QPixmap) -> QIcon:
     source.setDevicePixelRatio(1.0)
     # Animation frames use the full video canvas. Scaling that canvas directly
     # reduced the visible character to only a few pixels in the 18px menu slot.
-    # Crop transparent padding first, exactly as the runtime pet icon does.
-    image = source.toImage()
-    bounds = QRegion(QBitmap.fromImage(image.createAlphaMask())).boundingRect()
-    if bounds.isValid() and not bounds.isEmpty():
-        source = QPixmap.fromImage(image.copy(bounds))
+    # Crop transparent padding first: the rule (alpha mask bounds, "invalid bounds
+    # means keep the canvas") is shared with the tray/island icon through
+    # ``pet/icon_pixmap.py``; only the slot painting below is menu-specific.
+    source = cropped_alpha_bounds(source)
     canvas = QPixmap(max(1, round(size * dpr)), max(1, round(size * dpr)))
     canvas.setDevicePixelRatio(dpr)
     canvas.fill(Qt.GlobalColor.transparent)
     painter = QPainter(canvas)
     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    # Painted by hand instead of ``QPixmap.scaled()``: the canvas carries the
+    # menu's real DPR (so the QPainter target rect is logical and the backing
+    # store is physical), the image bleeds 4% past the slot so a cropped frame
+    # does not read as small next to the text, and the rect is nudged 0.2 px up
+    # (an optical offset tuned against the real menu, not an arithmetic slip).
     extent = size * 1.04
     ratio = min(extent / source.width(), extent / source.height())
     width = source.width() * ratio

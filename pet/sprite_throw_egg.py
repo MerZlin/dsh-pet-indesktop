@@ -28,7 +28,7 @@ arm 条件严格对齐旧机（批 A/批 D 通用约束）：只有「边缘探�
 
 1. **触界**（``touching_boundary``）：sprite 左上角回到「身体框贴 bounds 四边」
    的活动范围端点即算触界，与 ``ThrowPhysicsController._sprite_bounds``
-   （``sprite_physics.py:69-84``，物理反弹/落地口径）逐式同源——该口径目前
+   （``sprite_physics.py::ThrowPhysicsController._sprite_bounds``，物理反弹/落地口径）逐式同源——该口径目前
    是私有方法、无只读状态可取，故本模块按同式重算并注释出处；旧机只把
    左右缘与地面算触界，本移植照抄（顶边反弹后速度通常仍高，空中阈值继续
    跟随即可）。
@@ -78,7 +78,7 @@ THROW_EGG_BOUNDARY_EPS = 1e-6
 def sprite_activity_bounds(sprite: Any, bounds: QRectF) -> tuple[float, float, float, float]:
     """sprite 左上角的活动范围（身体框贴 bounds 四边）。
 
-    与 ``ThrowPhysicsController._sprite_bounds``（``sprite_physics.py:69-84``）
+    与 ``ThrowPhysicsController._sprite_bounds``（``sprite_physics.py::ThrowPhysicsController._sprite_bounds``）
     逐式同源：物理反弹与落地判定都发生在「身体框碰到 bounds 边」的位置，
     本世界据此判触界才能与反弹语义一致。私有方法无只读状态可取，故重算。
     """

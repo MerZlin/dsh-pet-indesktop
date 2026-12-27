@@ -25,11 +25,13 @@ IDS = (
 
 def test_example_mods_validate_and_load() -> None:
     assert EXAMPLES.is_dir()
-    for mod_id in IDS:
-        pack = EXAMPLES / mod_id
+    packs = sorted(path.parent for path in EXAMPLES.glob("*/mod.json"))
+    assert set(IDS) <= {pack.name for pack in packs}
+    for pack in packs:
+        mod_id = pack.name
         manifest, problems = load_manifest(pack)
         assert problems == [], (mod_id, problems)
-        assert manifest is not None
+        assert manifest is not None and manifest.id == mod_id
         assert manifest.kind == "feature"
         assert manifest.entrypoint
         entry = (pack / manifest.entrypoint.split(":", 1)[0]).resolve()

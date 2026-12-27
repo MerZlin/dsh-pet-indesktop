@@ -286,3 +286,10 @@
 | L249 | 2026-12-27 | 快捷聊天测试清理 | 关闭本例会话写入器并定向销毁气泡，验证其他窗口的事件仍在排队。 | #471, QuickChatBubble, DeferredDelete |
 | L250 | 2026-12-27 | PetCore 独立打包 | 独立解码、插件、音效与测试进程，在 Windows 实测双包共存。 | #471, dist-petcore, dist-onedir, DSH, codecs |
 | L251 | 2026-12-27 | WebM 窗口首帧 | 等待真实首帧或解码错误，校验窗口图像并在失败时释放播放资源。 | #471, Ubuntu, WebM, QEventLoop |
+| L252 | 2026-12-27 | 4.5 与 5.0 构建输入 | 保留 4.5 原实现，隔离源码清单、助手技能、帧序列测试和 CI 分片。 | #471, #463, dist-petcore, source_manifest |
+| L253 | 2026-12-27 | WebM 元数据预热 | 后台探测不持有播放器，GUI 线程按存活与清理状态接收结果。 | #471, WebMClip, 冷缓存, Qt, weakref |
+| L254 | 2026-12-27 | Windows 打包前后校验 | 从 PetCore 读取 PresentMon 版本和摘要，缺件在转帧或签名前中止。 | #471, PresentMon, PyInstaller |
+| L255 | 2026-12-27 | Qt 测试事件范围 | 只向本例窗口、会话和定时器调度桥投递延迟销毁或排队调用。 | #471, DeferredDelete, MetaCall |
+| L256 | 2026-12-27 | 独立测试与示例格式 | 缺少 PetCore 时旧版也可单独收集，配置和扩展清单各用自己的加载器。 | #471, conftest, mod.json, examples |
+| L257 | 2026-12-27 | 内置表情说明归属 | 共享图片，5.0 单独分发 AI 表情说明，用户图集仍读取原清单。 | #471, meme-manifest.json, 4.5 |
+| L258 | 2026-12-27 | 安装脚本分目录 | 5.0 安装向导、翻译和信任标记移至 `packaging/petcore/`，4.5 保留原通用入口。 | #471, Inno Setup, petcore.iss |

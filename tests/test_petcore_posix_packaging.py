@@ -58,6 +58,9 @@ def builder():
 
 def test_posix_manifest_carries_runtime_assets_without_windows_binaries():
     from petcore.platform.bundle import DATA_DIRS, DATA_FILES, resource_problems
+    assert "assets" not in DATA_DIRS and "assets/skills" not in DATA_DIRS
+    assert {"assets/big_blue_fat_fish", "assets/characters", "assets/chat", "assets/sounds"} <= set(DATA_DIRS)
+    assert "assets/icon.ico" in DATA_FILES
     assert "integrations" not in DATA_DIRS
     assert {"petcore/integrations", "integrations/hermes-pet-bridge"} <= set(DATA_DIRS)
     assert "petcore/builtin" in DATA_DIRS
@@ -67,11 +70,12 @@ def test_posix_manifest_carries_runtime_assets_without_windows_binaries():
     assert resource_problems(ROOT) == []
 
 
-def test_bundle_gate_names_missing_bridge_and_license(tmp_path):
+def test_bundle_gate_names_missing_bridge_license_and_meme_metadata(tmp_path):
     from petcore.platform.bundle import resource_problems
     problems = resource_problems(tmp_path)
     assert any("petcore/integrations/dsh-pet-bridge/index.js" in p for p in problems)
     assert any("LICENSE" in p for p in problems)
+    assert any("petcore/assets/big_blue_fat_fish/meme-manifest.json" in p for p in problems)
 
 
 def test_build_host_gate_refuses_incompatible_runtime():

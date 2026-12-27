@@ -65,7 +65,7 @@ arm 与「cancel 真取消活跃会话」原子绑定（edge_probe.py:283-287）
 - `pet/sprite_collision.py`（+18/-3）：`add_static_member(..., vx=, vy=)`
   存 `_static_member_velocity` 并打脏 `_static_dirty`；`_static_member_state`
   读存储值；
-- `pet/island_bridge.py`（+132/-11）：岛速估计移植到 `update_geometry`
+- `pet/island/bridge.py`（+132/-11）：岛速估计移植到 `update_geometry`
   汇聚点，五条守卫逐条保留（几何动画 `_geo_to` 期间清零不采样——旧注释
   记载的「展开动画 2600px/s 凭空拍飞鱼」教训；尺寸变化重置采样点；
   dt<0.01s 跳过；瞬移守卫；仅拖拽钳 `_MAX_ISLAND_SPEED=1500`）；`_applied`

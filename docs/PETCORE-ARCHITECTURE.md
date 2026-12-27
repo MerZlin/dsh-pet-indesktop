@@ -146,7 +146,7 @@ feature 包的生命周期是 `discover → validate → enable → start`，`st
 - **全局快捷键**：`petcore/platform/hotkey_spec.py` 纯文本解析；`hotkeys.py` 用 Windows `RegisterHotKey` + `WM_HOTKEY`，只绑定 `toggle_pet`；设置 →「显示/隐藏快捷键」实时重注册，注册失败日志告警不假装成功。
 - **开机自启**：`autostart.command_text()` 区分源码（`pythonw -m petcore`）与 `sys.frozen`（直接 exe）；CLI `petcore autostart on|off|status`。
 - **多实例**：`petcore --instance NAME` 使用独立数据根 `dsh-pet-core-<NAME>` 与独立 lock；每个实例一只宠。单进程多宠由 P2 的 `PetManager` 补齐（见 §13）。
-- **打包入口**：`packaging/petcore_entry.py` + `scripts/build_petcore.ps1`（PyInstaller onedir，默认输出 `dist-petcore/`，排除 `pet`）+ `packaging/petcore.iss`（Inno Setup）。P2 已在 `.venv` 安装 PyInstaller 6.22.3、在 `tools/InnoSetup` 便携安装 Inno Setup 6.7.3，并实际构建 onedir 与安装包。
+- **打包入口**：`packaging/petcore_entry.py` + `scripts/build_petcore.ps1`（PyInstaller onedir，默认输出 `dist-petcore/`，排除 `pet`）+ `packaging/petcore/petcore.iss`（Inno Setup）。P2 已在 `.venv` 安装 PyInstaller 6.22.3、在 `tools/InnoSetup` 便携安装 Inno Setup 6.7.3，并实际构建 onedir 与安装包。
 - **首跑供给**：`petcore/media/provision.py` 调用 `petcore.media.codecs.frameseq_provision.provision_once`（WebM→WebP、世代退役/GC）；`run()` 启动后 daemon 线程跑一轮（60s 起手上限、1 个迁移配额）；CLI `petcore provision <character>` 可同步跑。
 
 ## 12. P1-D 角色包导入
@@ -205,9 +205,9 @@ feature 包的生命周期是 `discover → validate → enable → start`，`st
   逐包授权」。`loader.load_mods()` 的判定是「在用户 mods 目录 + (`allow_feature_mods`
   或 `.trusted`)」；`ui/app.py::attach_window()` 只认 `mod.enabled`，不再自己复读全局
   开关，否则随安装包投放的扩展永远激活不了。
-- **安装器**：`packaging/petcore.iss` 的 9 个随附扩展是 `[Tasks]`（全部 `Flags: unchecked`）；源文件来自
+- **安装器**：`packaging/petcore/petcore.iss` 的 9 个随附扩展是 `[Tasks]`（全部 `Flags: unchecked`）；源文件来自
   `examples/petcore-mods/`，目标 `{app}\mods\<id>`（安装目录，卸载随应用删除），另投放
-  `packaging/trust_marker.txt`（重命名为 `.trusted`）。不勾选不写盘。
+  `packaging/petcore/trust_marker.txt`（重命名为 `.trusted`）。不勾选不写盘。
 - **朝向**：素材原生朝左，`_mirrored()` 只在 `facing == "right"` 时镜像；
   `PetState.facing` 默认 `left`。
 - **碰边**：`MotionController._tick_throw()` 维护「左/右/下/上」四向接触元组，接触沿

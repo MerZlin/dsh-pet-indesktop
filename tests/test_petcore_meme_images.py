@@ -27,6 +27,25 @@ def test_default_directory_matches_the_easter_egg_default() -> None:
     assert meme_images.directory("") == paths.legacy_asset_root() / "big_blue_fat_fish"
 
 
+def test_default_catalog_keeps_captions_out_of_shared_assets(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(paths, "repo_root", lambda: tmp_path)
+    bundled = meme_images.directory("")
+    private = tmp_path / "petcore" / "assets" / bundled.name
+    custom = tmp_path / "custom" / bundled.name
+    for folder in (bundled, private, custom):
+        folder.mkdir(parents=True)
+    _touch(bundled, "fish.png")
+    _touch(custom, "fish.png")
+    _manifest(private, [{"file": "fish.png", "caption": "内置描述", "keywords": ["鱼"]}])
+    _manifest(custom, [{"file": "fish.png", "caption": "用户描述"}])
+
+    item = meme_images.catalog(bundled).items[0]
+    assert item.path == bundled / "fish.png"
+    assert (item.caption, item.keywords) == ("内置描述", ("鱼",))
+    assert not (bundled / meme_images.MANIFEST_NAME).exists()
+    assert meme_images.catalog(custom).items[0].caption == "用户描述"
+
+
 def test_directory_keeps_a_user_configured_path(tmp_path: Path) -> None:
     target = tmp_path / "my memes"
     target.mkdir()

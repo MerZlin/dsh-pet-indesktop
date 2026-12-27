@@ -97,6 +97,10 @@ function Sign-Artifact([string]$Path) {
     Write-Host "signed: $Path ($($cert.Subject))"
 }
 
+Write-Host "== verify presentmon (source) =="
+& $python -m scripts.verify_petcore_presentmon $root
+if ($LASTEXITCODE -ne 0) { throw "source PresentMon failed verification" }
+
 $stagedAssets = Join-Path $workRoot ("assets-" + [Guid]::NewGuid().ToString("N"))
 & $python -m scripts.prepare_petcore_assets $stagedAssets
 if ($LASTEXITCODE -ne 0) { throw "Cannot prepare petcore animation assets" }
@@ -152,7 +156,7 @@ $pyiArgs = @(
     # 否则 rapidocr 会走「模型路径为空就下载」的分支。
     "--add-data", "$root/resources/rapidocr_models;resources/rapidocr_models",
     # 游戏帧率探针（灵动岛 fps 段）：PresentMon 二进制随包分发，运行时不查 PATH。
-    # 构建前必须过 verify_presentmon.py 的文件名/SHA256/x86-64 三道门。
+    # 构建前必须过 verify_petcore_presentmon.py 的文件名/SHA256/x86-64 三道门。
     "--add-data", "$root/resources/presentmon;resources/presentmon",
     "--collect-submodules", "rapidocr",
     # 内置网页 AI（tool.ai-browser 的 chat_view）：PyInstaller 6.22 没有
@@ -193,13 +197,6 @@ if (Test-Path $builtin) {
     $pyiArgs = @($pyiArgs[0], $pyiArgs[1], "--add-data", "$builtin;petcore/builtin") + $pyiArgs[2..($pyiArgs.Count - 1)]
 }
 
-Write-Host "== verify presentmon (source, before packaging) =="
-# 先验源文件：缺件/换版时不该先跑一遍完整打包（onedir + Qt + OCR 模型要几分钟）。
-& $python scripts/verify_presentmon.py --path resources/presentmon/PresentMon-2.6.0-x64.exe
-if ($LASTEXITCODE -ne 0) {
-    throw "bundled PresentMon failed verification (name/sha256/machine)"
-}
-
 Write-Host "== PyInstaller =="
 & $python @pyiArgs
 if ($LASTEXITCODE -ne 0) {
@@ -224,19 +221,12 @@ foreach ($file in @("index.js", "channel.js", "package.json", "cordis.patch.yml"
     }
 }
 
+Write-Host "== verify presentmon (packaged) =="
+& $python -m scripts.verify_petcore_presentmon $internal
+if ($LASTEXITCODE -ne 0) { throw "packaged PresentMon failed verification" }
+
 # Smart App Control/SmartScreen 会拦截未签名的新构建：先签名再冒烟。
 Sign-Artifact $exe
-
-Write-Host "== verify presentmon (packaged) =="
-$builtPresentMon = Join-Path $distRoot "dsh-pet-core/_internal/resources/presentmon/PresentMon-2.6.0-x64.exe"
-if (Test-Path $builtPresentMon) {
-    & $python scripts/verify_presentmon.py --path $builtPresentMon
-    if ($LASTEXITCODE -ne 0) {
-        throw "packaged PresentMon failed verification"
-    }
-} else {
-    Write-Host "warn: packaged PresentMon not found at $builtPresentMon (onedir layout may differ)"
-}
 
 Write-Host "== smoke --check --strict =="
 $checkOut = Join-Path $distRoot "check.json"
@@ -341,7 +331,7 @@ Path(sys.argv[2]).write_text(json.dumps(index, sort_keys=True), encoding='utf-8'
     } else {
         Write-Host "== Inno Setup =="
     }
-    & $iscc @isccArgs "packaging/petcore.iss"
+    & $iscc @isccArgs "packaging/petcore/petcore.iss"
     if ($LASTEXITCODE -ne 0) {
         throw "Inno Setup failed with exit code $LASTEXITCODE"
     }

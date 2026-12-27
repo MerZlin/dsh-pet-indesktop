@@ -287,9 +287,12 @@ def test_discard_from_the_save_button_also_closes(tmp_path, app, monkeypatch):
 
 
 def test_x_close_offers_the_same_discard_exit(tmp_path, app, monkeypatch):
-    """WM_CLOSE（点 X）与 Esc 同契约：冲突时同样给出口，选放弃同样只关一次窗。
+    """程序化关窗（``close()``：退出收尾的 ``closeAllWindows`` 走同一条）与 Esc 同契约：
+    冲突时同样给出口，选放弃同样只关一次窗。
 
-    实机 §4 第 5 步就是这条：X 一样走不起来（旧实现 `closeEvent` ignore，窗口卡死）。
+    实机 §4 第 5 步就是这条：旧实现里 ``closeEvent`` ignore ⇒ 窗口卡死。
+    **右上角 X（窗口系统的 spontaneous 关闭）自 2026-11-30 起是不保存那条路**，见
+    ``tests/test_settings_close_x_discards.py``；本例只钉程序化关闭这条路径的语义。
     """
     from PySide6.QtWidgets import QDialog
 
@@ -306,7 +309,7 @@ def test_x_close_offers_the_same_discard_exit(tmp_path, app, monkeypatch):
         dialog.scale_combo.setCurrentIndex(dialog.scale_combo.findData(1.0))
         _rebuild_pet(tmp_path)
 
-        dialog.close()                       # 等价于窗口管理器发 WM_CLOSE（点 X）
+        dialog.close()                       # 程序化关闭（closeAllWindows 同一条路）
         app.processEvents()
 
         assert len(seen) == 1, "X 也必须给「继续编辑 / 放弃未保存的改动并关闭」"
@@ -632,11 +635,12 @@ def test_only_a_real_write_failure_is_described_as_a_disk_failure(app, kind):
 
 # ------------------------------------------------------------ 6. finalize 纪律
 def test_normal_close_writes_once_and_does_not_rewrite_on_reject(tmp_path, app, monkeypatch):
-    """正常关窗（X）只走一遍 ``_write_config``。
+    """正常关窗（程序化 ``close()``）只走一遍 ``_write_config``。
 
     旧实现里 ``closeEvent`` 在保存成功后调 ``super().closeEvent()``，Qt 内部再转一次
-    ``reject()`` → 又一次整表写回：一次点 X 写两遍。``_close_decided`` 记下"这次关闭
-    已经做过决定"，重入只关窗（也就不会再弹第二个框）。
+    ``reject()`` → 又一次整表写回：一次关窗写两遍。``_close_decided`` 记下"这次关闭
+    已经做过决定"，重入只关窗（也就不会再弹第二个框）。右上角 X 自 2026-11-30 起走
+    不保存那条路（``tests/test_settings_close_x_discards.py``）。
     """
     _main_config(tmp_path)
     _profile_exists(tmp_path, {"scale": 0.8})
@@ -719,7 +723,7 @@ def test_discard_in_the_settings_process_releases_the_lock_for_the_next_open(
 #: 上面那些用例都用**新建**的 Config 构造路由、且 ``standalone=True``，所以关窗之后没有
 #: 任何人还持有那份路由——草稿跟着对象一起消失，缺口因此躲过了 27 项用例。产品真实支持的
 #: 进程内 fallback（``settings_process_isolation=False``，或 ``startDetached`` 失败回退）不是
-#: 这样：``app.py:1369``/``:3740`` 把 ``SlotRoutedConfig`` 直接挂在 ``PetInstance`` 上，
+#: 这样：legacy ``app.py`` 把 ``SlotRoutedConfig`` 直接挂在 ``PetInstance`` 上，
 #: 而设置窗拿到的是它自己那份**表单视图**（``SlotRoutedConfig.new_form_view``，同一 ``_instance``
 #: / ``_main``，草稿与编辑基线各自一份）：关窗只是关窗，草稿还活在这份视图里，下一次
 #: **无关**保存（例如宠物菜单里改播放速度）会把它一起 flush 落盘。

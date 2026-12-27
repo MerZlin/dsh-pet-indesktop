@@ -233,6 +233,12 @@ def _gc_census() -> dict:
     live_readers = 0
     retired = 0
     listed_frames = 0
+    gc_was_enabled = gc.isenabled()
+    if gc_was_enabled:
+        # 这段普查会分配大量临时字符串；自动 GC 若在这里触发，会把别的线程创建的
+        # WinRT/COM 包装器的析构拉进当前线程释放（RPC_E_WRONG_THREAD 0x8001010e，
+        # 2026-12-21 shard 3 实测）。普查只读快照，不需要在遍历中途回收。
+        gc.disable()
     try:
         for obj in gc.get_objects():
             try:
@@ -307,6 +313,9 @@ def _gc_census() -> dict:
         data['qwidget_n'] = class_hist.get('QWidget', 0)
     except Exception:
         pass
+    finally:
+        if gc_was_enabled:
+            gc.enable()
     data['qimage_n'] = n_img
     data['qimage_mb'] = round(img_bytes / 1048576.0, 2)
     data['qpixmap_n'] = n_pix

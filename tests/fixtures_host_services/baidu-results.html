@@ -1,0 +1,39 @@
+<!doctype html>
+<!--
+  受控本地 HTML：百度网页结果页的**形状**夹具（W11-WEBBRIDGE，2026-11-16）。
+
+  为什么不是一份真实抓下来的百度结果页：
+  1. 真实页面是第三方的产物，把它随仓库分发既没有授权、也把对方的页面内容带进了我们的
+     发行物；
+  2. 真实页面的节点形状**会变**。把某一版真实页面钉成夹具，改版之后要么夹具红了（说明
+     夹具过期，不是产品坏了），要么有人为了让夹具继续绿去改判据——两种结果都比没有夹具
+     更糟；
+  3. 抓一份真实页面需要真实出网，还可能被人机验证挡住；那不是可复现的 CI 输入。
+  所以这里钉的是**解析器与页面之间的契约**（`pet/chat/web_search.py::RESULT_MARKERS`
+  与 `parse_baidu_html` 真正读的三样东西：结果容器、容器里的 `mu="…"`、`<h3>`）。
+  真实页面是否仍然长成这样，只能由真实出网的那条验收（E3）回答，本夹具不冒充它。
+-->
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>测试查询_百度搜索</title>
+</head>
+<body>
+<div id="container">
+  <div class="result c-container xpath-log" id="1" mu="https://www.example.com/docs/widget">
+    <h3 class="t"><a href="https://www.baidu.com/link?url=aaaa">小组件文档：<em>快速开始</em></a></h3>
+    <div class="c-abstract"><span>小组件的安装与配置说明，包含最小示例。</span></div>
+  </div>
+  <div class="result c-container xpath-log" id="2" mu="https://www.example.org/release/notes">
+    <h3 class="t"><a href="https://www.baidu.com/link?url=bbbb">发布说明 4.5</a></h3>
+    <div class="c-abstract"><span>本轮新增的能力清单与已知问题。</span></div>
+  </div>
+  <div class="result-op c-container" id="3" mu="https://www.baidu.com/s?wd=test">
+    <h3 class="t"><a href="#">百度站内结果，应被剔掉</a></h3>
+  </div>
+  <div class="result-op c-container" id="4" mu="http://nourl.example.invalid/x">
+    <h3 class="t"><a href="#">没有地址的结果，应被剔掉</a></h3>
+  </div>
+</div>
+</body>
+</html>

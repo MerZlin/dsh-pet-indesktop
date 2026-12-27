@@ -70,7 +70,7 @@ def test_settings_instance_id_parsing():
 
 
 class _AutoCloseDialog(QDialog):
-    """假对话框：show() 后立刻让事件循环退出（避免测试真阻塞）。"""
+    """假对话框：show() 后由 finished 走产品的设置循环退出路径。"""
 
     captured: dict = {}
 
@@ -86,9 +86,7 @@ class _AutoCloseDialog(QDialog):
 
     def show(self) -> None:  # noqa: N802 - Qt API
         super().show()
-        app = QApplication.instance()
-        if app is not None:
-            QTimer.singleShot(0, app.quit)
+        QTimer.singleShot(0, self, self.reject)
 
 
 def test_exec_settings_builds_standalone_dialog(tmp_path, monkeypatch):
@@ -116,6 +114,24 @@ def test_exec_settings_builds_standalone_dialog(tmp_path, monkeypatch):
     assert _AutoCloseDialog.captured["include_ai"] is True
     # 锁文件用完即释放（QLockFile 解锁会删文件），主进程据此判定设置页已关闭
     assert not (config.dir / "settings.lock").exists()
+
+    from PySide6.QtCore import QCoreApplication, QEvent, QObject
+
+    class QuitProbe(QObject):
+        def eventFilter(self, watched, event):
+            if event.type() == QEvent.Type.Quit:
+                queued_quits.append(event.type())
+                return True
+            return False
+
+    queued_quits = []
+    probe = QuitProbe()
+    app.installEventFilter(probe)
+    try:
+        QCoreApplication.sendPostedEvents(app, QEvent.Type.Quit)
+    finally:
+        app.removeEventFilter(probe)
+    assert not queued_quits, "独立设置入口测试留下的 Quit 会停止下一例的 Qt 事件循环"
 
 
 def test_exec_settings_exits_when_another_settings_process_holds_lock(tmp_path, monkeypatch):
@@ -190,26 +206,26 @@ def test_packaging_entries_route_settings_before_importing_app():
 def test_standalone_save_merges_external_disk_change(tmp_path):
     """主进程中途改盘 → 设置页保存不覆盖该键（standalone 保存前 reload）。
 
-    用设置页不暴露的 pnpm_bin 做探针：没有 reload 的话内存里的旧空值会把
-    外部改动写回覆盖掉（回归点）。
+    用设置页不暴露的 idle_low_fps_threshold 做探针：没有 reload 的话内存里的旧值
+    会把外部改动写回覆盖掉（回归点）。
     """
     from pet.modern_settings_dialog import ModernSettingsDialog
 
     _qapp()
     config = Config(base=tmp_path)
-    assert config.get("pnpm_bin") == ""
+    assert config.get("idle_low_fps_threshold") == 30.0
     dialog = ModernSettingsDialog(config, include_ai=False, standalone=True)
     try:
         external = Config(base=tmp_path)
-        external.set("pnpm_bin", "C:/tools/pnpm.cmd")
+        external.set("idle_low_fps_threshold", 12.0)
         assert external.save()
         assert dialog._write_config()
         # #271：空身份会话按 slot0 分流，写盘走路由视图**另建的**主配置对象，
         # 传入的那份对象内存不更新——读回必须先重读磁盘。
         config.reload()
-        assert config.get("pnpm_bin") == "C:/tools/pnpm.cmd"
+        assert config.get("idle_low_fps_threshold") == 12.0
         on_disk = json.loads(Path(config.path).read_text(encoding="utf-8"))
-        assert on_disk["pnpm_bin"] == "C:/tools/pnpm.cmd"
+        assert on_disk["idle_low_fps_threshold"] == 12.0
     finally:
         dialog.deleteLater()
 
@@ -266,14 +282,14 @@ def test_config_watcher_reloads_and_applies_external_change(tmp_path):
     try:
         shell._apply_external_config_change = lambda: applied.append(1)
         external = Config(base=tmp_path)
-        external.set("pnpm_bin", "C:/tools/pnpm.cmd")
+        external.set("idle_low_fps_threshold", 12.0)
         assert external.save()
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline and not applied:
             app.processEvents()
             time.sleep(0.02)
         assert applied, "外部写盘后 watcher 未触发应用链"
-        assert shell.config.get("pnpm_bin") == "C:/tools/pnpm.cmd"
+        assert shell.config.get("idle_low_fps_threshold") == 12.0
     finally:
         shell._teardown_config_watcher()
 

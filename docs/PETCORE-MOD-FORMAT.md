@@ -325,7 +325,8 @@ register_search_terms(row, "每日一句", "今日台词", "连说")
 ### 8.2 AI 表情包清单与图片消息（2026-11-03）
 
 `ai.chat` 的表情包目录跟随 `easter_egg_image_dir`（空 = `assets/big_blue_fat_fish`），
-与彩蛋菜单同口径；用户换目录后自动用新目录。目录里可放 `meme-manifest.json`：
+与彩蛋菜单同口径。内置图片沿用共享目录，内置的 `meme-manifest.json` 单独存放在
+`petcore/assets/big_blue_fat_fish/`，只随 5.0 分发。用户换目录后，读取新图片目录里的同名清单。
 
 ```json
 {"version": 1, "items": [
@@ -853,5 +854,5 @@ worker 只依赖这些签名，不改契约；主模型改契约必须同批更�
 - `MemoryPort`（core）提供 `remember/recall/render_prompt/stats/clear/export`；
   `ai.chat` 在无端口时回退旧 JSONL。`WebhookPort.start(owner, port, path, token, handler)`
   只绑 `127.0.0.1`，空 token 拒绝启动，body ≤1MiB。
-- 新增 mod 的市场/安装：`packaging/petcore.iss` 的 `mod_qq` 默认不勾选，勾选才写
+- 新增 mod 的市场/安装：`packaging/petcore/petcore.iss` 的 `mod_qq` 默认不勾选，勾选才写
   `{app}\mods\im.qq` + `.trusted`；用户导入仍落数据目录 `mods/`。

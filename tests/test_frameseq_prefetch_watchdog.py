@@ -58,15 +58,17 @@ def _clip_with_clock(tmp_path, monkeypatch, count: int = 4):
 
 
 def _stub_request(clip, monkeypatch, sent: list):
-    """替换 ``_request`` 但保留真实去重口径（wanted/pending），只记录请求流水。
+    """替换 ``_request`` 但保留真实去重口径（inflight/pending），只记录请求流水。
 
-    直接挂 ``sent.append`` 会绕过 ``_wanted`` 记账，看门狗"重发"就无从区分。
+    直接挂 ``sent.append`` 会绕过 ``_inflight`` 记账，看门狗"重发"就无从区分。
+    在途口径是**窗口**（``PREFETCH_LOOKAHEAD`` 帧），不是单个帧号。
     """
 
     def fake_request(idx: int) -> None:
-        if idx >= len(clip._frames) or idx in clip._pending or idx == clip._wanted:
+        if (idx < 0 or idx >= len(clip._frames)
+                or idx in clip._pending or idx in clip._inflight):
             return
-        clip._wanted = idx
+        clip._inflight.add(idx)
         sent.append(idx)
 
     monkeypatch.setattr(clip, "_request", fake_request)
@@ -85,17 +87,18 @@ def test_watchdog_resends_request_and_warns_on_stall(tmp_path, monkeypatch, capl
     _stub_request(clip, monkeypatch, sent)  # worker 永不交付（保留真实去重口径）
     try:
         assert clip.start() is True
-        assert sent == [0]
+        # 前瞻窗口：起播一次铺开 PREFETCH_LOOKAHEAD 帧（步长 = 节流除数 1）
+        assert sent == [0, 1, 2]
         clip._pending.clear()
 
         clip._advance()                      # 帧 1 未到货：登记 awaiting + 催取
         assert clip._awaiting == 1
-        assert sent == [0, 1]
+        assert sent == [0, 1, 2, 3]          # 窗口前移到 1，补上 3
 
         clock.advance(0.4)
         clip._advance()                      # 未到阈值：静默且去重（不重发）
         assert "预取超时" not in caplog.text
-        assert sent == [0, 1]
+        assert sent == [0, 1, 2, 3]          # 窗口已满，零新请求
 
         clock.advance(0.2)                   # 累计 0.6s > 0.5s
         clip._advance()
@@ -104,7 +107,7 @@ def test_watchdog_resends_request_and_warns_on_stall(tmp_path, monkeypatch, capl
         assert d.name in caplog.text         # clip 目录名
         assert "frame=1" in caplog.text      # 帧号
         assert "wanted=" in caplog.text and "pending=" in caplog.text
-        assert sent == [0, 1, 1]             # 真的重发了
+        assert sent == [0, 1, 2, 3, 1]       # 真的重发了等待帧 1（窗口其余帧不重投）
         assert clip._stall_count == 1
         assert clip._awaiting == 1           # 仍在等同一帧（不跳帧）
     finally:

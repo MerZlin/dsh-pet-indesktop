@@ -1087,6 +1087,41 @@ else:
     _IMPORT_ERROR = None
 
 
+def _probe_meta(path: str, cache_key: str) -> tuple[int, float] | None:
+    """Only the decoder and the cache are touched here. Never hold a player on the worker."""
+    if imageio_ffmpeg is None or session_ending():
+        return None
+    try:
+        frames, seconds = imageio_ffmpeg.count_frames_and_secs(path)
+        result = (int(frames) if frames and frames > 0 else 0,
+                  float(seconds) if seconds and seconds > 0 else 0.0)
+        _META_CACHE[cache_key] = result
+        _save_meta_file_cache_entry(cache_key, *result)
+        return result
+    except Exception as exc:
+        logger.warning('webm 元数据读取失败 %s: %s', path, exc)
+        return None  # reader 仍能用码流信息补全。
+
+
+def _warm_meta(path: str, cache_key: str, receiver: weakref.ReferenceType[WebMClip]) -> None:
+    result = _probe_meta(path, cache_key)
+    if result is None or session_ending():
+        return
+
+    def deliver() -> None:
+        # 只能在 GUI 线程解引用。即使预热期间关窗，worker 也不会持有或析构 QObject。
+        clip = receiver()
+        if clip is not None and not clip._cleaned:
+            clip._apply_meta(*result)
+
+    app = QApplication.instance()
+    if app is not None:
+        try:
+            QTimer.singleShot(0, app, deliver)
+        except RuntimeError:
+            pass  # QApplication 已销毁，探测结果已写入缓存。
+
+
 class WebMClip(QObject):
     """与窗口层期望的媒体播放器接口兼容的 webm 播放器。
 
@@ -1526,6 +1561,15 @@ class WebMClip(QObject):
             self._proc_lock.release()
 
     # ------------------------------------------------------------ metadata
+    def _apply_meta(self, frames: int, seconds: float) -> None:
+        if frames > 0:
+            self._frame_count = frames
+        if seconds > 0:
+            self._duration = seconds
+        if frames > 0 and seconds > 0:
+            self._fps = frames / seconds
+            self._frame_count_exact = True
+
     def _ensure_meta(self, _from_warm: bool = False) -> None:
         if self._duration > 0 or imageio_ffmpeg is None:
             return
@@ -1537,57 +1581,33 @@ class WebMClip(QObject):
             cache_key = key
         cached = _META_CACHE.get(cache_key)
         if cached is not None:
-            self._frame_count, self._duration = cached
-            if self._frame_count > 0 and self._duration > 0:
-                self._fps = self._frame_count / self._duration
-                self._frame_count_exact = True  # 源自 count_frames_and_secs
+            self._apply_meta(*cached)
             return
         entry = _get_meta_file_cache().get(cache_key)
         if isinstance(entry, dict) and entry.get('frames') and entry.get('duration'):
-            self._frame_count = int(entry['frames'])
-            self._duration = float(entry['duration'])
-            if self._frame_count > 0 and self._duration > 0:
-                self._fps = self._frame_count / self._duration
-                self._frame_count_exact = True  # 源自 count_frames_and_secs
-            _META_CACHE[cache_key] = (self._frame_count, self._duration)
+            cached = int(entry['frames']), float(entry['duration'])
+            _META_CACHE[cache_key] = cached
+            self._apply_meta(*cached)
             return
-        try:
-            if session_ending():
-                return  # 会话结束：不跑 count_frames_and_secs 探测（保留默认值，不告警）
-            if not _from_warm and threading.current_thread() is threading.main_thread():
-                # GUI 线程绝不跑 ffprobe 子进程（实测定案：冷 meta 在 GUI 探测 =
-                # 使用中 100-250ms 成簇卡顿的元凶，冻结现场采样抓到现行）。
-                # 踢给后台预热（每 clip 只踢一次），本次先吃默认值——reader
-                # 会从码流 meta 补充；热身后下次 start 即中缓存。显式预热
-                # （warm_meta，含测试在主线程显式调用）不受此闸限制。
-                if not getattr(self, '_meta_bg_kicked', False):
-                    self._meta_bg_kicked = True
-                    threading.Thread(target=self._warm_meta_quiet,
+        if session_ending():
+            return
+        if not _from_warm and threading.current_thread() is threading.main_thread():
+            # GUI 不同步跑 ffmpeg。每个 clip 只安排一次，直到结果送达先用默认值。
+            if not getattr(self, '_meta_bg_kicked', False):
+                self._meta_bg_kicked = True
+                try:
+                    threading.Thread(target=_warm_meta, args=(key, cache_key, weakref.ref(self)),
                                      daemon=True, name='pet-warm-meta').start()
-                return
-            frames, secs = imageio_ffmpeg.count_frames_and_secs(key)
-            if frames and frames > 0:
-                self._frame_count = int(frames)
-            if secs and secs > 0:
-                self._duration = float(secs)
-            if self._frame_count > 0 and self._duration > 0:
-                self._fps = self._frame_count / self._duration
-                self._frame_count_exact = True
-            _META_CACHE[cache_key] = (self._frame_count, self._duration)
-            _save_meta_file_cache_entry(cache_key, self._frame_count, self._duration)
-        except Exception as exc:
-            logger.warning('webm 元数据读取失败 %s: %s', self.path, exc)
-            # 保留默认值，后续 reader 会尝试从 read_frames 的 meta 补充
+                except RuntimeError as exc:
+                    logger.warning('webm 元数据预热启动失败 %s: %s', self.path, exc)
+            return
+        result = _probe_meta(key, cache_key)
+        if result is not None:
+            self._apply_meta(*result)
 
     def warm_meta(self) -> None:
-        """预取元数据（可被线程池并行调用；测试在主线程显式调用也允许探测）。"""
+        """显式预热允许同步探测，供调用方在播放前准备元数据。"""
         self._ensure_meta(_from_warm=True)
-
-    def _warm_meta_quiet(self) -> None:
-        try:
-            self.warm_meta()
-        except Exception:
-            pass  # 后台预热失败不致命：reader 会从码流 meta 补充
 
     def _timer_interval(self) -> int:
         base = (

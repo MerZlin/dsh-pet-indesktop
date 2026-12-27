@@ -138,7 +138,7 @@
 - **安装器位置**：随附扩展落 `{app}\mods\<id>` + `.trusted`，`paths.install_mods_dir()`
   只在冻结包存在，loader 与 `ui/app.py` 的「用户 mod 根」都必须含它；用户导入仍落
   数据目录 `mods/`。随安装目录的包也可以在设置内卸载（只删包目录，个人数据保留）。
-- **安装向导目录页**：`packaging/petcore.iss` 必须 `DisableDirPage=no` 且
+- **安装向导目录页**：`packaging/petcore/petcore.iss` 必须 `DisableDirPage=no` 且
   `UsePreviousAppDir=yes`；每次打开向导都显示路径页，检测到同 `AppId` 已安装时
   预选上次安装目录（`InstallLocation`）。不许用 `auto` 把目录页藏掉。
 - **扩展管理**：左侧竖向导航（`#extensionsNav`）默认顺序为「扩展管理 → 基础扩展 → 加装扩展」
@@ -538,7 +538,7 @@
   会话**（提交前 core 落 user、完成后落 assistant），不得另建历史。
 - **气泡可点**：气泡里的文字/图片 QLabel 必须 `WA_TransparentForMouseEvents`，
   否则点击被标签吞掉，快速对话永远打不开。
-- **随附扩展任务**：`packaging/petcore.iss` 的 `mod_ocr` 与其他官方 feature 一样
+- **随附扩展任务**：`packaging/petcore/petcore.iss` 的 `mod_ocr` 与其他官方 feature 一样
   默认不勾选；勾选才把 `tool.ocr` 写到 `{app}\mods\tool.ocr` 并带 `.trusted`。
 - **思考/联网传输只在 core**：`thinking` / `reasoning_effort` 的 payload、思维链
   `reasoning_content` 解析（只走 `on_reasoning`，不拼正文）、联网检索轮与

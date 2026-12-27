@@ -45,7 +45,8 @@ settings.lock 单实例）里点「一键退出子肥鱼」无法跨进程删 sp
 拓扑输入有三个：
 
 1. ``DSH_PET_PARENT_TOPOLOGY``：**拉起本设置进程的那个主进程的运行中拓扑**
-   （值 ``overlay`` / ``legacy``，父进程在 ``AppShell._launch_settings_process``
+   （值 ``overlay`` / ``legacy``，父进程在
+   ``pet/services/settings_process.py::SettingsProcessAssembly._launch_settings_process``
    注入；见 :data:`ENV_PARENT_TOPOLOGY`）。它回答的是"我现在正在被谁编辑、那个
    进程在跑哪套渲染路径"，**优先于下面两条**——设置子进程必须按运行中的那个主进程
    分流，不能按磁盘上"下一次启动的配置"（用户勾了捕获模式但没重启时，盘上是
@@ -98,7 +99,9 @@ TOPOLOGY_LEGACY = "legacy"
 #: ``legacy``。与 ``PET_RENDER_TOPOLOGY`` 严格分开——后者是 dev 逃生门（开发者
 #: 声明"本进程要跑哪套渲染路径"），本条是主进程告诉子进程"我现在正跑着哪一套"，
 #: 记录事实而非选择，故在判定链里排在最前（见 :func:`is_overlay_topology`）。
-#: 写入点唯一：``AppShell._launch_settings_process`` 拉起设置子进程时注入。
+#: 写入点唯一：
+#: ``pet/services/settings_process.py::SettingsProcessAssembly._launch_settings_process``
+#: 拉起设置子进程时注入。
 ENV_PARENT_TOPOLOGY = "DSH_PET_PARENT_TOPOLOGY"
 
 #: T4：持久键 ``stream_capture_mode`` 也是拓扑输入（勾选 = 重启级切到 legacy

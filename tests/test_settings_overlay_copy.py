@@ -4,11 +4,14 @@
 三个缺口（证据：.scratch/windows-parity-20260926-a/audit-20260927-swarm/raw.txt）：
 
 - T1「省电模式」（``idle_low_fps_enabled``）：文案声称「动画按半帧率呈现
-  （24fps 素材 → 12fps 效果）」。overlay 下可见帧率由素材 clip 自持定时器驱动
-  （``frameseq_clip`` 按素材 fps），与该键无关；该键的实际作用只是关闭后台动画
-  预热（``app.py``：``prewarm_enabled=not idle_low_fps_enabled``）。legacy 的
-  PetWindow 确实是降帧（``window.py`` 的 ``_idle_reduction_active`` +
-  ``_sync_movie_throttle``），故文案按拓扑分流，legacy 原文案不动。
+  （24fps 素材 → 12fps 效果）」。**接线前** overlay 下可见帧率由素材 clip 自持
+  定时器驱动（``frameseq_clip`` 按素材 fps），与该键无关；该键的实际作用只是关闭
+  后台动画预热（``app.py``：``prewarm_enabled=not idle_low_fps_enabled``），故当时
+  按拓扑分流成「只停预热」的如实文案。**2026-10-30 CPU 专项接线**之后 overlay 也
+  真的降帧（``pet/overlay_idle_fps.py`` 把节流除数推给 clip），文案随之回正成
+  「半帧率 + 交互即恢复」（见 ``docs/PR-REPORT-CPU-IDLE-FPS-2026-10-30.md``）；
+  legacy 的 PetWindow 走 ``window.py`` 的 ``_idle_reduction_active`` +
+  ``_sync_movie_throttle``，原文案始终未动。
 - T2「直播捕获兼容」（``stream_capture_mode``）：文案曾声称 overlay 下「重启后
   生效」但 overlay 全仓无消费者（``overlay_window`` 恒 FramelessTool、无
   ``set_stream_capture_mode``）→ 当时改为置灰 + 如实说明。**T4 Phase A 复盘
@@ -25,6 +28,8 @@
 纪律：offscreen；同步直调，不 sleep；不 mock 产品对象。
 """
 from __future__ import annotations
+
+import sys
 
 import pytest
 
@@ -61,7 +66,7 @@ def _dialog(tmp_path, monkeypatch, *, topology: str = "overlay", instance_id: st
     import pet.modern_settings_dialog as settings_mod
     from pet.config import Config
 
-    monkeypatch.setattr(settings_mod.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
     monkeypatch.setenv("PET_RENDER_TOPOLOGY", topology)
     config = Config(base=tmp_path, instance_id=instance_id) if instance_id else Config(base=tmp_path)
@@ -107,11 +112,19 @@ def overlay_dialog(tmp_path, monkeypatch):
 
 
 def test_idle_low_fps_copy_matches_overlay_behaviour(overlay_dialog):
-    """overlay：只描述真实作用（停预热），不得再声称降低呈现帧率。"""
+    """overlay：开关现在真的降帧（2026-10-30 接线），文案必须如实描述降帧。
+
+    改写记录（`docs/PR-REPORT-CPU-IDLE-FPS-2026-10-30.md`）：
+    原文 = ``assert "半帧率" not in hint and "12fps" not in hint`` +
+    ``assert "帧率不受影响" in hint``——那两条守护的是**接线前的空开关**行为
+    （overlay 下只关预热）。接线后它们反过来把产品承诺锁成假话，故改成
+    「必须如实声称降帧 + 必须写清恢复条件」。
+    """
     hint = _hint(overlay_dialog, "idle_low_fps")
-    assert "预热" in hint
-    assert "半帧率" not in hint and "12fps" not in hint
-    assert "帧率不受影响" in hint
+    assert "预热" in hint                          # 冷却期预热仍被关掉（app.py 联动）
+    assert "半帧率" in hint and "12fps" in hint     # 真的降帧，必须如实写
+    assert "立即恢复" in hint                       # 交互即恢复：用户能预期
+    assert "帧率不受影响" not in hint
 
 
 def test_idle_low_fps_copy_keeps_legacy_frame_reduction(tmp_path, monkeypatch):

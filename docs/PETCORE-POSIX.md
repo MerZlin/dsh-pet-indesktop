@@ -20,6 +20,9 @@ arm64 包与未覆盖项见 [专项报告](PR-REPORT-PETCORE-MACOS-2026-11-08.md
 不可用，入口仍可请求授权。非 Windows 手动穿透是**整窗穿透**，从托盘或恢复窗口关闭；
 没有 Windows 的左键转发与右键保留语义。
 
+POSIX 与 Windows 共用 `petcore/platform/bundle.py` 的公共素材清单。仅收集 `assets/` 下的
+`big_blue_fat_fish`、`characters`、`chat`、`sounds` 和 `icon.ico`，保留相对路径。旧版助手的 `assets/skills` 不进入构建输入。
+
 冻结 POSIX 包的角色资源保持只读，用户拥有写权限也不会触发包内帧序列生成。
 随包已有的合法帧序列照常读取；`frameseq=auto` 缺少帧序列时使用 WebM。用户数据目录
 中的外部角色包保留原有供给能力。需要随包分发的帧序列应在构建期准备并校验档位。

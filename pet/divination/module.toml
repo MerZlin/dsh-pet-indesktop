@@ -1,0 +1,28 @@
+# 抽签模块自带声明（4.5.0 B-2 注册机制雏形）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的静态清单并存——两处同 id 必须逐字段一致。
+schema_version = 1
+
+[module]
+id = "divination"
+name = "抽签"
+desc = "每天抽一支签，可以念出来，也可以每天提醒一次。"
+category = "生活"
+batch = 1
+entry = "pet.divination"
+
+search_aliases = ["抽签", "每日一签", "求签", "运势", "divination", "fortune"]
+requires = []
+# 「念出来」经共用音频通道：网络与合成都在 voice 模块，抽签自己不计联网。
+optional_deps = ["voice"]
+menu_action_ids = ["divination_draw"]
+config_keys = [
+    "divination_enabled",
+    "divination_speak",
+    "divination_hint",
+    "divination_state",
+]
+needs_network = false
+needs_paid = false
+needs_external_process = false
+entry_names = ["「抽支签」"]

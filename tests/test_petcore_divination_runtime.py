@@ -28,11 +28,13 @@ def setup(tmp_path, monkeypatch):
     r = m.DivinationRuntime(h.context, now=lambda: now[0])
     r.start()
     yield h, r, now, m
+    cards = tuple(r.cards.values())
     r.stop()
     if r._prewarm_thread:
         r._prewarm_thread.join(10)
         assert not r._prewarm_thread.is_alive()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    for card in cards:
+        QCoreApplication.sendPostedEvents(card, QEvent.Type.DeferredDelete)
     h.close()
 
 
@@ -52,8 +54,9 @@ def test_shared_today_target_binding_duplicate_click_and_cards(setup):
     assert r.store().state == state
     for _ in range(30):
         r.show_card(0, state)
-        r.cards[0].close()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        card = r.cards[0]
+        card.close()
+        QCoreApplication.sendPostedEvents(card, QEvent.Type.DeferredDelete)
     assert 0 not in r.cards
 
 

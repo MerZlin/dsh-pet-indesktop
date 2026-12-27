@@ -1,0 +1,47 @@
+# 音乐模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# 菜单是 9 个注册动作；`music`「音乐」子菜单容器只是布局节点、不在注册表
+# SPECS 里，所以不登记为 menu_action_id。needs_external_process 是拉起
+# 外部播放器（pet/music/shared.py）。
+schema_version = 1
+
+[module]
+id = "music"
+name = "音乐"
+desc = "跟着音乐唱歌、显示同步歌词，并能联动常见播放器。"
+category = "声音"
+batch = 2
+entry = "pet.music"
+
+search_aliases = ["音乐", "唱歌", "歌词", "播放器", "foobar", "music", "lyrics"]
+requires = []
+optional_deps = []
+menu_action_ids = [
+    "music_pause",
+    "music_next",
+    "music_prev",
+    "music_quit",
+    "music_lyric_align",
+    "music_open_netease",
+    "music_open_qqmusic",
+    "music_open_kugou",
+    "music_open_soda",
+]
+config_keys = [
+    "music_sing_enabled",
+    "music_sing_grace_seconds",
+    "music_lyric_enabled",
+    "music_lyric_lead_seconds",
+    "music_lyric_cache_limit",
+    "music_browser_media_enabled",
+    "foobar_lyrics_enabled",
+    "foobar_title_format",
+    "music_player_paths",
+]
+needs_network = true
+needs_paid = false
+needs_external_process = true
+entry_names = ["「音乐」子菜单（唱歌/歌词/播放器）"]

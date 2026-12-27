@@ -201,15 +201,23 @@ Linux 性能使用进程组口径，Mac 的 CPU 只统计应用主进程、子�
 
 ## 候选构建
 
-Windows 两套程序分别构建。先按[打包说明](ONEDIR_PACKAGING.md)准备环境，激活构建虚拟环境后在仓库根执行。
+Windows 两套程序分别构建，可只选其中一条。在仓库根激活已安装依赖与 PyInstaller 的虚拟环境。
+PetCore 可单独从 WebM 生成所需帧序列，无需安装旧版引擎。构建 4.5 前还要按[打包说明](ONEDIR_PACKAGING.md)备齐帧缓存、Rust 工具链和 Harness 源码。
 
 ```powershell
+# PetCore 5.0
 pwsh -NoProfile -File scripts/build_petcore.ps1 -Clean
+
+# 4.5。将环境变量指向自己的 Harness 源码目录，空技能目录只适用于无内置技能的测试包。
+$env:PET_HARNESS_SOURCE = (Resolve-Path ../harness).Path
+if (-not (Test-Path -LiteralPath assets/skills)) { New-Item -ItemType Directory -Path assets/skills }
 pwsh -NoProfile -File scripts/build_onedir.ps1 -Variant webm-chat
 ```
 
 - PetCore 输出 `dist-petcore/dsh-pet-core/dsh-pet-core.exe`，工作目录、spec 和 `check.json` 留在 `dist-petcore/` 下。传 `-PythonPath` 可指定独立构建环境，`-OutputRoot` 可另选候选目录。只需要 38 段无损帧序列，另 68 段使用 WebM。
 - 旧版输出 `dist-onedir/dsh-pet-standalone-webm-chat/dsh-pet-standalone-webm-chat.exe`。打包前关闭同名旧版进程，备齐全部 106 段帧序列并通过 `python scripts/check_frameseq_bundle.py`。
+- 构建机的 `assets/skills` 只由旧版助手使用。PetCore 只从公共素材根取角色、聊天图片、彩蛋图、声音和 `icon.ico`，专属资源在 `petcore/assets`。4.5 的源清单跳过 `dist-petcore/`。如指定其他输出目录，建议放在仓库外。
+- 裁剪 Windows 目录包的源码树时，5.0 需要 `petcore/`、`assets/`、`resources/`、`integrations/hermes-pet-bridge/`、根目录的许可文件与 `requirements.txt`。同时保留 `packaging/petcore_entry.py`、`packaging/petcore-webp.txt`，以及 `scripts/` 下的 `build_petcore.ps1`、`prepare_petcore_assets.py`、`check_frameseq_bundle.py`、`verify_petcore_presentmon.py`、`verify_presentmon.py`。安装器另需 Inno Setup 和对应资源。
 - 两套 DSH 插件随各自包分发。只有在设置里主动安装时才会修改用户的 DSH profile。两者仍使用同一个 DSH 插件标识，切换插件后需重启 DSH。详见[通道协议](INTEROP-ARCHITECTURE.md)。
 - 本轮实测范围见[隔离验证报告](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。
 

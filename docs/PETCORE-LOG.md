@@ -8219,3 +8219,42 @@ Windows 上 `python -m pytest -q` 互动相关 96 passed，分批全仓 12212 pa
 - #471 在 Ubuntu 上出现 WebM 播放对象已创建、窗口仍无首帧的失败。测试改为在 Qt 事件循环中等待首帧或错误，并确认 WebM 选取与有效的 QImage、QPixmap，退出时清理窗口。
 - Windows 真解码 12 次均拿到首帧，PySide6 6.11.3 运行窗口、媒体入口和 GIF 相关测试 10 项通过。未在本机复现 Ubuntu 的超时，未改应用或打包代码。
 - 逐文件增删、命令、时序数据和本机全仓结果见[独立构建报告第九节](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。远端结果以本提交的 PR Test Gate 为准。
+
+## L252 同步 4.5 与两套构建输入（2026-12-27）
+
+- #463 已进入主分支。#471 以 `28d4dc2f` 为基线，三个冲突文件均保留 4.5 的实现。移除旧基线的兼容改动，`pet/`、`integrations/`、`scripts/build_onedir.ps1` 和 `scripts/ci_shards.py` 与主分支一致。
+- 4.5 生成源码清单时忽略 `dist-petcore/`。5.0 在 Windows 和 POSIX 只收集约定的公共素材，跳过助手技能和本机私有文件。帧序列测试不再依赖旧版的辅助文件。两套桥接和 Python 测试分进程执行。
+- 旧版清单中混入的 469 个生成文件已归零。真实 4.5 目录包的 PYZ 含 636 个旧版模块、0 个 PetCore 模块。命令和范围见[构建指南](PETCORE-GUIDE.md#候选构建)与[独立构建报告第十节](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。
+
+## L253 WebM 冷启动预热的线程归属（2026-12-27）
+
+- 在不含旧程序、旧桥和预生成帧的目录中，全套运行至 91% 时挂起。原生栈显示 GUI 线程等待 Qt 的连接锁，预热线程在销毁 QObject 时等待 Python 锁。
+- `WebMClip` 后台探测只持路径、缓存键和弱引用。探测结束后向应用事件队列投递，由 GUI 线程检查播放器是否仍在使用，再更新帧数与时长。已清理的对象不接收结果，缓存可供下一个播放器复用。
+- 三个真实进程分别覆盖释放、关闭后保留和继续播放。冷缓存套件 `3762 passed, 4 skipped`，12 次真解码均在 GUI 线程写入元数据。数据与边界见[独立构建报告第十节](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。
+
+## L254 从 PetCore 读取 Windows 打包校验值（2026-12-27）
+
+- 在去掉 `pet/` 的导出树中，旧校验命令在完成 38 组转帧后报 `ModuleNotFoundError`。现在由 `scripts.verify_petcore_presentmon` 读取 `petcore.platform.fps` 的文件名、目录与 SHA256，复用 `scripts.verify_presentmon.inspect` 的只读校验。
+- 转帧之前验证源文件，签名之前验证目录包。缺件直接中止。无旧程序、无站点包的子进程对真实文件通过，对缺失和截断的副本失败。详见[打包说明](ONEDIR_PACKAGING.md)与[独立构建报告](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。
+
+## L255 只派发测试对象自己的 Qt 事件（2026-12-27）
+
+- 4.5 的全仓守卫发现 4 个 PetCore 测试文件含 8 处全局事件派发。抽签、待办、纪念品窗口只处理相应对象的延迟销毁，定时器测试只处理调度桥的排队调用。
+- 保留原守卫及断言，补查纪念品会话和按钮均已销毁。守卫 3 项、相关测试 98 项通过。命令见[独立构建报告](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。
+
+## L256 旧版独立收集与两套示例校验（2026-12-27）
+
+- 用 4.5 的 2,753 个路径从 #471 暂存区导出旧版，收集时报 `No module named 'tests.petcore_pytest'`。旧版单独导出不再导入 5.0 的测试夹具。共仓时继续阻断测试里的真实语音请求。独立导出可收集 24,000 项，原有应用源码不变。
+- 4.5 的配置键测试把 `ai.agent/mod.json` 当作旧版配置。保留所有 JSON、链接及推送检查，旧版配置校验只处理自己的示例，5.0 通过 `load_manifest` 检查所有 13 份示例清单及其入口。两组示例测试从 1 失败、52 通过到 53 通过。
+- 对齐前后的逐文件对照及本机验证见[独立构建报告第十节](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。
+
+## L257 内置表情说明归 PetCore 所有（2026-12-27）
+
+- 分别在共仓和去掉 5.0 的源码树中构建 4.5，再逐文件核对。共仓打包多出 `assets/big_blue_fat_fish/meme-manifest.json`。该文件的内容只供 5.0 使用，移至 `petcore/assets/big_blue_fat_fish/`，图片仍由双方共享。
+- 默认图集从 5.0 目录读取清单，自定义目录继续读取自己的清单。用户的侧边覆盖仍然优先。补齐缺件检查和同名目录回归，两个测试先失败，再通过 129 项专项。24 张图的名称、说明、标签与关键词摘要一致。
+- 资源对照、测量和重新构建结果见[独立构建报告第十节](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。
+
+## L258 安装向导使用独立脚本目录（2026-12-27）
+
+- 4.5 的 `test_packaging_holds_exactly_one_generic_iss` 发现两个入口。将 5.0 的 `petcore.iss`、中文翻译和随附扩展信任标记移到 `packaging/petcore/`。同步调整构建命令、图标、默认输入输出、13 组可选扩展及升级源的相对路径。原有 `packaging/dsh-pet.iss` 和 4.5 的测试均保留原样。
+- 新增路径回归先在旧入口报错，迁移后两个版本的安装相关测试共 146 项通过。外部构建根仍由 `-OutputRoot` 指定。编译检查与交付边界见[独立构建报告第十节](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。

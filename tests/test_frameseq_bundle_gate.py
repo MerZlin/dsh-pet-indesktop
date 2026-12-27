@@ -205,6 +205,61 @@ class TestGateVerdicts:
         assert "缺" in result.stderr
         assert "待机呼吸休闲" not in result.stderr  # 完好 clip 不误报
 
+    def test_missing_generation_names_other_stamp_generations(self, tmp_path):
+        """「目录不在」要说清是不是"换版后没跟上"：点出同 clip 其它戳的世代 + 同级的旁证。
+
+        只写"缺该 clip 的当前世代帧序列目录"时，「源换版产物没跟上」「目录被改名/删掉」
+        在构建日志里是同一行；明细必须把这两种现场分开（2026-11-13 那次取证就是靠
+        人肉翻目录才分清）。
+        """
+        characters = tmp_path / "characters"
+        _make_clip(characters, "shenshen", "待机呼吸休闲")          # 同级的完好 clip
+        _webm, gen = _make_clip(characters, "shenshen", "左转奔跑")
+        stale = gen.with_name(f"左转奔跑{GATE.GEN_INFIX}{'0' * GATE.GEN_STAMP_HEX}")
+        gen.rename(stale)                                          # 只剩旧戳世代
+
+        result = _run(characters)
+
+        assert result.returncode == 1
+        assert "左转奔跑" in result.stderr
+        assert "其它戳的世代目录" in result.stderr
+        assert stale.name in result.stderr                         # 旁证要点名那份旧戳
+        assert "源已换版" in result.stderr
+        # 同级的其它 clip 世代完好 ⇒ 这棵子树没有整体消失（与"整目录被删"区分开）
+        assert "属于其它 clip 的世代目录" in result.stderr
+
+    def test_missing_generation_reports_wiped_category_subtree(self, tmp_path):
+        """分类子树整个不在（frameseq/events 被删/搬走）⇒ 明细必须点出上级目录缺失。
+
+        这是 2026-11-13 20:15 那次事故的真实形态：分类目录整体离开这棵树，而门当时
+        只报"缺当前世代产物"，与单段 clip 没转一模一样。
+        """
+        characters = tmp_path / "characters"
+        _make_clip(characters, "shenshen", "待机呼吸休闲")
+        _make_clip(characters, "shenshen", "余额播报", folder="events/balance", generation=False)
+
+        result = _run(characters)
+
+        assert result.returncode == 1
+        assert "余额播报" in result.stderr
+        assert "上级目录也不存在" in result.stderr
+        assert "整棵分类子树" in result.stderr
+
+    def test_missing_generation_reports_leftover_tmp(self, tmp_path):
+        """同名 ``<世代名>.tmp`` 在场 ⇒ 明细说出"转换/发布被打断"，不是"从没转过"。"""
+        characters = tmp_path / "characters"
+        _make_clip(characters, "shenshen", "待机呼吸休闲")
+        _webm, gen = _make_clip(characters, "shenshen", "写代码")
+        tmp_gen = gen.with_name(gen.name + GATE.TMP_SUFFIX)
+        gen.rename(tmp_gen)                                        # 半成品没发布
+
+        result = _run(characters)
+
+        assert result.returncode == 1
+        assert "写代码" in result.stderr
+        assert GATE.TMP_SUFFIX in result.stderr
+        assert "被打断" in result.stderr
+
     def test_stale_encoder_fails(self, tmp_path):
         characters = tmp_path / "characters"
         _make_clip(characters, "shenshen", "写代码", encoder=LEGACY_ENCODER)

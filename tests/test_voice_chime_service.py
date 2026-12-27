@@ -20,10 +20,11 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QApplication
 
 from pet.config import Config
-from pet.voice_chime import (
+from pet.voice.chime import (
     DEFAULT_PITCH,
     DEFAULT_RATE,
     DEFAULT_VOICE,
@@ -624,7 +625,7 @@ def test_settings_page_preview_writes_config_and_requests_preview(tmp_path):
 
 def test_settings_page_hint_matches_wired_voice_helper(tmp_path):
     """音色提示必须是真接线：文案承诺「内置 20+ 款音色」，下拉里就得真能选到。"""
-    from pet.voice_chime import VOICE_OPTIONS
+    from pet.voice.chime import VOICE_OPTIONS
     from pet.voice.chime_settings import VoiceChimeSettingsPage
 
     _qapp()
@@ -790,8 +791,17 @@ def test_about_to_quit_stops_voice_chime_service(tmp_path, monkeypatch):
     _qapp()
     monkeypatch.setattr(app_mod.QTimer, "singleShot", lambda *a, **k: None)
 
-    class FakeApp:
+    class FakeApp(QObject):
+        """最小 app 替身，但必须是真 QObject。
+
+        ``AppShell.start`` 会拿它当 ``app_exit.QuitFilter`` 的**父对象**
+        （``QuitFilter.__init__`` 里 ``QObject.__init__(shell.app)``），也给
+        ``installEventFilter`` 用——这两条都要求真 ``QObject``；纯 Python 替身会
+        在这里抛 ``TypeError``，把「退出收口有没有停语音报时」这条断言挡在门外。
+        """
+
         def __init__(self):
+            super().__init__()
             self.connections = []
 
         @property
@@ -1976,7 +1986,7 @@ def test_chime_speaks_normally_on_a_plain_day(tmp_path, monkeypatch):
 
 
 def test_service_module_top_level_does_not_import_edge_tts():
-    """首次 import 一份 voice_chime_service：不得把 edge_tts 本体拉进 sys.modules。
+    """首次 import 一份 chime_service：不得把 edge_tts 本体拉进 sys.modules。
 
     在全新解释器里做（见 `_run_python`）：比原来"同进程 re-exec 模块文件"更严——
     没有任何先前状态，且断言不受同进程其它线程的懒加载影响。
@@ -2618,13 +2628,18 @@ def test_precache_worker_uses_resolved_voice(tmp_path, monkeypatch):
     这一处曾经传配置原值：音色下架时预合成会拿一把在线表里不存在的嗓子白试两轮
     （产物还落到另一个 key 上），并正好踩进 45s 超时自愈的竞态。
     """
+    import time
+
     import pet.tts.edge as edge_mod
     import pet.voice.chime_service as svc_mod
 
     service, _app, cfg = _service(tmp_path, monkeypatch)
     # 在线表里只剩默认音色 → 配置的这把嗓子被判"已被下架"
     # （在线表缓存随 edge 后端搬进 provider，此处钉的是 provider 的缓存）
+    # 缓存是**两个**字段：表 + 取回时刻。只写表不写时刻，读取侧会按「已过期」把整份
+    # 表当未知（``live_voice_list()`` 的判据），这里就退化成 issue #450 的"未确认"分支。
     monkeypatch.setattr(edge_mod, "_live_voices", frozenset({DEFAULT_VOICE}))
+    monkeypatch.setattr(edge_mod, "_live_fetched_at", time.time())
     dead = "zh-CN-XiaohanNeural"
     cfg.set("voice_chime_enabled", True)
     cfg.set("voice_chime_schedule", "hourly")

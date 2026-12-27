@@ -3,7 +3,9 @@ import json
 from datetime import datetime
 from pathlib import Path
 from .models import ChatMessage, ChatSettings
+from .compaction import render_degraded_history, split_history
 from .memory_recall import augment_for_turn
+from .roleplay_state import render_state, turns_since
 
 def load_character_manifest(root:Path,character_id:str):
     try: raw=json.loads((Path(root)/character_id/'manifest.json').read_text(encoding='utf-8'))
@@ -38,8 +40,25 @@ ROLEPLAY_GUIDE = (
     '⑥ 节奏：一次回复两三句到一小段为宜，别写成整章小说，也别把所有线索一次抖完。\n'
     '⑦ 绝不替用户做决定，不写用户的动作、台词和心理——用户的（动作）是剧情的一部分，'
     '接着演，不重复不点评。\n'
-    '⑧ 场景卡是硬设定：与场景卡冲突时以场景卡为准。'
+    '⑧ 场景卡是硬设定：与场景卡冲突时以场景卡为准。\n'
+    '⑨ 工具与系统给出的约束（红线教训、只读/写入/执行限制、工具返回里标注的禁止事项）'
+    '永远压过扮演：与场景卡或以上任何一条冲突时，先服从约束，再用扮演的方式把这件事'
+    '带进戏里（例如角色收手、改口、解释一句），不得为了戏感绕过它。'
 )
+
+
+def roleplay_inputs(config) -> tuple[bool, str, str]:
+    """本轮的扮演开关与场景卡（每宠键：``config`` 可能是 slot 路由视图，必须逐键 ``get``）。
+
+    双窗的 `pet/chat/session_controller.py` 与快捷气泡 `pet/quick_chat.py` 共用这一处读法：`chat_settings()` 转发的是主配置，
+    读不到这只宠的场景卡（前科见
+    `docs/PR-REPORT-CHAT-ARGS-CONTRACT-R4-2026-10-24.md`）。收在这里是为了让各前端
+    只有一份实现（`prompt.py` 零 Qt、零磁盘，装配口只做接线）。
+    """
+    on = bool(config.get("roleplay_enabled", False))
+    scene = str(config.get("roleplay_scene", "") or "") if on else ""
+    cast = str(config.get("roleplay_cast", "") or "") if on else ""
+    return on, scene, cast
 
 
 def roleplay_context(scene, cast) -> str:
@@ -95,22 +114,39 @@ class PromptBuilder:
             if prompt.strip(): return prompt.strip()
         return settings.default_system_prompt.strip()
     def build_messages(self,settings,character_id,history,user_text,role_prompt=None,now=None,memory_text=None,
-                       roleplay_enabled=None,roleplay_scene=None,roleplay_cast=None,memory_payload=None):
-        """时间感知：历史用户消息前加发送时间标记，system 末尾附当前时间与距上条消息的间隔。
-        时间取自已落盘的 ChatMessage.created_at，只在发给模型时附加，不改动会话文件。
-        memory_text（user 层快照，pet/chat/memory.injection_text 渲染）追加在
-        system 最末、与 time_context 同级；fact/lesson/topic 的按需命中由
-        augment_for_turn 用本次真实用户消息补第二段（首轮不命中）。
+                       roleplay_enabled=None,roleplay_scene=None,roleplay_cast=None,memory_payload=None,
+                       summary_text=None,roleplay_state=None,roleplay_turn_id="",degrade_state="",
+                       degrade_failure=""):
+        """时间感知：历史用户消息前加发送时间标记，system **末尾**附当前时间与距上条
+        消息的间隔。时间取自已落盘的 ChatMessage.created_at，只在发给模型时附加，
+        不改动会话文件。
+        system 的拼装顺序（v2d B6 起）：有效人设 → 扮演引导/场景卡 → **扮演状态** →
+        user 层记忆快照 → 滚动摘要 → 按需命中 → **时间信息（最后一段）**。时间块每分钟
+        在变，它后面不再跟任何内容，所以它之前的公共前缀可以跨分钟命中前缀缓存。
+        memory_text（user 层快照，pet/chat/memory.injection_text 渲染）跟在人设/
+        引导之后；fact/lesson/topic 的按需命中由 augment_for_turn 用本次真实用户
+        消息补一段（首轮不命中）。
         v2b：优先使用显式 memory_payload（pet/chat/memory.memory_payload）——
         它的 text 作 user 快照、entries 作命中候选、session_key 作已见命名空间，
         并负责调用 note_hits；与 memory_text 同时给时以 payload 为准（不重复注入）。
         None/空 = 不注入，输出与无记忆逐字节一致。
+        滚动摘要 summary_text（pet/chat/compaction.render_summary_block 渲染）追加在
+        memory_text 之后、recall 之前；None/空 = 不注入，输出与无摘要逐字节一致。
         roleplay_*：每宠场景卡；未显式传入时从 settings 上读同名属性（测试/旧调用方
         直接构造 ChatSettings() 时为默认关）。引导的注入门槛是**有效 system prompt
         非空**（role_prompt → 角色 manifest 的 persona → 全局默认人设），不是
         「persona 段」字面：清空 System Prompt 且角色 manifest 无 persona 时，没有
         身份的扮演没有意义，引导与场景卡都不注入。场景/人物留空只表示不额外约束
-        设定，引导仍会追加。"""
+        设定，引导仍会追加。
+        roleplay_state（4.5.0 P2-1，`pet/chat/roleplay_state.py`）：本场扮演状态，
+        注入在**场景卡之后、记忆之前**（只换卡时才变，且不越过末尾时间块，前缀缓存
+        仍然命中）。None/空/畸形 → 一个字节都不加，输出与没有状态时**逐字节**相同。
+        轮数由状态里的 `anchor` 在当前 history 里现算，锚点被裁掉就不显示轮数；
+        `roleplay_turn_id` 是本轮**待答**用户消息的 id（按装配口径它不在 history 里，
+        见 `roleplay_state.turns_since`：首轮要报"第 1 轮"就必须知道它）。
+        K2：窗口裁掉的消息若没被模型摘要覆盖，追加有界、逐条、明确标记的确定性
+        降级摘要；`settings.auto_compact=False` 时不加（保持关掉开关的旧窗口行为）。
+        `degrade_state`/`degrade_failure` 只用于在降级段标注在途/失败事实。"""
         now=(now or datetime.now().astimezone()).astimezone()
         if roleplay_enabled is None:
             roleplay_enabled=bool(getattr(settings,'roleplay_enabled',False))
@@ -121,11 +157,22 @@ class PromptBuilder:
         system=self.effective_system_prompt(settings,character_id,role_prompt)
         if roleplay_enabled and system.strip():
             system=(system+'\n\n'+roleplay_context(roleplay_scene,roleplay_cast)).strip()
-        system=(system+'\n\n'+time_context(history,now)).strip()
+            turns=turns_since(roleplay_state,history,current_turn_id=roleplay_turn_id)
+            state_text=render_state(roleplay_state,turns=turns)
+            if state_text: system=(system+'\n\n'+state_text).strip()
         if memory_payload is not None:
             memory_text=memory_payload.text
         memory_text=str(memory_text or '').strip()
         if memory_text: system=(system+'\n\n'+memory_text).strip()
+        summary_text=str(summary_text or '').strip()
+        if summary_text: system=(system+'\n\n'+summary_text).strip()
+        split=split_history(history,settings.history_message_limit,settings.history_char_limit)
+        if split.dropped and bool(getattr(settings,'auto_compact',True)):
+            degraded=render_degraded_history(
+                split.dropped,status=degrade_state,failure=degrade_failure,
+                truncated=split.truncated,
+            )
+            if degraded: system=(system+'\n\n'+degraded).strip()
         recall_text=augment_for_turn(
             memory_payload.entries if memory_payload is not None else [],
             memory_payload.session_key if memory_payload is not None else '',
@@ -133,16 +180,16 @@ class PromptBuilder:
             user_text,
             now=now,
             note_hits=memory_payload.note_hits if memory_payload is not None else None,
+            dismissed=memory_payload.dismissed if memory_payload is not None
+            else frozenset(),
         )
         if recall_text: system=(system+'\n\n'+recall_text).strip()
-        trimmed=self.trim_history(history,settings.history_message_limit,settings.history_char_limit)
+        # 时间块**必须是 system 最后一段**（v2d B6）：它含当前时间，每分钟都变，
+        # 放在记忆/摘要之前等于让它们之后的所有内容每分钟重新编码一次（前缀缓存
+        # 命中率归零）。位置由 tests/test_memory_v2d_quality.py 的断言钉住。
+        system=(system+'\n\n'+time_context(history,now)).strip()
+        trimmed=split.kept
         return [{'role':'system','content':system},*({'role':m.role,'content':stamp_message(m)} for m in trimmed),{'role':'user','content':user_text.strip()}]
     @staticmethod
     def trim_history(history,message_limit,char_limit):
-        result=[]; used=0; limit=max(100,char_limit)
-        for m in reversed(history):
-            if result and (len(result)>=max(1,message_limit) or used+len(m.content)>limit): break
-            if not result and len(m.content)>limit:
-                result.append(ChatMessage(m.role,m.content[-limit:],m.created_at,m.message_id)); break
-            result.append(m); used+=len(m.content)
-        return list(reversed(result))
+        return split_history(history,message_limit,char_limit).kept

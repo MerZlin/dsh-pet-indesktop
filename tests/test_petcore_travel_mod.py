@@ -975,7 +975,7 @@ def test_shop_bag_and_room_direction(tmp_path: Path):
 
 
 def test_setup_bongo_optional_and_trusted():
-    iss = (ROOT / "packaging/petcore.iss").read_text(encoding="utf-8-sig")
+    iss = (ROOT / "packaging/petcore/petcore.iss").read_text(encoding="utf-8-sig")
     assert 'Name: "mod_bongo"' in iss
     assert 'DestDir: "{app}\\mods\\fun.bongo-feiyu"; DestName: ".trusted"' in iss
     assert '旅行青蛙' not in iss

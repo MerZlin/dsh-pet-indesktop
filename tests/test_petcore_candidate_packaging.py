@@ -34,6 +34,50 @@ def test_petcore_build_selects_the_mixed_animation_set():
     assert "backends.frameseq" in script and "backends.webm" in script
 
 
+def test_petcore_verifies_presentmon_before_conversion_and_in_the_bundle():
+    script = _text()
+    source = "& $python -m scripts.verify_petcore_presentmon $root"
+    packaged = "& $python -m scripts.verify_petcore_presentmon $internal"
+    assert script.index(source) < script.index("-m scripts.prepare_petcore_assets")
+    assert script.index("& $python @pyiArgs") < script.index(packaged) < script.index("Sign-Artifact $exe")
+    assert "scripts/verify_presentmon.py" not in script
+    for command in (source, packaged):
+        assert script.split(command, 1)[1].lstrip().startswith("if ($LASTEXITCODE -ne 0) { throw")
+
+
+def test_presentmon_checks_a_real_backend_without_legacy_imports(tmp_path):
+    import shutil
+    import subprocess
+    import sys
+
+    from petcore.platform import fps
+
+    source = SCRIPT.parents[1]
+    for relative in ("scripts/verify_presentmon.py", "scripts/verify_petcore_presentmon.py",
+                     "petcore/__init__.py", "petcore/platform/__init__.py", "petcore/platform/fps.py"):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / relative, target)
+
+    def verify(root):
+        return subprocess.run(
+            [sys.executable, "-E", "-S", "-X", "utf8", "-m", "scripts.verify_petcore_presentmon", str(root)],
+            cwd=tmp_path, capture_output=True, encoding="utf-8", timeout=30,
+        )
+
+    ok = verify(source)
+    assert ok.returncode == 0 and fps.REQUIRED_SHA256 in ok.stdout and "x86-64" in ok.stdout, ok.stderr
+    bundle = tmp_path / "real bundle" / "_internal"
+    backend = Path(*fps.BACKEND_RELATIVE_DIR, fps.BACKEND_EXE_NAME)
+    (bundle / backend).parent.mkdir(parents=True)
+    assert verify(bundle).returncode == 1
+    (bundle / backend).write_bytes(b"truncated")
+    corrupt = verify(bundle)
+    assert corrupt.returncode == 1 and "sha256" in corrupt.stderr
+    shutil.copyfile(source / backend, bundle / backend)
+    assert verify(bundle).returncode == 0
+
+
 def test_petcore_stages_only_current_selected_generations(tmp_path):
     import json
 
@@ -70,6 +114,10 @@ def test_staging_skips_legacy_build_outputs_without_touching_source(tmp_path, mo
     videos = character / "videos"
     videos.mkdir(parents=True)
     (assets / "icon-preview.png").write_bytes(b"build preview")
+    legacy_skill = assets / "skills/demo/SKILL.md"
+    legacy_skill.parent.mkdir(parents=True)
+    legacy_skill.write_bytes(b"legacy assistant only")
+    (assets / "local-only.txt").write_bytes(b"local file")
     (assets / "icon.ico").write_bytes(b"app icon")
     (videos / "icon-preview.png").write_bytes(b"part of the character")
     selected = tmp_path / "petcore-webp.txt"
@@ -93,6 +141,9 @@ def test_staging_skips_legacy_build_outputs_without_touching_source(tmp_path, mo
     stage.main()
 
     assert not (dest / "icon-preview.png").exists()
+    assert not (dest / "skills").exists()
+    assert not (dest / "local-only.txt").exists()
+    assert legacy_skill.read_bytes() == b"legacy assistant only"
     assert (assets / "icon-preview.png").read_bytes() == b"build preview"
     assert (dest / "icon.ico").read_bytes() == b"app icon"
     assert (dest / "characters/shenshen/videos/icon-preview.png").read_bytes() == b"part of the character"
@@ -126,7 +177,7 @@ def test_installer_output_and_source_follow_the_output_root():
 
 
 def test_installer_script_accepts_source_and_output_overrides():
-    iss = (Path(__file__).resolve().parents[1] / "packaging" / "petcore.iss").read_text(
+    iss = (Path(__file__).resolve().parents[1] / "packaging" / "petcore" / "petcore.iss").read_text(
         encoding="utf-8"
     )
 
@@ -317,7 +368,12 @@ def test_petcore_gate_runs_both_bridges_and_an_independent_python_suite():
     assert "node integrations/dsh-pet-bridge/verify_import.mjs" in workflow
     assert "node --test tests/test_petcore_bridge_*.js" in workflow
     assert "--noconftest -p tests.petcore_pytest tests/test_petcore_*.py" in workflow
-    assert '--ignore-glob=tests/test_petcore_*.py' in workflow
     isolated = workflow.split("- name: PetCore bridge and isolated tests", 1)[1].split("- name:", 1)[0]
-    assert isolated.index("tests/test_petcore_*.py") < isolated.index("--ignore-glob") < isolated.index("GITHUB_ENV")
     assert "continue-on-error" not in isolated and "||" not in isolated
+    # 分片进程独享过滤条件，不能通过 GITHUB_ENV 改动其它步骤的收集范围。
+    main = workflow.split("- name: Pytest (main suite)", 1)[1].split("- name:", 1)[0]
+    assert workflow.index(isolated) < workflow.index(main)
+    assert "GITHUB_ENV" not in isolated
+    assert "run: python scripts/ci_shards.py" in main
+    assert "PYTEST_ADDOPTS: --ignore-glob=tests/test_petcore_*.py" in main
+    assert workflow.count("PYTEST_ADDOPTS") == 1

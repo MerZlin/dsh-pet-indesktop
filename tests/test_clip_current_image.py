@@ -53,6 +53,21 @@ class _ClipWithCurrentImage:
     def currentPixmap(self):
         return self._pm
 
+    def start(self):
+        """ClipProtocol 核心成员：替身按"接受"返回。"""
+        return True
+
+    def stop(self):
+        """ClipProtocol 核心成员：替身不需要真正的收口。"""
+
+    def jumpToFrame(self, _index):
+        """ClipProtocol 核心成员：替身不做真实跳帧，接受即成功。"""
+        return True
+
+    def set_playback_speed(self, speed):
+        """ClipProtocol 核心成员：记下倍率，替身不改变帧交付节拍。"""
+        self.playback_speed = float(speed)
+
 
 class _ClipWithoutCurrentImage:
     """GifClip 形状的替身：只有 currentPixmap()（无 currentImage 能力）。"""

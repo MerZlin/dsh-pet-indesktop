@@ -3,8 +3,9 @@
 import json
 import time
 from pathlib import Path
+from threading import Event
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
@@ -44,12 +45,21 @@ def _make_frames(dir_path: Path, count: int = 4, size: tuple[int, int] = (32, 24
 
 
 def test_delayed_worker_retirement_keeps_current_clip_alive(tmp_path):
-    from tests.frameseq_retirement import check_retired_worker_identity
-
+    """等旧 worker 被真实销毁后再派发它的通知，当前播放器仍应可用。"""
     frames = tmp_path / "retirement"
     _make_frames(frames)
     clip = FrameSeqClip(frames)
-    check_retired_worker_identity(clip)
+    old = clip._worker
+    destroyed = Event()
+    old.destroyed.connect(destroyed.set, Qt.ConnectionType.DirectConnection)
+    try:
+        clip._revive_prefetch_worker()
+        assert QMetaObject.invokeMethod(old, "retire", Qt.ConnectionType.QueuedConnection)
+        assert destroyed.wait(15), "old worker did not retire"
+        QCoreApplication.sendPostedEvents(clip, QEvent.Type.MetaCall)
+        assert not clip._drained, "a stale acknowledgement released a live clip"
+    finally:
+        clip.close()
     _pump_until(lambda: clip._drained, timeout_s=15.0)
 
 

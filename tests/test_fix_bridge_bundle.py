@@ -35,11 +35,26 @@ def _load_module():
 
 
 def _make_bundle(tmp_path: Path) -> Path:
-    """构造最小合法 dist 产物结构（零依赖 bridge 副本）。"""
+    """构造最小合法 dist 产物结构（零依赖 bridge 副本）。
+
+    形状必须能通过运行时的 `bridge_install.verify_bundle`——构建门禁与安装端
+    用的是同一套判据（写摘要清单那一步会真的调用它）。
+    """
     bridge = (tmp_path / "dist" / "app" / "_internal"
               / "integrations" / "dsh-pet-bridge")
     bridge.mkdir(parents=True)
-    (bridge / "package.json").write_text(json.dumps({"name": "x"}), encoding="utf-8")
+    (bridge / "package.json").write_text(json.dumps({
+        "name": "@dsh-pet/bridge",
+        "version": "0.2.0",
+        "private": True,
+        "files": ["index.js", "cordis.patch.yml"],
+        "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+    }), encoding="utf-8")
+    (bridge / "index.js").write_text("export const apply = () => {};\n", encoding="utf-8")
+    (bridge / "cordis.patch.yml").write_text(
+        "- insert:\n    - id: dsh-pet-bridge\n      name: '@dsh-pet/bridge'\n",
+        encoding="utf-8",
+    )
     (bridge / "verify_import.mjs").write_text("// smoke\n", encoding="utf-8")
     return tmp_path / "dist" / "app"
 
@@ -79,3 +94,38 @@ def test_absolute_app_dir_smoke_path_unchanged(tmp_path, monkeypatch):
     smoke_argv, _cwd = captured[0]
     assert os.path.isabs(smoke_argv[1])
     assert os.path.exists(smoke_argv[1])
+
+
+def test_digest_manifest_is_written_and_verifies(tmp_path, monkeypatch):
+    """构建产物自带摘要清单，且能通过**运行时安装器**的校验。
+
+    安装端（bridge_install）见到 bundle-digests.json 就逐文件比对：清单缺失、
+    覆盖不全或摘要不符都判「损坏」并拒装。所以构建这一步必须写出它，并且用
+    同一套校验器复验——用户机器上才不会再遇到「构建出来就装不上」。
+    """
+    mod = _load_module()
+    app_dir = _make_bundle(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    captured = []
+    assert _run_main(mod, monkeypatch, ["--app-dir", str(app_dir)], captured) == 0
+
+    bridge = (app_dir / "_internal" / "integrations" / "dsh-pet-bridge")
+    digests = json.loads((bridge / mod.DIGEST_FILE).read_text(encoding="utf-8"))
+    assert set(digests) == {"package.json", "index.js", "cordis.patch.yml"}, digests
+
+    from pet.agent_link import bridge_install
+
+    assert bridge_install.verify_bundle(bridge).ok
+    # 改一个字节就判损坏：这是安装端信任的判据
+    (bridge / "index.js").write_text("// tampered\n", encoding="utf-8")
+    assert not bridge_install.verify_bundle(bridge).ok
+
+
+def test_missing_declared_file_fails_the_build(tmp_path, monkeypatch):
+    """dist 副本缺文件时构建必须红，而不是带着残包出厂。"""
+    mod = _load_module()
+    app_dir = _make_bundle(tmp_path)
+    (app_dir / "_internal" / "integrations" / "dsh-pet-bridge" / "cordis.patch.yml").unlink()
+    monkeypatch.chdir(tmp_path)
+    captured = []
+    assert _run_main(mod, monkeypatch, ["--app-dir", str(app_dir)], captured) == 1

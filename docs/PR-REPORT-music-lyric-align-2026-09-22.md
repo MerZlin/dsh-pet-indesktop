@@ -36,7 +36,7 @@
 
 | 文件 | 增删 | 改动意图 |
 |---|---|---|
-| `pet/now_playing.py` | +66 / −17 | `Playback` 增 `app_id`（会话 `source_app_user_model_id`）；新增 `_session_status` / `_session_app_id` / `_pick_playing_session`（四条优先级：受跟踪且在播 > 任一在播 > 全部暂停时受跟踪 > 首个会话）→ 供「粘住当前播放器」；`get_now_playing(tracked_app_id=None)` 起贯通 `tracked_app_id` |
+| `pet/music/now_playing.py` | +66 / −17 | `Playback` 增 `app_id`（会话 `source_app_user_model_id`）；新增 `_session_status` / `_session_app_id` / `_pick_playing_session`（四条优先级：受跟踪且在播 > 任一在播 > 全部暂停时受跟踪 > 首个会话）→ 供「粘住当前播放器」；`get_now_playing(tracked_app_id=None)` 起贯通 `tracked_app_id` |
 | `pet/music_lyric_controller.py` | +173 / −11 | `LyricTracker` 增 `uses_reported_position` 只读属性、`reanchor(position,*,now)`、`reanchor_to_line(delta,*,now)→bool`（先扣 `lead` 再落基准，保证按一次走一句）、`line_now(now,*,reported=None)→int`（返回裸下标含 `-1` 并同步 `_index`）；**`advance()` 逐字未动**。控制器增 `_tracked_app_id` / `_estimated_hint_shown` 与 `align_available` / `resync_to_start` / `resync_to_line` / `nudge` / `_resync` / `_refresh_lyric_now` / `_maybe_hint_estimated_progress`；`_start_track` 把 `_announce()` 提到跳过判断之前（去掉那个提前 `return`）；`_on_playback_ready` 改用 `line_now` 并记录 `_tracked_app_id`；`_sample_loop` 回传 `self._tracked_app_id` |
 | `pet/context_menus/shared.py` | +50 / −0 | 新增 `_align_lyric(pet, kind)`（路由 start/prev/next/back5/fwd5；**故意不走 `_run_off_main`**——纯内存微秒级操作，留在 GUI 线程）与 `add_music_lyric_align(menu, pet, *, icons=True)` 构建子菜单 |
 | `pet/context_menus/registry.py` | +25 / −1 | 注册 `music_lyric_align`：标签「歌词对齐」、图标 `play`、`enabled=_music_align_ready`、`disabled_reason="当前不需要手动对齐（播放器会上报进度，或还没有歌词）"`。`_music_align_ready` **必须 isinstance 校验**（宿主 `__getattr__` 兜底会返回任意对象，只判 `None` 会把测试替身当控制器） |
@@ -161,7 +161,7 @@ $ python scripts/bench_music_lyric_align.py
 
 ## 八、风险与回滚
 
-- **影响面**：歌词气泡（`pet/music_lyric_controller.py`、`pet/now_playing.py`）与右键菜单音乐子菜单；不触碰动画、碰撞、IPC、打包链路。
+- **影响面**：歌词气泡（`pet/music_lyric_controller.py`、`pet/music/now_playing.py`）与右键菜单音乐子菜单；不触碰动画、碰撞、IPC、打包链路。
 - **开关**：`music_lyric_enabled` 关闭即整条链路不进菜单、不采样；新增的菜单项本身受 `_music_lyric_configured`（同一开关）与 `_music_align_ready`（能力门禁）双重约束。
 - **配置迁移**：**无新增配置键**，老 `config.json` 与老菜单布局均无需迁移。
 - **回滚**：单提交分支，`git revert` 一次即可；回滚后歌词回到「快进后错位」的旧行为，无残留状态、无落盘数据依赖。

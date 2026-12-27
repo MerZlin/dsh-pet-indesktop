@@ -22,11 +22,14 @@ def test_discovers_from_external_dlc_dir(tmp_path, monkeypatch):
     assert names == ["点击-开心", "点击-生气"]
 
 
-def test_missing_dir_falls_back_to_catalog_constant(tmp_path, monkeypatch):
-    """目录完全不存在时回退 catalog.CLICKS（保持旧兜底行为）。"""
+def test_missing_dir_fallback_excludes_names_without_assets(tmp_path, monkeypatch):
+    """缺目录回退只保留当前素材根中确实存在的兼容候选。"""
+    asset_dir = tmp_path / "no-such-character" / "videos"
+    asset_dir.mkdir(parents=True)
+    (asset_dir / f"{catalog.CLICKS[0]}.webm").write_bytes(b"")
     monkeypatch.setattr(catalog, "external_character_dirs", lambda: [tmp_path])
     names = _discover_click_names("no-such-character")
-    assert names == list(catalog.CLICKS)
+    assert names == [catalog.CLICKS[0]]
 
 
 def test_builtin_character_discovers_real_names():

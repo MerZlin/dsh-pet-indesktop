@@ -1,4 +1,12 @@
-# dsh-pet 桥接 bundle：挂载 Node 半侧（agent 状态事件 → 本地 jsonl）
+# dsh-pet 桥接 bundle：挂载 Node 半侧
+#   - agent 状态事件 → 本地脱敏 jsonl（桌宠动画/灵动岛）
+#   - 可选回环 HTTP+SSE 通道（默认不监听；桌宠侧按 profile 写启用文件后才起）
+#
+# 不要在这里写 config：
+#   * `sandboxMode: danger-full-access` 等于随包把外部 DSH 默认成全盘沙箱；
+#   * `askApproval: false` 等于随包把外部 DSH 默认成免审批。
+# 两者都违反「外部 approval 不改变本地 permission」与生产标准 §F。通道的每条
+# 启动参数（端口/state/权限档位）都来自该 profile 自己的 `.dsh-pet-channel.json`。
 - insert:
     - id: dsh-pet-bridge
       name: '@dsh-pet/bridge'

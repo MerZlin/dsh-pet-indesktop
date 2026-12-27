@@ -48,10 +48,14 @@ def test_key_is_registered_in_reload_whitelist():
 
 
 def test_key_is_registered_in_set_normalization_whitelist():
-    """set() 的归一化名单：漏登记 → 设置页写回的脏值绕过归一化直接落盘。"""
-    src = inspect.getsource(config_mod.Config.set)
+    """set() 的归一化名单：漏登记 → 设置页写回的脏值绕过归一化直接落盘。
+
+    归一化主体住在 `Config._store`（`set()` 与"不产生写意图的还原"共用同一条路径），
+    所以这里读 `_store` 的源码：判的是**同一份名单**，不是换了个更松的判据。
+    """
+    src = inspect.getsource(config_mod.Config._store)
     match = re.search(r"if key in \{(.*?)\}:", src, re.S)
-    assert match, "从 set() 源码找不到归一化键集合，请检查格式"
+    assert match, "从 _store() 源码找不到归一化键集合，请检查格式"
     assert "island_metrics" in re.findall(r'"([a-zA-Z0-9_]+)"', match.group(1))
 
 

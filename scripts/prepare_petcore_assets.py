@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 
 from petcore.media.codecs.frameseq_provision import convert_clip
+from petcore.platform.bundle import ASSET_DIRS, ASSET_FILES
 from scripts.check_frameseq_bundle import (
     check_clip,
     clip_generation_dir,
@@ -66,10 +67,14 @@ def main() -> None:
     chosen = selected_clips(videos)
     if dest.is_relative_to(assets):
         parser.error("destination must be outside the source assets")
-    # The legacy icon generator leaves a preview next to the runtime icon.
-    # Exclude it and the local frame cache only at their exact source paths.
-    generated = {assets: ["icon-preview.png"], cache.parent: [cache.name]}
-    shutil.copytree(assets, dest, ignore=lambda path, _: generated.get(Path(path), []))
+
+    def ignore(path: str, names: list[str]) -> set[str]:
+        if Path(path) == assets:
+            return set(names).difference(ASSET_DIRS, ASSET_FILES)
+        # Stage only the selected generations below, keeping the rest of each character intact.
+        return {cache.name} if Path(path) == cache.parent else set()
+
+    shutil.copytree(assets, dest, ignore=ignore)
     shutil.copyfile(SELECTION, dest / character / SELECTION.name)
     hits = 0
     for index, clip in enumerate(chosen, 1):

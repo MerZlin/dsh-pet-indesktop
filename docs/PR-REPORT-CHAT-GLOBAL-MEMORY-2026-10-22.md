@@ -4,7 +4,7 @@
 > **分支**：`feat/chat-memory`　**日期**：2026-10-22
 > **范围**：14 个文件（实现 9、测试 4、文档 1）
 > **关联**：设计稿 `.scratch/feature-modules/CHAT-GLOBAL-MEMORY.md`（档 A 先行）；
-> 存储纪律照抄 `pet/proactive_memory.py` 的三层锁模式（主动识屏陪伴记忆）
+> 存储纪律照抄 `pet/proactive/memory.py` 的三层锁模式（主动识屏陪伴记忆）
 
 ## 一、核心特性
 
@@ -59,7 +59,7 @@ proactive_memory 完全一致——「读不到」≠「没有条目」，读失
 ## 三、实现要点
 
 - **锁的复用而非复制**：进程内宽锁/窄锁表与锁文件路径约定直接 import 自
-  `pet/proactive_memory.py`（`_lock_for` / `_io_lock_for` / `lock_path_for` /
+  `pet/proactive/memory.py`（`_lock_for` / `_io_lock_for` / `lock_path_for` /
   `DEFAULT_LOCK_TIMEOUT_MS`），`ChatMemory` 只实现自己语义的 读→改→写。三条
   读路径只拿窄锁（注入读在 GUI 线程，实测 1.9ms），写路径才进宽锁 + QLockFile。
 - **淘汰受保护条目**：`_enforce_limits` 的候选排除刚加入的条目（单条已截 500

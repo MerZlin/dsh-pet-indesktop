@@ -19,7 +19,7 @@ AIGC:
 
 # PR Report: 语音报时（voice_chime）—— 调度判定 + edge-tts 合成播放 + 设置页接入 + 纯逻辑测试补齐
 
-新增语音报时功能：支持整点 / 每30分钟 / 每15分钟 / 每5分钟 / 每分钟 / 自定义时间点六种调度，服务层以 20s tick 判定命中并经槽位盖戳幂等，后台线程用 edge-tts 合成语音（缓存哈希去重、上限 200 文件），QtMultimedia 播放；设置页在「自动化与联动 → 语音报时」注册完整开关、调度模式、自定义时间点、音色/语速/音调/音量与立即试听，右键菜单新增「立即报时」「关闭语音报时」两项；纯逻辑层（`pet/voice_chime.py`）零 Qt 依赖可无 GUI 测试。本次收尾补齐纯逻辑单元测试（113 用例）、修复测试暴露的 2 处源码缺陷（`normalize_chime_config(None)` 返回结构与清洗分支不一致、0/12 点中文时刻索引越界）并同步一处菜单刷新回归测试的语音报时回调 patch。
+新增语音报时功能：支持整点 / 每30分钟 / 每15分钟 / 每5分钟 / 每分钟 / 自定义时间点六种调度，服务层以 20s tick 判定命中并经槽位盖戳幂等，后台线程用 edge-tts 合成语音（缓存哈希去重、上限 200 文件），QtMultimedia 播放；设置页在「自动化与联动 → 语音报时」注册完整开关、调度模式、自定义时间点、音色/语速/音调/音量与立即试听，右键菜单新增「立即报时」「关闭语音报时」两项；纯逻辑层（`pet/voice/chime.py`）零 Qt 依赖可无 GUI 测试。本次收尾补齐纯逻辑单元测试（113 用例）、修复测试暴露的 2 处源码缺陷（`normalize_chime_config(None)` 返回结构与清洗分支不一致、0/12 点中文时刻索引越界）并同步一处菜单刷新回归测试的语音报时回调 patch。
 
 > **第二轮改进（2026-09-15 用户反馈 5 项）**：① 修复设置页「立即试听」按钮未进 SettingRow 导致打包版不可见；② 音色下拉扩充至 31 款中英文音色（友好中文标签）；③ 修复报时气泡：`show_bubble` 被设置窗口抑制时经 `_speech_bubble` 直显，避免只听声不见字；④ 新增 `voice_chime_show_bubble` / `voice_chime_show_quote` 两个独立开关（默认开，三处登记）；⑤ 预合成降延迟：距下一报时点 ≤60s 提前后台合成并写缓存，到点直接播缓存近零延迟，未完成回退即时合成；同步校准 `modern_settings_dialog.py` 行数预算 2018→2270（详见「六、第二轮改进」）。
 
@@ -27,7 +27,7 @@ AIGC:
 
 ## 一、核心特性
 
-### 1. 纯逻辑决策层（新增 `pet/voice_chime.py`）
+### 1. 纯逻辑决策层（新增 `pet/voice/chime.py`）
 
 - 配置默认值与逐项清洗：`clean_schedule` / `clean_custom_times`（HH:MM 归一化、多分隔符、非法项丢弃）/ `clean_voice` / `clean_rate`（钳制 ±100）/ `clean_pitch`（钳制 ±50）/ `clean_volume`（0-100），统一出口 `normalize_chime_config`；
 - 调度判定 `is_chime_minute`：six 模式（hourly / every_30 / every_15 / every_5 / every_minute / custom）；
@@ -36,18 +36,18 @@ AIGC:
 - 报时文本组装 `build_chime_text` / `build_chime_sentence`：12 小时制中文口播（凌晨/早上/上午/中午/下午/晚上）+ 随机台词/歌词（第三轮已改为按 8 小时槽位轮换，见「七、第三轮改进」）；
 - edge-tts 参数格式化 `edge_rate_arg`（`+10%`）/ `edge_pitch_arg`（`+5Hz`）与音频缓存键 `cache_key`（内容+音色+语速+音调 16 位短哈希）。
 
-### 2. 台词/歌词库（新增 `pet/voice_chime_quotes.py`）
+### 2. 台词/歌词库（新增 `pet/voice/chime_quotes.py`）
 
 纯数据模块，中英文各 40 条短句；音色以 `zh` 开头时主池为中文库（85% 概率，偶插英文），否则反之，避免音色与文本语言完全错配。（第三轮已改为按 8 小时槽位顺序轮换、不再随机：zh 音色只用中文库，非 zh 只用英文库，见「七、第三轮改进」。）
 
-### 3. 调度服务 + 合成播放（新增 `pet/voice_chime_service.py`）
+### 3. 调度服务 + 合成播放（新增 `pet/voice/chime_service.py`）
 
 - 模块顶层不 import Qt，QTimer / QtMultimedia 方法内惰性导入；`VoiceChimeService` 不继承 QObject，持有无主 QTimer，由 AppShell 持有引用保证生命周期（对齐 `TodoReminderService`）；
 - 20s tick 调度 → `is_chime_minute` 判定 + 槽位盖戳幂等；
 - 合成在后台线程跑 edge-tts（asyncio），完成后经 queued 信号桥回 GUI 线程，用 `QMediaPlayer` + `QAudioOutput` 播放；
 - 音频缓存于 `config.dir/voice_chime_cache`，同句不重复合成；edge-tts 缺失时降级为仅气泡提示。
 
-### 4. 设置页（新增 `pet/voice_chime_settings.py`）
+### 4. 设置页（新增 `pet/voice/chime_settings.py`）
 
 自含 QWidget 页（对齐 `exploration_watchdog_settings.py`），提供 `apply_to_config` / `refresh_from_config` 与 `settings_saved` 信号；在 `modern_settings_dialog.py` 的 automation 域注册并参与 `_write_config` 保存，含「立即试听」透传。
 
@@ -59,10 +59,10 @@ AIGC:
 
 | 文件 | 说明 |
 |------|------|
-| `pet/voice_chime.py` | 纯逻辑决策层：默认值 / 清洗 / 六种调度判定 / 秒数计算 / 槽位幂等 / 文本组装 / edge-tts 参数格式化 / 缓存键，零 Qt 零 edge_tts |
-| `pet/voice_chime_quotes.py` | 中英文台词/歌词库（各 40 条），纯数据零依赖 |
-| `pet/voice_chime_service.py` | 调度服务（20s tick）+ 后台线程 edge-tts 合成 + QtMultimedia 播放 + 缓存去重（上限 200 文件清理）|
-| `pet/voice_chime_settings.py` | 语音报时设置页（开关 / 调度 / 自定义时间 / 音色 / 语速 / 音调 / 音量 / 试听）|
+| `pet/voice/chime.py` | 纯逻辑决策层：默认值 / 清洗 / 六种调度判定 / 秒数计算 / 槽位幂等 / 文本组装 / edge-tts 参数格式化 / 缓存键，零 Qt 零 edge_tts |
+| `pet/voice/chime_quotes.py` | 中英文台词/歌词库（各 40 条），纯数据零依赖 |
+| `pet/voice/chime_service.py` | 调度服务（20s tick）+ 后台线程 edge-tts 合成 + QtMultimedia 播放 + 缓存去重（上限 200 文件清理）|
+| `pet/voice/chime_settings.py` | 语音报时设置页（开关 / 调度 / 自定义时间 / 音色 / 语速 / 音调 / 音量 / 试听）|
 
 ### 修改文件（8）
 
@@ -84,7 +84,7 @@ AIGC:
 | `tests/test_voice_chime.py` | **新增**：纯逻辑契约测试 113 用例，覆盖六种调度判定 / 距下一报时点秒数 / 槽位幂等 / 报时文本与台词组装 / edge-tts rate-pitch 格式化 / 逐项清洗与 normalize / 缓存键 |
 | `tests/test_requested_regressions.py` | `test_modern_settings_finished_refreshes_even_on_rejected` 补 `_sync_chime_service` 回调 patch（对齐 `_sync_todo_service` 既有惯例）|
 
-### 收尾过程中修复的源码缺陷（`pet/voice_chime.py`）
+### 收尾过程中修复的源码缺陷（`pet/voice/chime.py`）
 
 1. `normalize_chime_config(None)` 原先直接返回平铺键默认 dict，与其余分支的规范化键（`enabled` / `schedule` / …）结构不一致；改为 `config = {}` 走统一清洗出口；
 2. `build_chime_text` 在 0 点 / 12 点时 `_HOUR_CN[hour_12]` 越界（`hour_12=12`，元组索引仅 0-11）；改为 `_HOUR_CN[hour_12 % 12]`，0/12 点正确输出「凌晨/中午十二点整」。
@@ -106,8 +106,8 @@ AIGC:
 
 | 验证项 | 结果 |
 |--------|------|
-| ruff check（改动文件） | 全部通过（`pet/voice_chime.py`、`tests/test_voice_chime.py` 等）|
-| ruff format --check（改动文件） | `pet/voice_chime.py` / `tests/test_voice_chime.py` 已格式化通过；`tests/test_requested_regressions.py` 为文件既有未格式化状态（非本次引入）|
+| ruff check（改动文件） | 全部通过（`pet/voice/chime.py`、`tests/test_voice_chime.py` 等）|
+| ruff format --check（改动文件） | `pet/voice/chime.py` / `tests/test_voice_chime.py` 已格式化通过；`tests/test_requested_regressions.py` 为文件既有未格式化状态（非本次引入）|
 | 新增测试 | `tests/test_voice_chime.py` 113 passed（纯逻辑层，全部同步断言，无固定 sleep）|
 | 相关菜单/配置测试族 | `test_menu_layout.py` + `test_desktop_pet_features.py` + `test_config_schema.py` + `test_config_domains.py` = 196 passed |
 | 全量测试 | 2120 passed, 7 skipped；1 个环境性假红（见下）|
@@ -131,12 +131,12 @@ AIGC:
 
 ### 1. 设置页「立即试听」按钮打包版不可见 —— 已修复
 
-- **根因**：`voice_chime_settings.py` 中 `preview_btn` 原为独立 `QPushButton`，置于私有 `QHBoxLayout`，而设置对话框通过 `findChildren(SettingRow)` 收集行来渲染页面，未包裹进 `SettingRow` 的控件不会被收集，开发态直接看页面正常、打包版整页收集时该按钮丢失。
+- **根因**：`pet/voice/chime_settings.py` 中 `preview_btn` 原为独立 `QPushButton`，置于私有 `QHBoxLayout`，而设置对话框通过 `findChildren(SettingRow)` 收集行来渲染页面，未包裹进 `SettingRow` 的控件不会被收集，开发态直接看页面正常、打包版整页收集时该按钮丢失。
 - **修复**：`preview_btn` 移入「语音」分区 `SettingRow("voice_chime_preview", "立即试听", …, self.preview_btn)`，clicked → `apply_to_config()` + `preview_requested.emit("")`，父级 `_on_voice_chime_preview` 走 `on_voice_chime_now` 透传合成播放。
 
 ### 2. 音色选择过少 —— 扩充至 31 款中英文音色
 
-- `pet/voice_chime.py` 新增 `VOICE_OPTIONS`（31 项，`value + 友好中文标签`）：zh-CN 15 款（晓晓/晓伊/云健/云希/云扬/晓辰/晓涵/晓梦/晓墨/晓秋/晓睿/晓双/晓萱/晓颜/晓悠）+ 方言 2 款（辽宁晓北/陕西晓妮）+ zh-TW 2 款（曉臻/雲哲）+ zh-HK 2 款（曉佳/曉文）+ en-US 8 款（Aria/Jenny/Guy/Ana/Michelle/Christopher/Eric/Roger）+ en-GB 2 款（Sonia/Ryan）。
+- `pet/voice/chime.py` 新增 `VOICE_OPTIONS`（31 项，`value + 友好中文标签`）：zh-CN 15 款（晓晓/晓伊/云健/云希/云扬/晓辰/晓涵/晓梦/晓墨/晓秋/晓睿/晓双/晓萱/晓颜/晓悠）+ 方言 2 款（辽宁晓北/陕西晓妮）+ zh-TW 2 款（曉臻/雲哲）+ zh-HK 2 款（曉佳/曉文）+ en-US 8 款（Aria/Jenny/Guy/Ana/Michelle/Christopher/Eric/Roger）+ en-GB 2 款（Sonia/Ryan）。
 - 设置页 `voice_select` 改用 `ModernSelect` 下拉（`addItem(label, value)` + `setCurrentData`）；配置值不在预设列表时自动追加「自定义：xxx」项并选中（`_sync_voice_select`）。
 - 向后兼容：`COMMON_VOICES` 由 `VOICE_OPTIONS` 派生（旧文本提示格式不变）。
 
@@ -154,7 +154,7 @@ AIGC:
 ### 5. 语音延迟高 —— 预合成机制（零延迟播缓存）
 
 - **根因**：原实现报时点命中后才发起 edge-tts 在线合成（网络 + 合成耗时），体感延迟高。
-- **修复**（`voice_chime_service.py`）：
+- **修复**（`pet/voice/chime_service.py`）：
   - 新增 `PRECACHE_WINDOW_S = 60`：`_on_tick` 未命中报时点时，若距下一报时点 ≤60s 且该槽位尚未预合成，则后台线程提前合成该次报时音频（含随机台词）并写缓存，同时记录 `_precache_slot / _precache_text / _precache_path`；
   - 到点 `_on_tick` 命中时 `_consume_precache(slot)`：命中则返回记录文本并直接播缓存文件（近零延迟），气泡文字与播放内容天然一致；未完成/文件丢失则清空占位回退即时合成；
   - 合成完成回调按 `_synthesis_role`（`play` / `precache`）区分：预合成完成仅记录路径不播放；预合成失败丢弃占位到点即时合成；
@@ -194,7 +194,7 @@ AIGC:
 
 ### 4. 文案一致性
 
-`pet/voice_chime_quotes.py`、`pet/voice_chime_service.py`、设置页三处“随机台词”表述统一改为“按 8 小时槽位轮换的台词/歌词”。
+`pet/voice/chime_quotes.py`、`pet/voice/chime_service.py`、设置页三处“随机台词”表述统一改为“按 8 小时槽位轮换的台词/歌词”。
 
 ### 测试与验证
 
@@ -212,16 +212,16 @@ AIGC:
 | 核对项 | 结论 |
 |--------|------|
 | 顶层配置键三处登记（`config.py` 默认 dict + `reload()` 白名单 + `tests/test_config_schema.py` 快照） | 11 个 `voice_chime_*` 键（含 `custom_quotes_zh/en`）三处齐全，白名单 87 键 |
-| 纯逻辑层零 Qt 依赖 | `voice_chime.py` / `voice_chime_quotes.py` 无任何 Qt / edge_tts 导入；`_AudioBridge` 的 QObject/Signal 惰性导入仅存在于 service 层（含本轮清理） |
+| 纯逻辑层零 Qt 依赖 | `pet/voice/chime.py` / `pet/voice/chime_quotes.py` 无任何 Qt / edge_tts 导入；`_AudioBridge` 的 QObject/Signal 惰性导入仅存在于 service 层（含本轮清理） |
 | 文件行数预算 | `window.py` 4478（预算 4478，未改动）；`modern_settings_dialog.py` 实测 2255 ≤ 2270（第二轮校准记录保留） |
 | 测试覆盖 | `tests/test_voice_chime.py` 132 用例 + `test_config_schema.py` 快照 + 菜单/架构/打包测试族全绿 |
-| 孤儿文件 / 未登记模块 | `voice_chime_quotes.py` 由 `voice_chime.py` 引用，无孤儿；无未登记模块 |
+| 孤儿文件 / 未登记模块 | `pet/voice/chime_quotes.py` 由 `pet/voice/chime.py` 引用，无孤儿；无未登记模块 |
 | 菜单模板与断言同步 | `menu_templates/modern-default-v1.json`（立即报时 / 关闭语音报时）↔ `context_menus/registry.py` ↔ `tests/test_menu_layout.py` / `test_desktop_pet_features.py` 一致 |
 | 设置页控件可见性 | 12 个 `SettingRow` 均可被 `findChildren(SettingRow)` 收集；「立即试听」位于 `settingRow_voice_chime_preview`，offscreen 下 `isVisible()` 为真；`apply_to_config` 写 11 键 / `refresh_from_config` 回读正常 |
 
 **发现并处理的问题**：调试构建期在仓库根目录遗留 `temp_build_err.txt`（81 B）、`temp_build_log.txt`（1059 B）两个临时日志，已清理（未纳入版本控制）。
 
-### 2. 运行性能优化（`pet/voice_chime_service.py`）
+### 2. 运行性能优化（`pet/voice/chime_service.py`）
 
 | 项 | 改动 |
 |----|------|
@@ -281,7 +281,7 @@ AIGC:
 
 > 用户澄清两处偏差：①「每 8 小时轮换」指**整个台词/歌词库每 8 小时整体换一批**（且同一周期内每次报时应取到不同句子），而非「一句话在 8 小时槽位/周期内固定不变」；② 气泡报时文字应**以阿拉伯数字为主**（原中阿混排不美观），语音口播仍保持中文数字。
 
-### 1. 台词/歌词选取逻辑重做（`pet/voice_chime.py`）
+### 1. 台词/歌词选取逻辑重做（`pet/voice/chime.py`）
 
 | 项 | 第三轮（旧） | 第五轮（新） |
 |----|--------------|--------------|
@@ -314,8 +314,8 @@ AIGC:
 
 ### 3. 文案与测试同步
 
-- 设置页 `pet/voice_chime_settings.py`：启用项、台词开关、两个自定义台词输入框说明统一改为「每 8 小时整体换一批，同一周期内每次报时按序取不同条目」，并补充「气泡为阿拉伯数字、语音为中文口播」；模块 docstring 同步；
-- `pet/voice_chime_quotes.py` / `pet/voice_chime_service.py` / `pet/config.py` 注释同步为「每 8 小时整体换批、批内轮换」；
+- 设置页 `pet/voice/chime_settings.py`：启用项、台词开关、两个自定义台词输入框说明统一改为「每 8 小时整体换一批，同一周期内每次报时按序取不同条目」，并补充「气泡为阿拉伯数字、语音为中文口播」；模块 docstring 同步；
+- `pet/voice/chime_quotes.py` / `pet/voice/chime_service.py` / `pet/config.py` 注释同步为「每 8 小时整体换批、批内轮换」；
 - `tests/test_voice_chime.py` 重写/新增用例：分批均分与空批过滤、周期序号跨周期与跨天连续、周期内次序计数（hourly / every_15 / custom）、周期内按序轮换且同周期取到不同条目、批次用尽回环、跨天换批、中英文库各自分批轮换、自定义台词分批与跨批切换、空值回退、气泡阿拉伯数字（8 组时段参数化）、气泡与语音文本解耦（同一时刻 15:45 ↔ 下午三点45分）、关闭台词开关的气泡纯时间文本、缓存命中路径气泡文本、`_play_and_bubble` 气泡优先与回退、预合成气泡文本复用与消费清空。
 
 ### 4. 测试与验证

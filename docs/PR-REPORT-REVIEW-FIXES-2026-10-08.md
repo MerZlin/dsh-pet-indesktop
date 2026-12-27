@@ -70,7 +70,7 @@
 
 ### 未改动（故意）
 
-- `pet/dsh_state.py`：收敛器语义**不动**（B2 的翻译只发生在呈现侧的 emit 处）。
+- `pet/agent_link/dsh_state.py`：收敛器语义**不动**（B2 的翻译只发生在呈现侧的 emit 处）。
 - `pet/window_alerts.py`：`alert_survives_suppression` 的透传集**一字未改**——
   `execution/failed` 本来就在里面，缺的是调用点没传类型（B3）。
 - `pet/window_placement.py`：`go_default_corner` 也被右键菜单/托盘复用，不在那里

@@ -134,6 +134,23 @@ def test_global_rows_carry_the_annotation_and_not_the_hint_tail(
         dialog.close()
 
 
+def test_harness_autostart_hint_names_all_three_gates(tmp_path, monkeypatch):
+    """「随桌宠启动 dsh 服务」的实际生效门是三道，行说明必须写全。
+
+    真实门在 ``AppShell._harness_autostart_wanted``：①系统工具模块激活 ②DSH 联动
+    开着 ③本开关打开。旧说明只写了 ②③——模块被关掉时这一行还在、开关还能拨，
+    但什么都不会发生，用户没有任何地方能读到原因（"拨了没反应"正是这一族的抱怨）。
+    """
+    dialog = _dialog(tmp_path, monkeypatch)
+    try:
+        hint = _row(dialog, "harness_autostart").hint_label.text()
+    finally:
+        dialog.close()
+    assert "系统工具" in hint, f"没写模块门（第一重）：{hint}"
+    assert "DSH 联动" in hint, f"没写联动门（第二重）：{hint}"
+    assert "本开关" in hint, f"没写本开关（第三重）：{hint}"
+
+
 def test_window_level_injection_is_not_lost_on_a_pet_page(tmp_path, monkeypatch):
     """窗口级原注入（overlay 一窗多宠）不许漏：七行都挂上标注。"""
     from pet.settings_pet_controls import OVERLAY_WINDOW_SCOPE_IDS

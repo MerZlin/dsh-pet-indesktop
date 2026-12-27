@@ -7,6 +7,8 @@ throw_speed_cap=6000 vs standard=4800）——开箱行为不一致 + 重启即�
 """
 from __future__ import annotations
 
+import random
+
 import pytest
 from PySide6.QtWidgets import QApplication
 
@@ -85,6 +87,57 @@ def test_spawned_sprite_gets_config_sync(tmp_path):
         shell._delete_runtime_marker()
 
 
+def _move_plans(shell, count=8, seed=11):
+    """让行为层真跑 ``count`` 次自主移动计划，返回每次的落点（窗口局部坐标）。
+
+    直接驱动 ``_plan_move``（自主移动的目标就是这一条），不赌状态机的掷骰概率；
+    随机源注入定种子，两次调用之间可比。
+    """
+    behavior = shell.behavior
+    sprite = shell.sprite
+    behavior.rng = random.Random(seed)
+    behavior.tick([sprite], 1 / 60.0)
+    st = behavior._states[sprite]
+    cats = behavior._categories(sprite.library)
+    targets = []
+    for _ in range(count):
+        if not behavior._plan_move(sprite, st, cats):
+            continue
+        target = st.move_target
+        if target is None and st.pending_move:
+            target = st.pending_move["target"]
+        if target is not None:
+            targets.append((round(target.x(), 6), round(target.y(), 6)))
+    return targets
+
+
+def test_legacy_text_avoid_config_does_not_enable_avoidance(tmp_path):
+    """PR #270 撤出：旧开发配置里 ``text_avoid=true`` 也不许再启用避字。
+
+    验收终点不是「默认关」，而是**有效接线不存在**，所以两条判据一起钉：
+    ① 行为控制器上没有开关、没有输入区提供者，宿主也没有探针绑定方法；
+    ② 同一种子下，带着这个键跑出来的自主移动落点与没有这个键**完全相同**。
+    """
+    (tmp_path / "legacy").mkdir()
+    (tmp_path / "clean").mkdir()
+    legacy, _legacy_config = _make_shell(tmp_path / "legacy", {"text_avoid": True})
+    clean, _clean_config = _make_shell(tmp_path / "clean", {})
+    try:
+        assert not hasattr(legacy.behavior, "text_avoid_enabled")
+        assert not hasattr(legacy.behavior, "text_avoid_rect_for")
+        for host in legacy._hosts:
+            assert not hasattr(host.behavior, "text_avoid_rect_for")
+        assert not hasattr(legacy, "_bind_text_avoid")
+        assert not hasattr(legacy, "_text_avoid_rect")
+        legacy_plans = _move_plans(legacy)
+        clean_plans = _move_plans(clean)
+        assert len(clean_plans) >= 5            # 计划非空，下面的等式才不是空对空
+        assert legacy_plans == clean_plans      # 自主移动与「未接入」逐位一致
+    finally:
+        legacy._delete_runtime_marker()
+        clean._delete_runtime_marker()
+
+
 def test_stop_halts_self_talk_timer(tmp_path):
     """M9：shell.stop() 后 self_talk 定时器不再自我重排。"""
     shell, _config = _make_shell(tmp_path, {
@@ -155,7 +208,7 @@ def test_island_hit_below_300_still_squashes(tmp_path):
 def test_collision_physics_keys_reach_world(tmp_path):
     """设置页「碰撞参数（高级）」4 键 → 世界求解参数（此前 overlay 零消费）。
 
-    旧架构每只宠各读自己 cfg 并逐次求解时使用（collision_client.py:140-145 /
+    旧架构每只宠各读自己 cfg 并逐次求解时使用（已删除的 ``collision_client.py`` /
     :558-563）；新版此前只写 ``SpriteCollisionWorld()`` 默认值，改了什么都不会变。
     """
     shell, config = _make_shell(tmp_path, {})

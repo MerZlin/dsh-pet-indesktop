@@ -658,16 +658,10 @@ def test_poll_based_confirm_distinguishable_from_pid_probe(monkeypatch):
 
 # ---------------------------------------------------------------- 终审修复批（ops5.5/astra）
 def test_session_end_done_not_set_by_plain_about_to_quit(tmp_path, monkeypatch):
-    """ops5.5 终审 C2：aboutToQuit 兜底 arm 不得置 ``_session_end_done``。
-
-    正常退出（托盘/最后一窗）也会经 SessionWatcher 汇进 ``_on_session_end``——
-    那不是「会话结束」。主退出先行置 ``_plain_about_to_quit``（Qt 按连接序调槽），
-    ``_on_session_end`` 凭它分流：兜底路径只做冻结/闸门，不置会话结束闩——
-    否则 :2137/:2185/:2369 三处会把正常退出误当会话结束跳过收口。
-    """
+    """正常退出不置 OS 会话结束闩，随后迟到的会话通知也不重做收口。"""
     shell = _real_shell(tmp_path, monkeypatch, dsh_link=True)
     shell._on_about_to_quit()
-    shell._on_session_end()  # = watcher arm 的兜底回调（aboutToQuit 路径）
+    shell._on_session_end()  # 已进入正常退出后迟到的会话通知
     assert not getattr(shell, "_session_end_done", False), \
         "aboutToQuit 兜底路径不得置 _session_end_done（那是正常退出，不是会话结束）"
 

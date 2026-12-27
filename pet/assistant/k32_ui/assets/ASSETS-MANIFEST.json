@@ -1,0 +1,142 @@
+{
+  "attribution": {
+    "character": "蓝鲸娘 / 大肥鱼（OC「溟月」）",
+    "originalCreator": "上善无形",
+    "maidDesign": "ZipZipPipe（融入 DeepSeek 元素二创）",
+    "animationSource": "PC2005-cloud/dsh-pet 及本仓库 assets/characters/shenshen/frameseq 整理帧",
+    "license": "CC BY-NC-SA 4.0（仅限个人非商业使用，需署名，衍生作品同协议共享）",
+    "whaleLogo": "assets/chat/ds_whale.png：simple-icons DeepSeek 路径（CC0 1.0），DeepSeek 商标归深度求索所有"
+  },
+  "brand": [
+    "assets/brand/icon-preview.png",
+    "assets/brand/ds_whale.png"
+  ],
+  "states": {
+    "idle": {
+      "sourceDir": "D:\\dsh-pet-wt-main\\assets\\characters\\shenshen\\frameseq\\idle\\待机呼吸休闲.gdeb965d05a85",
+      "frameFile": "f_0081.webp",
+      "bustCrop": [
+        176,
+        38,
+        288,
+        288
+      ],
+      "fullCrop": [
+        166,
+        24,
+        310,
+        310
+      ],
+      "bustFile": "assets\\avatar\\idle-bust.png",
+      "fullFile": "assets\\avatar\\idle-full.png"
+    },
+    "thinking": {
+      "sourceDir": "D:\\dsh-pet-wt-main\\assets\\characters\\shenshen\\frameseq\\random\\工作状态-思考冒泡.gb4a36cfa28ea",
+      "frameFile": "f_0081.webp",
+      "bustCrop": [
+        176,
+        34,
+        292,
+        292
+      ],
+      "fullCrop": [
+        166,
+        24,
+        310,
+        310
+      ],
+      "bustFile": "assets\\avatar\\thinking-bust.png",
+      "fullFile": "assets\\avatar\\thinking-full.png"
+    },
+    "working": {
+      "sourceDir": "D:\\dsh-pet-wt-main\\assets\\characters\\shenshen\\frameseq\\random\\写代码.g0441287737cd",
+      "frameFile": "f_0061.webp",
+      "bustCrop": [
+        176,
+        34,
+        292,
+        292
+      ],
+      "fullCrop": [
+        166,
+        24,
+        310,
+        310
+      ],
+      "bustFile": "assets\\avatar\\working-bust.png",
+      "fullFile": "assets\\avatar\\working-full.png"
+    },
+    "done": {
+      "sourceDir": "D:\\dsh-pet-wt-main\\assets\\characters\\shenshen\\frameseq\\random\\工作状态-雀跃庆祝.g3ff681051a0b",
+      "frameFile": "f_0121.webp",
+      "bustCrop": [
+        176,
+        30,
+        292,
+        292
+      ],
+      "fullCrop": [
+        166,
+        24,
+        310,
+        310
+      ],
+      "bustFile": "assets\\avatar\\done-bust.png",
+      "fullFile": "assets\\avatar\\done-full.png"
+    },
+    "failed": {
+      "sourceDir": "D:\\dsh-pet-wt-main\\assets\\characters\\shenshen\\frameseq\\random\\工作状态-垂头叹气冒汗.gab00c844e622",
+      "frameFile": "f_0005.webp",
+      "bustCrop": [
+        176,
+        38,
+        288,
+        288
+      ],
+      "fullCrop": [
+        166,
+        24,
+        310,
+        310
+      ],
+      "bustFile": "assets\\avatar\\failed-bust.png",
+      "fullFile": "assets\\avatar\\failed-full.png"
+    },
+    "fish": {
+      "sourceDir": "D:\\dsh-pet-wt-main\\assets\\characters\\shenshen\\frameseq\\random\\工作状态-清点归档.g8c84f58f3a9e",
+      "frameFile": "f_0121.webp",
+      "bustCrop": [
+        176,
+        36,
+        288,
+        288
+      ],
+      "fullCrop": [
+        166,
+        24,
+        310,
+        310
+      ],
+      "bustFile": "assets\\avatar\\fish-bust.png",
+      "fullFile": "assets\\avatar\\fish-full.png"
+    },
+    "waiting": {
+      "sourceDir": "D:\\dsh-pet-wt-main\\assets\\characters\\shenshen\\frameseq\\random\\工作状态-原地踱步张望.ga56c17ef901f",
+      "frameFile": "f_0005.webp",
+      "bustCrop": [
+        176,
+        36,
+        288,
+        288
+      ],
+      "fullCrop": [
+        166,
+        24,
+        310,
+        310
+      ],
+      "bustFile": "assets\\avatar\\waiting-bust.png",
+      "fullFile": "assets\\avatar\\waiting-full.png"
+    }
+  }
+}

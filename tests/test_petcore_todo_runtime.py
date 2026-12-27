@@ -111,7 +111,7 @@ def test_panel_crud_settings_cancel_preserves_trigger_state_30_cycles(setup):
         assert len(r.store(0).state['items']) == 2
         r.delete(0, r.store(0).state['items'][-1]['id'])
         panel.close()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QCoreApplication.sendPostedEvents(panel, QEvent.Type.DeferredDelete)
         h.app.processEvents()
         assert not r.panels
     r.update(0, entry, title='已修改')

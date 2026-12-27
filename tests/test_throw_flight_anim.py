@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+import threading
+
 import pytest
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QPixmap
@@ -42,6 +44,9 @@ class FakeClip(QObject):
         self.speed = 1.0
         self.decode_throttle_divisor = 1
         self.warm_calls = 0
+        #: 首帧预热**开始**的信号（与 test_sprite_physics.WarmClip.entered 同名同义）：
+        #: 预热在 daemon 线程跑，断言要等这个事件，不能读完计数就假定它已经跑过。
+        self.entered = threading.Event()
         self.stop_count = 0
         self.start_count = 0
         self.jump_calls = 0
@@ -84,6 +89,7 @@ class FakeClip(QObject):
 
     def warm_first_frame(self):
         self.warm_calls += 1
+        self.entered.set()
 
     def set_decode_throttle(self, divisor):
         self.decode_throttle_divisor = max(1, int(divisor))
@@ -144,12 +150,30 @@ def _make_window(tmp_path, **cfg_overrides):
     return PetWindow(FakeLibrary(), cfg)
 
 def test_throw_entry_warms_landing_idles(tmp_path, app):
-    """进入 throw 物理模式：idle 池全部后台预热（落地回待机目标必热）。"""
+    """进入 throw 物理模式：idle 池全部后台预热（落地回待机目标必热）。
+
+    契约分两半（预热离线程的语义由 tests/test_warm_landing_idles.py 锁定）：
+    进入 throw 的**当拍**同步发起预热（同一次调用里给池内首帧打飞行期 pin），
+    解码在 daemon 线程完成。所以这里不能在调用返回后直接读完成计数——那只在
+    后台线程恰好抢在断言之前跑完时成立（`sys.setswitchinterval(1e-5)` 下实测
+    82% 立刻读到 0），等于拿调度次序当断言。改断言为：当拍可见的 pin 已生效，
+    且 clip 自己上报的完成事件到时池内每个 idle 都已预热（事件同步，不是定时
+    sleep；超时即真失败）。
+    """
     win = _make_window(tmp_path)
-    idle_clip = win.lib.movie(catalog.IDLE)
-    idle_clip.warm_calls = 0
+    idles = list(win.idles)
+    assert idles  # 前提：这个假素材库解析出了待机池
+    for name in idles:
+        win.lib.movie(name).warm_calls = 0
     win._enter_physics_mode('throw')
-    assert idle_clip.warm_calls >= 1
+    # 当拍同步必须完成的部分：预热若被推迟到下一拍/timer，这个标记就看不到
+    for name in idles:
+        assert win.lib.movie(name)._ffr_landing_pinned is True
+    # 后台完成：等 clip 自己上报，而不是猜它需要多久
+    for name in idles:
+        clip = win.lib.movie(name)
+        assert clip.entered.wait(5.0), f"{name} 首帧预热没有在后台跑到"
+        assert clip.warm_calls >= 1
     win._physics_mode = None
     win.close()
 

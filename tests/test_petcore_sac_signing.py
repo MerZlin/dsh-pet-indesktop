@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "build_petcore.ps1"
-ISS = ROOT / "packaging" / "petcore.iss"
+ISS = ROOT / "packaging" / "petcore" / "petcore.iss"
 
 
 def test_iss_signs_the_installer_only_when_a_thumbprint_is_supplied() -> None:

@@ -128,6 +128,21 @@ def _render(sprite):
     return image
 
 
+def _pump_frame(sprite, keys, timeout_s=10.0):
+    """异步档的一拍：等在途准备落地 → 真绘制一次 → 记下这一拍画面缓冲的身份。
+
+    不连 ``frameChanged``：准备落地本身要靠事件泵，回调里再进一次泵会重入。
+    """
+    deadline = time.monotonic() + timeout_s
+    while getattr(sprite, "_prep_inflight", None) and time.monotonic() < deadline:
+        QApplication.processEvents()
+        time.sleep(0.002)
+    _render(sprite)
+    if sprite._pixmap is not None:
+        keys.append(sprite._pixmap.cacheKey())
+
+
+
 def _play_to_end(clip, sprite, frames=FRAMES):
     """逐帧推进到末帧（不依赖真实走时）；每帧都过一遍真绘制路径。"""
     clip._timer.stop()
@@ -214,8 +229,18 @@ def test_cold_bind_clip_decodes_frame_zero_once(tmp_path, probe):
         _settle(clip)
 
 
-def test_sprite_rebuilds_once_per_frame_from_current_image(tmp_path, probe):
-    """每新帧 sprite 恰重建一次，且重建后命中图与帧缓冲不别名。"""
+def test_sprite_rebuilds_once_per_frame_from_current_image(tmp_path, probe, monkeypatch):
+    """同步准备路径（``PREP_ASYNC = 0``）：每新帧 sprite 恰重建一次，且命中图不别名。
+
+    R3（2026-11，``tests/test_sprite_async_prep.py``）把帧准备搬出了 GUI 线程：
+    默认 ``PREP_ASYNC = 1`` 时 ``paint()`` **故意**不做重采样，重建由有界 worker
+    完成后经 ``_on_prepared`` 落地。本用例钉的是那条**显式保留的同步回退路径**
+    （产品里 `PET_PREP_ASYNC=0` / 线程起不来时的 A-B 档），所以先把它切回来；
+    默认异步路径由下面 ``test_async_prep_submits_once_per_new_frame`` 钉。
+    """
+    from pet import pet_sprite as sprite_mod
+
+    monkeypatch.setattr(sprite_mod, "PREP_ASYNC", False)
     d = tmp_path / "clip"
     _make_frames(d)
     from pet.frameseq_clip import FrameSeqClip
@@ -242,6 +267,52 @@ def test_sprite_rebuilds_once_per_frame_from_current_image(tmp_path, probe):
         assert sprite._hit_image.cacheKey() != clip.currentImage().cacheKey()
     finally:
         _settle(clip)
+
+
+def test_async_prep_submits_once_per_new_frame(tmp_path, probe):
+    """默认异步路径：每新帧恰投一次准备，且画面真的逐帧换新（不跳帧也不复用旧帧）。
+
+    异步档下「每帧恰一次」的重复准备表现为**多投**（同一身份重复入队），
+    所以计数点在 ``_ensure_frame_async``；画面侧另收一列每帧的 pixmap cacheKey，
+    要求 6 帧拿到 6 个不同缓冲——旧帧继续显示是允许的，停在某一帧不再换是不允许的。
+    """
+    from pet import pet_sprite as sprite_mod
+
+    assert sprite_mod.PREP_ASYNC, "本用例的前提是默认异步档；PREP_ASYNC 被关掉时口径不同"
+
+    d = tmp_path / "clip"
+    _make_frames(d)
+    from pet.frameseq_clip import FrameSeqClip
+
+    class _CountingPrep(PetSprite):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.submitted = 0
+
+        def _ensure_frame_async(self):
+            started = super()._ensure_frame_async()
+            self.submitted += bool(started)
+            return started
+
+    clip = FrameSeqClip(d)
+    sprite = _CountingPrep(_Library(clip), pos=QPointF(0, 0), scale=0.5)
+    keys: list[int] = []
+    try:
+        sprite.bind_clip("idle")
+        clip._timer.stop()
+        _pump_frame(sprite, keys)
+        while clip.currentFrameNumber() < FRAMES - 1:
+            target = clip.currentFrameNumber() + 1
+            clip._advance()
+            _pump_until(lambda: clip.currentFrameNumber() >= target)
+            _pump_frame(sprite, keys)
+        assert sprite.submitted == FRAMES, (
+            f"异步准备投递次数 {sprite.submitted} != {FRAMES}（每新帧恰投一次，不许重复）")
+        assert len(keys) >= FRAMES, f"只看到 {len(keys)} 次画面更新，少于 {FRAMES} 帧"
+        assert len(set(keys)) >= FRAMES, f"画面缓冲没有逐帧换新：{keys}"
+    finally:
+        _settle(clip)
+
 
 
 def test_icon_consumer_builds_lazily_but_still_gets_same_frame(tmp_path, probe):

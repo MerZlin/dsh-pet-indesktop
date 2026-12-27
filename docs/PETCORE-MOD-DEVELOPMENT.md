@@ -650,7 +650,7 @@ my.hello.zip
 - 市场安装的包同样落 `<data_root>/mods/<id>`，仍受 `allow_feature_mods` 约束；
   索引/校验/回滚见 [`PETCORE-MARKET.md`](PETCORE-MARKET.md)。
 - 没有运行前签名校验：安装只记录 sha256 用于卸载，不用于加载前验证。
-- 第三方扩展不要改 `packaging/petcore.iss`（那是官方随附包的勾选项）。
+- 第三方扩展不要改 `packaging/petcore/petcore.iss`（那是官方随附包的勾选项）。
 
 ---
 

@@ -120,6 +120,14 @@ class FakeClip(QObject):
     def stop(self):
         pass
 
+    def jumpToFrame(self, _index):
+        """ClipProtocol 核心成员：替身不做真实跳帧，接受即成功。"""
+        return True
+
+    def set_playback_speed(self, speed):
+        """ClipProtocol 核心成员：记下倍率，替身不改变帧交付节拍。"""
+        self.playback_speed = float(speed)
+
 
 class FakeLibrary:
     """同时满足 PetSprite（movie/no_mirror/character_id）与
@@ -857,3 +865,346 @@ def test_overlay_return_corner_cancels_active_probe_session(tmp_path, entry):
         if menu is not None:
             menu.close()
         shell._delete_runtime_marker()
+
+
+# ---------------------------------------------------------------- 换域后的可见性不变量
+# 实机缺陷（2026-11-23 用户报告「边缘探头偶尔莫名完全到屏幕外」）：探头姿态下
+# sprite 的钳制是**放宽域**（身体可以整个藏出屏幕缘），换域（改分辨率/缩放/任务栏/
+# 拔屏）时 ``PetSprite.set_bounds`` 就地用放宽域钳一次，旧位置可以直接落到"整只都在
+# 可见区外"的极端解；而 PEEKING 是稳态、不再重算目标位置，于是宠物永久留在屏幕外
+# （只有关掉功能/重启才回来）。下面三条把"换域即夹回可见区"钉成不变量。
+
+
+def _refresh_bounds(world, sprites, new_bounds) -> None:
+    """复刻几何事务的换域顺序（``ScreenHost.set_bounds``）：先 sprite，后探头世界。"""
+    for sprite in sprites:
+        sprite.set_bounds(QRect(new_bounds))
+    world.set_bounds(QRect(new_bounds))
+
+
+def _visible_width(sprite, bounds) -> float:
+    """投影框在 ``bounds`` 内的可见宽度（与曝光的同一分母口径）。"""
+    left, right = _projected_body_span(sprite)
+    return max(0.0, min(right, bounds.left() + bounds.width()) - max(left, float(bounds.left())))
+
+
+def test_work_area_shrink_while_peeking_keeps_the_pet_visible():
+    """可用区变窄（改分辨率/任务栏变高）不能让探头中的宠整只落到屏幕外。"""
+    world, clock = _world()
+    sprite = _sprite((BOUNDS.width() - LOGICAL_W, 300.0))
+    _drive_to_peeking(world, clock, [sprite])
+    assert world.side_of(sprite) == "right"
+
+    narrower = QRect(0, 0, 1024, 600)
+    _refresh_bounds(world, [sprite], narrower)
+
+    assert not sprite.body_rect().intersected(narrower).isEmpty(), (
+        f"换域后身体整只落在可见区外：body={sprite.body_rect().getRect()} "
+        f"bounds={narrower.getRect()}")
+    # 姿态暴露量按当前曝光恢复（不是随便露一点，也不是整只在里面）
+    ratio = _visible_width(sprite, narrower) / (
+        _projected_body_span(sprite)[1] - _projected_body_span(sprite)[0])
+    assert ratio == pytest.approx(EDGE_PEEK_EXPOSURE, abs=0.03)
+    assert world.mode_of(sprite) == PEEKING, "换域不许结束会话"
+
+
+def test_first_tick_after_a_bounds_change_re_asserts_the_peek():
+    """几何事务里 sprite 落点在探头换域之后才写：下一拍必须再夹一次。"""
+    world, clock = _world()
+    sprite = _sprite((BOUNDS.width() - LOGICAL_W, 300.0))
+    _drive_to_peeking(world, clock, [sprite])
+
+    narrower = QRect(0, 0, 1024, 600)
+    _refresh_bounds(world, [sprite], narrower)
+    # 事务收口那次比例落位（_place_body_ratio）在探头换域之后写：这里模拟它把身体
+    # 写到可见区外（旧比例 × 新域），随后一拍必须被夹回来。
+    sprite.set_pos(QPointF(narrower.width() + 40.0, sprite.pos.y()))
+    assert sprite.body_rect().intersected(narrower).isEmpty(), "前置：这一拍确实在屏幕外"
+
+    _run(world, clock, [sprite], 0.05, step=0.05)
+
+    assert not sprite.body_rect().intersected(narrower).isEmpty(), (
+        f"下一拍没有夹回可见区：body={sprite.body_rect().getRect()}")
+    assert world.mode_of(sprite) == PEEKING
+
+
+def test_hide_and_show_across_a_bounds_change_keeps_the_peek_visible():
+    """隐藏期间换域、恢复显示后同样必须可见（隐藏期不 tick，只能是恢复点补做）。"""
+    world, clock = _world()
+    sprite = _sprite((BOUNDS.width() - LOGICAL_W, 300.0))
+    _drive_to_peeking(world, clock, [sprite])
+
+    world.pause()
+    narrower = QRect(0, 0, 1024, 600)
+    _refresh_bounds(world, [sprite], narrower)
+    world.resume()
+    _run(world, clock, [sprite], 0.05, step=0.05)
+
+    assert not sprite.body_rect().intersected(narrower).isEmpty(), (
+        f"隐藏恢复后仍在可见区外：body={sprite.body_rect().getRect()}")
+
+
+def test_stable_geometry_never_moves_a_peeking_pet():
+    """不变量不许变成"每拍重排"：域不变时姿态位置一个像素都不许动。"""
+    world, clock = _world()
+    sprite = _sprite((BOUNDS.width() - LOGICAL_W, 300.0))
+    _drive_to_peeking(world, clock, [sprite])
+    before = QPointF(sprite.pos)
+
+    _refresh_bounds(world, [sprite], BOUNDS)      # 同域重挂（几何事务的常态）
+    _run(world, clock, [sprite], 1.0, step=0.05)
+
+    assert QPointF(sprite.pos) == before
+    assert world.mode_of(sprite) == PEEKING
+
+
+def test_work_area_shift_keeps_the_left_peek_side():
+    """可用区整体右移（任务栏挪到左侧）后，左缘探头仍是左缘探头。"""
+    world, clock = _world()
+    sprite = _sprite((0.0, 300.0))
+    _drive_to_peeking(world, clock, [sprite])
+    assert world.side_of(sprite) == "left"
+
+    shifted = QRect(80, 0, 1200, 720)
+    _refresh_bounds(world, [sprite], shifted)
+
+    assert world.side_of(sprite) == "left"
+    assert not sprite.body_rect().intersected(shifted).isEmpty()
+    ratio = _visible_width(sprite, shifted) / (
+        _projected_body_span(sprite)[1] - _projected_body_span(sprite)[0])
+    assert ratio == pytest.approx(EDGE_PEEK_EXPOSURE, abs=0.03)
+
+
+# ------------------------------------------------- 垂直可见性（P1：Astra NOT APPROVED）
+# 换域复核原先只看**水平**可见宽度：几何事务把落点回填到新工作区上方/下方时，
+# 水平交集仍然够宽 → 早退，身体照样整只落在屏幕外（上下）。下面把"同一份投影
+# 几何真源同时守水平与垂直"钉成不变量：水平按曝光露一半，垂直必须整块落在
+# 可用区纵向范围内（探头没有"纵向藏半身"语义）。
+
+
+def _projected_span(sprite) -> tuple[float, float, float, float]:
+    """投影身体框的 (left, right, top, bottom)（绕帧绘制矩形中心旋转，测试侧独立算法）。"""
+    body = sprite.body_rect()
+    rect = sprite.rect()
+    cx = rect.x() + rect.width() / 2.0
+    cy = rect.y() + rect.height() / 2.0
+    rad = math.radians(sprite.probe_angle)
+    xs, ys = [], []
+    for px, py in (
+        (body.left(), body.top()),
+        (body.left() + body.width(), body.top()),
+        (body.left(), body.top() + body.height()),
+        (body.left() + body.width(), body.top() + body.height()),
+    ):
+        dx, dy = px - cx, py - cy
+        xs.append(cx + dx * math.cos(rad) - dy * math.sin(rad))
+        ys.append(cy + dx * math.sin(rad) + dy * math.cos(rad))
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def _vertical_overlap(sprite, bounds) -> float:
+    _l, _r, top, bottom = _projected_span(sprite)
+    return max(0.0, min(bottom, bounds.top() + bounds.height()) - max(top, float(bounds.top())))
+
+
+def _visible_ratio_in(sprite, bounds) -> float:
+    left, right, _t, _b = _projected_span(sprite)
+    return max(0.0, min(right, bounds.left() + bounds.width()) - max(left, float(bounds.left()))) \
+        / max(1.0, right - left)
+
+
+def test_work_area_moving_down_does_not_leave_the_peek_above_the_screen():
+    """可用区整体下移（工作区顶边下压）后，探头宠不许留在新工作区上方。"""
+    world, clock = _world()
+    sprite = _sprite((BOUNDS.width() - LOGICAL_W, 0.0))        # 身体贴顶 + 右缘
+    _drive_to_peeking(world, clock, [sprite])
+    assert world.side_of(sprite) == "right"
+    lower = QRect(0, 220, BOUNDS.width(), BOUNDS.height() - 220)
+
+    _refresh_bounds(world, [sprite], lower)
+
+    assert _vertical_overlap(sprite, lower) > 0, (
+        f"身体整只落在新工作区上方：projected={_projected_span(sprite)} bounds={lower.getRect()}")
+    assert not sprite.paint_bounds().intersected(lower).isEmpty()
+    # 水平几何没被破坏：仍是右缘探头、仍是各自露一半
+    assert world.side_of(sprite) == "right"
+    assert _visible_ratio_in(sprite, lower) == pytest.approx(EDGE_PEEK_EXPOSURE, abs=0.04)
+
+
+def test_work_area_shrinking_in_height_does_not_leave_the_peek_below_the_screen():
+    """可用区高度变小（任务栏变高/分辨率变小）后，贴着底部的探头宠不许掉到屏幕下。"""
+    world, clock = _world()
+    sprite = _sprite((BOUNDS.width() - LOGICAL_W, BOUNDS.height() - LOGICAL_H))
+    _drive_to_peeking(world, clock, [sprite])
+    shorter = QRect(0, 0, BOUNDS.width(), 420)
+
+    _refresh_bounds(world, [sprite], shorter)
+
+    assert _vertical_overlap(sprite, shorter) > 0, (
+        f"身体整只落在新工作区下方：projected={_projected_span(sprite)} bounds={shorter.getRect()}")
+    assert _visible_ratio_in(sprite, shorter) == pytest.approx(EDGE_PEEK_EXPOSURE, abs=0.04)
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("shift", [
+    ("down", QRect(0, 260, 1280, 460)),        # 工作区下移：宠在工作区上方
+    ("up", QRect(0, 0, 1280, 460)),            # 工作区变矮：宠在工作区下方
+    ("shrink_shift", QRect(120, 300, 900, 300)),
+])
+def test_all_four_corners_keep_the_same_projection_visible(side, shift):
+    """左上/左下/右上/右下四种贴角探头：换域后投影框必须在两个轴上都还有交集。"""
+    name, new_bounds = shift
+    world, clock = _world()
+    y = 0.0 if name == "down" else (BOUNDS.height() - LOGICAL_H)
+    x = 0.0 if side == "left" else (BOUNDS.width() - LOGICAL_W)
+    sprite = _sprite((x, y))
+    _drive_to_peeking(world, clock, [sprite])
+    assert world.side_of(sprite) == side
+
+    _refresh_bounds(world, [sprite], new_bounds)
+
+    left, right, top, bottom = _projected_span(sprite)
+    assert max(0.0, min(right, new_bounds.left() + new_bounds.width()) - max(left, new_bounds.left())) > 0
+    assert _vertical_overlap(sprite, new_bounds) > 0, (
+        f"{side}/{name}: projected=({left:.0f},{top:.0f},{right:.0f},{bottom:.0f}) "
+        f"bounds={new_bounds.getRect()}")
+    assert world.side_of(sprite) == side, "侧别不许被几何复核改掉"
+
+
+def test_vertical_re_clamp_keeps_partial_hiding_not_full_reveal():
+    """纵向夹回不许把"探头"变成"整只露出"：水平露出仍是曝光值。"""
+    world, clock = _world()
+    sprite = _sprite((0.0, 600.0))
+    _drive_to_peeking(world, clock, [sprite])
+    before = _visible_ratio_in(sprite, BOUNDS)
+
+    raised = QRect(0, 260, BOUNDS.width(), 440)     # 工作区下移：宠落在上方
+    _refresh_bounds(world, [sprite], raised)
+
+    after = _visible_ratio_in(sprite, raised)
+    assert after == pytest.approx(EDGE_PEEK_EXPOSURE, abs=0.04)
+    assert after < 0.9, "夹回后不许变成全露出"
+    assert abs(after - before) < 0.05, "可见比例应与换域前同档（只是重新贴缘）"
+
+
+def test_vertical_settle_never_moves_a_healthy_peek():
+    """域不变时纵向判据同样恒早退：姿态位置一个像素都不许动。"""
+    world, clock = _world()
+    sprite = _sprite((BOUNDS.width() - LOGICAL_W, 200.0))
+    _drive_to_peeking(world, clock, [sprite])
+    before = QPointF(sprite.pos)
+
+    world.set_bounds(QRect(BOUNDS))
+    _run(world, clock, [sprite], 0.6, step=0.05)
+
+    assert QPointF(sprite.pos) == before
+
+
+# ------------------------------------------------- 换域复核的可见区口径（P1 续）
+# 上面那组用真 sprite：`set_pos` 的钳制本身已保证"身体纵向在工作区内"，所以纵向
+# 越界在今日不变量下只能由**集成层直写位置**（Astra 的复现）或**可见区与探头域
+# 不同**（多窗混合缩放：探头域是整桌面并集，比本窗更大）产生。下面两种形态都钉住。
+
+
+class _DuckSprite:
+    """鸭子 sprite：`set_pos` **逐值写入不钳制**（= 集成层直写位置的形态）。
+
+    探头世界对 sprite 只要求 rect/body_rect/pos/set_pos/set_probe_pose 这几个面，
+    用它可以把"位置在工作区外"直接构造成前置条件（真 PetSprite 的 set_pos 会当场
+    钳回来，构不出这个前置）。
+    """
+
+    SIZE = (120, 80)
+
+    def __init__(self, pos):
+        self.pos = QPointF(*pos)
+        self.probe_angle = 0.0
+        self.probe_exposure = 1.0
+        self.velocity = QPointF(0, 0)
+        self.interaction_state = INTERACTION_NORMAL
+        self.dragging = False
+
+    def rect(self):
+        return QRect(int(self.pos.x()), int(self.pos.y()), *self.SIZE)
+
+    def body_rect(self):
+        return self.rect()
+
+    def set_pos(self, pos):
+        self.pos = QPointF(pos)          # 逐值写入：不钳制、不报脏
+
+    def set_probe_pose(self, angle, exposure):
+        self.probe_angle = float(angle)
+        self.probe_exposure = max(0.0, min(1.0, float(exposure)))
+
+    def clear_probe_pose(self):
+        self.probe_angle = 0.0
+        self.probe_exposure = 1.0
+
+    def set_velocity(self, velocity):
+        self.velocity = QPointF(velocity)
+
+    def advance(self, dt):
+        return None
+
+
+def _drive_duck_to_peeking(world, clock, sprite):
+    for _ in range(600):
+        clock.advance(0.02)
+        world.tick([sprite], 0.02)
+        if world.mode_of(sprite) == PEEKING:
+            return
+    raise AssertionError(f"鸭子 sprite 未进入 PEEKING: {world.mode_of(sprite)}")
+
+
+@pytest.mark.parametrize("entry", ["set_bounds", "resume", "tick"])
+@pytest.mark.parametrize("y", [-400.0, 2000.0])
+def test_probe_rechecks_vertical_visibility_on_every_entry(y, entry):
+    """Astra 复现：水平仍靠屏缘、纵向整只落在工作区外 → 三条入口都必须夹回。
+
+    修前：`_settle_into_visible` 只看水平可见宽度就早退，纵向一概不管。
+    """
+    world, clock = _world()
+    sprite = _DuckSprite((BOUNDS.width() - 120.0, 300.0))
+    _drive_duck_to_peeking(world, clock, sprite)
+    assert world.side_of(sprite) == "right"
+
+    sprite.set_pos(QPointF(sprite.pos.x(), y))       # 集成层把落点写到工作区外
+    assert _vertical_overlap(sprite, BOUNDS) == 0.0, "前置：纵向确实在可见区外"
+
+    if entry == "set_bounds":
+        world.set_bounds(QRect(BOUNDS))
+    elif entry == "resume":
+        world.pause()
+        world.set_bounds(QRect(BOUNDS))
+        world.resume()
+    else:
+        world.set_bounds(QRect(BOUNDS))
+        sprite.set_pos(QPointF(sprite.pos.x(), y))
+        _run(world, clock, [sprite], 0.05, step=0.05)
+
+    assert _vertical_overlap(sprite, BOUNDS) > 0, (
+        f"{entry}/{y}: 纵向仍在可见区外 pos={sprite.pos} projected={_projected_span(sprite)}")
+    assert _visible_ratio_in(sprite, BOUNDS) == pytest.approx(EDGE_PEEK_EXPOSURE, abs=0.05)
+    assert world.side_of(sprite) == "right"
+
+
+def test_visible_area_is_the_sprite_workspace_not_the_probe_union():
+    """探头域是"哪条边算屏幕边"的口径；可见区必须用 sprite 自己的工作区。
+
+    多窗混合缩放时探头域 = 整桌面并集（比本窗更大）：只按并集判可见，宠物会被
+    推到本窗之外（看不见）却判为"可见"。
+    """
+    world, clock = _world()
+    sprite = _sprite((BOUNDS.width() - LOGICAL_W, 300.0))
+    _drive_to_peeking(world, clock, [sprite])
+    wider = QRect(0, 0, BOUNDS.width() + 900, BOUNDS.height() + 260)
+    world.set_bounds(wider)          # 探头域变大（并集），sprite 自己的域不变
+    # 让姿态按新域重算一次（点击 → 拉直 tween）：目标 x 会被算到本窗之外
+    world.on_sprite_clicked(sprite)
+    _run(world, clock, [sprite], 0.5, step=0.02)
+
+    assert not sprite.body_rect().intersected(BOUNDS).isEmpty(), (
+        f"宠物被探头域推到本窗之外：body={sprite.body_rect().getRect()}")
+    # 露出比例必须等于**当前姿态的曝光**（点击过 → 拉直的 0.82），不是随便露一点
+    assert _visible_ratio_in(sprite, BOUNDS) == pytest.approx(sprite.probe_exposure, abs=0.05)

@@ -234,7 +234,7 @@ QT_QPA_PLATFORM=offscreen .venv/Scripts/python -m pytest \
 - Windows 11-05 的 0.5.0 开发签名 setup 是历史本地产物，不包含后续全部 POSIX 改动；
   Linux 候选已验，Mac arm64 包未交付。构建入口和产物范围见分支 README。
 - 安装器随附扩展落 `{app}/mods/<id>` 并附 `.trusted`，用户导入落数据根 `mods/`；
-  可选扩展不勾选不写盘，具体任务以 `packaging/petcore.iss` 为准。
+  可选扩展不勾选不写盘，具体任务以 `packaging/petcore/petcore.iss` 为准。
 - 朝向口径：素材原生朝左，`facing == "right"` 才镜像（`_mirrored()`）；反了就是
   「位移方向和面朝向相反」。
 - 碰边反馈按接触沿触发，每次落地/撞墙都 Q 弹 + 音效；多宠碰撞分离一律经过

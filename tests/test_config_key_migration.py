@@ -120,3 +120,66 @@ def test_vision_api_key_migrated_with_default_ref(tmp_path):
     provider = config.data["chat"]["providers"]["openai-main"]
     assert not provider.get("vision_api_key")
     assert provider["vision_api_key_ref"] == "provider/openai-main/vision"
+
+
+def test_inline_plaintext_needs_no_credential_backend(tmp_path, monkeypatch):
+    """显式空引用 + 明文 api_key：加载/解析都不该碰 SecretStore。"""
+    class _ForbiddenStore:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("明文配置不该构造凭据存储")
+
+    monkeypatch.setattr(chat_models, "SecretStore", _ForbiddenStore)
+    _write_disk_config(tmp_path, {
+        "fake": {
+            "name": "fake",
+            "base_url": "http://127.0.0.1:1",
+            "model": "fake",
+            "api_key_ref": "",
+            "api_key": "sk-inline-only",
+        },
+    })
+
+    config = Config(base=tmp_path)
+    provider = config.chat_settings().active_config
+
+    assert provider.api_key_ref == ""
+    assert provider.api_key == "sk-inline-only"
+    assert config.resolve_api_key(provider) == "sk-inline-only"
+
+
+def test_ref_only_provider_fails_loudly_without_credential_backend(tmp_path, monkeypatch):
+    """只给了 api_key_ref 且凭据后端缺失：必须响亮失败，不许静默当空 key。"""
+    class _UnavailableStore:
+        state = "absent"
+        available = False
+
+        def get(self, ref):
+            raise AssertionError("后端不可用时不该继续读条目")
+
+    monkeypatch.setattr(chat_models, "SecretStore", _UnavailableStore)
+    _write_disk_config(tmp_path, {
+        "fake": {
+            "name": "fake",
+            "base_url": "http://127.0.0.1:1",
+            "model": "fake",
+            "api_key_ref": "provider/fake",
+            "api_key": "",
+        },
+    })
+
+    config = Config(base=tmp_path)
+    provider = config.chat_settings().active_config
+
+    with pytest.raises(chat_models.CredentialStoreUnavailable) as error:
+        config.resolve_api_key(provider)
+    assert "凭据存储不可用" in str(error.value)
+    assert "absent" in str(error.value)
+
+    from pet.agent_headless import ConfigError, _provider_config
+    with pytest.raises(ConfigError, match="凭据存储不可用"):
+        _provider_config(config)
+
+    from pet.assistant import harness_session
+    _args, env, refusal = harness_session.provider_cli_detail(config)
+    assert env == {}
+    assert "凭据存储不可用" in refusal

@@ -89,7 +89,7 @@ def test_setup_does_not_touch_unidentified_or_unrelated_packages(tmp_path):
 
 
 def test_setup_stages_every_optional_mod_for_upgrade_and_still_gates_new_installs():
-    script = (ROOT / "packaging/petcore.iss").read_text(encoding="utf-8-sig")
+    script = (ROOT / "packaging/petcore/petcore.iss").read_text(encoding="utf-8-sig")
     assert "--sync-setup-mods" in script
     tasks = [line for line in script.splitlines() if line.startswith('Name: "mod_')]
     staged = [line for line in script.splitlines() if 'DestDir: "{tmp}\\refresh\\' in line]

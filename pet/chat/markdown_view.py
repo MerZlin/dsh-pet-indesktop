@@ -22,6 +22,10 @@ from PySide6.QtGui import QTextDocument
 
 _FENCE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
 _LINK_TARGET_MAX_CHARS = 2000
+#: 正文行高（设计 §5.4 要 1.65–1.7）。QSS 的 ``line-height`` 对 QLabel 不生效
+#: （Qt 不支持该属性），只能落在富文本 body 上；实测同一段文本渲染高度
+#: 42px → 70px，即 165% 真的被 Qt 的富文本引擎吃下去了。
+_BODY_LINE_HEIGHT = 'line-height:165%;'
 _BODY_STYLE = re.compile(r'<body style="[^"]*">')
 _LINK_COLOR = re.compile(r'(<a href="[^"]*">)<span style=" color:#[0-9a-fA-F]{6};">')
 _TABLE_DELIM = re.compile(r'^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$')
@@ -533,7 +537,8 @@ def markdown_to_html(text: str, *, link_color: str = '#3994ff') -> str:
     doc.setMarkdown(preserve_line_breaks(source), _features())
     html = doc.toHtml()
     head, sep, body = html.partition('<body')
-    body = _BODY_STYLE.sub('<body>', sep + body, count=1)
+    # 去掉文档级字体，但把行高写回 body：QSS 管不了富文本行高，正文 1.65 只能走这里。
+    body = _BODY_STYLE.sub(f'<body style="{_BODY_LINE_HEIGHT}">', sep + body, count=1)
     # 去掉文档级字体后，正文里剩下的 font-family 只来自代码片段（Qt 按平台写入不同的
     # 等宽族名），统一换成等宽字体 + 浅底色
     html = head + _FONT_DECL.sub(_MONO_STYLED, body)

@@ -74,6 +74,10 @@ class FakeClip(QObject):
         self.playback_speed = float(speed)
         self.speed_calls.append(float(speed))
 
+    def jumpToFrame(self, _index):
+        """ClipProtocol 核心成员：替身不做真实跳帧，接受即成功。"""
+        return True
+
 
 class FakeLibrary:
     def __init__(self, clip):
@@ -258,7 +262,7 @@ def test_advance_skips_integration_when_thrown():
 def test_flight_anim_speed_follows_velocity_and_landing_resets():
     """F4：飞行每 tick 按速度设 clip 速率；落地复位回用户速率。
 
-    不复位会让 duration()（除以 playback_speed，webm_clip.py:1387-1390）
+    不复位会让 duration()（除以 playback_speed，webm_clip.py::WebMClip.duration）
     在下一次 _plan_move 里按加速后的时长量化位移。
     """
     controller = ThrowPhysicsController(BOUNDS)
@@ -283,7 +287,7 @@ def test_flight_anim_speed_follows_velocity_and_landing_resets():
 
 
 def test_flight_anim_speed_stacks_on_user_rate():
-    """倍率叠加在用户播放速率之上（window.py:4328-4340），不是硬写成 1.75×。"""
+    """倍率叠加在用户播放速率之上（``window.py::_tick_throw_physics``），不是硬写成 1.75×。"""
     controller = ThrowPhysicsController(BOUNDS)
     sprite = _make_sprite((100.0, 100.0))
     clip = sprite._clip
@@ -573,7 +577,7 @@ def test_drag_trail_sampling_and_pruning():
 
 def test_press_is_click_candidate_until_begin_drag():
     """M3 语义：按下只是点击候选（不置拖拽态、不动画、探头不取消），
-    过 DRAG_THRESHOLD 的 begin_drag 才升级真拖拽（旧 window.py:3169-3171）。"""
+    过 DRAG_THRESHOLD 的 ``pet_sprite.py::PetSprite.begin_drag`` 才升级真拖拽。"""
     sprite = _make_sprite((100.0, 100.0))
     sprite.set_velocity(QPointF(200, 50))
 
@@ -608,10 +612,10 @@ def test_sprite_bounds_inset_by_body_box(monkeypatch):
 
 # ---------------------------------------------------------------- 落地首帧：预热 + 飞行期 pin
 # 旧架构口径：起飞 ``_warm_landing_idles`` 后台预热全部 idle 首帧并给 clip 打
-# ``_ffr_landing_pinned``（window.py:4356-4404，pin 只覆盖「起飞→落地」窗口——
+# ``_ffr_landing_pinned``（``window.py::_warm_landing_idles``，pin 只覆盖「起飞→落地」窗口——
 # 飞行期 8MB 首帧预算的逐出会把刚暖好的落地首帧挤掉，实测定案 105~399ms 落地
-# 冷解码卡顿）；落地（``_stop_physics``，:4289）与被拖拽打断
-# （``_enter_physics_mode('drag')``，:4318）调 ``_unpin_landing_idles`` 摘 pin。
+# 冷解码卡顿）；落地（``window.py::_stop_physics``）与被拖拽打断
+# （``window.py::_enter_physics_mode``）调 ``_unpin_landing_idles`` 摘 pin。
 # sprite 世界没有等价物（sprite_physics 全文无 warm/pin 调用），落地回待机因此
 # 命中冷首帧（GUI 线程同步拉 ffmpeg ~100ms），飞行期 idle 首帧还会被预算逐出。
 #
@@ -674,7 +678,7 @@ def test_throw_entry_warms_and_pins_landing_idles_off_gui_thread():
 
 
 def test_landing_returns_to_idle_and_unpins_landing_idles():
-    """落地（物理切回 normal）→ 收口回待机并摘 pin（window.py:4289）。"""
+    """落地（物理切回 normal）→ 收口回待机并摘 pin（``window.py::PetWindow._enter_physics_mode``）。"""
     from pet.sprite_behavior import STATE_IDLE
 
     clip = WarmClip()
@@ -695,7 +699,7 @@ def test_landing_returns_to_idle_and_unpins_landing_idles():
 
 
 def test_flight_interrupted_by_drag_unpins_landing_idles():
-    """飞行被拖拽打断（空中抓住）→ 摘 pin（window.py:4318 同款语义）。"""
+    """飞行被拖拽打断（空中抓住）→ 摘 pin（legacy ``window.py`` 同款语义）。"""
     from pet.sprite_behavior import STATE_DRAG
 
     clip = WarmClip()

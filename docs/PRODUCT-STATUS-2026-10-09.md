@@ -52,7 +52,7 @@
 |---|---|---|---|
 | 机器门：**最近一次覆盖到 close 增量的全量** | 558 文件冻结树（既有全产品 + close 增量） | 主套件 **6312 passed / 13 skipped / 0 failed**（941.61s）+ 扇出 **30 passed** = **6342 / 13 / 0**；ruff、diff-check、node 检查全 exit 0；NO-DRIFT；源 digest `1ea59288…` | `.scratch/product-close-approved-machine-gate-20261011/REPORT.md`、同目录 `GATES_DONE.json` |
 | 增量 A：单宠关闭入口 + 坏档案文案 | `pet/overlay_shell.py`、`pet/app.py`、`pet/sprite_menu_facade.py` + 3 个测试文件 | 相关集 **277 passed**；外围再一轮 **202 passed**；隔离副本消融 **7 failed**（先红后绿，未回退真树）；ruff / diff-check exit 0 | `.scratch/product-single-close-entry-20261011/REPORT.md` |
-| 增量 B：DSH 中途挂载完成提醒 | `pet/agent_link.py`、`pet/dsh_state.py` + 2 个测试文件（新增 1） | related 11 文件 **407 passed / 1 skipped**；focused **50 passed**；探针 25/25 + 收口 4/4；ruff exit 0 | `.scratch/product-dsh-midattach-fix-20261011/REPORT.md` |
+| 增量 B：DSH 中途挂载完成提醒 | `pet/agent_link.py`、`pet/agent_link/dsh_state.py` + 2 个测试文件（新增 1） | related 11 文件 **407 passed / 1 skipped**；focused **50 passed**；探针 25/25 + 收口 4/4；ruff exit 0 | `.scratch/product-dsh-midattach-fix-20261011/REPORT.md` |
 | 增量 C：三端 CI 最小接线 | 4 个 workflow + 2 个 build shell + 新素材供给入口 + 2 个测试文件 | 相关集 **481 passed / 1 skipped**；新测试先红（31 failed / 11 passed）后绿；真素材门 106 clip PASS、零转换 | `.scratch/product-three-platform-gates-20261011/REPORT.md` |
 | 独立代码审查（两份，互不代签） | close-flow 增量 | 两份均为**代码层 PASS**；**发布层仍是 CONDITIONAL**（新包构建、GUI、安装器、三端等发布证据各自独立） | `.scratch/product-final-review-*/REVIEW-CLOSE-FLOW-GLOBAL-FINAL.md`、`.scratch/product-settings-discard-final-20261011/FOLLOWUP-CLOSE-FLOW-GLOBAL-FINAL.md`（精确目录名见本地交接） |
 | 真机 GUI（对候选包） | 候选包 exe `0ddb5c00…` | 设置"保存失败/代次过期"四出口真点；子泡点击开快速对话且 netstat 零连接；坏 slot0 档案字节未动、修好免重启恢复；托盘正常退出 + 重启恢复；实验进程全部正常退出、未碰用户实例 | `.scratch/product-close-approved-gui-20261011/REPORT.md` |

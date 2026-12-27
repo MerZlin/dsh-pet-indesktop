@@ -20,12 +20,16 @@ Agent 侧（写方）                          桌宠侧（读方）
 
 DSH 通道只有**一个读方**：`DshMonitor`（一个 `DirGlobTailer` + 一个轮询线程）。
 每条桥接记录解析一次后分发给两个消费者：信号分派（气泡/动画/音效管线）与
-`pet/dsh_state.py` 的纯收敛器（8 态收敛 + 审批/问题锁存），DSH 端口探活
-（offline 判定的唯一来源）也并入同一线程（3s 一节拍，候选端口 3080/38080/
-19387 与 `$DSH_PORT`）。
+`pet/agent_link/dsh_state.py` 的纯收敛器（8 态收敛 + 审批/问题锁存），DSH 在线探活
+也并入同一线程（3s 一节拍）。在线判据是**三条之一成立**（2026-11 D2.3 起）：
+候选端口 3080/38080/19387 与 `$DSH_PORT` 任一可达、桌面端进程在跑、
+或桥目录近 `_BRIDGE_WRITE_FRESH_S`（180 s）内有写入。端口只是参考信号——`dsh
+--profile headless` 不起任何 HTTP server，只认端口会让 CLI/headless 用户的每条记录
+都被判离线丢弃；活写入是写者自己留下的证据。判离线后记录不进收敛器（早退），
+`pipe` 的其余通道（语义层/原始记录）照常。
 ```
 
-- **通信方式**：事件通道是纯本地文件追加写 + 增量读，全程不访问外网（联动唯一的网络形态是本机回环端口探活，用于判定 DSH 是否在线）。2026-10 减法后不再有交互回写（mux 订阅与 `/api/respond` 均已删除）：审批/提问只弹纯提示气泡，处理回 DSH 界面完成。
+- **通信方式**：事件通道是纯本地文件追加写 + 增量读，全程不访问外网（联动唯一的网络形态是本机回环端口探活，它是在线判据之一而不再是唯一判据）。2026-10 减法后不再有交互回写（mux 订阅与 `/api/respond` 均已删除）：审批/提问只弹纯提示气泡，处理回 DSH 界面完成。
 - **读方保证**：byte-offset tail 不回放历史事件；文件不存在时静默空转；半行缓冲不丢事件；单次读取有界（64KB）。
 - **低功耗**：联动默认全关；桌宠隐藏时监视器全线 pause，显示时 resume。
 
@@ -109,7 +113,12 @@ DSH 通道只有**一个读方**：`DshMonitor`（一个 `DirGlobTailer` + 一�
 | DSH | 插件订阅 | 内置桥接插件 `integrations/dsh-pet-bridge/` 订阅 agent 生命周期事件，按实例写桥目录 `<base>/dsh-pet-bridge/dsh-{pid}.jsonl`（消费端 glob `dsh*.jsonl`，兼容旧版单文件 `dsh.jsonl`） | 安装/卸载 dsh 插件（弹窗同意） |
 | Claude Code | hooks 注入 | 向 `~/.claude/settings.json` 注入官方 hooks，落地脚本把事件写 `agent-events/claude.jsonl` | 注入/卸载 hooks（弹窗同意） |
 | Cursor | transcript 直读 | 直接 tail `~/.cursor/projects/**/agent-transcripts/*.jsonl`（官方转写文件，按 role/content 解析） | 否 |
-| OpenCode | 数据库直读 | 只读 `~/.local/share/opencode/opencode.db` 的 `event` 表（rowid 增量） | 否 |
+| OpenCode | 官方 SSE + 兼容直读 | OpenCode v2 只读订阅官方 `GET /api/event`（从托管 `service.json` 只读发现本机回环地址与 Basic 凭据）；同时保留旧版 `event` 表 rowid 轮询与手工 `agent-events/opencode.jsonl` | 否（不装插件、不改配置） |
+
+OpenCode 覆盖与完成确认口径（v2.6.7）：
+
+- **托管范围**：默认 TUI 与后台托管 service 写有 `service.json`，走官方 `/api/event`；非托管 `opencode run`（未复用已运行托管服务时上游以 `autostart: false` 回退私有 `serve --stdio` 子进程、不写 `service.json`）、`--standalone`、`service.disabled=true`、不带 `--service` 的前台 `opencode serve` 不在 `/api/event` 自动发现范围内。若 v2 库有**近期活动证据**（`time_updated`/`time_busy` 在近 120s 内）且持续缺 `service.json`（默认宽限 15s），监视器在每段缺失期内输出一条明确 WARNING 并把 bridge 状态置为 `unsupported_non_managed`（纯历史旧行零告警、状态保持 `no_service_json`；`service.json` 出现即复位闩锁，再消失按新缺失段处理；负结果活动复查默认间隔 5s，避免轮询风暴），不假装已覆盖；这些模式仍可使用手工 `agent-events/opencode.jsonl`。
+- **完成语义诚实**：四种 `session.execution.interrupted`（`user`/`shutdown`/`superseded`/`inactivity`）与非成功断流回 `idle` 时只撤销非 `success` 来源的待定完成确认，不在 800ms 后产生“已完成本轮任务”假完成。易失流断流重连收到 `server.connected` 后，先只读校准 `session_v2`（运行判据同上游 `time_busy > coalesce(time_idle, -1)`，`idle_outcome` 判定断线窗口内结果），再决定恢复忙态、补报服务端已证实的真实成功或按非成功/失败收口。`session.execution.failed` 走既有 `execution_failed` 失败提醒，并把终态会话从活跃折叠移除、下一回合清失败标记，不残留 `error` 污染其他会话。`session.text.started`（低频 durable 边界，非 delta）在订阅内以保证纯文本回合恢复可见。
 
 给新 Agent 选择接入模式的判断依据：
 

@@ -2,7 +2,7 @@
 
 目录口径与 `petcore.ui.easter_egg.EasterEggController.image_dir()` 一致：
 `easter_egg_image_dir` 非空就用用户改后的路径，空则用随包
-``assets/big_blue_fat_fish``。可选 ``meme-manifest.json`` 给每张图补
+``assets/big_blue_fat_fish``。内置清单放在 ``petcore/assets``，用户目录里的可选 ``meme-manifest.json`` 给每张图补
 caption/tags/keywords；没有 manifest 时文件名 stem 就是 caption。
 
 取图永远只在**目录清单内**匹配：模型给的标记不会被当成文件路径。
@@ -69,11 +69,18 @@ def _norm_path(path: Path) -> str:
         return str(path)
 
 
+def _builtin_metadata_dir(folder: Path) -> Path | None:
+    """只有默认图集从 PetCore 的资源目录取清单。同名的用户目录仍然自带清单。"""
+    assets = paths.legacy_asset_root()
+    if _norm_path(folder) == _norm_path(assets / DEFAULT_DIR):
+        return assets.parent / "petcore" / "assets" / DEFAULT_DIR
+    return None
+
+
 def is_bundled_dir(folder: Path | str) -> bool:
     """是否为随包只读彩蛋图目录（绝不原地写入 meme-manifest.json）。"""
     target = Path(folder).expanduser()
-    bundled = paths.legacy_asset_root() / DEFAULT_DIR
-    if _norm_path(target) == _norm_path(bundled):
+    if _builtin_metadata_dir(target) is not None:
         return True
     try:
         return paths.is_read_only_bundle_path(target)
@@ -136,6 +143,7 @@ def _clean(value, limit: int) -> str:
 
 
 def _manifest_items(folder: Path) -> dict[str, dict]:
+    folder = _builtin_metadata_dir(folder) or folder
     try:
         data = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):

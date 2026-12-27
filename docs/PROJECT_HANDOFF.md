@@ -16,7 +16,7 @@
   # 当前结果：194 passed / 4 skipped（K3 两轮终审后，全量稳定）
   ```
 - `python -m compileall -q pet tests`：通过
-- **工作区尚未 commit / push**。所有主动识屏相关改动（`pet/proactive.py`、`pet/config.py`、`pet/settings_dialog.py`、`pet/vision.py`、`pet/window.py`、`tests/test_proactive.py`、`tests/test_vision.py`）目前是未提交状态，均在当前分支工作区。
+- **工作区尚未 commit / push**。所有主动识屏相关改动（`pet/proactive/__init__.py`、`pet/config.py`、`pet/settings_dialog.py`、`pet/vision.py`、`pet/window.py`、`tests/test_proactive.py`、`tests/test_vision.py`）目前是未提交状态，均在当前分支工作区。
 
 ---
 
@@ -102,7 +102,7 @@
 
 | 文件 | 作用 |
 |---|---|
-| `pet/proactive.py` | 主动识屏核心：纯函数、频控 `ProactiveLimiter`、短期记忆 `ProactiveMemory`、`ProactiveScreenWatcher` |
+| `pet/proactive/__init__.py` | 主动识屏核心：纯函数、频控 `ProactiveLimiter`、短期记忆 `ProactiveMemory`、`ProactiveScreenWatcher` |
 | `pet/vision.py` | 新增 `foreground_window_info()` / `get_foreground_window_rect()` / `get_system_idle_seconds()` / `capture_window_rect()`；`_post_vision_request()`；`ask_about_screen()` 变薄封装 |
 | `pet/config.py` | 新增 `proactive_screen` / `agent_link` 默认块与深合并 |
 | `pet/window.py` | `PetWindow` 集成 watcher（子成员）、右键二级菜单、`_build_context_menu()` 解耦、开关方法 |

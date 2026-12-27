@@ -7,15 +7,29 @@ from petcore import paths
 from petcore.mods.loader import load_mods
 
 
+ROOT = Path(__file__).resolve().parents[1]
+ISS = ROOT / "packaging" / "petcore" / "petcore.iss"
+
+
 def _iss_text() -> str:
-    return (Path(__file__).resolve().parent.parent / "packaging" / "petcore.iss").read_text(
-        encoding="utf-8"
-    )
+    return ISS.read_text(encoding="utf-8-sig")
+
+
+def test_installer_resolves_the_private_distribution_and_its_siblings() -> None:
+    build = (ROOT / "scripts" / "build_petcore.ps1").read_text(encoding="utf-8-sig")
+    assert ISS.relative_to(ROOT).as_posix() in build
+    text = _iss_text().replace("\\", "/")
+    assert '#define MySourceDist "../../dist-petcore/dsh-pet-core"' in text
+    assert '#define MyOutputDir "../../dist-petcore"' in text
+    assert 'Source: "../../examples/petcore-mods/fun.divination/*"' in text
+    for filename in ("ChineseSimplified.isl", "trust_marker.txt"):
+        assert f'"{filename}"' in text
+        assert (ISS.parent / filename).is_file()
 
 
 def test_setup_carries_the_whale_icon() -> None:
     text = _iss_text()
-    assert "SetupIconFile=..\\assets\\icon.ico" in text
+    assert "SetupIconFile=..\\..\\assets\\icon.ico" in text
     assert "UninstallDisplayIcon={app}\\dsh-pet-core.exe" in text
 
 

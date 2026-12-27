@@ -38,7 +38,7 @@ def settings(app, tmp_path):
     finally:
         window.reject()
         window.deleteLater()
-        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.sendPostedEvents(window, QEvent.Type.DeferredDelete)
 
 
 def test_thanks_search_and_return(app, settings):
@@ -109,6 +109,8 @@ def test_bundled_surfaces(app):
 
 def test_cabinet_and_process_follow_visibility(app, settings):
     import psutil
+    from shiboken6 import isValid
+
     from petcore.ui.settings.souvenirs.art import texture
 
     page = settings.findChild(ThanksPage)
@@ -130,9 +132,13 @@ def test_cabinet_and_process_follow_visibility(app, settings):
     assert not settings.findChildren(QDialog, "souvenirInspector")
     ticket.click()
     assert cabinet.findChildren(QProcess) == [child]
+    retiring = (cabinet.session, *cabinet.buttons)
     page.tab_container.setCurrentKey("credits")
     assert wait_for(lambda: cabinet.session is None and not psutil.pid_exists(pid), 8000)
-    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    for obj in retiring:
+        if isValid(obj):
+            app.sendPostedEvents(obj, QEvent.Type.DeferredDelete)
+    assert not any(isValid(obj) for obj in retiring)
     assert not page.findChildren(QAbstractButton, "souvenir_ticket")
     assert not cabinet.findChildren(QProcess)
     assert not cabinet.viewer_ready and not page.dirty() and settings.config.snapshot() == before

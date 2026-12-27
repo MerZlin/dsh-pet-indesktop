@@ -80,7 +80,7 @@
 
 ### 未改动（看起来相关但故意没动）
 
-`pet/now_playing.py`、`pet/music_lyric*.py`、`pet/music_title.py`（歌词链路，本批一行未动）；`pet/menu_layout.py`（新动作走既有补入 / 置灰机制）；`pet/settings_pet_controls.py`、`pet/modern_settings_dialog.py`（picker 与行本就在 `settings_music` 里建，`modern_settings_dialog.py:358` 一行调用）；`pet/settings_slot_config.py` 与 `PER_SLOT_SETTING_KEYS`（四个键都是进程级，路由语义未变）。
+`pet/music/now_playing.py`、`pet/music_lyric*.py`、`pet/music_title.py`（歌词链路，本批一行未动）；`pet/menu_layout.py`（新动作走既有补入 / 置灰机制）；`pet/settings_pet_controls.py`、`pet/modern_settings_dialog.py`（picker 与行本就在 `settings_music` 里建，`modern_settings_dialog.py:358` 一行调用）；`pet/settings_slot_config.py` 与 `PER_SLOT_SETTING_KEYS`（四个键都是进程级，路由语义未变）。
 
 ## 三、实现要点
 

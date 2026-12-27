@@ -12,7 +12,7 @@
 
 **配置键（config.py 顶层平铺 4 个）**：``weather_enabled`` / ``weather_city`` /
 ``weather_city_list`` / ``weather_city_codes``；默认口径（含"为什么不猜一个默认
-城市"）见 config.py 的注释。城市名的归一化只有一处实现（``pet/weather.py``），
+城市"）见 config.py 的注释。城市名的归一化只有一处实现（``pet/weather/__init__.py``），
 设置页、右键菜单、取数共用；``weather_city_codes``（地区码）由菜单添加城市时写入，
 本页保存时按列表收敛（删掉的城市不留身份）。
 """

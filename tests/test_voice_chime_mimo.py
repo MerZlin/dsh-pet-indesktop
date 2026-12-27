@@ -2,9 +2,9 @@
 """小米 MiMo TTS 后端（语音报时的第二个合成后端）回归测试。
 
 三层覆盖：
-1. 纯逻辑（pet/voice_chime.py）：后端清洗、尝试链顺序、请求体构造、响应解析、
+1. 纯逻辑（pet/voice/chime.py）：后端清洗、尝试链顺序、请求体构造、响应解析、
    缓存键按后端隔离；
-2. 服务层（pet/voice_chime_service.py 的 _TTSWorker / _usable_attempts）：
+2. 服务层（pet/voice/chime_service.py 的 _TTSWorker / _usable_attempts）：
    请求形状、音频写盘、缺 Key 与接口报错的降级、后备后端接棒；
 3. 设置页与凭据：新键写回、edge 行按后端显隐、API Key 只进钥匙串不进 config。
 
@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pet import tts, tts_secrets  # noqa: E402
 from pet.config import Config  # noqa: E402
-from pet.voice_chime import (  # noqa: E402
+from pet.voice.chime import (  # noqa: E402
     BACKEND_EDGE,
     BACKEND_MIMO,
     DEFAULT_BACKEND,
@@ -648,6 +648,6 @@ def test_mimo_style_row_is_a_multiline_box(tmp_path):
     assert len(long_text) > 20, "这个用例的意义就在于长文本"
 
     # 运行中的进程按当前配置回读时也拿得到同一句（refresh 路径不截断）
-    from pet.voice_chime import normalize_chime_config
+    from pet.voice.chime import normalize_chime_config
 
     assert normalize_chime_config(cfg)["providers"]["mimo"]["style"] == long_text

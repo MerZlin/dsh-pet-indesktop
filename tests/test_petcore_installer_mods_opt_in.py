@@ -22,7 +22,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ISS = ROOT / "packaging" / "petcore.iss"
+ISS = ROOT / "packaging" / "petcore" / "petcore.iss"
 BUILD = ROOT / "scripts" / "build_petcore.ps1"
 
 _SOURCE_RE = re.compile(r"^Source:\s*(?P<src>\"[^\"]+\")\s*;\s*(?P<rest>.+)$")

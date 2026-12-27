@@ -2,6 +2,10 @@
 
 两套 UI 各自维护过一份几乎相同的 _short_title；本模块统一实现，通过
 `localize_time` 参数保留两边的历史行为差异（详见函数 docstring）。
+
+`probe_offthread` 是「测试连接」那条后台线程的**唯一**主体：两个设置对话框各起
+一根线程，但跑的必须是同一个模块级函数——把页面自己的绑定方法交给线程，线程帧就成
+了控件的持有者（`pet/qt_delivery.py` 记的那族 `0xC0000005` / `0xC0000374`）。
 """
 
 from __future__ import annotations
@@ -9,28 +13,41 @@ from __future__ import annotations
 from datetime import datetime
 
 
-def _safe_emit(obj, signal_name: str, *args) -> None:
-    """从 worker 线程向 Qt 对象发射信号的安全闸。
+def probe_offthread(call, post) -> None:
+    """worker：跑一次连接测试，把 `(ok, message)` 投回 GUI 线程。
 
-    连接测试 worker（最长 10s）在飞时，对话框可能已被关闭销毁
-    （WA_DeleteOnClose）：对已删 C++ 对象访问信号属性或 emit 都是
-    RuntimeError（异常崩在 worker 线程里）。isValid 判断覆盖「已删」，
-    try/except 覆盖「判断后、emit 前被删」的竞态。信号名以字符串传入——
-    已删对象上连 ``obj.sig`` 的属性访问都会炸，必须在 try 块内 getattr。
+    `call` 是普通的可调用（`partial(test_connection, 临时配置, timeout=10.0)`），
+    `post` 是 `offthread.ResultPort.port()` 的记号句柄：线程帧里没有控件、没有
+    QObject。异常必须变成**可见的失败结果**——这里是后台线程，异常一旦逃出去线程
+    直接死掉，按钮永远停在"测试中…"（issue #375 的现场）；错误文本过凭据闸（与
+    providers 的 HTTP 错误正文同一道闸），绝不把 key 明文带上屏。
+
+    投递口延迟 import：本模块只放纯函数，`_short_title` 也被无 Qt 的搜索路径用着，
+    不该因为这一支把 PySide6 拖进那条 import 图。
     """
-    try:
-        import shiboken6
+    from . import agent_progress
+    from ..assistant import offthread
 
-        if shiboken6.isValid(obj):
-            getattr(obj, signal_name).emit(*args)
-    except RuntimeError:
-        pass
+    try:
+        ok, message = call()
+    except Exception as exc:  # noqa: BLE001 - worker 必须有失败出口
+        detail = agent_progress.safe_error_text(exc) or "连接测试失败"
+        ok, message = False, f"测试连接失败：{detail}"
+    offthread.deliver(post, (bool(ok), str(message)), what="连接测试结局")
+
+
+def _clip_title(text: str) -> str:
+    """标题化：压缩空白后截断到 24 字符（超长加 …）。"""
+    text = " ".join(str(text).split())
+    return text[:24] + ("…" if len(text) > 24 else "")
 
 
 def _short_title(session, *, localize_time: bool = True) -> str:
     """返回会话的显示标题。
 
     规则（与两套 UI 历史实现一致）：
+    0. ``preview``（轻量列表 ``SessionStore.list_meta`` 预解析的第一条 user
+       消息原文）优先于 ``messages``——列表路径不反序列化消息体；
     1. 自定义标题优先（去空白后为空则忽略）；
     2. 否则取第一条非空 user 消息内容，压缩空白后截断到 24 字符（超长加 …）；
     3. 否则回退为「新会话 · HH:MM」，created_at 解析失败则仅「新会话」。
@@ -45,10 +62,12 @@ def _short_title(session, *, localize_time: bool = True) -> str:
     """
     if str(getattr(session, "custom_title", "")).strip():
         return str(session.custom_title).strip()
-    for message in session.messages:
+    preview = str(getattr(session, "preview", "") or "").strip()
+    if preview:
+        return _clip_title(preview)
+    for message in getattr(session, "messages", ()):
         if message.role == "user" and message.content.strip():
-            text = " ".join(message.content.split())
-            return text[:24] + ("…" if len(text) > 24 else "")
+            return _clip_title(message.content)
     try:
         created = datetime.fromisoformat(session.created_at)
         if localize_time:

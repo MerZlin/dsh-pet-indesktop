@@ -16,7 +16,7 @@ N = ``chat_memory_extract_interval``，默认 5）+ 现有记忆（≤1200 字�
   ① 用户文本太短（有效字符 <4，标点/emoji 不算有效字符）跳过；
   ② 30 秒限频（按记忆文件路径，上次提炼不足 30s 跳过）；
   ③ ``chat_memory_enabled`` / ``chat_memory_auto_extract`` 任一关 = 不发；
-  ④ chat 模块未激活（功能模块化 ``is_active`` 既有口径）= 不发。
+  ④ 模块未激活（``feature_id`` 指定的那个：chat 的对话框 / 助手面板）= 不发。
 合并侧护栏在 ``ChatMemory.apply_ops``：按文本归一去重（与档 A 同源）、
 FORGET 未命中忽略、UPDATE 未命中按 ADD。
 
@@ -64,6 +64,21 @@ _turn_count: dict[str, int] = {}
 #: 第 5 轮、前 4 轮被丢」的修复），到点合并成一份近期对话一起提炼。
 _pending_turns: dict[str, list[tuple[str, str]]] = {}
 _last_run_lock = threading.Lock()
+#: 提炼「在飞」标记（SPEC-v2c-dream §11.3 / H7）：现状只有轮次与限频表，线程起完
+#: 就没有痕迹，于是 ``_pending_turns`` 非空曾被当成「提炼在飞」的替代判据——那会
+#: 把「还有 1..N-1 轮待提」误判成「正在写」。dream 的空闲判定必须问真正在飞的
+#: 那一个，所以这里补一个显式标记（``_last_run_lock`` 保护）。
+_inflight: dict[str, bool] = {}
+
+
+def is_extracting(memory_path) -> bool:
+    """这个记忆文件是否正在被后台提炼线程读改写（dream 的互斥判据）。
+
+    互斥是**优化**不是正确性保证（正确性由锁内前提校验兜底），所以这里只回答
+    "现在有没有一个提炼线程在跑"，不引入等待语义。
+    """
+    with _last_run_lock:
+        return bool(_inflight.get(str(Path(memory_path))))
 
 #: 「每 N 轮回复提炼一次」的默认 N（共创者定稿 5：成本≈1/5，记忆延迟无感）
 DEFAULT_EXTRACT_EVERY_TURNS = 5
@@ -167,6 +182,22 @@ def _effective_chars(text: str) -> int:
     return len(_EFFECTIVE_RE.findall(str(text or "")))
 
 
+def _module_active(feature_id) -> bool:
+    """提炼所属功能模块是否激活。
+
+    这里刻意写成两条**字面量**门控，而不是 ``is_active(feature_id)``：门控守卫
+    （``tests/test_feature_gate_guards.py``）不允许来路不明的动态实参——拼错变量
+    时门控会静默失效。当前只有两个调用面（AI 对话 / 肥鱼助手），未知取值一律
+    按未激活处理。
+    """
+    fid = str(feature_id or "")
+    if fid == "assistant":
+        return bool(_fa.is_active("assistant"))
+    if fid == "chat":
+        return bool(_fa.is_active("chat"))
+    return False
+
+
 def schedule_extraction(
     *,
     config,
@@ -175,14 +206,21 @@ def schedule_extraction(
     reply_text: str,
     provider,
     provider_config,
+    feature_id: str = "chat",
 ) -> bool:
     """护栏全过后在**后台线程**安排一次记忆提炼；返回这次有没有真的安排上。
 
     本函数只做微秒级的同步护栏检查，真正的读盘 / 网络 / 合并全在后台线程——
     对话路径不被提炼阻塞。任何异常只写日志，绝不抛给对话路径（静默硬要求）。
+
+    ``feature_id``（4.5.0 助手分离）：模块闸读哪个功能模块。默认 ``"chat"`` ⇒
+    AI 对话的三个前端（现代窗/经典窗/快捷气泡）行为逐字节不变；肥鱼助手传
+    ``"assistant"``，于是"关掉助手=不再提炼它自己的记忆"，而 chat 模块的开关
+    与它无关。其余护栏（记忆总开关 / 自动提炼开关 / 轮次 / 30s 限频 / 有效字符 /
+    凭据闸 / 静默失败）全部与模块无关，两边共用一套。
     """
     try:
-        if not _fa.is_active("chat"):
+        if not _module_active(feature_id):
             return False
         if not bool(config.get("chat_memory_enabled", True)):
             return False
@@ -232,10 +270,16 @@ def schedule_extraction(
 
 def _run_safely(path: Path, turns: list[tuple[str, str]], provider, provider_config) -> None:
     """后台线程入口：提炼失败只写日志，异常绝不穿出线程。"""
+    key = str(path)
+    with _last_run_lock:
+        _inflight[key] = True
     try:
         _run(path, turns, provider, provider_config)
     except Exception:
         log.exception("记忆提炼失败（已静默）: %s", path)
+    finally:
+        with _last_run_lock:
+            _inflight.pop(key, None)
 
 
 def _dialogue_transcript(turns: list[tuple[str, str]]) -> str:
@@ -249,7 +293,9 @@ def _dialogue_transcript(turns: list[tuple[str, str]]) -> str:
 
 
 def _run(path: Path, turns: list[tuple[str, str]], provider, provider_config) -> None:
-    memory = ChatMemory(path)
+    from . import memory_binding
+
+    memory = ChatMemory(path, service=memory_binding.current())
     # v2b：默认排除归档条目（render_injection(include_archived=False)），
     # 避免后台提炼把归档 topic 再喂回模型、一重申就被静默复活。
     existing = render_injection(memory.load())  # 自带 ≤1200 字符硬上限

@@ -111,18 +111,19 @@ def test_scheduler_cancel_owner_stops_timers(app) -> None:
     from petcore.ui.ports import QtScheduler
 
     scheduler = QtScheduler()
+    bridge = scheduler._bridge  # noqa: SLF001
     fired: list[int] = []
     scheduler.call_every(10, lambda: fired.append(1), owner="demo")
     scheduler.call_every(10, lambda: fired.append(2), owner="other")
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.MetaCall)
-    assert len(scheduler._bridge._timers) == 2  # noqa: SLF001
+    QCoreApplication.sendPostedEvents(bridge, QEvent.Type.MetaCall)
+    assert len(bridge._timers) == 2  # noqa: SLF001
     scheduler.cancel_owner("demo")
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.MetaCall)
-    assert len(scheduler._bridge._timers) == 1  # noqa: SLF001
-    remaining = list(scheduler._bridge._timers)  # noqa: SLF001
+    QCoreApplication.sendPostedEvents(bridge, QEvent.Type.MetaCall)
+    assert len(bridge._timers) == 1  # noqa: SLF001
+    remaining = list(bridge._timers)  # noqa: SLF001
     scheduler.cancel(remaining[0])
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.MetaCall)
-    assert not scheduler._bridge._timers  # noqa: SLF001
+    QCoreApplication.sendPostedEvents(bridge, QEvent.Type.MetaCall)
+    assert not bridge._timers  # noqa: SLF001
 
 
 def test_on_tick_returns_a_disposer(app) -> None:
