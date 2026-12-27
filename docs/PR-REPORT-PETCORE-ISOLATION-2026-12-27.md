@@ -16,7 +16,7 @@
 
 ## 二、修改文件说明
 
-以下按 `git -c core.quotepath=false diff -M --numstat 44b09a60` 统计本轮提交。改名文件列出原名和新名，二进制原样移动以 `–` 表示。
+以下按 `git -c core.quotepath=false diff -M --numstat 44b09a60 93a0c06f` 统计本轮提交。改名文件列出原名和新名，二进制原样移动以 `–` 表示。
 
 共 131 个文件，新增 23、修改 69、移动或重命名 39、删除 0。
 
@@ -230,3 +230,27 @@ Windows x64，CPython 3.12.10、PySide6 6.12.0、Pillow 13.0.0。用 `python .sc
 ## 八、风险与回滚
 
 两套媒体实现今后需要分别维护。修改世代档位、ffmpeg 启动或关闭流程时，两侧都要验证格式与关机行为。若需回退，可在 PR 分支撤销本次隔离提交并重新构建。不要用旧目录包覆盖 5.0，也不要删除用户配置。
+
+## 九、Ubuntu 的 WebM 窗口测试（追加于 2026-12-27）
+
+[首次隔离后的 Ubuntu 3.11 日志](https://github.com/MerZlin/dsh-pet-indesktop/actions/runs/52076344745/job/161022532688)在 `test_legacy_character_plays_webm` 报 `assert None is not None`。当时窗口已创建播放对象，但 100 次 `QTest.qWait(50)` 后仍未收到图像。独立测试汇总为 `1 failed, 3746 passed, 16 skipped`，没有可定位的解码器异常。macOS 3.11 和 Windows 3.11、3.13 均通过同一步骤。
+
+本次追加以 `git diff -M --numstat 93a0c06f` 统计。只变更已有测试与记录，应用和已验收的 ZIP 内容保持不变。
+
+| 文件 | 新增 | 删除 | 改动与理由 |
+| --- | ---: | ---: | --- |
+| `tests/test_petcore_window_smoke.py` | 33 | 8 | 让真实 Qt 事件循环等待首帧或错误，减少反复轮询，失败时也关闭窗口、定时器和解码器。 |
+| `docs/PETCORE-LOG.md` | 6 | 0 | 记录 L251 的现象、实测与限制，便于跟踪时序问题。 |
+| `docs/PETCORE-LOG-INDEX.md` | 1 | 0 | 登记 L251，使日志可从索引检索。 |
+| `docs/PR-REPORT-PETCORE-ISOLATION-2026-12-27.md` | 25 | 1 | 固定前次统计的提交区间，追加本轮首帧实测与复跑结果。 |
+
+### 验证方式与开销
+
+- `window.start()` 返回时已有画面就直接核验。否则在真实的播放器上追加窗口首帧和错误通知，收到任一信号后立即退出事件循环。30 秒单次定时器只限制最长等待时间。仍强制关闭帧序列，确认素材为 WebM，帧目录为空，窗口持有有效的 QImage 和 QPixmap。原有用例未跳过或重试。
+- Windows x64，Python 3.11.17、PySide6 6.11.3、imageio-ffmpeg 0.8.2，与此次 Ubuntu 任务使用相同的 Qt 和媒体依赖版本。在全仓复跑期间执行 `python .scratch/frame-pairs.py`，两种等待方式交替先后顺序，各开 6 个独立进程。使用离屏 Qt、真实角色和 ffmpeg。通过 `time.perf_counter()` 分别计量启动至首帧回调、启动至等待返回。
+- 12 次均收到图像。原循环的首帧和等待返回中位数分别为 1.223 秒和 2.721 秒，事件循环分别为 1.067 秒和 1.236 秒。这组数据说明测试等待方式的差别，不能据此认定 Ubuntu 上唯一的故障原因，也不表示产品解码速度改变。
+- 变更只在本用例生效。每次创建 1 个局部事件循环和 1 个单次定时器，至多等待一次。窗口关闭后释放回调，不新增线程、媒体进程、网络请求或文件写入路径。发布程序没有新增逻辑或常驻对象。
+- 本机 `python -m pytest -q --noconftest -p tests.petcore_pytest tests/test_petcore_window_smoke.py tests/test_petcore_candidate_packaging.py::test_media_and_asset_builder_are_independent_of_legacy_python tests/test_petcore_gif_input.py` 在 Qt 6.11.3 结果为 `10 passed in 5.09s`，首帧窗口用例用时 1.34 秒。
+- `python .scratch/frame-clean.py` 从 Git 暂存区导出包含新窗口测试的最小运行目录，未提供旧程序、旧桥或帧缓存。严格自检输出 `{'webm': 106} []`，Qt 6.11.3 的 25 项检查全部通过。
+- `python .scratch/stress-frame.py` 启动 16 个低优先级计算进程，三轮 CPU 均为 100%。每轮 Windows Python 3.11.17 / Qt 6.11.3 和 Python 3.13.17 / Qt 6.12.1 各通过 55 项媒体和窗口测试。三轮本例的调用用时分别为 2.20 / 1.09、1.18 / 1.15、1.08 / 1.11 秒，负载进程已退出。
+- `python .scratch/full-frame.py` 分组执行全仓并比对 JUnit 记录和原始清单，输出 `Counter({'passed': 13081, 'skipped': 24}) 13105 elapsed 560.7`。10 个进程退出码均为 0。`ruff check .` 和 562 项文档、架构及工作流检查均通过。

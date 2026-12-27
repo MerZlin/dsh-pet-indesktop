@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -175,11 +176,35 @@ def test_legacy_character_plays_webm(qapp, tmp_path) -> None:
     character = load_character("shenshen", frameseq_mode="off")
     assert character is not None
     window, _host, _config = _window(tmp_path, character)
-    window.start(character)
-    for _ in range(100):
-        if window._image is not None:
-            break
-        QTest.qWait(50)
-    assert window._clip is not None
-    assert window._image is not None
-    window.shutdown()
+    # Wait for the real decoder and let Qt dispatch the window's frame callback.
+    # The first image may already be available when start() returns.
+    loop = QEventLoop()
+    deadline = QTimer(loop)
+    deadline.setSingleShot(True)
+    deadline.timeout.connect(loop.quit)
+    errors = []
+
+    def on_error(message):
+        errors.append(message)
+        loop.quit()
+
+    try:
+        window.start(character)
+        clip = window._clip
+        assert clip is not None
+        spec = window.state.current
+        assert spec is not None and spec.frameseq_dir is None
+        assert spec.path is not None and spec.path.suffix.lower() == ".webm"
+        clip.on_frame(lambda _number: loop.quit())
+        clip.on_error(on_error)
+        if window._image is None:
+            deadline.start(30_000)
+            loop.exec()
+        assert not errors, errors
+        assert window._image is not None, f"no WebM frame delivered by {clip.name}"
+        assert not window._image.isNull()
+        assert window._pixmap is not None and not window._pixmap.isNull()
+    finally:
+        deadline.stop()
+        window.shutdown()
+        window.close()
