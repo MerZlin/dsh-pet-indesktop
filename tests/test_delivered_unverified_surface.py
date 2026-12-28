@@ -193,22 +193,6 @@ def test_the_fifth_terminal_offers_no_failure_retry_and_no_phase_words():
     assert view.verification_status != proj.VERIFICATION_VERIFIED
 
 
-def test_the_bubble_gets_its_own_terminal_verb():
-    """气泡不许走 `fail`（画成事故），也不许贴核验标签（用户口径 2026-11-24）。
-
-    第五态 `delivered_unverified` 是「这一轮没声明 verifySpec」的内核事实。它原来被映射成
-    独立的 `unverified` 档，结论行写「已答复，未独立核验。」——于是**每一句普通回答**都带
-    一条"我刚说的话没经过验证"。用户原话：「这是用户看的，不是给你我看的状态机」。
-
-    现在按 Kimi Code 参考 §3.2（助手正文就是字，没有卡片、没有状态行）走 `finish`：
-    `finish()` 只摆正文 + 收起步骤 + 置 QSS `state=done`，**不写任何文字**，
-    所以它既没有画成事故，也没有声称"完成"——第三条路仍然是第三条路。
-    """
-    from pet.assistant import harness_lane as lane_mod
-
-    assert lane_mod.bubble_terminal_verb(_fifth_terminal_view()) == "finish"
-
-
 # ---------------------------------------------------------------- 2. job 与卡片（步骤 9）
 def test_the_fifth_terminal_keeps_its_neutral_status_in_headless():
     view = _fifth_terminal_view()

@@ -1,6 +1,6 @@
 import pytest
 
-from pet.assistant import harness_lane, harness_session
+from pet.assistant import harness_session
 from pet.harness_client import HarnessClient, HarnessRpcError, Submission
 from tests.test_assistant_budget_top_up import _config, _spent_round_script
 from tests.test_assistant_harness_panel import _pump

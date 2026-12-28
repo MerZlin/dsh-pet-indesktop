@@ -26,7 +26,6 @@ from pet.assistant.decision_dock import (  # noqa: E402
     DecisionDock,
     card_is_live,
 )
-from pet.assistant.harness_lane import HarnessLane  # noqa: E402
 from pet.harness_client import SessionIdentity  # noqa: E402
 from tests.test_assistant_panel import _pump_deferred  # noqa: E402
 
@@ -36,12 +35,6 @@ app = QApplication.instance() or QApplication([])
 def _identity():
     return SessionIdentity(profile_id="profile:p", backend_id="backend:b",
                            session_id="session:s", branch_id="branch:main")
-
-
-def _lane(panel):
-    lane = HarnessLane(panel)
-    lane.assistant = lambda: None
-    return lane
 
 
 def _question_request(default="按优先级"):
@@ -60,16 +53,6 @@ def _question_request(default="按优先级"):
     })
 
 
-def _show_approval(panel, lane=None):
-    lane = lane or _lane(panel)
-    lane._sync_approval_card(SimpleNamespace(pending_approvals=(
-        SimpleNamespace(request_id="request:a", summary="写入 项目笔记.md",
-                        options=("allow", "deny"),
-                        raw={"changeSummary": "项目笔记.md：补充三条待办"}),)))
-    app.processEvents()
-    return lane, lane._approval_card
-
-
 def _show_question(panel, lane):
     lane.on_question(_question_request())
     app.processEvents()
@@ -82,14 +65,6 @@ def _show_write(panel):
                      lambda allow, reason: None, lambda reason: None)
     app.processEvents()
     return strip
-
-
-def _three_live(panel):
-    lane, approval = _show_approval(panel)
-    question = _show_question(panel, lane)
-    strip = _show_write(panel)
-    app.processEvents()
-    return lane, approval, question, strip
 
 
 def _switcher(panel):

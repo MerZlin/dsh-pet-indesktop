@@ -34,7 +34,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QScrollArea, QVBoxLayout, QWidget  # noqa: E402
 
 from pet.assistant import background_view as background_mod  # noqa: E402
-from pet.assistant import harness_history_ui  # noqa: E402
 from pet.assistant import harness_sessions  # noqa: E402
 from pet.harness_client.projection import durable_from_envelope  # noqa: E402
 
@@ -283,101 +282,6 @@ class _PanelStub(QWidget):
 
     def _reveal_message(self, _message_id):
         pass
-
-
-def _pager(lane):
-    panel = _PanelStub()
-    lane.panel = panel
-    return harness_history_ui.HistoryPager(lane)
-
-
-def test_the_history_refresh_worker_finds_the_read_path_modules_already_cached():
-    """`HistoryPager.reread`：读回路径的延迟 import 在 GUI 线程预取，worker 只读缓存。
-
-    读回这条链在 `harness_sessions` 里是**函数级** import（提到模块顶层会与
-    `harness_search` 成环）：`goal_continue` / `harness_projection` 由
-    `_transcript_turns` 取，`harness_search` 由锚点窗口取。改前第一次读回就把它们
-    载入在 `assistant-history-refresh` 线程上。
-    """
-    from pet.assistant import harness_history_ui as history_mod
-
-    lane = _Lane(None, _OfflineAssistant())
-    pager = _pager(lane)
-    try:
-        client = _FreshClient()
-        with _forgotten("pet.assistant.goal_continue"), _ImportWatch() as watch:
-            pager.reread(client, _IDENTITY)
-            thread = watch.thread("assistant-history-refresh")
-            assert thread is not None, "历史重读没有起线程（这条用例要盯的就是它）"
-            thread.join(120)
-            _deliver_queued()
-    finally:
-        pager.deleteLater()
-        app.processEvents()
-
-    assert watch.misses == [], (
-        "历史重读 worker 里发生了真正的模块载入：%r" % (watch.misses,))
-    assert "pet.assistant.goal_continue" in watch.cached_at_start("assistant-history-refresh"), (
-        "worker 起步时读回路径的延迟 import 还没进缓存——它会在 worker 里被载入")
-    assert len(lane.accepted) == 1, "读回的页没有落到 GUI 侧（功能被改坏了）：%r" % (lane.accepted,)
-    page, _message_id = lane.accepted[0]
-    assert page is not None and hasattr(page, "turns"), "读回的不是一页历史：%r" % (page,)
-    assert pager._refresh is None, "读回的令牌没有收口（GUI 侧还在等）：%r" % (pager._refresh,)
-
-
-def test_the_history_page_worker_finds_the_read_path_modules_already_cached():
-    """`HistoryPager._load`：「载入更早的消息」的 worker 同样只读缓存。
-
-    这条比 `reread` 多一步：`older_transcript` 会 fold 出 `TranscriptTurn`，所以
-    `_transcript_turns` 一定会被走到（`goal_continue` / `harness_projection` 的
-    import 就在那里）。结果是纯粹的事件拼接，不碰控件。
-    """
-    lane = _Lane(None, _OfflineAssistant())
-    pager = _pager(lane)
-    try:
-        events = tuple(
-            durable_from_envelope({
-                "category": "model_message",
-                "payload": {"blocks": [{"kind": "text", "text": f"旧消息 {sequence}"}]},
-                "sequence": sequence,
-                "eventId": f"session:x/branch:main/{sequence}",
-                "recordedAt": "2026-12-01T00:00:00Z",
-                "identity": {"profileId": "profile:local", "backendId": "backend:local-harness",
-                             "sessionId": "session:x", "branchId": "branch:main",
-                             "turnId": f"turn:{sequence}"},
-            })
-            for sequence in range(1, 5))
-        client = _FreshClient(events)
-        pager.client, pager.identity = client, _IDENTITY
-        pager.events = (types.SimpleNamespace(sequence=5,
-                                              identity=types.SimpleNamespace(turn_id="")),)
-        pager.button.setEnabled(True)
-        loaded: list[tuple] = []
-        pager._loaded.disconnect(pager._apply)          # 这一条只钉 worker 与它的载荷
-        pager._loaded.connect(lambda *payload: loaded.append(payload))
-        with _forgotten("pet.assistant.goal_continue"), _ImportWatch() as watch:
-            pager._load()
-            thread = watch.thread("assistant-history-page")
-            assert thread is not None, "翻页没有起线程（这条用例要盯的就是它）"
-            thread.join(120)
-            _deliver_queued()
-    finally:
-        pager.deleteLater()
-        app.processEvents()
-
-    assert watch.misses == [], (
-        "翻页 worker 里发生了真正的模块载入：%r" % (watch.misses,))
-    assert "pet.assistant.goal_continue" in watch.cached_at_start("assistant-history-page"), (
-        "worker 起步时读回路径的延迟 import 还没进缓存——它会在 worker 里被载入")
-    assert client.fetched == [(1, 4)], "翻页没有按可见窗口去取：%r" % (client.fetched,)
-    assert loaded, "worker 的载荷没有回到 GUI 线程（功能被改坏了）"
-    _generation, got_events, got_turns, error = loaded[0]
-    assert error == "", "翻页报错了：%r" % (error,)
-    assert [event.sequence for event in got_events] == [1, 2, 3, 4], (
-        "翻页读回的事件不对：%r" % ([event.sequence for event in got_events],))
-    assert [turn.turn_id for turn in got_turns] == ["turn:1", "turn:2", "turn:3", "turn:4"], (
-        "翻页没有 fold 出回合（说明 `_transcript_turns` 没被走到）：%r"
-        % ([turn.turn_id for turn in got_turns],))
 
 
 def test_the_read_path_prefetch_covers_every_lazy_import_in_that_path():

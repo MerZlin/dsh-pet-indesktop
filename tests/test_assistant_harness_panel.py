@@ -25,7 +25,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import jobs as jobs_mod  # noqa: E402
 from pet.config import Config  # noqa: E402

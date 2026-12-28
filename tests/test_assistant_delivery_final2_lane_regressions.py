@@ -36,7 +36,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from shiboken6 import isValid  # noqa: E402
 
 from pet import prepare_wait  # noqa: E402
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_sessions  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import message_recall  # noqa: E402
@@ -63,13 +62,6 @@ def _isolate(monkeypatch, tmp_path):
     yield
     message_recall.reset_memory()
     message_recall.reset_in_flight()
-
-
-def _release(panel) -> None:
-    if panel is not None and isValid(panel):
-        lane_mod.close_lane(panel)
-        panel.deleteLater()
-        _pump_deferred()
 
 
 def _drain_qt() -> None:

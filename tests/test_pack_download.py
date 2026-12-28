@@ -174,7 +174,8 @@ def test_sha_mismatch_discards_partial(server, tmp_path):
     assert not (tmp_path / "core.zip").exists()
 
 
-def test_size_mismatch_rejected(server, tmp_path):
+def test_size_mismatch_rejected(server, tmp_path, monkeypatch):
+    monkeypatch.setattr("pet.pack_download.time.sleep", lambda *_a: None)
     data = _Handler.payload
     bad = pd.Part(name="core.zip", urls=(server,), bytes=len(data) + 10, sha256=_sha(data))
     with pytest.raises(pd.DownloadError):
@@ -196,7 +197,8 @@ def test_existing_valid_file_short_circuits(server, tmp_path):
     assert got.read_bytes() == data
 
 
-def test_unreachable_host_raises_clear_error(tmp_path):
+def test_unreachable_host_raises_clear_error(tmp_path, monkeypatch):
+    monkeypatch.setattr("pet.pack_download.time.sleep", lambda *_a: None)
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
     port = s.getsockname()[1]

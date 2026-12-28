@@ -41,12 +41,11 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pet.assistant import harness_attachments as stage_mod  # noqa: E402
 from pet.assistant import harness_context as context_mod  # noqa: E402
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
-from pet.assistant import image_degrade, image_ocr  # noqa: E402
+from pet.assistant import image_degrade  # noqa: E402
 from pet.chat import terminal_reason as reason  # noqa: E402
 from pet.screen_capture.ocr import TextBlock  # noqa: E402
 
-from tests.test_assistant_harness_attachments import _release, _send  # noqa: E402
+from tests.test_assistant_harness_attachments import _send  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -79,24 +78,6 @@ def _png(path: Path) -> Path:
 
 def _attach(panel, path: Path) -> None:
     assert panel.attachments.add_attachments([path]) == [path], path
-
-
-def test_an_image_with_no_recognized_text_is_empty_text_not_ocr_text(tmp_path):
-    """识别跑过、图里没字：`empty_text`，正文里**没有** OCR 块，也不说"拿到了文字"。"""
-    png = _png(tmp_path / "blank.png")
-    candidate = stage_mod.StagedFile(
-        name=png.name, source=str(png), path=str(png),
-        relative=".dsh-attachments/t/blank.png", size=png.stat().st_size,
-        digest="abc123")
-
-    result = image_ocr.degrade([candidate], engine=_Engine([]))
-
-    assert result.state == image_degrade.DEGRADE_EMPTY_TEXT
-    assert result.text == "", "没有文字时不许往正文塞一个空的 OCR 块"
-    sentence = image_degrade.degradation_sentence(
-        result.state, 1, engine_note=result.note)
-    assert image_degrade.LABEL_OCR_TEXT not in sentence
-    assert "没有从图里读到文字" in sentence
 
 
 # ------------------------------------------------------------ 6. headless 三档

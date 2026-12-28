@@ -270,100 +270,6 @@ class _TerminalView:
             terminal_payload={"turnId": str(turn_id)} if turn_id else None)
 
 
-def _bare_lane():
-    from pet.assistant import harness_lane as lane_mod
-
-    panel = types.SimpleNamespace(
-        config=types.SimpleNamespace(dir=""),
-        session=types.SimpleNamespace(character_id="assistant"))
-    return lane_mod, lane_mod.HarnessLane(panel)
-
-
-def test_the_terminal_key_reads_the_turn_that_owns_it():
-    lane_mod, _lane = _bare_lane()
-    assert lane_mod.memory_terminal_key(_TerminalView("turn:A-1")) == "turn:A-1"
-    assert lane_mod.memory_terminal_key(_TerminalView("")) == "", "认不出就该返回空（不猜）"
-    assert lane_mod.memory_terminal_key(types.SimpleNamespace()) == ""
-
-
-def test_a_stale_terminal_does_not_finish_the_newer_turn():
-    lane_mod, lane = _bare_lane()
-    lane._memory_turn = page_mod.TurnContext.of("session:1", "turn:B-2")   # 新提交在跑
-    lane._note_memory_terminal(_TerminalView("turn:A-1"))                  # 旧终态迟到
-
-    current = lane.turn_context()
-    assert current.turn_id == "turn:B-2", current
-    assert current.finished is False, "旧终态把新一轮标成已结束（缓存会被误作废）"
-
-    lane._note_memory_terminal(_TerminalView("turn:B-2"))
-    assert lane.turn_context().finished is True, "本轮自己的终态没有生效"
-
-
-def test_the_terminal_seam_and_the_notification_read_no_store(monkeypatch):
-    lane_mod, lane = _bare_lane()
-    lane._memory_turn = page_mod.TurnContext.of("session:1", "turn:B-2")
-    reads = _counting_reads(monkeypatch)
-
-    lane._note_memory_terminal(_TerminalView("turn:B-2"))
-    lane._refresh_memory_page()          # 没有宿主 → 什么都不做
-    assert reads == [], f"终态/通知顺手查了库：{reads}"
-    assert lane.turn_context().finished is True
-
-
-def test_the_terminal_notification_reaches_only_its_own_page(tmp_path, monkeypatch):
-    """一次通知走"面板 → 页内宿主 → 六页 → 记忆页壳"这条已有对象链，不广播。"""
-    lane_mod, lane = _bare_lane()
-    calls: list = []
-    lane.panel.settings_host = types.SimpleNamespace(
-        _ai_window=types.SimpleNamespace(
-            memory_widget=types.SimpleNamespace(
-                refresh_if_visible=lambda: calls.append("own"))))
-    other_lane = lane_mod.HarnessLane(types.SimpleNamespace(
-        config=types.SimpleNamespace(dir=""),
-        session=types.SimpleNamespace(character_id="assistant"),
-        settings_host=types.SimpleNamespace(
-            _ai_window=types.SimpleNamespace(memory_widget=types.SimpleNamespace(
-                refresh_if_visible=lambda: calls.append("other"))))))
-
-    lane._refresh_memory_page()
-    other_lane._refresh_memory_page()
-    assert calls == ["own", "other"], calls
-
-    # 页面关着：即使终态使缓存失效，通知也不重画、不查库。
-    lane._memory_turn = page_mod.TurnContext.of("session:1", "turn:1-1")
-    root = str(tmp_path / "audit")
-    widget = _widget(_page(_Store(root, entries=[_entry()]), store_root=root,
-                           turn_source=lane))
-    try:
-        lane.panel.settings_host = types.SimpleNamespace(
-            _ai_window=types.SimpleNamespace(memory_widget=widget))
-        widget.search.setText("搜不到任何行")
-        assert widget.rows_list.count() == 0
-        reads = _counting_reads(monkeypatch)
-        lane._note_memory_terminal(_TerminalView("turn:1-1"))
-        lane._refresh_memory_page()
-        assert reads == [], f"关着的页面被重画了：{reads}"
-
-        # 搜索遮住所有行也不能让终态审计消失；终态前后用真实 SQLite 读数区分。
-        widget.widget.show()
-        lane._memory_finished = ("", "")
-        widget.refresh()
-        reads.clear()
-        _store_root_with_audit(tmp_path, "audit", session="session:1", turn="turn:1-1",
-                               refs=("mem:1@1", "mem:9@3"))
-        lane._note_memory_terminal(_TerminalView("turn:1-1"))
-        lane._refresh_memory_page()
-        _widget_wait_idle(widget)
-        assert reads == [(root,)], "页面开着，终态通知应当只让本页重读一次"
-        assert widget.turn_audit.isVisible()
-        assert widget.turn_audit.text().startswith("本轮注入了 2 条记忆")
-        assert "mem:9@3" in widget.turn_audit.toolTip()
-        assert "mem:1@1" not in widget.turn_audit.toolTip()
-        assert calls == ["own", "other"], calls
-    finally:
-        widget.widget.deleteLater()
-
-
 def test_a_finished_flag_invalidates_only_this_pages_cache(tmp_path, monkeypatch):
     """终态落在页面上只有一种形态：**本页**下一次读时重读一次，不推、不改身份。"""
     root = _store_root_with_audit(
@@ -442,37 +348,9 @@ def test_extra_pages_hands_the_lane_to_the_memory_page(tmp_path):
     assert "本轮用过（第 1 版）" in row.toolTip(), row.toolTip()
 
 
-def test_turn_source_is_lazy_so_a_late_lane_still_counts(monkeypatch):
-    """面板的 `_harness_lane` 是懒建槽：装配那一刻还没建，之后建好也要能拉到。"""
-    from pet.assistant import ai_settings_entry
-
-    panel = types.SimpleNamespace(_config_link=lambda: None, _harness_lane=None)
-    owner = types.SimpleNamespace()
-    monkeypatch.setattr(ai_settings_entry, "host_of", lambda widget: panel)
-    source = ai_settings_entry.turn_source_for(owner)
-    assert callable(source), "turn_source 必须惰性（装配时 lane 可能还不存在）"
-    page = _page(_Store(""), turn_source=source)
-    assert page.turn_context() == page_mod.TurnContext(), "还没有 lane 时必须是空上下文"
-
-    lane_mod, lane = _bare_lane()
-    lane._memory_turn = page_mod.TurnContext.of("session:L", "turn:L-1")
-    panel._harness_lane = lane
-    resolved = page.turn_context()
-    assert (resolved.session_id, resolved.turn_id) == ("session:L", "turn:L-1"), resolved
-
-
 # ---------------------------------------------------------------------------
 # 零活页面：一次 SQL 都不发
 # ---------------------------------------------------------------------------
-
-
-def test_without_a_memory_page_no_audit_read_happens(monkeypatch):
-    reads = _counting_reads(monkeypatch)
-    lane_mod, lane = _bare_lane()
-    lane._memory_turn = page_mod.TurnContext.of("session:1", "turn:1-1")
-    assert lane.turn_context().turn_id == "turn:1-1"
-    lane._refresh_memory_page()
-    assert reads == [], f"没有页面却读了审计：{reads}"
 
 
 # ---------------------------------------------------------------------------

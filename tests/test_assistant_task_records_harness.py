@@ -11,15 +11,7 @@ from pet.assistant.harness_session import HarnessUnavailable, session_token
 from pet.assistant.task_log import TaskLogDrawer, tool_label
 from pet.harness_client import HarnessClient
 from scripts.bench_session_open import events, seed_store
-from tests.test_assistant_harness_sessions import (
-    HARNESS_BINARY,
-    _config,
-    _pump,
-    _release,
-    app,
-    isolated,
-    write_script,
-)
+from tests.test_assistant_harness_sessions import HARNESS_BINARY, _config, _pump, app, isolated, write_script
 from tests.test_assistant_panel import _FakeService, _pump_deferred
 
 requires_engine = pytest.mark.skipif(HARNESS_BINARY is None, reason="pet-harness is not built")

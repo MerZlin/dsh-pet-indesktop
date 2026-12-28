@@ -8,7 +8,7 @@ from threading import Event
 import pytest
 from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton
 
-from pet.assistant import harness_lane, harness_session
+from pet.assistant import harness_session
 from pet.assistant.cards import STATE_DONE
 from pet.config import _default_agent_write_root_cached, default_agent_write_root
 from tests.test_assistant_harness_panel import _pump

@@ -443,14 +443,6 @@ class TestDynamicImportListCoversTheHarnessLane:
         assert result.returncode == 0, result.stderr
         return [line for line in result.stdout.split() if line]
 
-    def test_chat_variant_carries_the_harness_modules(self):
-        assert "pet.assistant.harness_lane" in self._variant_args("webm-chat")
-        assert "pet.assistant.harness_sessions" in self._variant_args("webm-chat")
-
-    def test_no_chat_variant_does_not(self):
-        """no-chat 变体整包排除 pet.assistant：再 hidden-import 与排除清单自相矛盾。"""
-        assert "pet.assistant.harness_lane" not in self._variant_args("webm")
-
     def test_check_mode_passes(self):
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
         result = subprocess.run(

@@ -16,7 +16,6 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QScrollArea
 from pet.assistant import budget_top_up, goal_attest, plan_mode as pm
 from pet.assistant.goal_conversation_card import GoalConversationCard, _GoalRow
 from pet.assistant.goal_page import SpentLimit
-from pet.assistant.reconcile_card import ReconcileCard
 from tests.test_assistant_goal_conversation import (
     Owner, _button, _model, _texts, _visible_buttons, _wait_for_update, attest_identity_source,
 )
@@ -63,46 +62,6 @@ def test_short_review_note_is_in_initial_view():
         app.processEvents()
         sign = _button(card, '签认')
         assert sign.visibleRegion().boundingRect() == sign.rect()
-    finally:
-        card.close()
-
-
-def test_unknown_reconcile_is_first_item_only_and_receipt_cannot_resubmit():
-    calls = []
-    items = [{'operationId': f'op:{n}', 'turnId': 'turn:9', 'target': 'C:/' + 'x' * 140}
-             for n in (1, 2)]
-    card = ReconcileCard(None, pending=items, detail='上一轮终态：stopped',
-                         on_reconcile=lambda *args: calls.append(args), on_dismiss=None)
-    card.show()
-    try:
-        visible = '\n'.join(_texts(card))
-        assert all(x in visible for x in ('必填', '不会重放', 'turn:9', '本次核对', 'op:2'))
-        assert card.minimumSizeHint().width() < 540
-        card.note_edit.setText('  ')
-        assert not card.confirm_button.isEnabled()
-        card.note_edit.setText('暂时查不到')
-        assert '先写' not in card.confirm_button.toolTip()
-        card.confirm_button.click()
-        assert calls == [(items[0], 'unknown', '暂时查不到')]
-        card.show_result('用户自述，仍未知，产品未验证。')
-        card.confirm_button.click()
-        assert len(calls) == 1 and not card.confirm_button.isEnabled()
-        assert '暂时查不到' in '\n'.join(_texts(card))
-        assert card.dismiss_button.accessibleName() == card.dismiss_button.text()
-    finally:
-        card.close()
-
-
-def test_machine_receipt_does_not_attribute_an_unsubmitted_draft():
-    card = ReconcileCard(None, pending=[{'operationId': 'op:7'}], on_reconcile=None,
-                         on_dismiss=None)
-    try:
-        card.show()
-        card.note_edit.setText('尚未提交的猜测')
-        card.show_result('机器只读核验，文件存在。')
-        text = '\n'.join(_texts(card))
-        assert '机器只读核验' in text and '尚未提交的猜测' not in text
-        assert not card.confirm_button.isEnabled()
     finally:
         card.close()
 

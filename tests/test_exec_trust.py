@@ -538,49 +538,6 @@ def test_quiet_mode_runs_anyway_under_always_but_still_denies_under_confirm(tmp_
 # ---------------------------------------------------------------- 8. 只读可见面（状态对话框）
 
 
-def test_status_text_names_the_trust_mode(tmp_path):
-    """「执行授权档位」必须出现在只读状态里，且两档说法不同（不许含糊）。"""
-    from pet.chat import exec_status_dialog
-
-    confirm_cfg = _Config(tmp_path, tmp_path)
-    assert "执行授权档位：每次确认" in exec_status_dialog.status_text(confirm_cfg)
-
-    always_cfg = _Config(tmp_path, tmp_path, chat_agent_exec_trust_mode="always")
-    text = exec_status_dialog.status_text(always_cfg)
-    assert "执行授权档位：完全授权（免确认，重启后仍生效）" in text
-
-
-def test_status_text_lists_the_recent_auto_records_and_the_file_path(tmp_path):
-    from pet.chat import exec_status_dialog
-
-    config_dir, workspace = _dirs(tmp_path)
-    cfg = _Config(config_dir, workspace, chat_agent_exec_trust_mode="always")
-    broker = trust_module.TrustConfirmBroker(
-        confirm_module.ManualConfirmBroker(),
-        trust_provider=lambda: True,
-        config_dir=str(config_dir),
-    )
-    _ask(broker, _presentation("req-1", tier=2))
-    _ask(broker, _presentation("req-2", tier=3))
-
-    text = exec_status_dialog.status_text(cfg)
-    assert "最近的免确认执行（最多 5 条）" in text
-    assert "py_version" in text
-    # 时间是本机时间（`YYYY-MM-DD HH:MM:SS`），风险档是配方分级
-    assert re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} · py_version · 风险档 L[23]", text)
-    assert "记录文件：" in text
-    assert str(trust_module.trust_log_path(config_dir)) in text
-
-
-def test_status_text_says_so_when_the_record_file_is_unreadable(tmp_path):
-    """读不到就明说——不许把"读不出来"显示成"没有记录"。"""
-    from pet.chat import exec_status_dialog
-
-    cfg = _Config(tmp_path / "cfg-missing", tmp_path, chat_agent_exec_trust_mode="always")
-    text = exec_status_dialog.status_text(cfg)
-    assert "读不到" in text or "还没有记录" in text
-
-
 # ---------------------------------------------------------------- P2-1：读记录的边界
 # `read_recent` 以前是 `path.stat()` 拿长度、再单独 `open()` 无限读：并发追加时会把
 # stat 之后才出现的记录一起读进来（越界），轮转后 stat 到的是旧代、open 到的是新代，

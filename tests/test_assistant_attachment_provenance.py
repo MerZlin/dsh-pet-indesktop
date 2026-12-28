@@ -29,7 +29,7 @@ import pytest  # noqa: E402
 from pet.assistant import attachment_ref as ref_mod  # noqa: E402
 from pet.assistant import attachment_store as store_mod  # noqa: E402
 from pet.assistant import harness_attachments as stage_mod  # noqa: E402
-from tests.test_assistant_harness_attachments import _release, _send, _staged_files  # noqa: E402
+from tests.test_assistant_harness_attachments import _send, _staged_files  # noqa: E402
 
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"

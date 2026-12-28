@@ -117,55 +117,6 @@ def test_theme_tokens_never_serve_stale_same_signature_snapshot(tmp_path):
     _pump()
 
 
-# ---------------------------------------------------------------- F9 盾标单一写口
-class _ChipHost(mode_chip.ModeChipMixin):
-    def __init__(self, config, mode):
-        self.config = config
-        self._mode = mode
-        self.exec_trust_badge = QPushButton()
-        self.exec_trust_badge.setObjectName("assistantExecTrustBadge")
-
-    def current_mode(self):
-        return self._mode
-
-
-def test_permission_badge_fallback_uses_effective_dark_tokens(tmp_path):
-    config = _cfg(tmp_path, DARK)
-    host = _ChipHost(config, harness_session.EXEC_TIER_WORKSPACE)
-    try:
-        host.refresh_mode_chip()
-        badge = host.exec_trust_badge
-        assert badge.property("wide") is False
-        tokens = chrome.theme_tokens(config)
-        expected = chrome.readable_hex(
-            "INK_MUTED", chrome.token_colour("SURFACE", tokens), tokens=tokens,
-            minimum=4.5, fallbacks=chrome.MUTED_FALLBACKS)
-        ink = _icon_ink(badge.icon(), theme.BADGE_ICON)
-        assert _close_colour(ink, expected), (ink, expected)
-        assert not _close_colour(ink, theme.INK_MUTED), "暗色仍写亮色常量"
-        assert theme.contrast_ratio(ink, DARK["SURFACE"]) >= 4.5
-    finally:
-        host.exec_trust_badge.deleteLater()
-        _pump()
-
-    wide_host = _ChipHost(config, harness_session.EXEC_TIER_HOST_AUTO)
-    try:
-        wide_host.refresh_mode_chip()
-        badge = wide_host.exec_trust_badge
-        assert badge.property("wide") is True
-        tokens = chrome.theme_tokens(config)
-        expected = chrome.readable_hex(
-            "WARN_TEXT", chrome.token_colour("WARN_BG", tokens), tokens=tokens,
-            minimum=4.5, fallbacks=("WARN", "INK"))
-        ink = _icon_ink(badge.icon(), theme.BADGE_ICON)
-        assert _close_colour(ink, expected), (ink, expected)
-        assert not _close_colour(ink, theme.WARN_TEXT), "暗色宽档仍写亮色常量"
-        assert theme.contrast_ratio(ink, DARK["WARN_BG"]) >= 4.5
-    finally:
-        wide_host.exec_trust_badge.deleteLater()
-        _pump()
-
-
 # ---------------------------------------------------------------- F9 停止图标语义
 def test_stop_icon_ink_is_neutral_at_rest_and_danger_on_failure(tmp_path):
     config = _cfg(tmp_path)

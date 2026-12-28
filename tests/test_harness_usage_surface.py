@@ -33,7 +33,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import harness_usage as usage_mod  # noqa: E402
 from pet.config import Config  # noqa: E402
@@ -73,12 +72,6 @@ def _config(base: Path, *, workspace: Path, script: Path, verify) -> Config:
     config.set("assistant_harness_verify", verify)
     assert config.save() is True
     return config
-
-
-def _release(panel) -> None:
-    lane_mod.close_lane(panel)
-    panel.deleteLater()
-    _pump_deferred()
 
 
 def _rows(*, measured: int = 1, missing: int = 0, cached=None) -> list[dict]:

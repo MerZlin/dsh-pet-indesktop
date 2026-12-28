@@ -31,7 +31,6 @@ from pathlib import Path
 import pytest
 
 from pet import agent_headless
-from pet.assistant import harness_lane as lane_mod
 
 from tests.test_harness_client_support import harness_binary
 
@@ -457,28 +456,3 @@ def test_an_undeclared_image_capability_keeps_every_image_byte_out(tmp_path):
     text = endpoint.text()
     assert "image not sent" in text
     assert "image_url" not in body.decode("utf-8", "replace")
-
-
-def test_the_unsent_sentence_says_where_to_change_the_setting():
-    """那句话只有一个出处：面板与 headless 说的是同一句，且带可操作下一步。"""
-    sent = lane_mod.image_transport_notice(2, True)
-    unsent = lane_mod.image_transport_notice(2, False)
-    from pet.assistant import harness_context as context_mod
-
-    assert sent == context_mod.image_transport_notice(2, True)
-    assert unsent == context_mod.image_transport_notice(2, False)
-    assert sent != unsent
-    assert "视觉路由" in unsent
-    assert "没有" in unsent
-    from pet.assistant import image_degrade as degrade_mod
-
-    facts = {"count": 2, "refused": 0, "degraded": degrade_mod.DEGRADE_UNAVAILABLE,
-             "engine_note": "本机没有 OCR 模型"}
-    planned = agent_headless._image_transport_text(True, facts)
-    assert "计划" in planned and "没有作为图片送出" not in planned
-    assert planned == lane_mod.image_transport_notice(
-        2, True, degraded=degrade_mod.DEGRADE_UNAVAILABLE, engine_note="本机没有 OCR 模型")
-    submitted = agent_headless._image_transport_text(True, facts, submitted=True)
-    assert "已随本次请求提交" in submitted and "没有作为图片送出" not in submitted
-    failed = agent_headless._image_transport_text(True, facts, submitted=False)
-    assert "没有作为图片送出" in failed and "OCR" in failed

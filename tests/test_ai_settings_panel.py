@@ -20,7 +20,6 @@ from pet.assistant.ai_settings_client import (  # noqa: E402
     AiSettingsClient,
     ProbeResult,
 )
-from pet.assistant.mode_chip import ModeChipMixin  # noqa: E402
 from pet.config import Config  # noqa: E402
 
 
@@ -277,17 +276,6 @@ def test_the_execution_page_has_only_scope_and_conditional_search_engine_combos(
     window.deleteLater()
 
 
-class _ChipHost(ModeChipMixin):
-    """只带 `config` 与到配置服务那条接线的壳：模式位那套 `choose_mode` 要的就是这两样。"""
-
-    def __init__(self, config, link):
-        self.config = config
-        self._link = link
-
-    def _config_link(self):
-        return self._link
-
-
 class _FakeConfig(dict):
     """`mirror_launch_keys` 要的配置面：`get`（dict 自带）+ `set` + `save`。"""
 
@@ -300,41 +288,6 @@ class _FakeConfig(dict):
 
     def save(self):
         self.saved += 1
-
-
-def test_changing_the_chip_still_updates_the_saved_modes(app, monkeypatch):
-    """改了输入区那枚 chip ⇒ 设置页这一行跟着显示新档（不是两份各自记的值）。
-
-    这条用的是**真的**写路径：`ModeChipMixin.choose_mode` → `HarnessConfigLink.set_mode`
-    → 同一个 `config.patch`（`harness.execution`）。设置页只是同一个服务的读者，所以
-    "改一处、两处都对得上"是走出来的，不是断言想象出来的。唯一被替掉的是那张模态确认框
-    （`tests/conftest.py` 的 autouse 夹具本来就把它换成返回 No 的桩）。
-    """
-    from pet.assistant import mode_chip as chip_mod
-    from pet.assistant.harness_config import HarnessConfigLink
-
-    window, connection = build(app)  # 文档里是 workspace × ask
-    assert not hasattr(window, "approval_label")
-
-    monkeypatch.setattr(chip_mod, "confirm_mode_change", lambda parent, mode: True)
-    monkeypatch.setenv("DSH_PET_ASSISTANT_ENGINE", "pipe")
-    config = _FakeConfig()
-    host = _ChipHost(config, HarnessConfigLink(lambda: connection))
-    host.choose_mode("host-auto")
-    assert host.wait_for_mode(5.0), host.mode_notice()
-    assert host.mode_outcome() is True, "chip 没把这一档写下去"
-
-    assert connection.execution["execTier"] == "host-auto", connection.execution
-    assert connection.execution["approvalMode"] == "allow", (
-        f"chip 选了本机自动执行，文档里的审批档没一起走：{connection.execution}")
-    # 启动事实（子进程真的读过的那两个键）也由同一个 `mirror_launch_keys` 一起写。
-    assert config.get("assistant_harness_approval") == "allow", dict(config)
-    assert config.get("assistant_harness_exec_tier") == "host-auto", dict(config)
-    assert config.saved >= 1, "启动事实只改了内存，没有落盘"
-
-    window.reload()
-    assert not hasattr(window, "approval_label")
-    window.deleteLater()
 
 
 def test_the_workspace_page_still_reports_a_missing_connection(app):
@@ -443,7 +396,6 @@ def test_the_settings_page_never_writes_back_the_approval_mode(app, rendered, st
         f"补丁里的审批档是 {patch['approvalMode']!r}，文档里是 {stored!r}："
         f"这一页从一个只读控件取了值，把它覆盖回渲染时那一档")
     window.deleteLater()
-
 
 
 # ------------------------------------------------------------------ P2 标签合并与焦点像素回归

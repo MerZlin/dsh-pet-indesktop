@@ -29,11 +29,11 @@ B12/F14（中段读图）在 Harness 侧落地时留下一个洞，W3A 的 §③
 
 ## 本版的事实（2026-12-10 复核，不许含糊）
 
-* **默认助手（面板）这条发送路径有生产者**：`harness_lane` 在图片**没有**以原生
-  视觉送出时（`image_input_declared` 不是 ``True``），在准备附件的那条 worker 线程上
-  跑一次本机 RapidOCR（`pet/assistant/image_ocr.py`），把识别出来的文字放进本轮
-  正文，所以 `ocr_text` 现在真的会产出。它**不**在 UI 线程上跑，也**不**改能力声明：
-  图片依旧没有以原生视觉送出，这句话一个字都不许含糊。
+* **OCR 生产接线说明**：早期旧面板 lane 上的本机 RapidOCR 生产者随旧面板死栈一并
+  退役删除（`k32_ui` 现行面板不经过那条 lane）；本模块保留 `ocr_text` 的状态与出处
+  契约投影：调用方传入真实识别结果 ``ocr`` 时才产出 `ocr_text`，否则如实落
+  `unavailable` / 降级原因，绝不假称模型看过图。图片没有以原生视觉送出时，能力声明
+  一个字都不许含糊。
 * **headless 这条路径没有生产者**：`pet/agent_headless.py` 的 Qt-free 契约不许
   import PySide6，所以它只按探针说 `not_wired` / `unavailable`，不假称转写过。
 """
@@ -179,11 +179,9 @@ def degradation_note(state, count: int, *, engine_note: str = "") -> str:
 
 # ---------------------------------------------------------------------- 生产者
 #
-# 上面的闭集只回答"模型拿到了什么"。把 `ocr_text` 产出来的本机路径是：
-#
-# `pet/assistant/image_ocr.py` 在准备附件的那条 worker 线程上跑一次本机 RapidOCR
-# （随包模型，离线），再交给 :func:`produce_ocr_text` 出事实与出处（早期未接线的云端
-# OCR 可选档已于 2026-12-28 删除）。
+# 上面的闭集只回答"模型拿到了什么"。`produce_ocr_text` 只在调用方真的传入本机/外部
+# 识别函数 ``ocr`` 产出结果时生成 `ocr_text` 与出处（早期旧面板 lane 里的 OCR 生产者
+# 已随旧面板死栈于 2026-12-28 删除）。本模块只负责如实投影，不自带识别引擎。
 #
 # 三条纪律：
 #
@@ -199,7 +197,7 @@ def produce_ocr_text(images, *, ocr=None) -> tuple[str, str, dict | None]:
     """这一轮图片降级的**真实**状态，以及（真的认出字时的）出处。
 
     ``images``：``[(文件名, 字节), …]``；``ocr``：``(文件名, 字节) -> OcrText`` 的可调用对象
-    （本机识别见 `pet.assistant.image_ocr`；云端 OCR 可选档已删除）。
+    （传入的 ``ocr`` 由调用方负责提供真实识别结果；本模块自身不内置 OCR 引擎）。
     返回 ``(状态, 给用户的一句话/原因, 出处 dict 或 None)``。
 
     ``ocr is None`` 或没有图片 = 这一轮没有跑识别 = 与没有生产者时完全一致。

@@ -10,7 +10,7 @@ from pet.assistant import harness_sessions
 from pet.harness_client import HarnessClient
 from pet.harness_client.transport import StdioTransport
 from scripts.bench_session_open import body, events, seed_store
-from tests.test_assistant_harness_sessions import _config, _pump, _release, app
+from tests.test_assistant_harness_sessions import _config, _pump, app
 from tests.test_harness_client_support import harness_binary, isolated, write_script
 
 

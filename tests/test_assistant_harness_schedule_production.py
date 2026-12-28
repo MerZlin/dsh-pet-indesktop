@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 from shiboken6 import isValid
 
-from pet.assistant import harness_lane, harness_session
+from pet.assistant import harness_session
 from pet.assistant.harness_schedule_host import _Binding, _Bridge, _MAX_WORKERS
 from pet.config import Config, _default_agent_write_root_cached
 from pet.harness_client import HarnessClient, HarnessTransportClosed
@@ -36,22 +36,6 @@ from tests.test_scheduler_host_operations import _card, _click
 from tests.test_scheduler_host_operations import qtbot as qtbot
 
 
-def _send(panel, text):
-    panel.set_input_text(text)
-    panel.send_message()
-    return harness_lane.lane_for(panel)
-
-
-def _claim(panel, qtbot, message):
-    lane = _send(panel, message)
-    card = _card(qtbot)
-    return lane, card
-
-
-def _connect(panel):
-    return harness_lane.lane_for(panel).assistant().client()
-
-
 def _create(text="water", action="notify"):
     return _tools(("schedule.create", {"action": action, "text": text, "when": 300}))
 
@@ -60,13 +44,6 @@ def _rows(config, statement, args=()):
     database = harness_session.harness_root(config) / "harness.sqlite3"
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
         return db.execute(statement, args).fetchall()
-
-
-def _idle(panel, qtbot):
-    qtbot.waitUntil(lambda: not panel._busy, timeout_ms=30000)
-    lane = harness_lane.lane_for(panel)
-    assert lane.last_view and lane.last_view.terminal_state, panel.state_text()
-    return lane.last_view
 
 
 def _keep_running(config):

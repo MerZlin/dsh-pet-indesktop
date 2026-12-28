@@ -44,7 +44,6 @@ from pet.assistant.background_view import (  # noqa: E402
     InlineDisclosure,
 )
 from pet.assistant.goal_conversation_card import GoalConversationCard, _GoalRow  # noqa: E402
-from pet.assistant.task_tree_view import SubtaskPanel  # noqa: E402
 from pet.harness_client.client import BackgroundService  # noqa: E402
 from tests.test_assistant_background_view import _service_wire  # noqa: E402
 from tests.test_assistant_goal_conversation import (  # noqa: E402
@@ -118,143 +117,9 @@ def test_background_row_paints_a_caret_and_follows_expand_state():
         card.deleteLater()
 
 
-def test_subtask_row_paints_a_caret_and_follows_expand_state():
-    panel = SubtaskPanel()
-    panel.show_rows((_child("task:1", "running", role="力工肥鱼", note="正在核对三条待办"),))
-    host = _host(panel, 860, 580)
-    try:
-        panel.header.click()
-        _settle()
-        row, = panel.row_widgets()
-        assert row.caret_direction() == "right"
-        assert row.expand_button.layout().contentsMargins().right() == InlineDisclosure.CARET_SLOT
-        state = row.state_label.mapTo(row, QPoint())
-        caret_left = row.expand_button.width() - InlineDisclosure.CARET_SLOT
-        assert state.x() + row.state_label.width() <= caret_left + 1
-        row.expand_button.click()
-        _settle()
-        assert row.caret_direction() == "down"
-        assert row._detail.isVisibleTo(row)
-    finally:
-        host.close()
-        panel.deleteLater()
-
-
-def test_rows_with_and_without_actions_keep_the_same_disclosure_column():
-    card = BackgroundServicesPanel()
-    card.show_services([
-        _service("bg-run"),
-        _service("bg-fail", state="exited", exitCode=2, program="bad.exe", args=[]),
-    ])
-    host = _host(card, 940, 680)
-    try:
-        running, failed = card.row_widgets()
-        running_right = (running.expand_button.mapTo(running, QPoint()).x()
-                         + running.expand_button.width())
-        failed_right = (failed.expand_button.mapTo(failed, QPoint()).x()
-                        + failed.expand_button.width())
-        assert abs(running_right - failed_right) <= 1, (
-            "有停止键的行与没有停止键的行，折叠标记/状态列不在同一条竖线上",
-            running_right, failed_right)
-    finally:
-        host.close()
-        card.deleteLater()
-
-    panel = SubtaskPanel()
-    panel.show_rows((
-        _child("task:1", "running", order=0),
-        _child("task:2", "failed", order=1),
-    ))
-    host = _host(panel, 940, 680)
-    try:
-        panel.header.click()
-        _settle()
-        running, failed = panel.row_widgets()
-        running_right = (running.expand_button.mapTo(running, QPoint()).x()
-                         + running.expand_button.width())
-        failed_right = (failed.expand_button.mapTo(failed, QPoint()).x()
-                        + failed.expand_button.width())
-        assert abs(running_right - failed_right) <= 1, (running_right, failed_right)
-    finally:
-        host.close()
-        panel.deleteLater()
-
-
-def test_no_caret_character_is_written_into_row_labels():
-    card = BackgroundServicesPanel()
-    card.show_services([_service("bg-1")])
-    panel = SubtaskPanel()
-    panel.show_rows((_child("task:1", "running"),))
-    host = _host(QWidget())
-    layout = host.layout()
-    layout.insertWidget(0, card)
-    layout.insertWidget(1, panel)
-    try:
-        panel.header.click()
-        _settle()
-        texts = [label.text() for parent in (card, panel)
-                 for label in parent.findChildren(QLabel) if label.isVisible()]
-        assert not [text for text in texts if any(ch in text for ch in "▸▾▴⌄⌃")], texts
-    finally:
-        host.close()
-        card.deleteLater()
-        panel.deleteLater()
-
-
 # ---------------------------------------------------------------------------
 # 2. 整批停止在可见处点名对象
 # ---------------------------------------------------------------------------
-
-def test_batch_stop_scope_names_targets_visibly_and_yields_to_the_summary():
-    panel = SubtaskPanel()
-    panel.bind_task_names([
-        {"tool_name": "task.spawn", "summary":
-         "child task:1 is spawned (3 request(s) reserved, 600000 ms wall clock, "
-         "300000 ms tool time)", "outcome": "succeeded", "operation_id": "op-1",
-         "turn_id": "turn:t1", "target": "整理待办"},
-        {"tool_name": "task.spawn", "summary":
-         "child task:2 is spawned (3 request(s) reserved, 600000 ms wall clock, "
-         "300000 ms tool time)", "outcome": "succeeded", "operation_id": "op-2",
-         "turn_id": "turn:t1", "target": "核对日期"},
-    ])
-    panel.show_rows((
-        _child("task:1", "running", role="", order=0),
-        _child("task:2", "queued", role="", order=1),
-        _child("task:3", "failed", role="", order=2),
-    ))
-    host = _host(panel, 860, 580)
-    try:
-        panel.header.click()
-        _settle()
-        assert panel.stop_all_scope.isVisibleTo(panel)
-        scope = panel.stop_all_scope.text()
-        assert "整理待办" in scope and "核对日期" in scope, scope
-        assert "2 个" in panel.stop_all_scope.accessibleName()
-        assert panel.stop_all_button.text() == "全部停止"
-        button = panel.stop_all_button
-        scope_rect = panel.stop_all_scope.rect()
-        scope_origin = panel.stop_all_scope.mapTo(panel, QPoint())
-        button_origin = button.mapTo(panel, QPoint())
-        assert scope_origin.x() >= button_origin.x() + button.width(), (
-            "可见的停止范围压到了停止按钮上", scope_origin.x(), button_origin.x())
-        assert scope_rect.width() > 0
-        assert "整理待办" in panel.stop_all_scope.toolTip()
-
-        outcomes = (
-            task_tree.CancelOutcome(task_id="task:1", accepted=True, settled=True,
-                                    drained=True, phase="settled"),
-            task_tree.CancelOutcome(task_id="task:2", accepted=True, settled=True,
-                                    drained=True, phase="settled"),
-        )
-        panel._on_stop_all_done(outcomes)
-        _settle()
-        assert not panel.stop_all_scope.isVisibleTo(panel), "汇总出现后范围句让位"
-        assert panel.stop_all_note.isVisibleTo(panel)
-        assert "已停止全部 2 个子任务" in panel.stop_all_note.text()
-    finally:
-        host.close()
-        panel.deleteLater()
-
 
 # ---------------------------------------------------------------------------
 # 3. 目标：无判据不摆空披露；完成 / 可继续分清；键盘顺序按画面顺序

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 from pet.assistant import message_recall as recall_mod  # noqa: E402
 from pet.harness_client.projection import DurableEvent, durable_from_envelope  # noqa: E402
-from tests.test_assistant_message_recall import _FakeRecorder, _panel  # noqa: E402
+from tests.test_assistant_message_recall import _FakeRecorder  # noqa: E402
 
 
 _IDENTITY = {
@@ -115,23 +115,3 @@ def test_steering_is_still_excluded_and_each_turn_uses_its_first_user_message():
     anchor = recall_mod.anchor_event(events, "turn:t2")
     assert anchor is not None
     assert anchor["eventId"] == "event:t2-first", "插话不是这一轮用户消息的锚点"
-
-
-def test_recall_message_without_explicit_anchor_reads_envelope_event_id(tmp_path):
-    recall_mod.reset_in_flight()
-    try:
-        events = [
-            _user_intent("turn:t1", 2, "event:from-envelope", preview="发错的这一句"),
-            _durable("turn_terminal", "turn:t1", 3, "event:terminal",
-                     {"terminalState": "completed"}),
-        ]
-        client = _FakeRecorder(events=events, blob="发错的这一句")
-        panel, _lane, written, _config = _panel(tmp_path, client=client)
-
-        outcome = recall_mod.recall_message(panel, turn_id="turn:t1")
-
-        assert outcome.ok is True, outcome
-        assert ("turn.recall", "turn:t1", "event:from-envelope") in client.calls, client.calls
-        assert written["text"] == "发错的这一句"
-    finally:
-        recall_mod.reset_in_flight()

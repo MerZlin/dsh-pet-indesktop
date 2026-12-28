@@ -192,20 +192,3 @@ def test_task_children_survives_a_restart(tmp_path):
 # ---------------------------------------------------------------------------
 # 5. 工具描述与真实能力一致
 # ---------------------------------------------------------------------------
-
-def test_the_spawn_description_does_not_promise_a_settings_screen():
-    """`task.spawn` 的描述只陈述这个版本**有**的东西。
-
-    这句话由 `pet-tools` 的源码给出（Rust 侧有自己的用例读同一段文字）；这里钉的是产品这边
-    能看到的那一份副本（`harness_client/_generated_manifest.json` 里带的是描述吗？不带——所以
-    这一条只查产品侧没有硬编码同一句假话）。
-    """
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parent.parent
-    for relative in (
-        "pet/assistant/harness_lane.py",
-        "pet/assistant/task_tree.py",
-    ):
-        text = (root / relative).read_text(encoding="utf-8")
-        assert "advanced setting" not in text, relative

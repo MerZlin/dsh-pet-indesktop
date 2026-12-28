@@ -220,33 +220,6 @@ def test_stop_and_undo_are_not_red_at_rest():
     assert failed["color"].upper() == theme.INK_2.upper(), "失败证据正文保持次级墨色（结论另说）"
 
 
-def test_a_running_service_duration_is_never_red(tmp_path):
-    """后台服务的运行时长是元信息：任何状态下都不许是危险色。"""
-    from tests.test_assistant_background_view import _FakeClient, _lane, _service_wire
-
-    client = _FakeClient(services=[_service_wire()])
-    previous = app.styleSheet()
-    app.setStyleSheet(theme.stylesheet({}))       # 判色必须看**上屏**那一份
-    try:
-        lane, _panel = _lane(client)
-        lane.refresh_background_services()
-        for _ in range(6):
-            app.processEvents()
-        assert lane._background_panel is not None
-        row = lane._background_panel.row_widgets()[0]
-        colour = row.lifetime_label.palette().color(
-            row.lifetime_label.foregroundRole()).name().upper()
-        assert colour not in {theme.DANGER.upper(), theme.FAIL_TEXT.upper()}, colour
-        assert colour in {theme.INK_3.upper(), theme.INK_4.upper()}, colour
-        # 状态词与它的图形也不许是红的（在跑 = 主色）
-        assert row.state_label.palette().color(
-            row.state_label.foregroundRole()).name().upper() in {
-                theme.INK_3.upper(), theme.INK_4.upper()}, row.state_text()
-        assert row.glyph_state() == "running"
-    finally:
-        app.setStyleSheet(previous)
-
-
 def test_a_wider_permission_tier_is_warn_not_failure():
     """顶栏更宽的权限档（免确认 / 自定义）用琥珀，不用故障红。"""
     blocks = _blocks()

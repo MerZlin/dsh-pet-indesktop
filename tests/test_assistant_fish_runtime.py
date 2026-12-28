@@ -61,12 +61,6 @@ def _tree():
     return task_tree
 
 
-def _view():
-    from pet.assistant import task_tree_view
-
-    return task_tree_view
-
-
 def _row(tool, summary, *, outcome="succeeded", operation="op-1", turn="turn:t1"):
     return {"tool_name": tool, "summary": summary, "outcome": outcome,
             "operation_id": operation, "turn_id": turn, "output_ref": {}}
@@ -115,19 +109,6 @@ def _fish_info(task_id="task:7-0001", *, phase="running", role=None, model="work
         result=result,
         detached=detached,
     )
-
-
-def _panel(rows=None, *, child_reader=None, reader=None, on_cancel=None):
-    _qapp()
-    from PySide6.QtWidgets import QWidget
-
-    mod = _view()
-    host = QWidget()
-    panel = mod.SubtaskPanel(host, on_cancel=on_cancel, reader=reader,
-                             child_reader=child_reader)
-    if rows is not None:
-        panel.show_rows(tuple(rows))
-    return host, panel
 
 
 def _wait(predicate, *, timeout=10.0):
@@ -226,21 +207,6 @@ def test_a_detached_row_missing_from_one_list_frame_is_not_downgraded_to_unrepor
     assert merged[0].detached, "摘要补行不许把结构化行里的后台标记抹掉"
 
 
-def test_a_terminal_tree_marks_the_detached_row_as_background_on_the_row():
-    rows = _tree().reconcile([
-        _fish_info("task:7-0001", phase="running", detached=True),
-        _fish_info("task:7-0002", phase="queued", detached=True),
-        _fish_info("task:7-0003", phase="running"),
-    ], parent_terminal=True)
-    host, panel = _panel(rows)
-    widgets = panel.row_widgets()
-    assert widgets[0].state_text() == "后台", "在跑的后台行要直说，不留一个幽灵"
-    assert "后台" in widgets[1].state_text(), widgets[1].state_text()
-    assert widgets[2].row().status == "unreported" and widgets[2].state_text() != "后台", (
-        "没有 detach 的活仍旧按未回报处理")
-    host.deleteLater()
-
-
 # ---------------------------------------------------------------------------
 # 2. 折叠：排队单派与批量摘要是"读得懂"，不是"读不懂"
 # ---------------------------------------------------------------------------
@@ -272,44 +238,6 @@ def test_a_queued_child_is_stoppable_but_is_not_counted_as_running():
 # 3. 标题：三个真实计数，全排队不许说"已结束"
 # ---------------------------------------------------------------------------
 
-def test_an_all_queued_batch_never_reads_as_finished():
-    tree = _tree()
-    rows = tree.reconcile([_fish_info("task:7-0001", phase="queued"),
-                           _fish_info("task:7-0002", phase="queued")])
-    host, panel = _panel(rows)
-    assert panel.header_meta() == "2 个，2 个待开始", panel.header_meta()
-    assert "已结束" not in panel.header_meta()
-    assert panel.header_state() == "pending", "排队还没开始跑，画待办图形"
-    assert all(not row.is_live for row in rows)
-    host.deleteLater()
-
-
-def test_the_title_counts_running_and_queued_side_by_side():
-    rows = _tree().reconcile([
-        _fish_info("task:7-0001", phase="running"),
-        _fish_info("task:7-0002", phase="queued"),
-        _fish_info("task:7-0003", phase="queued"),
-        _fish_info("task:7-0004", phase="settled",
-                   result={"status": "committed", "resultRevision": 1}),
-    ])
-    host, panel = _panel(rows)
-    assert panel.header_meta() == "4 个，1 个在跑，2 个待开始，1 个待合入", panel.header_meta()
-    assert panel.header_state() == "running", "有在跑的就是在跑（排队跟在跑并存）"
-    host.deleteLater()
-
-
-def test_a_fully_delivered_batch_reports_the_done_count_not_a_verdict():
-    rows = _tree().reconcile([
-        _fish_info("task:7-0001", phase="settled",
-                   result={"status": "committed", "resultRevision": 1}),
-        _fish_info("task:7-0002", phase="settled",
-                   result={"status": "committed", "resultRevision": 1}),
-    ])
-    host, panel = _panel(rows)
-    assert panel.header_meta() == "2 个，2 个待合入", panel.header_meta()
-    host.deleteLater()
-
-
 # ---------------------------------------------------------------------------
 # 4. 最近一步与原话是两个槽（不互相吃掉）
 # ---------------------------------------------------------------------------
@@ -334,119 +262,9 @@ def test_the_last_step_and_the_original_note_do_not_eat_each_other():
     assert rows_again[0].note == "cancellation requested"
 
 
-def test_a_child_that_never_reported_a_step_writes_no_last_step_line():
-    rows = _tree().reconcile([_fish_info()])
-    assert rows[0].progress_note == ""
-    host, panel = _panel(rows)
-    widget = panel.row_widgets()[0]
-    widget.toggle()
-    assert "最近一步" not in widget.detail_text(), widget.detail_text()
-    host.deleteLater()
-
-
-def test_an_expanded_fish_row_shows_role_model_and_last_step():
-    rows = _tree().reconcile([_fish_info(progress={"note": "读完了 3 份材料",
-                                                  "atMs": 1_700_000_000_000})])
-    host, panel = _panel(rows)
-    widget = panel.row_widgets()[0]
-    widget.toggle()
-    detail = widget.detail_text()
-    assert "角色：力工肥鱼（力工）" in detail, detail
-    assert "执行模型：work-model" in detail, detail
-    assert "最近一步：读完了 3 份材料" in detail, detail
-    host.deleteLater()
-
-
-def test_a_missing_execution_model_is_stated_as_unrecorded_not_guessed():
-    rows = _tree().reconcile([_task_info(
-        phase="running",
-        role={"roleId": "custom-1", "name": "中文润色", "kind": "custom", "modelRef": None},
-        identity={"provider": "openai_chat"})])
-    assert rows[0].model_id == "", "身份里没有 modelId、角色也没写 ⇒ 不知道"
-    host, panel = _panel(rows)
-    widget = panel.row_widgets()[0]
-    widget.toggle()
-    assert "执行模型：未记录" in widget.detail_text(), widget.detail_text()
-    host.deleteLater()
-
-
 # ---------------------------------------------------------------------------
 # 5. 「鱼群」只在有角色时；历史只用快照
 # ---------------------------------------------------------------------------
-
-def test_a_plain_child_keeps_the_subtask_title_and_has_no_role_line():
-    rows = _tree().reconcile([_task_info(phase="running")])
-    host, panel = _panel(rows)
-    assert panel.header_title() == "子任务"
-    widget = panel.row_widgets()[0]
-    widget.toggle()
-    assert "角色：" not in widget.detail_text(), widget.detail_text()
-    host.deleteLater()
-
-
-def test_a_fish_child_is_titled_as_the_school_and_shows_the_role_name():
-    rows = _tree().reconcile([_fish_info(), _fish_info("task:7-0002", phase="queued")])
-    host, panel = _panel(rows)
-    assert panel.header_title() == "鱼群", panel.header_title()
-    widgets = panel.row_widgets()
-    names = [widget.text_label.text() for widget in widgets]
-    assert names == ["力工肥鱼", "力工肥鱼"], names
-    assert "待开始" in panel.row_widgets()[1].state_text()
-    host.deleteLater()
-
-
-def test_the_queued_word_has_real_room_on_the_row():
-    """行右侧那一格真的画出来（不是只 `setText` 了却拿到 0 宽）。"""
-    _qapp()
-    from PySide6.QtWidgets import QWidget
-
-    rows = _tree().reconcile([_fish_info("task:7-0001", phase="running"),
-                              _fish_info("task:7-0002", phase="queued")])
-    host = QWidget()
-    host.resize(900, 400)
-    panel = _view().SubtaskPanel(host)
-    panel.resize(900, 300)
-    panel.show_rows(rows)
-    panel.header.click()
-    host.show()
-    _wait(lambda: panel.row_widgets()[1].state_label.width() > 0)
-    assert panel.row_widgets()[1].state_label.text() == "待开始"
-    assert panel.row_widgets()[1].state_label.width() >= 30, (
-        f"排队中那一格拿到 {panel.row_widgets()[1].state_label.width()}px，等于没画")
-    host.close()
-    host.deleteLater()
-
-
-def test_history_keeps_the_role_name_it_was_spawned_with():
-    """角色改名/删掉之后，历史行照旧写当时那个名字，也不出现"已删除"这种判断。"""
-    tree = _tree()
-    previous = tree.reconcile([_fish_info()])
-    assert previous[0].role_name == "力工肥鱼"
-    renamed = tree.reconcile(
-        [_fish_info(role=_role(name="改名后的鱼"))], previous=previous)
-    assert renamed[0].role_name == "力工肥鱼", "改名不改写历史"
-    dropped = tree.reconcile(
-        [_task_info(phase="running",
-                    identity={"modelId": "work-model"})], previous=previous)
-    assert dropped[0].role_name == "力工肥鱼", "这一帧不带 role 也不许把角色抹掉"
-    host, panel = _panel(dropped)
-    widget = panel.row_widgets()[0]
-    widget.toggle()
-    text = " ".join((panel.header_title(), widget.text_label.text(), widget.detail_text()))
-    assert "已删除" not in text and "已停用" not in text, text
-
-
-def test_the_tree_layers_never_look_at_the_current_role_catalogue():
-    """历史只用快照：这两层既不 import `fish_catalog`，也不读 `fishSchool`。"""
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parent.parent
-    for relative in ("pet/assistant/task_tree.py", "pet/assistant/task_tree_view.py"):
-        text = (root / relative).read_text(encoding="utf-8")
-        assert "import fish_catalog" not in text, relative
-        assert ".fish_catalog" not in text, relative
-        assert "fishSchool" not in text, relative
-
 
 # ---------------------------------------------------------------------------
 # 6. 重画不等于重新问
@@ -463,33 +281,6 @@ def _child_view(task_id):
     })
 
 
-def test_a_role_or_progress_change_redraws_without_asking_the_child_again():
-    reads: list = []
-
-    def child_reader(task_id):
-        reads.append(task_id)
-        return _child_view(task_id)
-
-    rows = _tree().reconcile([_fish_info()])
-    host, panel = _panel(rows, child_reader=child_reader)
-    widget = panel.row_widgets()[0]
-    widget.toggle()
-    _wait(lambda: widget.child_view() is not None)
-    assert reads == ["task:7-0001"], reads
-
-    # 同一状态、只多了"最近一步"、执行模型也换了身份：必须重画，但不许再问一次。
-    updated = _tree().reconcile(
-        [_fish_info(model="review-model",
-                    progress={"note": "正在写待办", "atMs": 1_700_000_001_000})],
-        previous=rows)
-    panel.show_rows(updated)
-    _wait(lambda: "最近一步" in widget.detail_text())
-    assert "最近一步：正在写待办" in widget.detail_text(), widget.detail_text()
-    assert "执行模型：review-model" in widget.detail_text(), widget.detail_text()
-    assert reads == ["task:7-0001"], f"重画不许每帧再问一次：{reads}"
-    host.deleteLater()
-
-
 # ---------------------------------------------------------------------------
 # 7. 整批停止：逐项同一个 task.cancel + 一句汇总
 # ---------------------------------------------------------------------------
@@ -503,62 +294,6 @@ def _stop_all(panel, *, timeout=10.0):
     button.click()
     _wait(lambda: panel.stop_all_note_text() != "", timeout=timeout)
     return panel.stop_all_note_text()
-
-
-def test_stop_all_cancels_every_stoppable_row_once_and_summarizes_the_batch():
-    tree = _tree()
-    calls: list = []
-
-    def canceller(task_id):
-        calls.append(task_id)
-        return tree.CancelOutcome(task_id=task_id, accepted=True, drained=True,
-                                  settled=True, phase="settled")
-
-    rows = tree.reconcile([
-        _fish_info("task:7-0001", phase="running"),
-        _fish_info("task:7-0002", phase="queued"),
-        _fish_info("task:7-0003", phase="settled",
-                   result={"status": "committed", "resultRevision": 1}),
-    ])
-    host, panel = _panel(rows, on_cancel=canceller)
-    seen: list = []
-    panel.stopAllResolved.connect(lambda text, ok: seen.append((text, ok)))
-    text = _stop_all(panel)
-    assert calls == ["task:7-0001", "task:7-0002"], "排队的也停，已收尾的不打扰"
-    # 整句按「收尾」钉：措辞是产品口径的一部分（展开区、状态词、批量停止三处同一个词）。
-    assert text == "已停止全部 2 个子任务（服务端逐个确认收尾）", text
-    assert seen and seen[-1] == (text, True), seen
-    assert all("已停止" in widget.cancel_button.text()
-               for widget in panel.row_widgets()[:2])
-    host.deleteLater()
-
-
-def test_stop_all_says_partially_when_some_rows_did_not_settle():
-    tree = _tree()
-    outcomes = {
-        "task:7-0001": tree.CancelOutcome(task_id="task:7-0001", accepted=True,
-                                          drained=True, settled=True, phase="settled"),
-        "task:7-0002": tree.CancelOutcome(task_id="task:7-0002", accepted=True,
-                                          drained=False, settled=False, phase="running"),
-        "task:7-0003": tree.CancelOutcome(task_id="task:7-0003", accepted=False,
-                                          reason=tree.CANCEL_ALREADY_SETTLED,
-                                          phase="settled"),
-    }
-
-    def canceller(task_id):
-        return outcomes[task_id]
-
-    rows = tree.reconcile([_fish_info("task:7-0001"),
-                           _fish_info("task:7-0002"),
-                           _fish_info("task:7-0003", phase="queued")])
-    host, panel = _panel(rows, on_cancel=canceller)
-    seen: list = []
-    panel.stopAllResolved.connect(lambda text, ok: seen.append((text, ok)))
-    text = _stop_all(panel)
-    assert text.startswith("已停止 1 个（共 3 个）"), text
-    assert "超时" in text and "被拒" in text, text
-    assert seen and seen[-1][1] is False, "部分停成不许报成全部"
-    host.deleteLater()
 
 
 def test_stop_all_text_covers_all_partial_and_timeout_arithmetic():
@@ -578,119 +313,3 @@ def test_stop_all_text_covers_all_partial_and_timeout_arithmetic():
     assert "请求停止全部 1 个" in requested and "没有确认收尾" in requested, requested
     refused = tree.stop_all_text([outcome("a", accepted=False)])
     assert "一个都没停成" in refused, refused
-
-
-def test_the_batch_stop_is_not_a_second_rpc_or_a_second_terminal_state():
-    """整批停止复用同一个 `task.cancel` 通道，不新增客户端方法。"""
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parent.parent
-    lane = (root / "pet/assistant/harness_lane.py").read_text(encoding="utf-8")
-    assert "cancel_all" not in lane and "task.cancelAll" not in lane
-    assert "stopAllResolved.connect" in lane, "整批的汇总要能进状态行"
-    view = (root / "pet/assistant/task_tree_view.py").read_text(encoding="utf-8")
-    assert "_canceller(" in view, "整批走的就是单停那个通道"
-
-
-def test_the_lane_writes_the_batch_stop_summary_on_the_state_line():
-    """整批停止的汇总不只住在面板底那一行：面板一收起，状态行那句还在。"""
-    import types
-
-    _qapp()
-    from tests.test_assistant_task_tree import _Turn, _fake_panel, _lane, _spawn
-
-    tree = _tree()
-    panel, _body, _layout = _fake_panel()
-    lane = _lane(panel)
-    children = [
-        _task_info(taskId="task:7-0001", phase="running",
-                   role=_role(), identity={"modelId": "work-model"}),
-        _task_info(taskId="task:7-0002", phase="queued",
-                   role=_role("reviewer", "审核肥鱼", "reviewer", "review-model")),
-    ]
-    stopped = []
-
-    class _Client:
-        """`task.cancel` 的替身：受理并已收尾（整批汇总那一句据它写成"已停止"）。"""
-
-        def cancel_child(self, identity, task_id, **kwargs):
-            stopped.append(task_id)
-            return types.SimpleNamespace(
-                task_id=task_id, accepted=True, reason="cancel_requested",
-                phase="settled", phase_before="running", settled=True,
-                drained=True, quiescent=True, processes_still_running=(), note="")
-
-    lane._task_list_rows = lambda _parent_turn: children
-    lane.turn = _Turn("turn:t1", "id1")
-    lane.assistant = lambda: types.SimpleNamespace(client=lambda: _Client())
-    lane._sync_task_tree(types.SimpleNamespace(tools=(_spawn(),), turn_id="turn:t1"))
-    block = lane._task_tree
-    assert block is not None and block.header_title() == "鱼群", block.header_title()
-    block.header.click()
-    block.stop_all_button.click()
-    block.stop_all_button.click()
-    _wait(lambda: panel.states)
-    assert stopped == ["task:7-0001", "task:7-0002"], (
-        "整批走的仍是那条单停通道，每条 child 一次 `task.cancel`", stopped)
-    text, kwargs = panel.states[-1]
-    assert "已停止全部 2 个子任务" in text, text
-    assert kwargs.get("kind") == "done"
-    lane.turn = None
-
-
-def test_a_detached_fish_row_survives_the_turn_and_keeps_following_its_original_parent():
-    """回合结束后，坞里那只后台肥鱼还在，并且还跟着**原父回合**的真实状态走。
-
-    `task.list` 是按父回合核对所有权的（`-32042 not_your_child`），所以新回合的身份读不到
-    老回合的 child：留着自己的那份原父身份，行才不会既消失、又停在"在跑"。
-    """
-    import types
-
-    from tests.test_assistant_task_tree import _OwnedClient, _Turn, _fake_panel, _lane, _spawn
-
-    _qapp()
-    panel, _body, _layout = _fake_panel()
-    lane = _lane(panel)
-    owners = {"turn:t1": "id1", "turn:t2": "id2"}
-    client = _OwnedClient(
-        {"turn:t1": [_fish_info("task:7-0001", detached=True)], "turn:t2": []},
-        owners.get)
-    lane.assistant = lambda: types.SimpleNamespace(client=lambda: client)
-    # 列表读取现在是后台的（帧里不再有同步 RPC）。这条用例要观察"每一帧都真的换了答案"，
-    # 把合并窗收紧到 0：帧一来就允许再问一次（与修前每帧同步读的观测口径一致）。
-    lane._task_read_interval = 0.0
-
-    lane.turn = _Turn("turn:t1", "id1")
-    lane._sync_task_tree(types.SimpleNamespace(
-        tools=(_spawn(),), turn_id="turn:t1", is_terminal=False))
-    assert _wait(lambda: "turn:t1" in lane._task_lists and not lane._task_read_busy)
-    lane._sync_task_tree(types.SimpleNamespace(
-        tools=(_spawn(),), turn_id="turn:t1", is_terminal=True))
-    assert _wait(lambda: not lane._task_read_busy)
-
-    lane.turn = _Turn("turn:t2", "id2")
-    lane._sync_task_tree(types.SimpleNamespace(
-        tools=(), turn_id="turn:t2", is_terminal=False))
-    assert _wait(lambda: not lane._task_read_busy)
-
-    block = lane._task_tree
-    assert block is not None, "后台肥鱼跨回合后整块被收起了"
-    assert [row.task_id for row in block.rows()] == ["task:7-0001"], block.rows()
-    row = block.rows()[0]
-    assert row.detached and row.status == "running", (row.detached, row.status)
-    assert block.header_title() == "鱼群", block.header_title()
-    assert "1 个在跑" in block.header_meta(), block.header_meta()
-
-    # 引擎那边它收尾了：原父回合那份列表会把这个结局带回来。
-    client.children["turn:t1"] = [_fish_info(
-        "task:7-0001", phase="settled", detached=True,
-        result={"status": "committed", "resultRevision": 7})]
-    lane._sync_task_tree(types.SimpleNamespace(
-        tools=(), turn_id="turn:t2", is_terminal=False))
-    assert _wait(lambda: {item.task_id: item.status
-                          for item in lane._task_tree.rows()}.get("task:7-0001")
-                 == "committed"), [item.status for item in lane._task_tree.rows()]
-    settled = {item.task_id: item for item in lane._task_tree.rows()}["task:7-0001"]
-    assert settled.status == "committed", settled.status
-    assert any(turn_id == "turn:t1" for _identity, turn_id in client.lists), client.lists
-    assert panel is not None

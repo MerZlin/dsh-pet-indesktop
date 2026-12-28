@@ -29,7 +29,6 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from pet.assistant import harness_projection as view_mod
-from pet.assistant import harness_lane as lane_mod
 from pet.assistant import harness_session as session_mod
 from pet.assistant import jobs as jobs_mod
 from pet.config import Config

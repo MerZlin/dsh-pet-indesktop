@@ -27,12 +27,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.config import Config  # noqa: E402
 from pet.harness_client.errors import HarnessRpcError  # noqa: E402
 
-from tests.test_assistant_harness_approval import _config, _release  # noqa: E402
+from tests.test_assistant_harness_approval import _config  # noqa: E402
 from tests.test_harness_client_support import (  # noqa: E402
     categories,
     harness_binary,

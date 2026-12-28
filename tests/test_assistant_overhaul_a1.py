@@ -32,7 +32,6 @@ from pet.assistant import task_tree  # noqa: E402
 from pet.assistant import theme  # noqa: E402
 from pet.assistant.activity_dock import ActivityDock  # noqa: E402
 from pet.assistant.background_view import BackgroundServicesPanel  # noqa: E402
-from pet.assistant.task_tree_view import SubtaskPanel  # noqa: E402
 from pet.harness_client.client import BackgroundService  # noqa: E402
 from tests.test_assistant_background_view import _service_wire  # noqa: E402
 
@@ -108,81 +107,9 @@ def test_background_counts_running_failed_stopped_and_done_separately():
         card.deleteLater()
 
 
-def test_fish_queue_and_partial_failure_counts_are_real_and_not_inferred():
-    rows = (
-        _child("task:1", "running", role="力工肥鱼", note="读完了 3 份材料", order=0),
-        _child("task:2", "queued", role="审核肥鱼", order=1),
-        _child("task:3", "failed", role="润色肥鱼", order=2),
-        _child("task:4", "committed", role="力工肥鱼", order=3),
-    )
-    panel = SubtaskPanel()
-    try:
-        panel.show_rows(rows)
-        counts = panel.status_counts()
-        assert counts == {"total": 4, "running": 1, "queued": 1, "failed": 1,
-                          "unreported": 0, "done": 1, "stopped": 0}, counts
-        meta = panel.header_meta()
-        assert meta.startswith("4 个")
-        assert "1 个没做成" in meta and "1 个在跑" in meta and "1 个待开始" in meta, meta
-        assert panel.header_title() == "鱼群"
-        # 折叠保留对象与当前动作：优先展示正在跑的那只鱼和它上报的最近一步。
-        current = panel.header.current_text()
-        assert "力工肥鱼" in current and "读完了 3 份材料" in current, current
-        # 排队与失败的行在折叠时也保留各自的状态。
-        widgets = panel.row_widgets()
-        assert [widget.state_text() for widget in widgets[1:3]] == ["待开始", "失败"]
-        assert widgets[0].state_text() == "读完了 3 份材料"
-        # 展开列表后标题当前项让位给行；再收起又回来。
-        panel.header.click()
-        assert panel.header.current_text() == ""
-        panel.header.click()
-        assert "力工肥鱼" in panel.header.current_text()
-    finally:
-        panel.deleteLater()
-
-
-def test_stopped_subtasks_are_counted_not_silently_dropped():
-    rows = (
-        _child("task:1", "cancelled", role="力工肥鱼", order=0),
-        _child("task:2", "running", role="力工肥鱼", order=1),
-    )
-    panel = SubtaskPanel()
-    try:
-        panel.show_rows(rows)
-        meta = panel.header_meta()
-        assert "1 个已停" in meta, meta
-        assert "1 个在跑" in meta, meta
-        assert panel.status_counts()["stopped"] == 1
-    finally:
-        panel.deleteLater()
-
-
 # ---------------------------------------------------------------------------
 # 2. 折叠保留对象、当前动作与待处理状态
 # ---------------------------------------------------------------------------
-
-def test_collapsed_background_and_subtask_rows_keep_current_action():
-    service = _service("bg-1")
-    card = BackgroundServicesPanel()
-    card.show_services([service])
-    row, = card.row_widgets()
-    assert row.text_label.text() == "python -m http.server"
-    assert row.state_text() == "进行中"
-    assert row.stop_button.isVisible()
-    # 折叠明细后对象与当前动作仍在行上；展开明细也不把任务行换掉。
-    row.toggle()
-    assert row.text_label.text() == "python -m http.server"
-    assert row.state_text() == "进行中"
-    card.deleteLater()
-
-    panel = SubtaskPanel()
-    panel.show_rows((_child("task:1", "running", role="力工肥鱼",
-                            note="正在写第 2 节"),))
-    widget = panel.row_widgets()[0]
-    assert widget.text_label.text() == "力工肥鱼"
-    assert widget.state_text() == "正在写第 2 节"
-    panel.deleteLater()
-
 
 # ---------------------------------------------------------------------------
 # 3. 展开日志与刷新不重建任务
@@ -213,35 +140,6 @@ def test_background_refresh_and_expanded_log_keep_the_same_row_widget():
     finally:
         host.close()
         card.deleteLater()
-
-
-def test_subtask_refresh_keeps_expanded_row_and_detail_without_rebuild():
-    panel = SubtaskPanel()
-    try:
-        rows = (
-            _child("task:1", "running", role="力工肥鱼", note="正在读笔记", order=0),
-            _child("task:2", "queued", role="审核肥鱼", order=1),
-        )
-        panel.show_rows(rows)
-        panel.header.click()
-        first = panel.row_widgets()[0]
-        first.toggle()
-        _settle()
-        assert first.is_expanded()
-        assert "最近一步：正在读笔记" in first.detail_text()
-
-        updated = (
-            _child("task:1", "running", role="力工肥鱼", note="正在写结论", order=0),
-            _child("task:2", "queued", role="审核肥鱼", order=1),
-        )
-        panel.show_rows(updated)
-        _settle()
-        assert panel.row_widgets()[0] is first, "同一 child 的新事实落在原控件上"
-        assert first.is_expanded(), "刷新不许把用户展开的明细收走"
-        assert "最近一步：正在写结论" in first.detail_text()
-        assert len(panel.row_widgets()) == 2
-    finally:
-        panel.deleteLater()
 
 
 # ---------------------------------------------------------------------------
@@ -291,44 +189,6 @@ def test_activity_dock_replaces_and_removes_slots_without_leaving_stale_children
         dock.deleteLater()
 
 
-def test_panels_drop_stale_rows_when_the_batch_or_session_changes():
-    card = BackgroundServicesPanel()
-    host = _host(card)
-    try:
-        card.show_services([_service("bg-A", program="old.exe", args=[])])
-        old_row = card.row_widgets()[0]
-        card.show_services([_service("bg-B", program="new.exe", args=[])])
-        _settle()
-        assert card.row_widgets()[0] is not old_row
-        assert old_row.parentWidget() is None, "换批次后旧后台行必须脱离父级"
-        assert card.row_widgets()[0].task_id() == "bg-B"
-        assert "new.exe" in card.row_widgets()[0].text_label.text()
-        card.show_services(())
-        _settle()
-        assert card.row_widgets() == ()
-        assert card.isHidden(), "没有服务时后台块不留空壳"
-    finally:
-        host.close()
-        card.deleteLater()
-
-    panel = SubtaskPanel()
-    try:
-        panel.show_rows((_child("task:A", "running", role="力工肥鱼", order=0),))
-        old_widget = panel.row_widgets()[0]
-        panel.show_rows((_child("task:B", "queued", role="审核肥鱼", order=0),))
-        _settle()
-        assert panel.row_widgets()[0] is not old_widget
-        assert old_widget.parentWidget() is None
-        assert panel.row_widgets()[0].task_id() == "task:B"
-        assert panel.header_title() == "鱼群"
-        panel.show_rows(())
-        _settle()
-        assert panel.row_widgets() == ()
-        assert panel.isHidden(), "空批次不留旧子任务控件"
-    finally:
-        panel.deleteLater()
-
-
 # ---------------------------------------------------------------------------
 # 5. 停止对象明确 + 后台动作仍带原 taskId / revision
 # ---------------------------------------------------------------------------
@@ -364,39 +224,6 @@ def test_stop_buttons_name_their_target_and_keep_the_background_ticket():
     finally:
         host.close()
         card.deleteLater()
-
-
-def test_single_and_batch_subtask_stops_name_the_objects():
-    panel = SubtaskPanel()
-    tools = [
-        {"tool_name": "task.spawn", "summary":
-         "child task:1 is spawned (3 request(s) reserved, 600000 ms wall clock, "
-         "300000 ms tool time)", "outcome": "succeeded", "operation_id": "op-1",
-         "turn_id": "turn:t1", "target": "整理待办"},
-        {"tool_name": "task.spawn", "summary":
-         "child task:2 is spawned (3 request(s) reserved, 600000 ms wall clock, "
-         "300000 ms tool time)", "outcome": "succeeded", "operation_id": "op-2",
-         "turn_id": "turn:t1", "target": "核对日期"},
-    ]
-    try:
-        panel.bind_task_names(tools)
-        panel.show_rows((
-            _child("task:1", "running", role="", order=0),
-            _child("task:2", "queued", role="", order=1),
-        ))
-        panel.header.click()
-        row1, row2 = panel.row_widgets()
-        assert "整理待办" in row1.cancel_button.toolTip()
-        assert "整理待办" in row1.cancel_button.accessibleName()
-        assert "核对日期" in row2.cancel_button.toolTip()
-        assert row1.cancel_button.text() == "停止"
-        tooltip = panel.stop_all_button.toolTip()
-        assert "2 个" in tooltip and "整理待办" in tooltip and "核对日期" in tooltip
-        accessible = panel.stop_all_button.accessibleName()
-        assert "2 个" in accessible and "整理待办" in accessible
-        assert panel.stop_all_button.text() == "全部停止"
-    finally:
-        panel.deleteLater()
 
 
 # ---------------------------------------------------------------------------

@@ -33,7 +33,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pet.assistant import harness_context as context_mod  # noqa: E402
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_projection as proj  # noqa: E402
 from pet.assistant import jobs as jobs_mod  # noqa: E402
 from pet.assistant import jobs_ui as jobs_ui_mod  # noqa: E402
@@ -74,80 +73,6 @@ class _View:
             raise self._raises
         self.reads.append(reader)
         return self._snapshot
-
-
-def _lane(panel=None, view=None):
-    lane = lane_mod.HarnessLane(panel if panel is not None else _Panel())
-    lane.last_view = view
-    return lane
-
-
-def test_a_plan_that_cannot_be_read_becomes_a_visible_problem():
-    """② 有记录但读不成 → 常显问题行；**不许**只是一个收起的清单。
-
-    修前：`plan_items()` 返回 `None` → `PlanTodoView.apply([])` → 控件收起，与"这个
-    分支还没有计划"完全一样。`PlanSnapshot.error` 早就把原因写清楚了，但它没有出口。
-    """
-    error = "这条计划记录的输出不是 JSON：Expecting value: line 1 column 1 (char 0)"
-    snapshot = proj.PlanSnapshot(items=(), event_id="event:e9", sequence=9, error=error)
-    panel = _Panel()
-    lane = _lane(panel, _View(snapshot))
-
-    assert lane.plan_items() is None, "读不成就是读不成，不许编一份空计划出来"
-
-    key = problem_notice.PROBLEM_PLAN_UNREADABLE
-    assert key in panel.problems, (
-        f"计划读不成没有变成可见问题行，用户会以为本来就没有计划：{panel.problems}")
-    text, detail = panel.problems[key]
-    assert error in (text + detail), f"问题行没有说出读不成的真实原因：{text!r} / {detail!r}"
-    assert "计划" in text
-
-
-def test_a_plan_snapshot_that_raises_is_also_visible():
-    """② 投影自己抛异常也必须可见（旁路吞掉异常等于把失败藏了）。"""
-    panel = _Panel()
-    lane = _lane(panel, _View(raises=RuntimeError("blob 读口坏了")))
-
-    assert lane.plan_snapshot() is None
-    assert problem_notice.PROBLEM_PLAN_UNREADABLE in panel.problems
-    text = panel.problems[problem_notice.PROBLEM_PLAN_UNREADABLE][0]
-    assert "blob 读口坏了" in text or "RuntimeError" in text
-
-
-def test_no_plan_at_all_is_not_a_problem_row():
-    """② 正向守卫：从来没有计划（快照 None）与读不成都**不许**画成同一件事。"""
-    panel = _Panel()
-    lane = _lane(panel, _View(None))
-
-    assert lane.plan_items() is None
-    assert panel.problems == {}, f"没有计划被说成了读不成：{panel.problems}"
-
-
-def test_a_readable_plan_clears_the_earlier_problem():
-    """② 后来读成了 → 那一条自己收起（键只撤自己那一条）。"""
-    error = "第 2 项的状态 'doing' 不是三值之一"
-    panel = _Panel()
-    lane = _lane(panel, _View(proj.PlanSnapshot(error=error)))
-    lane.plan_items()
-    assert problem_notice.PROBLEM_PLAN_UNREADABLE in panel.problems
-
-    lane.last_view = _View(proj.PlanSnapshot(items=(
-        proj.PlanItem(id="1", text="读日志", status=proj.PLAN_STATUS_PENDING),)))
-    items = lane.plan_items()
-    assert items == [{"id": "1", "text": "读日志", "status": "pending"}]
-    assert problem_notice.PROBLEM_PLAN_UNREADABLE not in panel.problems, (
-        "计划已经读得出来了，那条问题还挂着就是在说假话")
-
-
-def test_the_plan_key_is_part_of_the_one_key_table():
-    """② 键必须住在键表里（与 F06/F11 同一个落点），且键值不与别人撞。"""
-    keys = [value for name, value in vars(problem_notice).items()
-            if name.startswith("PROBLEM_") and isinstance(value, str)]
-    assert problem_notice.PROBLEM_PLAN_UNREADABLE in keys
-    assert len(keys) == len(set(keys)), f"键表里有重复的键：{sorted(keys)}"
-    source = Path(lane_mod.__file__).read_text(encoding="utf-8")
-    assert 'PROBLEM_PLAN_UNREADABLE = "' not in source, (
-        "计划键又在 lane 里被重新定义了一遍（键表才是唯一出处）")
 
 
 # ================================================================== ③ headless 清理出口
