@@ -239,7 +239,7 @@ jobs:
           for VARIANT in webm-chat webm; do
             APP="dsh-pet-standalone-$VARIANT"
             WARN="$(find build -name "warn-$APP.txt" | head -1)"
-            if [ -n "$WARN" ] && grep -q "missing module named pet" "$WARN"; then
+            if [ -n "$WARN" ] && grep -qE "missing module named pet([[:space:]]|$)" "$WARN"; then
               echo "::error::$APP pet 模块未被 PyInstaller 收集"; cat "$WARN"; exit 1
             fi
             echo "$APP pet 模块已收集"
@@ -293,11 +293,14 @@ jobs:
 
       # 只有 tag 推送才发布 Release：手动 dispatch 是验证用途，即使把 ref 指到
       # 某个 tag 上手动跑，也不许创建/改写 Release。
+      - name: Stage release asset names
+        run: python scripts/stage_release_files.py --source-dir dist --out-dir release-files
+
       - name: Publish Release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.zip
+          files: release-files/*
           # 草稿：构建完只挂附件，发布由维护者核对后手动 publish；
           # generate_release_notes 必须关——否则会覆盖维护者写的发布正文。
           draft: true

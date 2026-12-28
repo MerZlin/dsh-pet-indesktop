@@ -9,12 +9,12 @@
 
 | 平台 | 版本 | 文件名 |
 |---|---|---|
-| Windows x64 | WebM + Chat（含 AI 对话、肥鱼助手） | `dsh-pet-standalone-webm-chat-setup.exe`（安装版） / `dsh-pet-standalone-webm-chat-portable.zip`（免安装） |
-| Windows x64 | WebM 纯桌宠（无 AI 对话与肥鱼助手） | `dsh-pet-standalone-webm-setup.exe`（安装版） / `dsh-pet-standalone-webm-portable.zip`（免安装） |
-| macOS Apple 芯片（arm64） | WebM + Chat / WebM 纯桌宠 | `dsh-pet-standalone-webm-chat-macos-arm64.zip` / `dsh-pet-standalone-webm-macos-arm64.zip` |
-| Linux x86_64 | WebM + Chat / WebM 纯桌宠 | `dsh-pet-standalone-webm-chat-linux-x86_64.zip` / `dsh-pet-standalone-webm-linux-x86_64.zip` |
+| Windows x64 | 完整版（含 AI 对话、肥鱼助手，推荐） | `dsh-pet-4.5.0-windows-x64-setup.exe`（安装版） / `dsh-pet-4.5.0-windows-x64-portable.zip`（免安装） |
+| Windows x64 | 纯桌宠版（无 AI 对话与肥鱼助手） | `dsh-pet-4.5.0-windows-x64-pet-only-setup.exe`（安装版） / `dsh-pet-4.5.0-windows-x64-pet-only-portable.zip`（免安装） |
+| macOS Apple 芯片（arm64） | 完整版 / 纯桌宠版 | `dsh-pet-4.5.0-macos-arm64.zip` / `dsh-pet-4.5.0-macos-arm64-pet-only.zip` |
+| Linux x86_64 | 完整版 / 纯桌宠版 | `dsh-pet-4.5.0-linux-x86_64.zip` / `dsh-pet-4.5.0-linux-x86_64-pet-only.zip` |
 
-想用肥鱼助手、定时工具任务或查看外部对话的实时内容，请选带 `-chat` 的版本。肥鱼助手需要的执行引擎已经装进安装包，不需要自己装 Rust、Python 或 Node。Intel Mac 没有预编译包，需要从源码运行。
+想用肥鱼助手、定时工具任务或查看外部对话的实时内容，请选**不带 `pet-only` 标记的完整版**。肥鱼助手需要的执行引擎已经装进安装包，不需要自己装 Rust、Python 或 Node。Intel Mac 没有预编译包，需要从源码运行。
 
 ## ⚠️ 升级说明
 
@@ -66,7 +66,7 @@
 ### 5. DSH 联动安装与外部对话查看
 
 - **装桥插件不再要 Node 和联网**：DSH 桥插件已随安装包提供，安装改为本地复制、摘要校验和原子替换，不再运行 pnpm/npm 下载。以前用链接方式装的桥会自动迁移成本地副本；同一 profile 的安装、自检和卸载共用一把锁，中途出错不会留下半个包。装完或更新后按提示重启一次 DSH 生效。
-- **「DSH 外部对话」窗口**：右键菜单 **Agent 联动 → 外部对话…**（或设置页 Agent 联动分组里的对应行）可以打开。每个 DSH profile 单独启用/停用，**默认全关**；点「启用」后需要**重启一次 DSH**，让桥插件把通道拉起来。窗口里只看外部对话内容，不能在这里发消息，也不会改本地权限或写进本地聊天记录；关掉窗口就停止订阅，内容只留在内存里。实时对话投影需要 `-chat` 版；纯桌宠版可以管理启用/停用和刷新通道状态。
+- **「DSH 外部对话」窗口**：右键菜单 **Agent 联动 → 外部对话…**（或设置页 Agent 联动分组里的对应行）可以打开。每个 DSH profile 单独启用/停用，**默认全关**；点「启用」后需要**重启一次 DSH**，让桥插件把通道拉起来。窗口里只看外部对话内容，不能在这里发消息，也不会改本地权限或写进本地聊天记录；关掉窗口就停止订阅，内容只留在内存里。实时对话投影需要完整版（不带 `pet-only`）；纯桌宠版可以管理启用/停用和刷新通道状态。
 
 ## 🔧 原有功能的改进与修复
 
