@@ -20,8 +20,10 @@ headless（没有面板）不声明 `scheduleHost.v1`，因为那条连接上的
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -416,7 +418,7 @@ def test_scheduled_memory_shared_control_lease_declares_plan_revision_and_keeps_
     修前 `memory_lease` 调 `shared_supervisor(state_dir)` 不带 options：若它先于面板/
     调度器创建共享连接，HELLO 既没有 `plan-revision-v1`，也没有按条件声明
     `scheduleHost.v1`。修后两种创建顺序都以同一 `supervisor_options` 为准，且控制租约
-    的参数（`--schedule-control-only`、`approval=deny`、空 env）不变。
+    的参数（`--schedule-control-only`、`approval=deny`、无密钥且带系统必需项的隔离 env）不变。
     """
     config, workspace, root, task = _memory_store(tmp_path)
     config.set("scheduler_enabled", enabled)
@@ -460,7 +462,14 @@ def test_scheduled_memory_shared_control_lease_declares_plan_revision_and_keeps_
         assert params["workspace"] == canonical_path(workspace)
         assert params["backend_id"] == "backend:local"
         assert params["approval"] == "deny"
-        assert params["env"] == {}
+        env = params["env"]
+        for key in ("TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME"):
+            assert Path(env[key]).is_dir() and Path(env[key]).resolve().is_relative_to(Path(root).resolve().parent)
+        for key in ("SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT", "WINDIR"):
+            if key in os.environ:
+                assert env[key] == os.environ[key]
+        assert env["PATH"] == os.environ.get("PATH", "")
+        assert not any("KEY" in k or "TOKEN" in k or "SECRET" in k for k in env)
         assert params["extra_args"] == (
             "--workspace-id", "workspace:scheduled", "--schedule-control-only")
 

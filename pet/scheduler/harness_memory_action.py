@@ -94,9 +94,10 @@ class HarnessMemoryAction:
                         report = self._report(reply, request, profile=task["host_owner"]["profile_id"])
                         if report.status == engine.END_UNKNOWN:
                             report = self._lookup(task, request, client=client)
-            except (HarnessClientError, OSError, ValueError):
+            except (HarnessClientError, OSError, ValueError) as exc:
                 report = (self._lookup(task, request) if attempted else
-                          actions.ActionReport(engine.END_FAILED, "memory_authority_unavailable"))
+                          actions.ActionReport(engine.END_FAILED, "memory_authority_unavailable",
+                                               detail=f"{type(exc).__name__}: {exc}"[:200]))
             on_done(report)
 
         self._spawn("scheduler-memory", run)

@@ -25,6 +25,7 @@ import psutil
 import pytest
 
 from pet.harness_client import HarnessBinaryMissing, SessionIdentity, locate_pet_harness
+from pet.harness_client.errors import HarnessTimeout
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = os.name == "nt"
@@ -187,12 +188,20 @@ def wait_until(predicate: Callable[[], bool], *, timeout: float = 20.0, interval
 
 
 def drain_until(client, predicate: Callable[[Any], bool], *, timeout: float = 30.0) -> list:
-    """消费事件直到 predicate 命中；超时即失败（不靠 sleep 猜时序）。"""
+    """消费事件直到 predicate 命中；超时即失败（不靠 sleep 猜时序）。
+
+    单次轮询上限 1s 只是切片，空切片超时要继续等到总 deadline，连接故障才立即抛。
+    """
     seen: list = []
     deadline = time.monotonic() + float(timeout)
     while time.monotonic() < deadline:
         remaining = max(0.01, deadline - time.monotonic())
-        item = client.next_event(timeout=min(remaining, 1.0))
+        try:
+            item = client.next_event(timeout=min(remaining, 1.0))
+        except HarnessTimeout:
+            if getattr(client, "failure", None) is not None:
+                raise
+            continue
         seen.append(item)
         if predicate(item):
             return seen

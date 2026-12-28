@@ -974,11 +974,15 @@ def test_start_reuses_displayed_frame_zero(tmp_path, decode_probe):
     clip.frameChanged.connect(hits.append)
     try:
         clip.start()
+        # 确定性纪律（同 test_playthrough_ends_with_finished）：停掉真实计时器，
+        # 避免负载下帧 1 已到货时在 processEvents 里抢跑推进到帧 1 再断言。
+        clip._timer.stop()
         _pump_until(lambda: 0 in hits)
         assert clip.currentFrameNumber() == 0
         assert decode_probe.calls.count(f0) == 1
         clip.stop()
         assert clip.start() is True
+        clip._timer.stop()                  # 只验预取链路进 _pending，不让计时器先消费帧 1
         assert hits == [0, 0]
         assert clip._awaiting == -1                 # 未请求帧 0（无需等）
         _pump_until(lambda: 1 in clip._pending)     # 预取链路仍按旧深度续（帧 1 在途）

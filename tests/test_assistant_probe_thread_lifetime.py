@@ -355,6 +355,50 @@ def test_probe_finished_never_drops_refs_or_deletes_when_wait_fails(monkeypatch)
         QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
 
 
+def test_probe_finished_and_retire_poll_without_blocking_gui(monkeypatch):
+    """finished 早于 OS 线程完全退出时，GUI 槽用 wait(0) 非阻塞轮询直至退出再清理。"""
+    window, _conn = build(app, probe=lambda target: None)
+    t = aism._ProbeThread(lambda target: None, {}, None, token=88)
+    t2 = None
+    aism._LIVE_PROBES.add(t)
+    window._probe_thread = t
+    t0 = time.monotonic()
+
+    def fake_wait(ms):
+        assert ms == 0, f"GUI 槽不得阻塞等待，收到 wait({ms})"
+        return time.monotonic() - t0 >= 0.35
+
+    monkeypatch.setattr(t, "wait", fake_wait)
+    monkeypatch.setattr(t, "deleteLater", lambda: None)
+    try:
+        start = time.monotonic()
+        window._probe_finished(t)
+        first_ms = (time.monotonic() - start) * 1000
+        assert first_ms < 100, f"首次 _probe_finished 阻塞了 {first_ms:.1f}ms"
+        assert window._probe_thread is t and t in aism._LIVE_PROBES
+
+        pump_until(lambda: window._probe_thread is None, timeout=3)
+        assert t not in aism._LIVE_PROBES
+
+        t2 = aism._ProbeThread(lambda target: None, {}, None, token=89)
+        aism._LIVE_PROBES.add(t2)
+        t2_t0 = time.monotonic()
+        monkeypatch.setattr(t2, "wait", lambda ms: ms == 0 and (time.monotonic() - t2_t0 >= 0.2))
+        monkeypatch.setattr(t2, "deleteLater", lambda: None)
+        s2 = time.monotonic()
+        t2._retire()
+        assert (time.monotonic() - s2) * 1000 < 100 and t2 in aism._LIVE_PROBES
+        pump_until(lambda: t2 not in aism._LIVE_PROBES, timeout=3)
+    finally:
+        aism._LIVE_PROBES.discard(t)
+        if t2 is not None:
+            aism._LIVE_PROBES.discard(t2)
+        window._probe_thread = None
+        window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+
+
 def test_probe_shared_total_budget_and_remaining_per_open_url(monkeypatch):
     """C2：整次探测共享一个总 deadline；多次 open_url 的剩余预算递减，总预算用尽后不再发请求。"""
     import http.server
