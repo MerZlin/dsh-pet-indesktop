@@ -141,8 +141,7 @@ cfg = Config(base=tempfile.mkdtemp())
 #: **这是一条数量级闸门，不是精确闸门**——这一点用变异检验量过（报告 §4.3 的 M2）：
 #: 把"设置页 import + 执行器 import + `refresh_status()`"搬回 `__init__` 之后，构造只从
 #: 228 涨到 **312–365 ms**（同级模块被别的路径备好了，那三笔并不相加），**700 不会红**。
-#: 精确那一侧由 `tests/test_assistant_startup2.py::test_first_construct_does_not_import_settings_page_or_exec_runtime`
-#: settings_page_or_exec_runtime` 的结构断言守（同一条变异实测把它打红）。
+#: 精确那一侧由 `tests/test_assistant_startup2.py` 中的冷导入结构断言 的结构断言守（同一条变异实测把它打红）。
 #: 所以这里宽一点是**故意的**：它挡的是"构造期去做一次几百毫秒的傻事"
 #: （冷缓存已经 341.8 ms、真机上再叠一次网络/keyring 就会破 700），不假装能挡 100 ms 级的回归。
 CONSTRUCT_BUDGET_MS = 700.0

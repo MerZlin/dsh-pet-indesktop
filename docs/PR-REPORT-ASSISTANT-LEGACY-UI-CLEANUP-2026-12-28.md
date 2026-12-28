@@ -403,3 +403,65 @@
 
 第一轮清理脚本按直接 import 删除后，全量收集 `rc=0`（28,061 → 25,772 条），但 1,884 条受影响测试实跑暴露了上述局部 import 跨模块污点漏传；随后补齐污点规则、从干净 HEAD 重跑清理脚本、再次恢复 4 道活守卫并修正 `dynamic_hidden_imports.py`，最终在 25,635 条收集基线上实跑 2,041 条受影响测试全绿。
 
+---
+
+## 第二轮改进（PR #474 首轮 CI 红修复与残留死文件审计闭环，2026-12-28）
+
+### 根因与追加改动
+
+首轮 CI（run 52272090955）暴露了本机受影响子集没覆盖到的 4 类问题；同时按用户追问「确定都清理干净了吗」做了全目录符号审计与生产闭包复扫，追加发现并清掉 3 个漏网死文件：
+
+1. **隔离崩溃族 `tests/test_assistant_k6b1_crash.py` 仍在子进程字符串里 `from pet.assistant import panel`**（首轮污点匹配只认 `pet.assistant.panel` 点分串，没识别 `from pet.assistant import panel` 字符串写法），在 macOS/ubuntu 隔离族各红 3 条。该文件 3 条用例全部通过旧 `AssistantPanel`（`panel._steering_pending`、`send_message(steer=True)`）测旧面板忙时插话崩溃一致性 → 文件整体删除；`scripts/ci_shards.py` 的 `ISOLATED_FAMILIES` 置为空元组（用例级隔离机制本身保留）；`tests/test_ci_workflows.py` 的隔离机制单测改为注入合成族 `tests/test_synthetic_crash_family.py`，隔离粒度与核账断言一字未弱。`test_ci_shards_env.py` 对空列表实测全过。
+2. **两套 e2e 基线清单未同步**：按仓库官方命令 `python -B -m tests.product_e2e_manifest --update` 与 `tests.real_e2e_manifest --update` 重生成（更新工具自带规模与清单自检，写盘后 `problems()` 自检通过），新基线为产品 e2e 135 文件 / 706 用例、真 e2e 35 文件 / 109 用例。
+3. **注释引用漂移 `test_reference_citations.py`**：删除旧测试函数后 16 处 docstring/注释仍用 `path.py::test_name` 引用已删测试或 `panel.py::AssistantPanel...`，已全部改为现存测试文件路径或纯文字说明，守卫实测通过。
+4. **ubuntu 上 `default_fs_roots()` 返回空导致 6 条 `test_scheduler_runtime` 与 1 条 `test_assistant_workspace_display` 失败**：`default_fs_roots` 带 `@lru_cache(maxsize=2)` 按进程缓存，而 headless `ubuntu-latest` 上默认桌面/文档/下载目录不存在（天然为空）。此前 `main` 能过是靠同进程前序测试碰巧先暖了非空 `lru_cache`；本批删文件改变分片构成后暖机运气消失。不改产品 `default_fs_roots` 行为，在两个测试文件里显式 monkeypatch `pet.chat.agent_tools.default_fs_roots` 为本用例真实存在的临时目录，消除对宿主目录与进程缓存暖机顺序的依赖。
+5. **追加删掉的死文件 3 个 + 旧面板专用脚本 1 个（实际共 4 个文件）**：
+   - `pet/assistant/ocr_cloud.py`（319 行，自身与 `image_degrade.py` 文档均明确「未接生产、全 `pet/` 零调用、无设置开关」）及专属测试 `tests/test_ocr_cloud_deepseek.py`；同步清理 `image_degrade.py`、`image_ocr.py` 中把它描述成现存可用模块的注释。删后复扫：**`pet/assistant/` 生产闭包不可达的模块只剩纯数据目录 `harness_contracts`（按文件路径读 JSON，不 import）**。
+   - `tools/assistant_ui_perf.py`（通过 `from tests.test_assistant_panel import _panel` 间接构造旧面板做性能测量的探针，因走测试模块中转首轮脚本未覆盖）与 `tests/test_ocr_cloud_deepseek.py` 一起清理；全仓 `scripts/`、`tools/` AST 符号审计已确认除 `scripts/smoke_petcore_webkit.py` 一处与本批无关的 `petcore_feature_tool_ai_browser` 字符串目标外无失效 import。
+   - `pet/assistant/cards.py` 里零调用方的旧输入框提示块（含图 1 提示词 `COMPOSER_EMPTY_HINT = "输入任务，或 / 调用命令"` 及 `composer_hint`/`sync_composer_hint` 等 4 个函数）整块移除，`open_model_settings` 保留；`settings_copy.py` 注释同步更新。
+
+### 第二轮修改文件逐文件增删（相对第一轮提交）
+
+| 文件 | 增删 |
+|---|---|
+| `AGENTS.md` | +1 / −1 |
+| `pet/assistant/cards.py` | +0 / −90 |
+| `pet/assistant/chrome.py` | +1 / −1 |
+| `pet/assistant/image_degrade.py` | +6 / −11 |
+| `pet/assistant/image_ocr.py` | +2 / −2 |
+| `pet/assistant/ocr_cloud.py` | +0 / −319 |
+| `pet/assistant/pet_voice.py` | +2 / −2 |
+| `pet/assistant/settings.py` | +6 / −7 |
+| `pet/assistant/settings_copy.py` | +1 / −1 |
+| `pet/assistant/settings_diagnostics.py` | +1 / −1 |
+| `scripts/ci_shards.py` | +3 / −3 |
+| `tests/harness_digest_kill_helper.py` | +1 / −1 |
+| `tests/product_e2e_baseline.json` | +8 / −1907 |
+| `tests/real_e2e_baseline.json` | +0 / −225 |
+| `tests/test_assistant_harness_process_ownership.py` | +1 / −1 |
+| `tests/test_assistant_k6b1_crash.py` | +0 / −240 |
+| `tests/test_assistant_settings.py` | +1 / −1 |
+| `tests/test_assistant_settings_advanced.py` | +1 / −2 |
+| `tests/test_assistant_settings_rows.py` | +1 / −2 |
+| `tests/test_assistant_slash_commands.py` | +1 / −2 |
+| `tests/test_assistant_workspace_display.py` | +4 / −1 |
+| `tests/test_ci_workflows.py` | +11 / −1 |
+| `tests/test_ocr_cloud_deepseek.py` | +0 / −223 |
+| `tests/test_perf_guards.py` | +1 / −2 |
+| `tests/test_product_e2e_manifest.py` | +1 / −1 |
+| `tests/test_real_e2e_manifest.py` | +1 / −1 |
+| `tests/test_scheduler_runtime.py` | +8 / −0 |
+| `tools/assistant_ui_perf.py` | +0 / −607 |
+
+### 第二轮验证（本机真实环境，offscreen、D 盘 TEMP/TMP、PYTHONNOUSERSITE=1）
+
+| 门 | 结果 |
+|---|---|
+| 全仓库 `.py` AST 语法解析 + `ruff check` 全部改动 `.py` | 0 语法错误；`All checks passed!` |
+| 全量 `pytest --collect-only -q tests/` | `rc=0`，**25,618 collected in 87.66s**，0 收集错误 |
+| 第二轮守卫与受影响测试（`test_reference_citations`、两套 e2e 清单、`test_scheduler_runtime`、`test_assistant_workspace_display`、`test_ci_workflows`、`test_ci_shards_env`、OCR/`image_degrade`/`image_ocr` 全部引用方测试、`test_assistant_cards_failure_state`、`pet_voice`、`k32_recovered` 等 16 个文件） | **343 passed, 3 skipped in 152.17s**（0 失败） |
+| `test_pr_report_discipline.py`（本章节与报告写入后复跑） | 复跑通过 |
+
+### 第一轮 PR 正文统计的补充说明
+
+首轮正文里的 291 文件、净 −100,590 行为第一轮提交规模；第二轮追加净变化约 +63 / −3655（含基线 JSON 增删与 4 个追加删除文件）。完整 PR 合计以最终 diff 为准。

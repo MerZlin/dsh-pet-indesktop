@@ -445,8 +445,7 @@ def test_every_group_is_a_white_face_with_hairlines_only_inside(tmp_path):
         assert orphans == [], "组与组之间不许画线"
         assert drawer.column.spacing() == theme.SETTINGS_GROUP_GAP
         # 三档字号各就各位（整页"不出现第五种字号"由宿主里那条可见文字扫描守：
-        # `test_assistant_settings_visual_spec.py::test_other_pages_visible_settings_fit_control_and_type_scale`
-        # control_and_type_scale[drawer]`——离屏单独造页时，无文字的容器控件会停在应用
+        # `tests/test_assistant_settings_visual_spec.py`——离屏单独造页时，无文字的容器控件会停在应用
         # 默认字号上，扫它们只会扫出与上屏无关的值）
         for group in drawer.groups:
             assert group.title_label.font().pixelSize() == theme.BRAND_PX == 16

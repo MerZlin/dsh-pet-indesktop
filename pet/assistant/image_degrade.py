@@ -36,9 +36,6 @@ B12/F14（中段读图）在 Harness 侧落地时留下一个洞，W3A 的 §③
   图片依旧没有以原生视觉送出，这句话一个字都不许含糊。
 * **headless 这条路径没有生产者**：`pet/agent_headless.py` 的 Qt-free 契约不许
   import PySide6，所以它只按探针说 `not_wired` / `unavailable`，不假称转写过。
-* **云端可选档（`pet/assistant/ocr_cloud.py`）没有生产接线**：整个 `pet/` 里没有一处
-  调用 `ocr_cloud.recognize`。它是一份可用但未接上的能力（设置里也没有开关），
-  所以它**不是** `ocr_text` 的来源；谁要说"云端识别在跑"，先给出调用点。
 """
 
 from __future__ import annotations
@@ -182,13 +179,11 @@ def degradation_note(state, count: int, *, engine_note: str = "") -> str:
 
 # ---------------------------------------------------------------------- 生产者
 #
-# 上面的闭集只回答"模型拿到了什么"。真正把 `ocr_text` 产出来的是这两条路：
+# 上面的闭集只回答"模型拿到了什么"。把 `ocr_text` 产出来的本机路径是：
 #
-# 1. **默认助手（面板）**：`pet/assistant/image_ocr.py` 在准备附件的那条 worker 线程上跑
-#    一次本机 RapidOCR（随包模型，离线），再交给 :func:`produce_ocr_text` 出事实与出处
-#    ——这是今天**唯一**的生产调用点；
-# 2. **云端可选档**（`pet/assistant/ocr_cloud.py`）：实现完整但**没有生产接线**，
-#    `pet/` 里零调用点，设置里也没有开关。它不是任何一条路径的来源。
+# `pet/assistant/image_ocr.py` 在准备附件的那条 worker 线程上跑一次本机 RapidOCR
+# （随包模型，离线），再交给 :func:`produce_ocr_text` 出事实与出处（早期未接线的云端
+# OCR 可选档已于 2026-12-28 删除）。
 #
 # 三条纪律：
 #
@@ -204,8 +199,8 @@ def produce_ocr_text(images, *, ocr=None) -> tuple[str, str, dict | None]:
     """这一轮图片降级的**真实**状态，以及（真的认出字时的）出处。
 
     ``images``：``[(文件名, 字节), …]``；``ocr``：``(文件名, 字节) -> OcrText`` 的可调用对象
-    （本机识别见 `pet.assistant.image_ocr`；云端 `pet.assistant.ocr_cloud.recognize`
-    今天没有生产接线）。返回 ``(状态, 给用户的一句话/原因, 出处 dict 或 None)``。
+    （本机识别见 `pet.assistant.image_ocr`；云端 OCR 可选档已删除）。
+    返回 ``(状态, 给用户的一句话/原因, 出处 dict 或 None)``。
 
     ``ocr is None`` 或没有图片 = 这一轮没有跑识别 = 与没有生产者时完全一致。
     """

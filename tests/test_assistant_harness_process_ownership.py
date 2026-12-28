@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Harness 子进程的**真实所有权**（2026-11-21 泄漏收尾批）。
 
-现象：`test_assistant_turn.py::test_save_workspace_and_refresh_status_use_existing_harness_assistant_workspace`
+现象：`tests/test_assistant_turn.py`
 跑完之后盘上还留着一个 `pet-harness.exe serve`，`--root` 就是那条用例的临时目录（示例
 pid 35636）。
 

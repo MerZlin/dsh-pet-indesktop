@@ -283,7 +283,7 @@ EXEC_SCHEDULER_UNAVAILABLE = "这个窗口没有接上定时任务面板，暂�
 #: 2026-11-30 A5：「这一轮还在跑时按回车」那一行连同 `EXEC_BUSY_SEND_TITLE/_DESC/_ITEMS`
 #: 一起删除。Enter 恒排队、`Ctrl+Enter` 恒插话是产品口径，不是让用户在设置里选的偏好
 #: （用户原话「这个输入消息按回车就是排队，ctrl+回车才是插队，不需要你再来什么选项了」）。
-#: 那两句话现在只有 `cards.COMPOSER_BUSY_HINT` / `COMPOSER_QUEUE_TIP` 一处出处。
+#: 旧面板忙时提示常量随旧面板输入框接线退役；现行助手输入框文案由 `k32_ui` 自持。
 #: 只读事实那一行右端的入口（P2 附项 A-①：普通用户不该被指去右键菜单找）。
 EXEC_SCHEDULER_OPEN = "打开定时任务"
 

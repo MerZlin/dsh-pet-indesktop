@@ -39,8 +39,7 @@ KERNEL = ROOT / "pet" / "assistant" / "commands.py"
 #: `help` 之前：`/help` 是所有清单的最后一行，新命令不许把它挤到中间。
 #: 2026-10-31（SLASH-3）：`remember` 与 `workspace` 进场，十二条变十四条。两条都落在
 #: `plan` 之后、`help` 之前（同一条规矩：`/help` 永远是最后一行）。候选面板的上限
-#: `slash_palette.MAX_ROWS` 必须跟着长，否则最后两条会从"打个斜杠就看见"的清单里掉出去
-#: （`tests/test_assistant_slash_ui.py::test_the_palette_cap_covers_every_declared_command`）。
+#: 命令面板候选上限与声明命令清单需保持一致，避免尾部命令从候选清单掉出。
 #: 证据与"为什么只做这两条、拒了另外六条"：`.scratch/wave3/P9-COMMANDS-AND-AVAILABILITY.md` §1.2。
 EXPECTED_NAMES = (
     "new", "clear", "history", "settings", "task",

@@ -682,7 +682,7 @@ def test_the_compatibility_seams_stay_because_panel_still_calls_them(tmp_path):
         drawer.unsaved_changed.connect(fired.append)
         drawer.rows["chat_agent_tools"].click()
         assert fired == []
-        # 模块级那一个：`pet/assistant/panel.py::AssistantPanel._sync_settings_flag` 在没有抽屉实例时按它报"上次关窗的草稿"
+        # 模块级那一个：旧面板在没有抽屉实例时曾按它报"上次关窗的草稿"
         assert settings_mod.has_stashed_draft(_cfg(tmp_path)) is False
         assert len(inspect.signature(settings_mod.has_stashed_draft).parameters) == 1
     finally:

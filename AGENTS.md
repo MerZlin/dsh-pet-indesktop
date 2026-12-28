@@ -703,7 +703,7 @@ CI 反复红的代价极高（每轮 5-10 分钟 + 诊断烧调用额度）。�
   `tests/test_assistant_hop_lifetime.py`。
 - **故意崩族由分片脚本换进程跑，粒度是"每条用例一个 pytest 进程"（2026-11-29）**：
   `scripts/ci_shards.py` 的 `ISOLATED_FAMILIES` 把族内用例在子进程里 `os._exit` 的族
-  （现为 `test_assistant_k6b1_crash.py`）摘出所在分片，再按**收集到的 test node** 逐条
+  （2026-12-28 旧面板崩溃族退役后当前列表为空；以下记录的是隔离机制启用时的实测历史）摘出所在分片，再按**收集到的 test node** 逐条
   起独立 pytest 进程；执行器父进程不 import Qt、不 import 产品代码（守卫在
   `TestWindowsShardRunner`）。这不是豁免：用例一条不少地跑、任一节点非零照样门红，
   分片边界不动（文件仍是四块，第一块少一个文件），账目按 node 核——收集失败、收集到

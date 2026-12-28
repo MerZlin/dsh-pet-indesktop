@@ -386,8 +386,7 @@ def test_the_memory_note_keeps_the_verbatim_keyword_and_never_the_run_together_o
 
     这条冲突原本是记在 `settings_copy.py` 里的待裁项：规格要求留住关键词「角色私事」，
     而逐字句写的是「角色的私事」。2026-11-25 已按**测试口径**收敛——
-    `tests/test_assistant_product_reset.py::test_memory_explains_sharing_and_hides_secondary_choices_until_needed`
-    secondary_choices_until_needed` 早已按「角色的私事」断言，两个关键词各自成立，
+    `tests/test_assistant_product_reset.py` 中的记忆共享口径用例 早已按「角色的私事」断言，两个关键词各自成立，
     没有第二解释。这条用例留下的是那条界线：谁把连写词塞回来，这里先红。
     """
     note = settings_copy.MEMORY_SCOPE_NOTE
