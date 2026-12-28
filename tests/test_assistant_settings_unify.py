@@ -34,7 +34,7 @@ from pet.assistant import theme  # noqa: E402
 
 FONT_500 = QFont.Weight.Medium
 from pet.assistant.status_glyph import StatusGlyph  # noqa: E402
-from tests.test_assistant_panel import _panel, _pump_deferred  # noqa: E402
+from tests.test_assistant_panel import _pump_deferred  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -85,18 +85,6 @@ def _settings_blocks() -> dict[str, dict[str, str]]:
 
 def _panel_blocks() -> dict[str, dict[str, str]]:
     return _blocks(_rendered(PANEL_SHEET))
-
-
-def _open_settings(tmp_path, width=1440, height=900):
-    panel, service, config = _panel(tmp_path)
-    panel.resize(width, height)
-    panel.show()
-    _pump()
-    _pump_deferred()
-    panel.open_settings()
-    _pump(6)
-    _pump_deferred()
-    return panel, service, config
 
 
 # ------------------------------------------------------------ 1. 表面令牌
@@ -152,42 +140,6 @@ def test_hover_wash_is_not_the_selection_wash():
                      "QPushButton#assistantTaskLogMenu:hover"):
         assert panel[selector]["background"].upper() != theme.PRIMARY_SOFT.upper(), (
             selector, panel[selector])
-
-
-# ------------------------------------------------------------ 5. 轴对齐（真实几何）
-@pytest.mark.parametrize(("width", "height"), [(940, 680), (860, 580), (1440, 900)])
-def test_settings_and_chat_columns_are_independently_centered(tmp_path, width, height):
-    """对话列封顶 760、设置列封顶 720，各自在主区居中，不要求左缘相同。"""
-    from pet.assistant.settings_rows import SETTINGS_SCROLL_SLOT
-
-    panel, _service, _config = _panel(tmp_path)
-    panel.resize(width, height)
-    panel.show()
-    _pump()
-    _pump_deferred()
-    try:
-        composer_left = panel.composer.mapTo(panel, QPoint()).x()
-        composer_center = composer_left + panel.composer.width() / 2
-        panel.open_settings()
-        _pump(6)
-        _pump_deferred()
-        host = panel.settings_host
-        host.select("models")
-        _pump(6)
-        _pump_deferred()
-        # 模型主从页整列测量对象 = modelProviderWorkspace（含左栏与右详情），不是右侧第一个分组面
-        workspace = host.ai_window().findChild(QWidget, "modelProviderWorkspace")
-        assert workspace is not None and workspace.isVisible(), "找不到模型主从工作区"
-        group_center = workspace.mapTo(panel, QPoint()).x() + workspace.width() / 2
-        main_center = (panel.main_frame.mapTo(panel, QPoint()).x()
-                       + panel.main_frame.width() / 2)
-        assert abs(composer_center - main_center) <= 1, (width, composer_center, main_center)
-        assert abs(group_center - main_center) <= SETTINGS_SCROLL_SLOT / 2, (
-            width, group_center, main_center)
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
 
 
 # ------------------------------------------------------------ 6. 两种删除语义
@@ -252,39 +204,3 @@ def _now():
     from datetime import datetime, timezone
 
     return datetime.now(timezone.utc)
-
-
-# ------------------------------------------------------------ 8. 目标页选择器命中
-def test_the_window_prefix_really_matches_the_in_page_pages(tmp_path):
-    """`QDialog#ai-settings-window` 在页内**真的命中**：它就是页内嵌着的那扇窗。
-
-    这条前缀不是死规则——四页（模型/对话偏好/记忆/高级）全是它的孩子。**实测的边界**：
-    「后台目标」页 2026-11-30 已撤（判据层留给模型工具），所以那几条 `ai-settings-goal-*`
-    规则现在一条控件都命中不到；本用例钉的是前缀命中这条事实本身，不替那批 QSS 作保。
-    """
-    panel, _service, _config = _open_settings(tmp_path)
-    try:
-        host = panel.settings_host
-        window = host.ai_window()
-        assert window.objectName() == "ai-settings-window"
-        assert isinstance(window, QWidget) and host.isAncestorOf(window)
-        memory_page = window.findChild(QWidget, "ai-settings-memory-page")
-        assert memory_page is not None, "页内记忆页没建出来"
-        chain = []
-        node = memory_page.parentWidget()
-        while node is not None:
-            chain.append(node.objectName())
-            node = node.parentWidget()
-        assert "ai-settings-window" in chain, chain
-        # 撤掉的那一页确实不在（事实，不是缺陷）：设置里没有它的控件
-        assert window.findChild(QWidget, "ai-settings-goal-page") is None
-        import inspect
-
-        from pet.assistant import settings_host as host_mod
-
-        source = inspect.getsource(host_mod.SettingsHost)
-        assert "include_goal=False" in source, "页内装配的 include_goal 变了，需重核折叠页"
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()

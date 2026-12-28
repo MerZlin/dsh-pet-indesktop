@@ -536,33 +536,6 @@ def test_the_assistant_turn_labels_the_rapid_refill_gate(tmp_path):
         store.flush(timeout=10)
 
 
-def test_the_panel_label_says_paused_instead_of_retrying_forever():
-    """面板：到上限之后不许再显示"下一轮会重试"——那是在承诺一件不会发生的事。"""
-    from pet.assistant.panel import _compaction_display
-
-    one = compaction.CompactionState("failed", "RuntimeError", outcome="failed",
-                                     failure_streak=1)
-    text, tooltip, kind = _compaction_display(one)
-    assert "压缩失败" in text and "下一轮会重试" in tooltip, (text, tooltip)
-
-    limit = compaction.CompactionState("failed", "RuntimeError", outcome="failed",
-                                      failure_streak=FAILURE_STREAK_LIMIT)
-    text, tooltip, kind = _compaction_display(limit)
-    assert "暂停" in text, text
-    assert "已压缩" not in text
-    # P2 #10：暂停态不再只是"不会重试"，而是**说清可继续的动作**（重试入口在问题行上）
-    assert "再试一次" in tooltip, tooltip
-    assert "不会再自动重试" not in tooltip, tooltip
-    assert "RuntimeError" in tooltip, tooltip
-    assert kind == "failed"
-
-    refill = compaction.CompactionState("idle", outcome="ok", omitted_messages=30,
-                                       refill=compaction.refill_guard((100, 4000), (100, 4000)))
-    text, tooltip, kind = _compaction_display(refill)
-    assert text.startswith("已压缩"), text      # 既有文案一个字没改
-    assert "暂停" in tooltip, tooltip
-
-
 def test_the_guard_api_tolerates_junk_inputs():
     """空/畸形输入一律优雅降级：不抛、不当成"已熔断"，也不当成"压得很好"。"""
     from pet.chat.compaction import CompactionGuard, RefillVerdict, guard_for, guard_status

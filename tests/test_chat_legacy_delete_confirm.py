@@ -98,25 +98,6 @@ def _legacy_window(tmp_path, *, message: str = "陪我说说话"):
     return window
 
 
-def _spy_attachment_discard(monkeypatch):
-    """记录 A11 的两个删除原语有没有被调用（取消路径必须一次都没有）。"""
-    from pet.assistant import attachment_lifecycle, attachment_store
-
-    calls = []
-
-    def fake_store(config, session_id, **kwargs):
-        calls.append(("store", session_id))
-        raise AssertionError("不该走到这里")
-
-    def fake_lifecycle(config, session_id, **kwargs):
-        calls.append(("lifecycle", session_id))
-        raise AssertionError("不该走到这里")
-
-    monkeypatch.setattr(attachment_store, "discard_session", fake_store)
-    monkeypatch.setattr(attachment_lifecycle, "discard_session", fake_lifecycle)
-    return calls
-
-
 # ---------------------------------------------------------------- 1. 确认之前不删
 def test_legacy_delete_button_asks_before_deleting(tmp_path):
     from PySide6.QtWidgets import QLabel
@@ -184,35 +165,6 @@ def _dismiss(dialog, how: str) -> None:
         dialog.close()
     else:  # pragma: no cover - 参数写错直接失败
         raise AssertionError(how)
-
-
-@pytest.mark.parametrize("how", ["cancel", "escape", "close"])
-def test_legacy_delete_dismissed_dialog_keeps_everything(tmp_path, monkeypatch, how):
-    app = _ui()
-    window = _legacy_window(tmp_path, message="这条消息不许丢")
-    session_id = window.session.session_id
-    calls = _spy_attachment_discard(monkeypatch)
-
-    seen = []
-    state = _arm_dialog_answer(
-        seen, lambda dialog: _dismiss(dialog, how),
-        before_answer=lambda dialog: _ui().processEvents(),
-    )
-    _click_delete(window)
-    state["abort"] = True
-    app.processEvents()
-
-    assert seen, (
-        f"点「删除当前会话」之后没有任何确认框出现（{how} 无处可点），会话已被直接删掉"
-        "（issue #447 的事故形态）"
-    )
-    restored = window.store.load(session_id, "shenshen")
-    assert restored is not None, f"{how} 之后会话不该被删除"
-    assert [m.content for m in restored.messages] == ["这条消息不许丢"]
-    assert window.session.session_id == session_id, f"{how} 之后不该切会话"
-    assert calls == [], f"{how} 之后不许调用附件清理原语：{calls}"
-    window.close()
-    app.processEvents()
 
 
 # ---------------------------------------------------------------- 3. 爆炸半径

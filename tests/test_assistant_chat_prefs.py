@@ -30,7 +30,7 @@ from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import ui_prefs  # noqa: E402
 from pet.config import Config  # noqa: E402
-from tests.test_assistant_panel import _panel, _pump_deferred, _send  # noqa: E402
+from tests.test_assistant_panel import _pump_deferred, _send  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -46,13 +46,6 @@ def _bubble(config, *, role=asst_cards.ROLE_ASSISTANT) -> asst_cards.AssistantBu
     bubble = asst_cards.AssistantBubble(role, "", config=config)
     bubble.resize(760, 400)
     return bubble
-
-
-def _busy_panel(tmp_path):
-    """一个真的在跑回合的面板（忙时那几档的判据只在忙时成立）。"""
-    panel, service, cfg = _panel(tmp_path)
-    rid = _send(panel, service, "长任务")
-    return panel, service, cfg, rid
 
 
 # =============================================================== 1. 折叠行数（产品固定值）
@@ -156,138 +149,6 @@ def test_the_busy_send_setting_is_gone(tmp_path):
     # 键集快照会连同这条一起变红，两处都改才算删干净）。
     config = Config(base=tmp_path)
     assert "assistant_busy_send" not in config.data
-
-
-def test_busy_enter_always_queues(tmp_path):
-    """忙时按回车 = **排队**（这一轮结束后自动发出），不是插话。"""
-    panel, _service, _cfg, _rid = _busy_panel(tmp_path)
-    try:
-        panel.set_input_text("再补一件")
-        panel.send_message()
-        app.processEvents()
-        assert panel.queue_count() == 1, "忙时回车要进队列"
-        assert panel.steering_pending() == 0, "回车不许插进正在跑的这一轮"
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_ctrl_enter_always_steers(tmp_path):
-    """`Ctrl+Enter` = **立即插话**（进正在跑的这一轮，不进队列），没有第二档。"""
-    panel, _service, _cfg, _rid = _busy_panel(tmp_path)
-    try:
-        panel.set_input_text("显式插一句")
-        panel._send_from_shortcut(panel)
-        app.processEvents()
-        assert panel.steering_pending() == 1, "Ctrl+Enter 就是插话"
-        assert panel.queue_count() == 0
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_the_shortcut_never_bypasses_the_input_routing(tmp_path):
-    """`Ctrl+Enter` 是插话，但**不许**绕过三条前置分流。
-
-    命令、待答问题的回答、需要联网确认的那一句，都必须在**同一个归类入口**
-    （`send_message`）被接走，只有"排队 vs 插话"这一个决定不同。曾经这一档直接调
-    `queue_message("")`：忙时输入 `/stop` 会被当成一句话排进队列——命令不执行，这一轮
-    也停不下来；对提问的回答会被挪到回合之后；需要联网确认的那句连问都不问。
-    """
-    panel, _service, _cfg, _rid = _busy_panel(tmp_path)
-    try:
-        panel.set_input_text("/help")
-        panel._send_from_shortcut(panel)
-        app.processEvents()
-        assert panel.queue_count() == 0, "命令被当成一条消息排进了队列"
-        assert panel.steering_pending() == 0, "命令不该被当成补充插进这一轮"
-        assert panel.state_text() == "帮助", (
-            f"Ctrl+Enter 没走命令通道：状态行 {panel.state_text()!r}")
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_the_composer_copy_is_fixed(tmp_path):
-    """占位符与发送键悬停说明说死两件事：Enter 排队、Ctrl+Enter 插话（没有第二档）。"""
-    panel, _service, _cfg, _rid = _busy_panel(tmp_path)
-    try:
-        assert panel.input.placeholderText() == asst_cards.COMPOSER_BUSY_HINT
-        assert "排队" in asst_cards.COMPOSER_BUSY_HINT
-        tip = panel.send_button.toolTip()
-        assert tip == asst_cards.COMPOSER_QUEUE_TIP, tip
-        assert "排队" in tip and "Enter" in tip and "Ctrl+Enter" in tip, tip
-        assert "插话" in tip, "另一个键做什么也要说清"
-        # 反向那一版（"Enter 插话"）已随档位删除：文案里不许再有第二种说法
-        assert not hasattr(asst_cards, "COMPOSER_STEER_TIP")
-        assert not hasattr(asst_cards, "COMPOSER_BUSY_STEER_HINT")
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-# ---- 键盘入口（同属上面「忙时发送」这一节）
-def test_the_keypad_enter_steers_like_the_main_enter(tmp_path):
-    """小键盘的 `Ctrl+Enter` 与主键盘的 `Ctrl+Return` 是**同一个动作**（都是插话）。
-
-    Qt 里 `Qt.Key_Enter`（小键盘）与 `Qt.Key_Return`（主键盘）是两个**不同的键码**：
-    只注册后者的话，小键盘那一下不是"没反应"，而是落进输入区那个事件过滤器（它只认
-    Shift 修饰），被当成**普通发送**发出去——想插话的那一下反而排了队。
-
-    按键走真窗口（`QTest.keyClick(QWindow, …)`）：`QTest.keyClick(widget, …)` 直接把
-    事件塞给控件、绕过 `QShortcutMap`，那样测不到"这个键码有没有被人接住"。
-    """
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-
-    panel, _service, _cfg, _rid = _busy_panel(tmp_path)
-    try:
-        panel.show()                    # `WidgetWithChildrenShortcut` 只在可见窗口里生效
-        app.processEvents()
-        window = panel.windowHandle()
-        assert window is not None
-
-        def press(key):
-            panel.set_input_text("按一下")
-            panel.input.setFocus()
-            app.processEvents()
-            QTest.keyClick(window, key, Qt.KeyboardModifier.ControlModifier)
-            app.processEvents()
-
-        press(Qt.Key.Key_Enter)
-        assert panel.steering_pending() == 1, "小键盘 Ctrl+Enter 没翻档（被当成普通发送了）"
-        assert panel.queue_count() == 0
-        press(Qt.Key.Key_Return)
-        assert panel.steering_pending() == 2
-        assert panel.queue_count() == 0
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_a_settings_save_leaves_the_busy_copy_alone(tmp_path):
-    """设置页保存后两句话仍然成对且不变（A5 之后它们不再随配置翻）。
-
-    这条原来盯的是"改档位后占位符变了、悬停还停在上一档"。档位没了，但**"两句话必须
-    同一拍写"**这条结构性判据仍在：`_on_settings_saved` 会走 `refresh_status` →
-    `sync_composer_hint`，谁把它拆成两个写口，这里就会看到一句变了另一句没变。
-    """
-    panel, _service, _cfg, _rid = _busy_panel(tmp_path)
-    try:
-        before_hint = panel.input.placeholderText()
-        before_tip = panel.send_button.toolTip()
-        assert before_hint == asst_cards.COMPOSER_BUSY_HINT
-        assert before_tip == asst_cards.COMPOSER_QUEUE_TIP
-
-        panel._on_settings_saved()          # 设置页保存后真正的那一条刷新路径
-        app.processEvents()
-
-        assert panel.input.placeholderText() == asst_cards.COMPOSER_BUSY_HINT
-        assert panel.send_button.toolTip() == asst_cards.COMPOSER_QUEUE_TIP, (
-            f"占位符与悬停说明各说一套：{panel.send_button.toolTip()!r}")
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
 
 
 # =============================================================== 3. 展开态记忆

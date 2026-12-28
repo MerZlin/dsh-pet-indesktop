@@ -30,7 +30,6 @@ from PySide6.QtWidgets import QApplication, QScrollArea  # noqa: E402
 
 from pet.assistant import harness_import as import_mod  # noqa: E402
 from pet.assistant import migrate_ui  # noqa: E402
-from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.config import Config  # noqa: E402
 from tests.test_assistant_panel import _FakeService, _pump_deferred  # noqa: E402
 
@@ -160,25 +159,6 @@ def _surface(tmp_path, runner=None, *, service_probe=None, config=None):
     )
 
 
-def _panel(tmp_path, monkeypatch, runner, size=(940, 680)):
-    from pet.assistant.harness_config import HarnessConfigLink
-    from tests.test_assistant_ai_window_entry import FakeConnection
-
-    monkeypatch.setattr(import_mod, "run", runner)
-    monkeypatch.setattr(import_mod, "service_running", lambda _cfg: "")
-    _patch_long_paths(monkeypatch)
-    cfg = Config(base=tmp_path / f"cfg-{size[0]}x{size[1]}")
-    panel = asst_panel.AssistantPanel(cfg, service=_FakeService())
-    connection = FakeConnection()
-    panel._config_link = lambda: HarnessConfigLink(lambda: connection)
-    panel.resize(*size)
-    panel.show()
-    _settle()
-    panel.open_migration()
-    _settle()
-    return panel
-
-
 def _close_panel(panel) -> None:
     panel.close()
     panel.deleteLater()
@@ -291,64 +271,6 @@ def test_path_details_expand_and_copy_each_full_directory(tmp_path, monkeypatch)
         surface.close()
         surface.deleteLater()
         _pump_deferred()
-
-
-# ================================================== 2. 三档窗口长目录几何
-@pytest.mark.parametrize("width,height", SIZES)
-def test_long_directories_wrap_and_actions_stay_before_details_at_three_sizes(
-        tmp_path, monkeypatch, width, height):
-    runner = _Runner(preview=_report(rejects=REJECTED))
-    panel = _panel(tmp_path, monkeypatch, runner, size=(width, height))
-    try:
-        assert panel.current_page() == asst_panel.PAGE_MIGRATION
-        surface = panel.migration_surface
-        scroll = panel.migration_page.findChild(QScrollArea, "assistant-page-scroll")
-        assert scroll is not None
-        assert scroll.horizontalScrollBar().maximum() == 0, (
-            width, scroll.horizontalScrollBar().maximum())
-        assert surface.paths_open() is False
-        assert surface.facts.isVisibleTo(panel) is False
-
-        preview_box = surface.preview_button.rect().translated(
-            surface.preview_button.mapTo(panel, QPoint(0, 0)))
-        toggle_box = surface.paths_toggle.rect().translated(
-            surface.paths_toggle.mapTo(panel, QPoint(0, 0)))
-        assert preview_box.bottom() < toggle_box.top(), (
-            "首屏动作要排在路径明细之前", width, preview_box, toggle_box)
-        assert toggle_box.bottom() <= scroll.viewport().height() + 60, (
-            "折叠态路径明细入口应在首屏可见范围附近", width, toggle_box)
-
-        surface.run_preview()
-        assert _pump(lambda: not surface.busy())
-        assert surface.reject_rows() == REJECTED
-        surface.set_paths_open(True)
-        _settle()
-
-        labels = (surface.source_value, surface.bundle_value, surface.store_value)
-        expected = _expected_paths()
-        assert [label.text() for label in labels] == [
-            expected["source"], expected["bundle"], expected["store"]]
-        content = scroll.widget()
-        for label in labels:
-            assert label.isVisibleTo(panel)
-            assert label.wordWrap() is True
-            assert label.toolTip() == label.text()
-            assert bool(label.textInteractionFlags()
-                        & Qt.TextInteractionFlag.TextSelectableByMouse)
-            assert label.height() + 1 >= label.heightForWidth(label.width()), (
-                width, label.height(), label.heightForWidth(label.width()))
-            assert label.height() > label.fontMetrics().height() + 2, (
-                "长目录没有折行", width, label.height(), label.width())
-            box = label.rect().translated(label.mapTo(content, QPoint(0, 0)))
-            assert box.right() <= content.width(), (
-                width, box, content.width())
-        assert scroll.horizontalScrollBar().maximum() == 0, (
-            width, scroll.horizontalScrollBar().maximum())
-        for button in surface.copy_buttons.values():
-            box = button.rect().translated(button.mapTo(content, QPoint(0, 0)))
-            assert box.right() <= content.width(), (width, box, content.width())
-    finally:
-        _close_panel(panel)
 
 
 # ================================================== 3. 只读预览零写入
@@ -485,40 +407,3 @@ def test_import_in_progress_is_marked_and_actions_are_disabled(tmp_path):
         surface.close()
         surface.deleteLater()
         _pump_deferred()
-
-
-def test_failure_recheck_back_and_return_keep_the_same_surface_and_state(
-        tmp_path, monkeypatch):
-    failing = _Runner(preview=_report(
-        ok=False, steps=("plan", "build"),
-        errors=("束校验没通过：record_digest_mismatch",),
-        rejects=REJECTED[:1]))
-    panel = _panel(tmp_path, monkeypatch, failing)
-    try:
-        assert panel.current_page() == asst_panel.PAGE_MIGRATION
-        surface = panel.migration_surface
-        surface.preview_button.click()
-        assert _pump(lambda: not surface.busy())
-        result = surface.result_text()
-        assert "record_digest_mismatch" in result
-        assert surface.reject_rows() == REJECTED[:1]
-        surface.refresh_button.click()
-        _settle()
-        assert surface.result_text() == result
-        assert surface.reject_rows() == REJECTED[:1]
-
-        panel.back_to_conversation()
-        _settle()
-        assert panel.current_page() == asst_panel.PAGE_CONVERSATION
-        panel.open_migration()
-        _settle()
-        assert panel.current_page() == asst_panel.PAGE_MIGRATION
-        assert panel.migration_surface is surface, "返回重进应复用同一迁移面"
-        assert surface.result_text() == result, "返回重进后结果仍在"
-        assert surface.reject_rows() == REJECTED[:1], "返回重进后拒绝项仍在"
-        assert surface.preview_enabled() is True
-        assert surface.refresh_button.isEnabled() is True
-        assert surface.apply_enabled() is False
-        assert len(failing.calls) == 1, "重查与返回都没有偷偷再跑迁移"
-    finally:
-        _close_panel(panel)

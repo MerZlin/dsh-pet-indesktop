@@ -308,18 +308,6 @@ def test_service_accepts_an_assistant_transport():
     assert assistant.calls == [("session:test", "走助手连接层", "", None)]
 
 
-def test_result_mapping_is_accepted_by_the_side_question_ui_value_object():
-    pytest.importorskip("PySide6")
-    from pet.assistant.side_question_ui import SideQuestionResult as UiResult
-
-    result = SideQuestionResult.from_wire(_wire_result())
-    ui_value = UiResult.from_value(result)
-    assert ui_value.sideQuestionId == "side:abc-1"
-    assert ui_value.answer == "因为如此。"
-    assert ui_value.cache["sourceTurnId"] == "turn:main-1"
-    assert ui_value.usage["inputTokens"] == 120
-
-
 # --------------------------------------------------------------------------- 客户端/连接层
 
 
@@ -567,24 +555,6 @@ def test_service_keeps_legacy_clients_without_branch_keyword_compatible():
     )
     assert service.ask("旧客户端").status == "completed"
     assert legacy.calls == [("session:test", "旧客户端", None)]
-
-
-def test_side_question_service_modules_import_no_qt_and_no_panel():
-    check = (
-        "import sys\n"
-        "import pet.assistant.commands\n"
-        "import pet.assistant.command_center\n"
-        "import pet.harness_client\n"
-        "import pet.harness_client.side_question\n"
-        "print('qt=' + (','.join(sorted(m for m in sys.modules if m.split('.')[0] == 'PySide6')) or '-'))\n"
-        "print('panel=' + str('pet.assistant.panel' in sys.modules))\n"
-    )
-    done = subprocess.run(
-        [sys.executable, "-c", check], cwd=str(ROOT), capture_output=True, text=True, timeout=180,
-    )
-    assert done.returncode == 0, done.stderr
-    assert "qt=-" in done.stdout, done.stdout
-    assert "panel=False" in done.stdout, done.stdout
 
 
 # --------------------------------------------------------------------------- 真实取消

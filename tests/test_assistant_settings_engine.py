@@ -421,74 +421,6 @@ def test_the_drawer_no_longer_shows_the_internal_inventory(tmp_path):
 HARNESS_BINARY = harness_binary()
 
 
-def test_the_saved_settings_reach_the_real_harness_process(tmp_path, monkeypatch):
-    """真 `pet-harness` 一轮：抽屉里存下的审批档真的成了子进程的命令行。
-
-    判据不是界面自述，而是产品自己交给 `subprocess` 的那串 argv（`StdioTransport.argv`
-    就是 `start()` 直接 Popen 的那一份）——这是 F02 那句"改完重开并检查下一回合真实
-    有效配置"的真机版本：配置 → 会话 → 子进程命令，一条链走到底。
-
-    用 stdio 而不是生产默认的 pipe：pipe 的管道名是**进程外全局**的，并发跑测试时会
-    连到别人已经起好的服务上，那一条 argv 就证明不了本用例的配置。stdio 每次都自己
-    养一个子进程，隔离得住。脚本 provider：不联网、不读凭据、不碰真实用户目录
-    （`isolated` 把 AppData/Temp/HOME 全指向 tmp）。
-    """
-    if HARNESS_BINARY is None:
-        pytest.skip("pet-harness is not built on this machine")
-    from pet.assistant import harness_lane as lane_mod
-    from pet.assistant import harness_session as session_mod
-    from pet.assistant import panel as asst_panel
-    from pet.harness_client import transport as transport_mod
-    from tests.test_assistant_panel import _FakeService
-
-    recorded: dict = {}
-    real_argv = transport_mod.StdioTransport.argv
-
-    def spy(self):
-        argv = list(real_argv(self))
-        recorded["argv"] = argv
-        return argv
-
-    monkeypatch.setattr(transport_mod.StdioTransport, "argv", spy)
-
-    with isolated(tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        script = write_script(tmp_path, [{"text": "好的", "finishReason": "stop"}])
-        cfg = _cfg(
-            tmp_path,
-            assistant_harness_engine=session_mod.ENGINE_STDIO,
-            assistant_harness_script=str(script),
-            assistant_harness_root=str(tmp_path / "harness-store"),
-            chat_agent_write_root=str(workspace),
-            # 审批档由输入区那枚模式位写；抽屉只显示它（2026-11-17 收口）。
-            assistant_harness_approval="deny",
-        )
-        cfg.save()
-        cfg = Config(base=tmp_path / "config-root")
-        panel = asst_panel.AssistantPanel(cfg, service=_FakeService())
-        try:
-            panel.set_input_text("说一句就好")
-            panel.send_message()
-            lane = lane_mod.lane_for(panel)
-            assert lane is not None and lane.turn is not None, "这一轮必须在 Harness 上跑"
-            deadline = time.monotonic() + 120.0
-            while time.monotonic() < deadline and panel._busy:
-                app.processEvents()
-                time.sleep(0.02)
-            app.processEvents()
-            assert lane.turn is None, "终态之后不许还挂着一个在途回合"
-        finally:
-            lane_mod.close_lane(panel)
-            panel.deleteLater()
-
-    argv = recorded.get("argv") or []
-    assert argv, "这一轮没有真的把 pet-harness 拉起来"
-    assert "--approval" in argv, argv
-    assert argv[argv.index("--approval") + 1] == "deny", (
-        f"抽屉里存的审批档没有进真子进程的命令行：{argv}")
-
-
 # ------------------------------------------------------------------ F16 注释
 
 def test_the_engine_default_comment_matches_the_code(monkeypatch):
@@ -539,8 +471,6 @@ def test_the_verify_default_comment_matches_verification_default(tmp_path):
     broken = _cfg(tmp_path / "broken", assistant_harness_verify='["cmd","/c"')
     with pytest.raises(session_mod.VerifyConfigError):
         session_mod.verification_default(broken, workspace)
-
-
 
 
 def test_disabling_the_engine_bypasses_an_existing_lane_for_the_next_send(tmp_path):

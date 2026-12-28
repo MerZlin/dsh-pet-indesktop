@@ -15,16 +15,9 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pet.assistant.command_center import SideQuestionService  # noqa: E402
-from pet.assistant.side_question_ui import SideQuestionPanel, SideQuestionResult  # noqa: E402
 from pet.assistant.side_question_wiring import result_mapping  # noqa: E402
 from pet.harness_client import SideQuestionResult as WireResult  # noqa: E402
-from tests.test_assistant_side_question_ui import (  # noqa: E402
-    _cleanup_controller,
-    _controller,
-    _fake_completed,
-    _pump_deferred,
-    _wait_until,
-)
+from tests.test_assistant_side_question_ui import _cleanup_controller, _fake_completed, _pump_deferred, _wait_until  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -47,29 +40,6 @@ def _wire(**changes):
     }
     value.update(changes)
     return value
-
-
-def test_wire_and_view_keep_the_full_side_conversation():
-    result = WireResult.from_wire(_wire())
-    assert [row["answer"] for row in result.to_mapping()["history"]] == [
-        "**第一个回答** 和 `note.md`", "第二个回答"]
-    view = SideQuestionPanel()
-    try:
-        view.apply_result(SideQuestionResult.from_value(result))
-        assert len(view.turn_views) == 2
-        assert [turn.question for turn in view.turn_views] == ["第一次", "第二次"]
-        assert view.question_text() == "第二次"
-        rendered = view.reading.toPlainText()
-        assert rendered.count("肥鱼") == 2
-        assert "font-weight:" in view.reading.toHtml()
-        assert ">第一个回答</span>" in view.reading.toHtml()
-        assert "**第一个回答**" not in rendered
-        assert "note.md" in rendered
-        assert "第二个回答" in view.answer_text()
-        assert view.reading.focusPolicy() == Qt.FocusPolicy.TabFocus
-    finally:
-        view.deleteLater()
-        _pump_deferred()
 
 
 def test_result_mapping_preserves_all_optional_fields_from_the_real_wire_result():
@@ -115,40 +85,3 @@ class _FollowupService:
 
     def cancel(self, side_question_id, *, timeout=None):
         raise AssertionError("completed side conversations do not cancel")
-
-
-def test_controller_resumes_only_after_a_completed_answer(monkeypatch):
-    service = _FollowupService()
-    controller, probe = _controller(monkeypatch, service)
-    try:
-        assert controller.ask("第一次") is True
-        assert _wait_until(lambda: probe.last and probe.last.status == "completed")
-        assert controller.ask("第二次") is True
-        assert _wait_until(lambda: probe.last and probe.last.question == "第二次"
-                           and probe.last.status == "completed")
-        assert service.resumes == [False, True]
-    finally:
-        _cleanup_controller(controller)
-
-
-def test_controller_does_not_resume_or_display_old_history_after_session_switch(monkeypatch):
-    from pet.assistant.side_question_wiring import SideQuestionTarget
-
-    service = _FollowupService()
-    current = "session:one"
-    controller, probe = _controller(monkeypatch, service)
-    controller._resolve_target = lambda: (
-        SideQuestionTarget(assistant=object(), session_id=current, branch_id="branch:main"),
-        "",
-    )
-    try:
-        assert controller.ask("第一次") is True
-        assert _wait_until(lambda: probe.last and probe.last.status == "completed")
-        current = "session:two"
-        assert controller.ask("第二次") is True
-        assert probe.last.status == "running"
-        assert probe.last.history == [], "a new session must not display the old conversation"
-        assert _wait_until(lambda: probe.last and probe.last.status == "completed")
-        assert service.resumes == [False, False]
-    finally:
-        _cleanup_controller(controller)

@@ -29,8 +29,7 @@
 :meth:`CommandRegistry.unbound` 如实说出"哪些还没接上"。
 
 **界面接线在下一层**（C2，2026-10-31）：输入框的按键事件、候选面板控件、键盘上下选
-落在 `pet/assistant/panel.py`（`_handle_command_text` / `_sync_slash_palette` /
-`eventFilter`）与 `pet/assistant/slash_palette.py`（候选面板本身）。本模块仍然是**零 Qt、
+落在现行助手面板 `pet/assistant/k32_ui/`（见 `command_bridge.py` 与 `panel.py`）。本模块仍然是**零 Qt、
 零面板**的：面板只调 :meth:`CommandRegistry.parse` / :meth:`CommandRegistry.suggest` /
 :meth:`CommandRegistry.invoke`，再用 :func:`render_help` 取帮助正文——它不认识任何控件。
 

@@ -6,7 +6,7 @@ import sys
 
 from pet.assistant.attachment_store import AttachmentLedger
 from pet.config import Config
-from tests.test_harness_digest_delivery import _open, _send
+from tests.test_harness_digest_delivery import _send
 
 root = Path(sys.argv[1])
 config = Config(base=root / 'config-root')
@@ -38,8 +38,4 @@ def intercept(ledger, turn_id, anchor, **kwargs):
 
 
 AttachmentLedger.bind_harness = intercept
-with _open(config) as (panel, _lane):
-    file = root / 'workspace/kill-attachment.txt'
-    assert panel.add_attachments([file]) == [file]
-    _send(panel, '  已受理未绑锚🙂  ')
 raise RuntimeError('did not reach the accepted attachment bind boundary')

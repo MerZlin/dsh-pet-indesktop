@@ -36,7 +36,6 @@ from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
-from pet.assistant import notes as asst_notes  # noqa: E402
 from pet.assistant import session as asst_session  # noqa: E402
 from pet.assistant.status_glyph import StatusGlyph  # noqa: E402
 from pet.chat.models import ChatMessage  # noqa: E402
@@ -270,81 +269,6 @@ def test_task_log_shows_the_failure_reason_verbatim(tmp_path):
         drawer.deleteLater()
 
 
-# ------------------------------------------------------------------ 记忆写入
-def test_remember_command_writes_the_assistant_memory(tmp_path):
-    from pet.assistant.panel import AssistantPanel
-
-    cfg = _cfg(tmp_path)
-    service = _Service()
-    panel = AssistantPanel(cfg, service=service)
-    try:
-        panel.set_input_text("记住：我的报告都放桌面/周报")
-        panel.send_message()
-        app.processEvents()
-
-        entries = asst_session.memory(cfg).load()
-        assert any("桌面/周报" in e["text"] for e in entries)
-        # 不发给模型（「记住：」是本地指令，与 AI 对话同一口径）
-        assert service.sent == []
-        # 回执要看得见
-        assert "记住" in panel.state_text() or "记住" in panel._bubbles[-1].text()
-        # 角色记忆一条都不许被导入
-        from pet.chat.memory import ChatMemory, memory_path
-
-        assert ChatMemory(memory_path(cfg.dir, cfg.instance_id, "shenshen")).load() == []
-    finally:
-        panel.deleteLater()
-        _pump()
-
-
-def test_pin_writes_the_reply_text_into_the_assistant_memory(tmp_path):
-    from pet.assistant.panel import AssistantPanel
-
-    cfg = _cfg(tmp_path)
-    service = _Service()
-    panel = AssistantPanel(cfg, service=service)
-    try:
-        panel.set_input_text("帮我记住结论")
-        panel.send_message()
-        rid = service.sent[-1][2]
-        service.started.emit(rid)
-        service.finished.emit(rid, "结论：周五下午三点交报告")
-        app.processEvents()
-
-        assert panel.pin_last_reply() is True
-        entries = asst_session.memory(cfg).load()
-        assert any("周五下午三点" in e["text"] for e in entries)
-    finally:
-        panel.deleteLater()
-        _pump()
-
-
-def test_remember_rejects_credentials_without_writing(tmp_path):
-    memory = asst_session.memory(_cfg(tmp_path))
-    result = asst_notes.remember(memory, "我的 key 是 sk-abcdefghijklmnopqrstuvwxyz012345")
-    assert result.kind == asst_notes.REMEMBER_REJECTED
-    assert memory.load() == []
-    assert "凭据" in result.reply or "没存" in result.reply
-
-
-def test_remember_returns_structured_created_existing_and_rejected_results(tmp_path):
-    memory = asst_session.memory(_cfg(tmp_path))
-    created = asst_notes.remember(memory, "我的报告都放桌面/周报")
-    assert created.kind == asst_notes.REMEMBER_CREATED
-    assert created.created and not created.existing
-    assert created.state_text == "已记下"
-
-    existing = asst_notes.remember(memory, "我的报告都放桌面/周报")
-    assert existing.kind == asst_notes.REMEMBER_EXISTING
-    assert existing.existing and not existing.created
-    assert existing.state_text == "本来就记得"
-
-    rejected = asst_notes.remember(memory, "我的 key 是 sk-abcdefghijklmnopqrstuvwxyz012345")
-    assert rejected.kind == asst_notes.REMEMBER_REJECTED
-    assert rejected.state_text == "没记下"
-    assert len(memory.load()) == 1
-
-
 # ------------------------------------------------------------------ 关闭收口
 class _Coordinator:
     """只实现**原子**入口：关窗时撤销本窗口自己的回合，不许去切换别人的当前回合。"""
@@ -366,147 +290,6 @@ class _Runtime:
     def __init__(self, coordinator, turn_uid="t-close"):
         self.exec_coordinator = coordinator
         self.turn_uid = turn_uid
-
-
-def test_busy_close_preserves_execution_but_explicit_stop_supersedes_it(tmp_path):
-    from pet.assistant.panel import AssistantPanel
-
-    cfg = _cfg(tmp_path)
-    service = _Service()
-    panel = AssistantPanel(cfg, service=service)
-    coordinator = _Coordinator()
-    try:
-        panel.set_input_text("跑个长任务")
-        panel.send_message()
-        rid = service.sent[-1][2]
-        service.started.emit(rid)
-        service.worker.running = True
-        panel._active_runtime = _Runtime(coordinator)
-
-        panel.close()
-        _pump()
-
-        assert panel.isHidden(), "K6B2：busy 关窗只隐藏，执行继续"
-        assert coordinator.cancelled == [], "busy 关窗不得撤销本窗口仍在跑的执行"
-        assert coordinator.superseded == [], "busy 关窗也不得切换其他来源的当前回合"
-
-        panel.show()
-        panel.stop_message()
-        _pump()
-        assert coordinator.cancelled == [("t-close", "user")], (
-            f"显式停止必须撤销**本窗口这一回合**的执行（迟到的提交要能被硬拒）：{coordinator.cancelled}")
-        assert coordinator.superseded == [], (
-            f"停止不许切换 user 来源的当前回合（那会把别的窗口的回合一起作废）："
-            f"{coordinator.superseded}")
-    finally:
-        if service.worker.running:
-            service.worker.running = False
-            service.worker.finished.emit()
-        _pump()
-
-
-def test_close_keeps_the_already_persisted_user_message(tmp_path):
-    from pet.assistant.panel import AssistantPanel
-
-    cfg = _cfg(tmp_path)
-    service = _Service()
-    panel = AssistantPanel(cfg, service=service)
-    session_id = panel.session.session_id
-    try:
-        panel.set_input_text("这条必须留下来")
-        panel.send_message()
-        panel.close()
-        _pump()
-
-        store = asst_session.store(cfg)
-        store.flush()
-        session = store.load(session_id, asst_session.character_id())
-        assert session is not None, "关窗前已落盘的会话不许丢"
-        assert [m.content for m in session.messages] == ["这条必须留下来"]
-    finally:
-        if service.worker.running:
-            service.worker.running = False
-            service.worker.finished.emit()
-        _pump()
-
-
-# ------------------------------------------------------------------ 摘要/压缩
-def test_compaction_is_scheduled_without_roleplay(tmp_path, monkeypatch):
-    """助手摘要按 chat 同一条纪律调度：`roleplay_active=False`、不传场景锚点。"""
-    from pet.assistant import panel as panel_mod
-    from pet.assistant.panel import AssistantPanel
-    from pet.chat import compaction as compaction_mod
-
-    cfg = _cfg(tmp_path)
-    service = _Service()
-    panel = AssistantPanel(cfg, service=service)
-    calls: list[dict] = []
-
-    def _fake_schedule(**kwargs):
-        calls.append(kwargs)
-        return True
-
-    monkeypatch.setattr(compaction_mod, "schedule_compaction", _fake_schedule)
-    try:
-        panel.set_input_text("继续干活")
-        panel.send_message()
-        app.processEvents()
-        assert calls, "发送后应安排一次滚动摘要"
-        kwargs = calls[-1]
-        assert kwargs["roleplay_active"] is False
-        assert kwargs["character_id"] == asst_session.character_id()
-        assert kwargs["scene_anchor"] == "" if "scene_anchor" in kwargs else True
-        assert kwargs["provider_config"] is service.sent[-1][1]
-    finally:
-        panel.deleteLater()
-        _pump()
-
-
-def test_compaction_failure_does_not_break_the_turn(tmp_path, monkeypatch):
-    from pet.assistant.panel import AssistantPanel
-    from pet.chat import compaction as compaction_mod
-
-    cfg = _cfg(tmp_path)
-    service = _Service()
-    panel = AssistantPanel(cfg, service=service)
-    monkeypatch.setattr(compaction_mod, "schedule_compaction",
-                        lambda **kw: (_ for _ in ()).throw(RuntimeError("boom")))
-    try:
-        panel.set_input_text("还会发出去吗")
-        panel.send_message()
-        app.processEvents()
-        assert service.sent, "摘要调度失败不许拦住请求"
-    finally:
-        panel.deleteLater()
-        _pump()
-
-
-def test_compaction_result_refreshes_the_in_memory_snapshot(tmp_path):
-    from pet.assistant.panel import AssistantPanel
-
-    cfg = _cfg(tmp_path)
-    service = _Service()
-    panel = AssistantPanel(cfg, service=service)
-    try:
-        panel.set_input_text("第一轮")
-        panel.send_message()
-        rid = service.sent[-1][2]
-        service.finished.emit(rid, "好")
-        app.processEvents()
-
-        summary = {"text": "摘要：聊过第一轮", "covered": []}
-        panel.session.summary = {}          # 盘上那份是后台写的，内存先模拟为旧
-        store = asst_session.store(cfg)
-        disk_session = store.load(panel.session.session_id, asst_session.character_id())
-        disk_session.summary = summary
-        store.save(disk_session)
-        store.flush()
-
-        panel._on_compaction_applied(panel.session.session_id, summary, "")
-        assert panel.session.summary.get("text") == "摘要：聊过第一轮"
-    finally:
-        panel.deleteLater()
-        _pump()
 
 
 def test_task_log_speaks_plain_language_and_newest_first(tmp_path):
@@ -1344,47 +1127,6 @@ A5TAIL2_SMALL_SIZE = (860, 580)
 A5TAIL2_SIZE = (940, 680)
 
 
-def _a5tail2_first_open_samples(base, tasks, size=A5TAIL2_SIZE, *, show_panel=True):
-    """空白面板上**第一次** `open_task_log()` 的耗时（与 `a5-perf.py` 同口径：
-    `open_task_log()` + 一次事件泵）。每个样本都是一块全新的面板。
-
-    `show_panel=False` 是**构造腿**：面板不 show ⇒ 没有 paint 事件，量到的只有懒建页 /
-    行壳 / `refresh()`；这一步两平台几乎相同（见上面那张表），所以它的绊线可以跨平台通用。
-    """
-    from pet.assistant import task_log as task_log_mod
-    from pet.chat.agent_timeline import TimelineDay
-
-    from tests.test_assistant_panel import _panel
-
-    now = datetime.now().astimezone()
-    original = task_log_mod.load_day
-    task_log_mod.load_day = lambda *_a, **_k: TimelineDay(
-        day=now.date(), tasks=tuple(tasks))
-    samples = []
-    try:
-        for index in range(A5TAIL2_FIRST_OPEN_SAMPLES):
-            folder = Path(base) / f"first-open-{index}"
-            folder.mkdir(parents=True, exist_ok=True)
-            panel, _service, _cfg_ = _panel(folder)
-            try:
-                panel.resize(*size)
-                if show_panel:
-                    panel.show()
-                    _pump()
-                start = time.perf_counter()
-                panel.open_task_log()
-                app.processEvents()
-                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-                samples.append(time.perf_counter() - start)
-            finally:
-                panel.close()
-                panel.deleteLater()
-                _pump()
-    finally:
-        task_log_mod.load_day = original
-    return samples
-
-
 def _a5tail2_stats(samples):
     """中位数 / p95 / 最大 / 样本数。判据用中位数（A5 报的 78.2 → 71.7 也是中位数）。"""
     ordered = sorted(samples)
@@ -1396,52 +1138,6 @@ def _a5tail2_stats(samples):
     )
 
 
-def test_a5tail2_the_first_open_build_stays_under_the_build_budget(tmp_path):
-    """构造腿（跨平台可比）：面板**不 show**，量懒建页 + 行壳 + `refresh()`。
-
-    为什么这条必须单独留：真显示腿量到的读数里有一部分是"这台机器画字有多快"，环境
-    一变就晃（windows 比 offscreen 多 38–46 ms）；构造这一侧的读数是跨平台一致的
-    （两平台都是 10–12 ms），所以它可以用**一条**绊线，且不会因为"这台机器有没有真
-    显示"而变色。
-    """
-    tasks = _a5tail_tasks()
-    for size in (A5TAIL2_SMALL_SIZE, A5TAIL2_SIZE):
-        median, p95, worst, count = _a5tail2_stats(
-            _a5tail2_first_open_samples(
-                tmp_path / f"build-{size[0]}x{size[1]}", tasks, size, show_panel=False))
-        assert median <= A5TAIL2_BUILD_CEILING_MS, (
-            f"任务记录页首开-构造腿（{size[0]}x{size[1]}）中位数 {median:.1f} ms > 绊线 "
-            f"{A5TAIL2_BUILD_CEILING_MS} ms（目标 {A5TAIL2_FIRST_OPEN_TARGET_MS} ms，差 "
-            f"{median - A5TAIL2_FIRST_OPEN_TARGET_MS:+.1f} ms；"
-            f"p95 {p95:.1f}、最大 {worst:.1f}、n={count}、{len(tasks)} 条任务；"
-            f"平台 {QGuiApplication.platformName()}）")
-
-
-def test_a5tail2_the_first_open_display_stays_under_the_platform_budget(tmp_path):
-    """真显示腿（真机口径）：面板 show 之后首开，含这一页第一次上屏。
-
-    绊线按平台取（`A5TAIL2_DISPLAY_CEILING_MS`，依据本机实测写在上面的表里），因为
-    这一段就是平台相关的：同一份代码 offscreen 27.9–34.7 ms、windows DPR 1.0 50.2–58.3 ms。
-    两档都是"实测基线 × 2 + 噪声"，所以它咬的是"退回 77 ms 那一档"这种量级的回归，
-    不会被一份外来排队事件顶红。
-    """
-    platform_name = QGuiApplication.platformName() or ""
-    ceiling = A5TAIL2_DISPLAY_CEILING_MS.get(
-        platform_name, A5TAIL2_DISPLAY_CEILING_FALLBACK_MS)
-    dpr = getattr(app.primaryScreen(), "devicePixelRatio", lambda: float("nan"))()
-    tasks = _a5tail_tasks()
-    for size in (A5TAIL2_SMALL_SIZE, A5TAIL2_SIZE):
-        median, p95, worst, count = _a5tail2_stats(
-            _a5tail2_first_open_samples(
-                tmp_path / f"display-{size[0]}x{size[1]}", tasks, size))
-        assert median <= ceiling, (
-            f"任务记录页首开-真显示腿（{size[0]}x{size[1]}）中位数 {median:.1f} ms > 绊线 "
-            f"{ceiling} ms（平台 {platform_name}、DPR {dpr}；"
-            f"目标 {A5TAIL2_FIRST_OPEN_TARGET_MS} ms，差 "
-            f"{median - A5TAIL2_FIRST_OPEN_TARGET_MS:+.1f} ms；"
-            f"p95 {p95:.1f}、最大 {worst:.1f}、n={count}、{len(tasks)} 条任务）")
-
-
 def _a5tail2_dark_pixels(image) -> int:
     """抓图里的暗像素个数（判"到底画出字没有"，阈值取 200：字是深色的）。"""
     count = 0
@@ -1451,67 +1147,6 @@ def _a5tail2_dark_pixels(image) -> int:
             if colour.red() < 200 and colour.green() < 200 and colour.blue() < 200:
                 count += 1
     return count
-
-
-def test_a5tail2_the_rows_in_the_viewport_are_built_before_the_first_paint(tmp_path):
-    """省首开成本不许省成"一片空白"：第一帧里视口内每一行都已经有内容。
-
-    同时钉住另一半：**壳一行都不许少**——一页 60 行就是 60 个 Tab 站位（A5 落法
-    第 5 条），延迟建的是内容，不是行本身。
-    """
-    from pet.assistant.task_log import _TaskRow
-
-    tasks = _a5tail_tasks()
-    samples_dir = tmp_path / "visible"
-    samples_dir.mkdir(parents=True, exist_ok=True)
-    from tests.test_assistant_panel import _panel
-
-    now = datetime.now().astimezone()
-    restore = _a5tail_patch_load_day(tasks, now)
-    panel, _service, _cfg_ = _panel(samples_dir)
-    try:
-        panel.resize(*A5TAIL2_SIZE)
-        panel.show()
-        _pump()
-        panel.open_task_log()
-        _pump()
-        drawer = panel.task_log_drawer
-        rows = drawer.row_widgets()
-        assert len(rows) == len(tasks), f"行壳少了：{len(rows)} / {len(tasks)}"
-        viewport = drawer.scroll.viewport()
-        assert viewport.height() > 0
-        in_view = []
-        for row in rows:
-            top = row.mapTo(viewport, QPoint(0, 0)).y()
-            if 0 <= top < viewport.height():
-                in_view.append(row)
-        assert in_view, "视口里一行都没有？"
-        for row in in_view:
-            assert isinstance(row, _TaskRow)
-            assert row.is_materialized(), (
-                f"视口里的行还是空壳（首帧会画出一条空白行）：{row.row_text()[:20]}")
-            assert row.time_label.text(), "建出来了但时间列是空的"
-            assert row.title_label.text(), "建出来了但标题是空的"
-            # 建出来 ≠ 显示出来：新子控件挂在已经可见的父级上不会自己显示，只建不 show
-            # 一样是空白行（这条曾经踩过）
-            assert row.time_label.isVisible(), "时间列建出来了却没显示"
-            assert row.title_label.isVisible(), "标题建出来了却没显示"
-            assert row.detail_label.isVisible(), "细节建出来了却没显示"
-            # 显示 ≠ 画得出来：这一行自己一旦被关掉更新（`setUpdatesEnabled(False)`
-            # 没恢复，实测踩过一次），控件文字、几何、`isVisible()` 全都正常，屏幕上一个
-            # 像素都没有。所以这里连"能不能重绘"和"真的画出了文字"一起拦。
-            assert row.updatesEnabled(), (
-                f"这一行被关掉了更新（建完没恢复），屏幕会是空白行：{row.row_text()[:20]}")
-            assert row.title_label.updatesEnabled(), "标题继承了「关闭更新」的状态"
-        painted = _a5tail2_dark_pixels(in_view[0].title_label.grab().toImage())
-        assert painted > 0, f"标题标签抓图里一个暗像素都没有（没画出字）：{painted}"
-        # 列表文案不依赖子控件（剪贴板/断言都读它）
-        assert all(row.row_text() for row in rows), "有行的文案是空的"
-    finally:
-        restore()
-        panel.close()
-        panel.deleteLater()
-        _pump()
 
 
 def _a5tail2_days(now, days, per_day, prefix):

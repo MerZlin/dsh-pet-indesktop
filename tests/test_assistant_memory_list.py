@@ -290,62 +290,8 @@ def test_the_trash_group_is_absent_when_nothing_was_deleted():
 # ---------------------------------------------------------------------------
 
 
-def _open_settings_memory(tmp_path, width, height):
-    """在**真设置页**上打开「记忆」：进页之后只让事件循环走一遍，不做额外排布 / flush。"""
-    from pet.assistant.harness_config import HarnessConfigLink
-    from pet.assistant.panel import AssistantPanel
-    from pet.config import Config
-    from tests.test_assistant_ai_window_entry import FakeConnection
-    from tests.test_assistant_panel import _FakeService
-
-    config = Config(base=tmp_path / "cfg")
-    config.set("assistant_harness_engine", "off")
-    panel = AssistantPanel(config, service=_FakeService())
-    panel._config_link = lambda: HarnessConfigLink(lambda: FakeConnection())
-    panel.resize(width, height)
-    panel.show()
-    panel.open_settings()
-    panel.settings_host.select("memory")
-    _qapp().processEvents()
-    window = panel.settings_host.ai_window()
-    if window is not None:
-        _wait(window.memory_widget)
-    return panel
-
-
 def _list_geometry(rows_list):
     """(列表高, 视口高, 竖向滚动条 maximum, 最后一行下缘)——四个都是用户看得见的那几个数。"""
     return (rows_list.height(), rows_list.viewport().height(),
             rows_list.verticalScrollBar().maximum(),
             max(row.geometry().bottom() for row in rows_list.rows) + 1)
-
-
-def test_the_memory_list_is_finished_on_the_first_frame(tmp_path):
-    """首帧即终态：一次显示之后视口就容得下全部行、没有多余的那条滚动条。
-
-    修的是 `memory_list.MemoryList._sync_height`：它在行还没按最终宽度排完时就把
-    `maximumHeight` 焊死，真渲染里量到 `list_h 58 / 滚动条 maximum 39`（一屏只画出一行，
-    还多一条本来不该出现的滚动条），要到下一轮布局（`grab()` 之后）才收敛成 `97 / 0`。
-
-    所以判据是**两次数值逐项相等**：不是"第二次对了"，而是"第一次就是对的"。行数少的场景
-    构造（一屏之内），因此"全部行都在视口里"与"竖向不需要滚动"同时成立。
-    """
-    panel = _open_settings_memory(tmp_path, 940, 680)
-    try:
-        rows_list = panel.settings_host.ai_window().memory_widget.rows_list
-        assert rows_list.count() >= 2, "这一条要在多行场景上量"
-        first = _list_geometry(rows_list)
-        height, viewport_height, bar_maximum, rows_bottom = first
-        assert rows_bottom <= viewport_height, (
-            f"首帧视口里装不下全部行：最后一行下缘 {rows_bottom} > 视口 {viewport_height}")
-        assert bar_maximum == 0, (
-            f"首帧多出一条竖向滚动条（maximum {bar_maximum}）：列表 {height} 高、视口 {viewport_height}")
-
-        panel.grab()
-        _qapp().processEvents()
-        again = _list_geometry(rows_list)
-        assert again == first, f"再排一次布局数值就变了（首帧不是终态）：{first} → {again}"
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _qapp().processEvents()

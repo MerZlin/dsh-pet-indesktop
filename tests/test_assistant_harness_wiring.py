@@ -30,7 +30,6 @@ from PySide6.QtWidgets import QApplication
 
 from pet.assistant import harness_projection as view_mod
 from pet.assistant import harness_lane as lane_mod
-from pet.assistant import panel as asst_panel
 from pet.assistant import harness_session as session_mod
 from pet.assistant import jobs as jobs_mod
 from pet.config import Config
@@ -497,7 +496,6 @@ def test_an_approval_can_be_answered_from_the_ui_side(tmp_path):
     assert decisions == ["allow"]
 
 
-
 # ---------------------------------------------------------------- 8. 默认路径
 def test_a_new_turn_uses_the_harness_by_default(tmp_path, monkeypatch):
     """**默认**引擎就是 Harness（命名管道形态）：不设任何开关也能跑完一轮。
@@ -539,46 +537,6 @@ def test_a_new_turn_uses_the_harness_by_default(tmp_path, monkeypatch):
     assert view.terminal_state == view_mod.TERMINAL_COMPLETED
     assert target.read_text(encoding="utf-8") == "default path"
     assert view.body == "wrote the note"
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="命名管道端到端仅 Windows")
-def test_default_panel_uses_named_pipe_end_to_end(tmp_path, monkeypatch):
-    """默认 AssistantPanel 配置也走 named pipe，并由 lane 的同一投影收口。"""
-    monkeypatch.delenv(session_mod.ENGINE_ENV, raising=False)
-    with isolated(tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        target = workspace / "default-panel.txt"
-        script = _write_script(tmp_path, _tool_then_text(target, "default panel"))
-        config = Config(base=tmp_path / "config-root")
-        config.set("assistant_harness_script", str(script))
-        config.set("assistant_harness_approval", "allow")
-        config.set("assistant_harness_root", str(tmp_path / "store"))
-        config.set("chat_agent_write_root", str(workspace))
-        config.set("assistant_harness_verify", json.dumps(["cmd", "/c", "exit", "0"]))
-        assert config.save() is True
-
-        panel = asst_panel.AssistantPanel(config, service=_FakeService())
-        try:
-            lane = lane_mod.lane_for(panel)
-            panel.set_input_text("write the default panel note")
-            panel.send_message()
-            deadline = time.monotonic() + 120
-            while panel._busy and time.monotonic() < deadline:
-                app.processEvents()
-                time.sleep(0.02)
-            assert not panel._busy, f"默认面板回合没有收口：{panel.state_text()}"
-            assert lane._assistant.transport == session_mod.ENGINE_PIPE
-            view = lane.last_view
-            assert view is not None and view.terminal_state == view_mod.TERMINAL_COMPLETED, (
-                view.terminal_state if view else panel.state_text()
-            )
-        finally:
-            lane_mod.close_lane(panel)
-            panel.deleteLater()
-            _pump_deferred()
-
-    assert target.read_text(encoding="utf-8") == "default panel"
 
 
 def test_turning_the_engine_off_is_explicit_and_never_implicit(tmp_path, monkeypatch):

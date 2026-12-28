@@ -36,12 +36,7 @@ from pet.chat.providers import (  # noqa: E402
     take_stashed_usage,
 )
 from pet.config import Config  # noqa: E402
-from tests.test_assistant_panel import (  # noqa: E402
-    _panel,
-    _pump_deferred,
-    _seed_sessions,
-    _send,
-)
+from tests.test_assistant_panel import _pump_deferred, _seed_sessions, _send  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -366,102 +361,6 @@ def test_usage_paths_stay_inside_the_assistant_namespace(tmp_path):
 # ---------------------------------------------------------------- 4. UI
 
 
-def test_panel_stays_quiet_when_the_provider_gives_no_usage(tmp_path):
-    """P1（ops5.5 UI 评审）：没用量数据时那一行**整段不写**，不摆「本轮 未提供」。
-
-    用户读不懂 token 数是常态；"未提供"占着状态行右端、每一轮都在闪，是开发者读数
-    上屏。缺读数的解释留在悬停明细（`usage_detail`）里，不在主面上占字。
-    """
-    panel, service, cfg = _panel(tmp_path)
-    try:
-        rid = _send(panel, service, "做件事")
-        service.finished.emit(rid, "好了")
-        app.processEvents()
-        assert panel.usage_text() == "", panel.usage_text()
-        assert panel.usage_label.isHidden() is True, "没有读数时整段收起，不留空标签"
-        assert "0" not in panel.usage_text(), "没给用量时不许伪造 0"
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_panel_shows_the_turn_and_cumulative_numbers(tmp_path):
-    panel, service, cfg = _panel(tmp_path)
-    try:
-        rid = _send(panel, service, "做件事")
-        provider_config = service.sent[-1][1]
-        sink = getattr(provider_config, "usage_sink", None)
-        assert sink is not None, "助手回合必须带计量 sink"
-        sink.record("answer", {
-            "prompt_tokens": 1234, "completion_tokens": 66, "total_tokens": 1300})
-        sink.finish()
-        service.finished.emit(rid, "好了")
-        app.processEvents()
-        text = panel.usage_text()
-        assert "1.3k" in text, text  # 2026-11-23 复审 P1：两条路同一把紧凑尺
-        assert "累计" in text, text
-        assert "未提供" not in text, text
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_panel_shows_the_recorded_cumulative_right_after_open(tmp_path):
-    # 面板打开时用的是它自己的最近会话；把累计写到那个会话上
-    panel, _service, cfg = _panel(tmp_path)
-    try:
-        session_id = panel.session.session_id
-        record = usage_mod.UsageMeter(
-            cfg, session_id=session_id, turn_id="seed2", instance_id=_instance(cfg))
-        record.record(
-            "answer", {"prompt_tokens": 900, "completion_tokens": 100, "total_tokens": 1000})
-        record.finish()
-        panel.refresh_usage()
-        assert "1k" in panel.usage_text(), panel.usage_text()
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_panel_usage_text_survives_a_turn_that_never_reached_the_model(tmp_path):
-    """请求没到达模型 → 一个读数都没有 → 那一行整段不写（不是「本轮 未提供」）。"""
-    panel, service, _ = _panel(tmp_path)
-    try:
-        rid = _send(panel, service, "做件事")
-        service.error.emit(rid, "网络连接失败")
-        app.processEvents()
-        assert panel.usage_text() == "", panel.usage_text()
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_deleting_a_session_removes_only_its_usage_sidecar(tmp_path, monkeypatch):
-    panel, _service, cfg = _panel(tmp_path)
-    try:
-        first, second = _seed_sessions(cfg, [("甲", "甲的用量"), ("乙", "乙的用量")])
-        for session_id in (first, second):
-            meter = usage_mod.UsageMeter(
-                cfg, session_id=session_id, turn_id=f"{session_id}-turn",
-                instance_id=_instance(cfg))
-            meter.record("answer", {
-                "prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3})
-            meter.finish()
-        first_path = usage_mod.usage_path(cfg, first, instance_id=_instance(cfg))
-        second_path = usage_mod.usage_path(cfg, second, instance_id=_instance(cfg))
-        assert first_path.is_file() and second_path.is_file()
-
-        monkeypatch.setattr(panel, "_confirm_delete_session", lambda _title: True)
-        assert panel.delete_session(first) is True
-        _pump_deferred()
-
-        assert not first_path.exists(), "删除会话不能留下它的计量侧车"
-        assert second_path.is_file(), "别的会话的累计一个字都不能动"
-    finally:
-        panel.close()
-        _pump_deferred()
-
-
 # ---------------------------------------------------------------- 5. K7 返工（Astra P1/P2-3/P2-4）
 
 
@@ -522,37 +421,6 @@ def test_a_late_record_after_a_failed_finish_retries_the_whole_delta(
     record = usage_mod.read_session_usage(cfg, SESSION)
     assert record is not None and record.total == 15, record
     assert meter.snapshot().unflushed is None
-
-
-def test_the_ui_shows_unsaved_tokens_instead_of_hiding_a_failed_write(
-        tmp_path, monkeypatch):
-    """P1：写失败期间界面必须说"还有一笔没保存"，不能只显示旧累计。"""
-    panel, service, cfg = _panel(tmp_path)
-    real_write = usage_mod._write_payload
-    monkeypatch.setattr(usage_mod, "_write_payload", lambda path, payload: False)
-    try:
-        rid = _send(panel, service, "做件事")
-        sink = getattr(service.sent[-1][1], "usage_sink", None)
-        assert sink is not None
-        sink.record("answer", {"prompt_tokens": 7, "completion_tokens": 3,
-                               "total_tokens": 10})
-        assert sink.finish() is False
-        service.finished.emit(rid, "好了")
-        app.processEvents()
-        text = panel.usage_text()
-        assert "未保存" in text, text
-        assert "10" in text, text
-        assert "没写进会话记录" in panel.usage_label.toolTip(), panel.usage_label.toolTip()
-
-        # 盘恢复之后（下一次收口）如实回到"已保存"，不再说未保存
-        monkeypatch.setattr(usage_mod, "_write_payload", real_write)
-        assert sink.finish() is True
-        panel.refresh_usage()
-        assert "未保存" not in panel.usage_text(), panel.usage_text()
-        assert "未保存" not in panel.usage_label.toolTip()
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
 
 
 def test_a_partial_total_is_reported_as_a_lower_bound(tmp_path):
@@ -618,77 +486,3 @@ def test_usage_line_omits_a_side_without_any_reading(tmp_path):
     assert usage_mod.usage_line(empty, only_cumulative) == "累计 1.3k"
     # 解释还在 tooltip 里
     assert "未提供" in usage_mod.usage_detail(empty, only_cumulative)
-
-
-def test_a_new_round_starts_without_a_stale_turn_reading(tmp_path):
-    """P2-4：第二轮派发时，上一轮的本轮读数必须立刻消失（缺读数就整段不写），累计保留。"""
-    panel, service, cfg = _panel(tmp_path)
-    try:
-        rid = _send(panel, service, "第一轮")
-        sink = getattr(service.sent[-1][1], "usage_sink", None)
-        sink.record("answer", {"prompt_tokens": 1000, "completion_tokens": 300,
-                               "total_tokens": 1300})
-        sink.finish()
-        service.finished.emit(rid, "好了")
-        app.processEvents()
-        assert "1.3k" in panel.usage_text(), panel.usage_text()
-
-        # 第二轮一开始（还没有任何读数）就不许再顶着上一轮的数字
-        panel.set_input_text("第二轮")
-        panel.send_message()
-        app.processEvents()
-        text = panel.usage_text()
-        assert "本轮" not in text, text
-        assert "累计 1.3k" in text, text
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_an_unflushed_delta_is_handed_to_the_next_turn_and_booked_once(
-        tmp_path, monkeypatch):
-    """P1：上一轮没写成的差额由下一轮接手，恢复后**恰好一次**入账。"""
-    panel, service, cfg = _panel(tmp_path)
-    real_write = usage_mod._write_payload
-    broken = {"on": True}
-
-    def flaky_write(path, payload):
-        return False if broken["on"] else real_write(path, payload)
-
-    monkeypatch.setattr(usage_mod, "_write_payload", flaky_write)
-    try:
-        rid = _send(panel, service, "第一轮")
-        first = getattr(service.sent[-1][1], "usage_sink", None)
-        first.record("answer", {"prompt_tokens": 8, "completion_tokens": 2,
-                                "total_tokens": 10})
-        assert first.finish() is False
-        service.finished.emit(rid, "好了")
-        app.processEvents()
-        # 收口时的有界重试也失败 → 界面必须说"未保存"，不能只显示旧累计
-        assert "未保存" in panel.usage_text(), panel.usage_text()
-        assert usage_mod.read_session_usage(cfg, panel.session.session_id) is None
-
-        # 盘恢复之后派发下一轮：差额交棒给新 meter 并立即入账（恰好一次）
-        broken["on"] = False
-        _send(panel, service, "第二轮")
-        second = getattr(service.sent[-1][1], "usage_sink", None)
-        assert second is not first
-        assert first.pending.empty, "交棒之后旧 meter 不许留着同一笔"
-        # 新回合还没收口 → 差额挂在新 meter 上等它自己的收口（不抢跑写盘）
-        assert second.pending.total == 10, second.pending
-        assert "未保存" in panel.usage_text(), "交棒不能把写失败提示抹掉"
-
-        second.record("answer", {"prompt_tokens": 4, "completion_tokens": 1,
-                                 "total_tokens": 5})
-        assert second.finish() is True
-        record = usage_mod.read_session_usage(cfg, panel.session.session_id)
-        assert record is not None and record.total == 15, record
-        # 再收口一次也不会把这 10 记第二次
-        assert second.finish() is True
-        assert usage_mod.read_session_usage(
-            cfg, panel.session.session_id).total == 15
-        panel.refresh_usage()
-        assert "未保存" not in panel.usage_text(), panel.usage_text()
-    finally:
-        panel.deleteLater()
-        _pump_deferred()

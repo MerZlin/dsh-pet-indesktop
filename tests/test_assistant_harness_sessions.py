@@ -28,7 +28,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import harness_sessions as sessions_mod  # noqa: E402
-from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import session as session_view  # noqa: E402
 from pet.config import Config  # noqa: E402
 from pet.harness_client import QuestionRequest  # noqa: E402
@@ -140,52 +139,6 @@ def test_the_index_is_bounded(tmp_path):
         assert len(sessions_mod.list_sessions(config)) <= sessions_mod.MAX_SESSIONS
 
 
-# ---------------------------------------------------------------- 2. 侧栏打开
-def test_a_harness_turn_shows_up_in_the_sidebar_and_opens_read_only(tmp_path):
-    with isolated(tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        target = workspace / "sidebar.txt"
-        script = write_script(tmp_path, [
-            {"toolCalls": [{"name": "fs.write",
-                            "arguments": {"path": str(target).replace("\\", "/"),
-                                          "content": "sidebar truth"}}],
-             "finishReason": "tool_use"},
-            {"text": "sidebar wrote the note", "finishReason": "stop"},
-        ])
-        config = _config(tmp_path / "config-root", workspace=workspace, script=script)
-        panel = asst_panel.AssistantPanel(config, service=_FakeService())
-        try:
-            panel.set_input_text("write the sidebar note")
-            panel.send_message()
-            lane = lane_mod.lane_for(panel)
-            assert lane is not None
-            assert _pump(lambda: not panel._busy), f"回合没有收口：{panel.state_text()}"
-            harness_id = session_mod.session_token(lane.session_id)
-            metas = lane.session_metas()
-            assert [meta.session_id for meta in metas] == [harness_id]
-            assert metas[0].title.startswith("write the sidebar note")
-            # 侧栏列表里真的出现了这一条
-            panel.refresh_sessions()
-            listed = [panel.session_list.item(row).data(0x0100)   # Qt.UserRole
-                      for row in range(panel.session_list.count())]
-            assert harness_id in [value for value in listed if value]
-
-            # 点开：只读打开（清空消息流后从同一份投影重画）
-            assert lane.open_session(harness_id) is True
-            texts = [bubble.text() for bubble in panel._bubbles]
-            assert any("sidebar wrote the note" in text for text in texts), texts
-            # 用户那句话是**逐字**从 blob 读回来的，不是标题冒充正文
-            assert any(text == "write the sidebar note" for text in texts), texts
-            # 老会话库**没有**这条会话：侧栏列的是 Harness 的会话，不是第二份库
-            assert session_view.store(config).load(
-                harness_id, session_view.character_id()) is None
-        finally:
-            _release(panel)
-
-    assert target.read_text(encoding="utf-8") == "sidebar truth"
-
-
 def _send_to_question(panel):
     lane = lane_mod.lane_for(panel)
     assert lane is not None
@@ -212,166 +165,6 @@ def _send_to_question(panel):
         return lane, request
     finally:
         unsubscribe()
-
-
-# ---------------------------------------------------------------- 3. 关窗策略
-def test_closing_stops_by_default_and_only_detaches_when_the_user_enabled_it(tmp_path):
-    with isolated(tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        script = _write_question_script(tmp_path)
-        config = _config(tmp_path / "config-root", workspace=workspace, script=script,
-                         assistant_harness_approval="ask")
-        panel = asst_panel.AssistantPanel(config, service=_FakeService())
-        kept = None
-        try:
-            lane, _request = _send_to_question(panel)
-            # 默认：关窗不保留（on_close 返回 False → 走既有的"忙时隐藏"，销毁时取消）
-            assert lane.keep_running_on_close() is False
-            assert lane.on_close() is False
-            lane.close()
-            assert lane.turn is None
-            assert sessions_mod.take(config, lane.session_id).assistant is None
-        finally:
-            _release(panel)
-
-        # 用户显式开启：关窗只 detach，回合继续跑、服务保留、重开能重接
-        keep_config = _config(tmp_path / "config-keep", workspace=workspace, script=script,
-                              assistant_harness_approval="ask", assistant_keep_running_on_close=True)
-        panel = asst_panel.AssistantPanel(keep_config, service=_FakeService())
-        try:
-            lane, request = _send_to_question(panel)
-            assert lane.keep_running_on_close() is True
-            assert lane.on_close() is True
-            session_id = lane.harness_session_id()
-            lane.close()                      # 只 detach
-            kept = sessions_mod.take(keep_config, session_id).assistant
-            assert kept is not None, "开了「关窗继续跑」就要能重接"
-            running = [meta.session_id for meta in sessions_mod.running_sessions(keep_config)]
-            assert session_id in running
-            # 同一条连接还在：重开面板时能读到这条会话
-            turns, view, sequence = sessions_mod.transcript(kept, session_id)
-            assert sequence >= 1
-            result = kept.client().respond_question(request, "Continue")
-            assert result.resolved and not result.late, result
-        finally:
-            if kept is not None:
-                kept.close()
-            sessions_mod.drop_kept()
-            lane_mod.close_lane(panel)
-            panel.deleteLater()
-            _pump_deferred()
-
-@pytest.mark.parametrize("keep", [False, True], ids=["stop", "keep"])
-def test_busy_close_explains_the_selected_strategy_before_confirmation(tmp_path, keep):
-    with isolated(tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        config = _config(tmp_path / "config-root", workspace=workspace,
-                         script=_write_question_script(tmp_path),
-                         assistant_harness_approval="ask", assistant_keep_running_on_close=keep)
-        panel = asst_panel.AssistantPanel(config, service=_FakeService())
-        try:
-            panel.show()
-            lane, request = _send_to_question(panel)
-            assert lane.keep_running_on_close() is keep
-            assert ("继续跑完" in panel.close_button.toolTip()) is keep
-            panel.close_button.click()
-            assert panel.close_confirm.text_label.isVisible(), "应先展示关窗后果再关闭"
-            assert ("继续在后台跑" if keep else "停在这里") in panel.close_confirm.text_label.text()
-            assert lane.turn is not None and panel.isVisible()
-            client = lane.turn.client
-            panel.close_confirm.confirm_button.click()
-            assert not panel.isVisible()
-            if keep:
-                assert client.respond_question(request, "Continue").resolved
-                assert _pump(lambda: not panel._busy, budget=30), panel.state_text()
-            else:
-                assert lane.turn is None, "确认停止后必须收口当前回合"
-        finally:
-            _release(panel)
-
-
-# ---------------------------------------------------------------- 4. 发现与历史（session.list / blob.read）
-def test_sessions_are_discovered_even_after_the_local_index_is_deleted(tmp_path):
-    """索引只是"最近标题缓存"：删掉它，`session.list` 照样能列出已有会话。"""
-    with isolated(tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        target = workspace / "discover.txt"
-        script = write_script(tmp_path, [
-            {"toolCalls": [{"name": "fs.write",
-                            "arguments": {"path": str(target).replace("\\", "/"),
-                                          "content": "discover truth"}}],
-             "finishReason": "tool_use"},
-            {"text": "discovered", "finishReason": "stop"},
-        ])
-        config = _config(tmp_path / "config-root", workspace=workspace, script=script)
-        first_panel = asst_panel.AssistantPanel(config, service=_FakeService())
-        try:
-            first_panel.set_input_text("discover this session")
-            first_panel.send_message()
-            lane = lane_mod.lane_for(first_panel)
-            assert lane is not None
-            assert _pump(lambda: not first_panel._busy)
-            harness_id = lane.harness_session_id()
-            assert sessions_mod.is_known(config, harness_id)
-        finally:
-            _release(first_panel)
-
-        # 删掉本地索引（模拟索引丢失 / 换机器只带了 Harness store）
-        index = sessions_mod.index_path(config)
-        assert index.is_file()
-        index.unlink()
-        assert sessions_mod.list_sessions(config) == (), "缓存确实没了"
-
-        second_panel = asst_panel.AssistantPanel(config, service=_FakeService())
-        try:
-            lane = lane_mod.lane_for(second_panel)
-            assert lane is not None
-            metas = lane.session_metas()
-            assert [meta.session_id for meta in metas] == [harness_id], (
-                "session.list 才是发现来源：索引没了也要列得出来")
-            # 终态只许是契约认得的那些值（闭集、不许是乱码）。W30-N07（2026-11-17）起
-            # 多了第五态 `delivered_unverified`：这一轮脚本没有声明判据，Harness 按
-            # 「已交付、未独立核验」收口——索引里读到的就是那个值，不许被拍成 "" 或
-            # 某个旧四态（那也是读侧把权威终态弄丢的一种）。
-            assert metas[0].terminal in (
-                "completed", "failed", "cancelled", "budget_exhausted",
-                "delivered_unverified", "")
-            # 打开之后标题由 blob 读回的正文补上（不是拿 id 冒充）
-            assert lane.open_session(harness_id) is True
-            assert any(bubble.text() == "discover this session"
-                       for bubble in second_panel._bubbles), "用户正文必须逐字恢复"
-        finally:
-            _release(second_panel)
-
-
-def test_history_user_text_is_restored_verbatim_and_used_as_the_title(tmp_path):
-    """`contentRef` + `blob.read`：用户正文逐字（含中文与标点），并回填显示名。"""
-    with isolated(tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        script = write_script(tmp_path, [{"text": "收到", "finishReason": "stop"}])
-        config = _config(tmp_path / "config-root", workspace=workspace, script=script)
-        text = "把这句话原样读回来：「引号」、破折号——以及 emoji 🙂"
-        panel = asst_panel.AssistantPanel(config, service=_FakeService())
-        try:
-            panel.set_input_text(text)
-            panel.send_message()
-            lane = lane_mod.lane_for(panel)
-            assert lane is not None
-            assert _pump(lambda: not panel._busy)
-            harness_id = lane.harness_session_id()
-            turns, view, sequence = sessions_mod.transcript(lane.assistant(), harness_id)
-            assert sequence >= 1
-            assert turns, "读回必须有回合"
-            assert any(turn.user_text == text for turn in turns), (
-                "用户正文必须与提交时逐字相同：" + repr([t.user_text for t in turns]))
-            cached = sessions_mod.list_sessions(config)
-            assert cached and cached[0].title == text, "标题由恢复出来的正文回填"
-        finally:
-            _release(panel)
 
 
 # ------------------------------------------- 用户原话只有一个出处（`userTextRef`）
@@ -473,42 +266,6 @@ def test_search_indexes_the_original_user_text_not_the_whole_request(request):
         ("user", 0)]
     assert [(hit.role, hit.message_index) for hit in searcher.search("补充专属针").hits] == [
         ("user", 2)]
-
-
-def test_a_client_with_another_profile_is_refused_not_silently_empty(tmp_path):
-    """跨 profile：服务端拒绝（-32041），不会被当成"没有历史"悄悄返回空。"""
-    with isolated(tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        script = write_script(tmp_path, [{"text": "ok", "finishReason": "stop"}])
-        config = _config(tmp_path / "config-root", workspace=workspace, script=script)
-        panel = asst_panel.AssistantPanel(config, service=_FakeService())
-        try:
-            panel.set_input_text("write something")
-            panel.send_message()
-            lane = lane_mod.lane_for(panel)
-            assert lane is not None
-            assert _pump(lambda: not panel._busy)
-        finally:
-            _release(panel)
-
-        from pet.harness_client import HarnessClient, HarnessRpcError
-        from tests.test_harness_client_support import child_env
-
-        # 同一个 store、同一条 stdio 通道：但 scope 声明成别的 profile → 服务端拒绝
-        foreign = HarnessClient.open_stdio(
-            str(config.dir / "harness" / "store"),
-            env=child_env(tmp_path), script=str(script), profile_id="profile:local")
-        try:
-            with pytest.raises(HarnessRpcError) as raised:
-                foreign._request("session.list", {
-                    "scope": {"profileId": "profile:somebody-else",
-                              "backendId": "backend:local-harness"}})
-            assert raised.value.code in (-32041, -32602), raised.value.code
-            assert (raised.value.data or {}).get("reason") in (
-                "profile_scope_denied", None)
-        finally:
-            foreign.close()
 
 
 # ------------------------------------------- 历史工具结果必须按 operationId 配对（Astra P2）

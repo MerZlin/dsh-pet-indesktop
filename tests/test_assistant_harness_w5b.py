@@ -383,51 +383,6 @@ def test_the_task_page_mounts_the_unconfirmed_block_and_forwards(tmp_path):
         drawer.deleteLater()
 
 
-def test_the_panel_only_resolves_the_job_this_turn_owns(tmp_path):
-    """④ 属主隔离：不是这一轮登记出来的那条，一律不给处置（同 `_stop_job_by_id`）。"""
-    from pet.assistant.panel import AssistantPanel
-
-    registry = jobs_mod.JobRegistry(tmp_path / "jobs", instance_id="slot-1")
-    record = _unconfirmed(registry)
-    calls: list = []
-
-    class _Registry:
-        """只转调一次：`unconfirmed_jobs` 读、`resolve_unconfirmed` 写都到同一份注册表。"""
-
-        def __init__(self):
-            self._inner = registry
-
-        def __getattr__(self, name):
-            return getattr(self._inner, name)
-
-    class Stub:
-        _job_registry = _Registry()
-        _turn_job = record
-        _harness_lane = None
-
-        def _clear_problem(self, key):
-            calls.append(("problem", key))
-
-        def _refresh_jobs_ui(self, job=None):
-            calls.append(("refresh", None))
-
-    stub = Stub()
-    assert AssistantPanel.unconfirmed_jobs(stub), "当前属主的未确认任务必须读得到"
-
-    # 别人的 job id：一条都不许动。
-    assert AssistantPanel._resolve_unconfirmed_job(stub, "job-someone-else", "done") is False
-    assert stub._turn_job is record
-
-    # 真处置：登记表里那条变成人工判决的终态。
-    assert AssistantPanel._resolve_unconfirmed_job(
-        stub, record["job_id"], jobs_mod.VERDICT_DISMISS) is True
-    settled = registry.get(record["session_id"], record["job_id"])
-    assert settled is not None and settled.status == jobs_mod.STATUS_CANCELLED
-    assert settled.cancel_reason == jobs_mod.CANCEL_USER_DISMISSED
-    assert stub._turn_job is None, "处置完之后把手要放开（否则还会被再处置一次）"
-    assert ("refresh", None) in calls
-
-
 # ================================================================== ⑤ 清理路径审计
 #: 「按通配删」的检测器（W3B 那次 `rm -rf probe-*` 误删他人 scratch 目录的成因）。
 _CLEAN_CALLS = ("shutil.rmtree(", "os.remove(", ".unlink(", ".rmtree(", "os.rmdir(")

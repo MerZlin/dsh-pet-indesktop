@@ -124,43 +124,6 @@ def test_choosing_read_only_in_the_scope_combo_really_writes_the_strict_tier(tmp
 RETIRED_WORDS = ("逐条确认", "工作区内免确认", "完全免确认", "免确认执行")
 
 
-def _user_facing_strings():
-    """所有会上屏的档位/授权文案（一处一处点名，避免"扫整个模块把注释也算进去"）。"""
-    from pet.assistant import write_confirm as wc
-    from pet.chat import exec_trust as et
-
-    strings = list(settings_copy.ALL_COPY)
-    strings += list(mode_chip.MODE_COPY.values()) + list(mode_chip.MODE_ROW_COPY.values())
-    strings += list(session_mod.EXEC_TIER_LABELS.values())
-    strings += [session_mod.exec_tier_copy(tier) for tier in session_mod.EXEC_TIERS]
-    strings += list(settings_mod.APPROVAL_USER_COPY.values())
-    strings += [name for _key, name in settings_mod.WRITE_TRUST_CHOICES]
-    strings += [name for _key, name in settings_mod.APPROVAL_CHOICES]
-    strings += list(et.WRITE_TIER_COPY.values())
-    strings += [wc._TIER_WHY[key] for key in ("confirm", "workspace", "always")]
-    strings += [settings_copy.ADVANCED_WRITE_TRUST_DESC,
-                settings_copy.ADVANCED_WRITE_TRUST_TITLE]
-    # 设置页那条**页内授权确认条**（`trust_confirm`）：它的正文、两个出口、悬停与读屏名
-    # 都是用户会读到的字，必须一起吃这份守卫（复审第三轮 #2 点名的漏网处）。
-    from pet.assistant import trust_confirm as tc
-
-    strings += [tc.TEXT, tc.CONFIRM_TEXT, tc.CANCEL_TEXT]
-    strip = tc.TrustConfirmStrip()
-    try:
-        strings += [strip.confirm_button.text(), strip.cancel_button.text(),
-                    strip.confirm_button.toolTip(), strip.cancel_button.toolTip(),
-                    strip.accessibleName()]
-    finally:
-        strip.deleteLater()
-    return [str(text) for text in strings]
-
-
-def test_no_retired_tier_word_survives_in_user_facing_copy():
-    hits = [(word, text) for text in _user_facing_strings()
-            for word in RETIRED_WORDS if word in text]
-    assert hits == [], hits
-
-
 def test_the_write_trust_row_describes_the_new_words():
     """设置页那行说明必须用当前词（改前它还写着「逐条确认」档）。"""
     desc = settings_copy.ADVANCED_WRITE_TRUST_DESC
@@ -187,29 +150,6 @@ def test_host_auto_tells_one_story_about_sensitive_targets():
         assert "仍会问" not in text, (name, text)
         # 三处都要说清"这条线是硬拒绝"（措辞可以不同，意思必须一致）
         assert ("不再" in text or "不会被" in text or "仍然会被拒绝" in text), (name, text)
-
-
-def test_the_in_page_trust_confirmation_strip_speaks_the_current_words():
-    """页内授权确认条：用当前执行档的词，不借写授权的词，也不留退役叫法。"""
-    from pet.assistant import trust_confirm as tc
-
-    strip = tc.TrustConfirmStrip()
-    try:
-        strip.ask(tc.TEXT)
-        texts = [strip.confirm_button.text(), strip.cancel_button.text(),
-                 strip.confirm_button.toolTip(), strip.cancel_button.toolTip(),
-                 strip.accessibleName(), tc.TEXT]
-        blob = " | ".join(texts)
-
-        assert session_mod.EXEC_TIER_LABELS[session_mod.EXEC_TIER_HOST_AUTO] in blob, blob
-        assert session_mod.EXEC_TIER_LABELS[session_mod.EXEC_TIER_WORKSPACE] in blob, blob
-        for word in RETIRED_WORDS:
-            assert word not in blob, (word, blob)
-        for word in settings_mod.WRITE_TRUST_LABELS:
-            assert word not in blob, ("写授权词混进执行授权确认条", word, blob)
-        assert strip.confirm_button.text().startswith("开启"), strip.confirm_button.text()
-    finally:
-        strip.deleteLater()
 
 
 def test_action_scope_save_is_off_gui_shows_pending_and_keeps_its_semantics(tmp_path):

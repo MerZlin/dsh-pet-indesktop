@@ -30,7 +30,7 @@ from PySide6.QtGui import QColor, QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pet.assistant import harness_attachments as attach_mod  # noqa: E402
-from pet.assistant import harness_session, panel as asst_panel  # noqa: E402
+from pet.assistant import harness_session  # noqa: E402
 from pet.chat import attachments as chat_attachments  # noqa: E402
 from pet.chat.attachment_tray import AttachmentTray  # noqa: E402
 from pet.config import Config  # noqa: E402
@@ -99,25 +99,6 @@ def _tray(gate) -> AttachmentTray:
     tray = AttachmentTray()
     tray.image_gate = (lambda: gate)
     return tray
-
-
-def _captured_filter(panel) -> str:
-    """点一次「添加附件」，把**真正交给选择器**的过滤串截下来（不发真窗口）。"""
-    seen: dict[str, str] = {}
-
-    class _Dialog:
-        @staticmethod
-        def getOpenFileNames(parent, title, directory, filters):
-            seen["filters"] = filters
-            return [], ""
-
-    original = asst_panel.QFileDialog
-    asst_panel.QFileDialog = _Dialog
-    try:
-        panel.choose_attachments()
-    finally:
-        asst_panel.QFileDialog = original
-    return seen["filters"]
 
 
 # ---------------------------------------------------------------- 判据来源
@@ -200,53 +181,3 @@ def test_tray_keeps_images_silently_when_supported(tmp_path) -> None:
     image = _png(tmp_path)
     assert [Path(item).name for item in tray.add_attachments([str(image)])] == [image.name]
     assert notices == []
-
-
-# ---------------------------------------------------------------- 面板（真控件）
-def _panel(tmp_path, state: str):
-    config = _config(tmp_path, state)
-    panel = asst_panel.AssistantPanel(config, service=_FakeService())
-    panel.show()
-    _pump_deferred()
-    panel.refresh_status()  # 设置保存后就是这一句（`_on_settings_saved`）
-    return panel
-
-
-def test_panel_picker_hides_images_when_unsupported(tmp_path) -> None:
-    panel = _panel(tmp_path, "unsupported")
-    filters = _captured_filter(panel)
-    assert not [suffix for suffix in IMAGE_SUFFIXES if f"*{suffix}" in filters], filters
-    assert "*.txt" in filters
-    notice = panel.attachment_notice_text()
-    assert "不能看图" in notice
-    assert all(word in notice for word in NEXT_STEP_WORDS)
-    button = panel.attach_button
-    assert all(word in button.toolTip() for word in NEXT_STEP_WORDS)
-    assert all(word in button.accessibleName() for word in NEXT_STEP_WORDS)
-
-
-def test_panel_picker_keeps_images_when_unknown(tmp_path) -> None:
-    panel = _panel(tmp_path, "unknown")
-    filters = _captured_filter(panel)
-    assert all(f"*{suffix}" in filters for suffix in IMAGE_SUFFIXES), filters
-    assert panel.attachment_notice_text() == ""
-    assert "没声明过" in panel.attach_button.toolTip()
-
-
-def test_panel_picker_unchanged_when_supported(tmp_path) -> None:
-    panel = _panel(tmp_path, "supported")
-    filters = _captured_filter(panel)
-    assert filters == chat_attachments.dialog_filter()
-    assert panel.attachment_notice_text() == ""
-    assert panel.attach_button.toolTip() == "添加文件"
-
-
-def test_panel_add_attachments_refuses_images_when_unsupported(tmp_path) -> None:
-    """绕过选择器进来的图片（拖放/粘贴）在面板上也是同一句原因 + 同一条下一步。"""
-    panel = _panel(tmp_path, "unsupported")
-    image = _png(tmp_path)
-    accepted = panel.add_attachments([str(image)])
-    assert accepted == []
-    notice = panel.attachment_notice_text()
-    assert "图片" in notice
-    assert all(word in notice for word in NEXT_STEP_WORDS)

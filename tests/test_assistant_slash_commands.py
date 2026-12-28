@@ -1014,31 +1014,6 @@ def test_every_kind_and_status_code_is_declared():
     assert statuses == set(kernel.STATUSES), f"结局码没走全：{sorted(statuses)}"
 
 
-def test_the_kernel_imports_no_qt_and_no_panel():
-    """渲染数据要能脱离 Qt 单测：本层不许 import PySide6，也不许碰面板。"""
-    source = KERNEL.read_text(encoding="utf-8")
-    # 查 import 语句而不是查这个词：本模块的说明里**必须**能写"不许 import PySide6"
-    # 这句话（禁掉字面量等于禁掉写这条纪律的地方）。
-    assert "import PySide6" not in source and "from PySide6" not in source
-    assert "from .panel" not in source and "import panel" not in source
-    assert "from . import panel" not in source
-
-    # 真跑一个干净进程：import 完之后 PySide6 / 面板都不该出现在 sys.modules 里。
-    # （只查源码文本会漏掉"间接拉进来"——那正是这条要防的。）
-    code = (
-        "import sys\n"
-        "import pet.assistant.commands\n"
-        "print('qt=' + (','.join(sorted(m for m in sys.modules if m.split('.')[0] == 'PySide6')) or '-'))\n"
-        "print('panel=' + str('pet.assistant.panel' in sys.modules))\n"
-    )
-    done = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT),
-                          capture_output=True, text=True, timeout=180)
-    assert done.returncode == 0, done.stderr
-    assert "qt=-" in done.stdout, f"命令内核把 Qt 拉进来了：{done.stdout}"
-    assert "panel=False" in done.stdout, f"命令内核把面板拉进来了：{done.stdout}"
-
-
-
 # --------------------------------------------------------------------------- 分组元数据
 
 

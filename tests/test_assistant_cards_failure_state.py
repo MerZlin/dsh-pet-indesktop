@@ -292,35 +292,3 @@ def test_a_user_row_in_a_terminal_state_never_looks_for_the_retry_action(host):
     finally:
         bubble.hide()
         bubble.deleteLater()
-
-
-# ---------------------------------------------------------------- 面板一侧的同一份判据
-def test_the_composer_and_the_empty_state_follow_the_same_refusal(tmp_path):
-    """真面板：401 之后**三处措辞一起变**（标题 / 占位 / 悬停）且发送键关上。
-
-    这条守的是 `chrome.apply_model_gate` 的"一个判据管三处"，不是三条规则各写一遍。
-    """
-    from pet.assistant import chrome as asst_chrome
-    from tests.test_assistant_panel import _last_bubble, _panel, _pump_deferred, _send
-
-    panel, service, config = _panel(tmp_path)
-    try:
-        panel.resize(940, 680)
-        panel.show()
-        _pump_deferred()
-        request_id = _send(panel, service, "跑一下测试")
-        service.error.emit(request_id, "provider 返回 401：invalid_api_key")
-        _pump_deferred()
-        assert _last_bubble(panel).state() == asst_cards.STATE_FAILED
-
-        panel.refresh_status()
-        _pump_deferred()
-        assert asst_cards.chat_ready(config) is False
-        assert panel.empty_state.title.text() == asst_chrome.MODEL_MISSING_TITLE
-        assert panel.input.placeholderText() == asst_chrome.MODEL_MISSING_PLACEHOLDER
-        assert panel.input.toolTip() == asst_chrome.MODEL_MISSING_TIP
-        assert panel.suggestion_texts() == [asst_cards.EMPTY_INTENT_CONNECT_MODEL[0]]
-        assert panel.send_enabled() is False, "发不出去时发送键不许亮着"
-    finally:
-        panel.deleteLater()
-        _pump_deferred()

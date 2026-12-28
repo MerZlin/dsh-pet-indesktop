@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton, QWidget
 
-from pet.assistant import goal_autocontinue, goal_page
+from pet.assistant import goal_page
 from pet.assistant.ai_settings_entry import attest_identity_source
 from pet.assistant.goal_conversation_card import _GoalRow
 from pet.assistant.harness_session import session_token
@@ -225,48 +225,6 @@ def _autocontinue_panel():
         _assistant=SimpleNamespace(_client=client))
     panel.show()
     return panel, client
-
-
-def test_waiting_review_does_not_buy_another_automatic_turn(app, monkeypatch):
-    """停在等你验收：不是 active，就不许再开一轮。"""
-    panel, client = _autocontinue_panel()
-    controller = goal_autocontinue.GoalAutocontinue(panel)
-    submitted = []
-    monkeypatch.setattr(
-        goal_autocontinue, "submit",
-        lambda *args, **kwargs: (submitted.append(args) or (True, "")))
-    view = SimpleNamespace(
-        session_id='session:review', branch_id='branch:main',
-        terminal_state="completed", is_terminal=True, body="已提交验收。",
-        quiescence={"executionQuiescent": True, "sideEffectUnknown": False},
-        pending_approvals=(),
-    )
-    lane = SimpleNamespace(
-        last_view=view, turn=None, composer_owner=lambda: goal_autocontinue._scope(view),
-        _view_belongs_elsewhere=lambda _view: False,
-        pending_question=lambda: False,
-    )
-    lane._assistant = panel._harness_lane._assistant
-    panel._harness_lane = lane
-    reply = {
-        "goalId": GOAL, "objective": OBJECTIVE, "status": "waiting_review",
-        "decision": "ask_user", "nextAction": REVIEW_NEXT_ACTION,
-        "completionProposals": 1, "consumedTurns": 1, "uncovered": [MANUAL],
-        "budget": {"maxContinuations": 5},
-        "budgetSpent": {"continuations": 1},
-        "acceptance": {"mode": "all", "criteria": [{
-            "id": MANUAL, "kind": "manual", "statement": MANUAL_STATEMENT,
-            "required": True, "attempt": 2, "turnId": REVIEW_TURN,
-        }]},
-        "evidence": [],
-    }
-    try:
-        controller._advance_one((GOAL, lane, view, client, 1, REVIEW_TURN), reply, None)
-        assert submitted == [], "等待验收的目标不许被自动续作再买一轮"
-        assert controller.status(GOAL) == ('', goal_autocontinue._STATUS_STOP['waiting_review'], False)
-    finally:
-        controller.deleteLater()
-        panel.close()
 
 
 def test_the_review_sentence_never_borrows_the_paused_or_done_words(app):

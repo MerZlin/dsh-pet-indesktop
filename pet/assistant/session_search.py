@@ -167,9 +167,9 @@ _WORD_LOOKBACK = 16
 #: 为什么不在这里写死 user/assistant 的档位：那两个字符串的唯一来源是
 #: `pet.assistant.cards`（`ROLE_USER` / `ROLE_ASSISTANT`），而 `cards.py` 是界面模块
 #: （import PySide6），把它拖进来会破坏本模块"import 零 Qt"的承诺；同时
-#: `tests/test_assistant_guards.py::test_only_the_three_assistant_sources_carry_the_literal`
-#: 规定助手包里写这个字面量的文件是**闭集**（namespace / cards / entry / panel），
-#: 不许再有第五个。
+#: `tests/test_assistant_guards.py::test_only_the_two_assistant_sources_carry_the_literal`
+#: 规定助手包里写这个字面量的文件是**闭集**（namespace / entry），
+#: 不许再有第三个。
 #:
 #: 所以角色档做成**注入面**：界面接线时传
 #: ``SessionSearcher(dirs, role_priority={ROLE_USER: 3, ROLE_ASSISTANT: 2})``

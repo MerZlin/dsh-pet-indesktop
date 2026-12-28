@@ -33,7 +33,7 @@ from pet.assistant import chrome as chrome_mod  # noqa: E402
 from pet.assistant import motion as motion_mod  # noqa: E402
 from pet.assistant import theme  # noqa: E402
 from pet.assistant.status_glyph import StatusGlyph  # noqa: E402
-from tests.test_assistant_panel import _panel, _pump_deferred, _pump_until  # noqa: E402
+from tests.test_assistant_panel import _pump_deferred, _pump_until  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -41,20 +41,6 @@ app = QApplication.instance() or QApplication([])
 def _pump(n: int = 4) -> None:
     for _ in range(n):
         app.processEvents()
-
-
-def _panel_with_running_turn(tmp_path):
-    """一台面板 + 一条"正在跑"的会话行（侧栏旋转的观众）。"""
-    panel, service, config = _panel(tmp_path)
-    panel.resize(1200, 800)
-    panel.show()
-    _pump()
-    panel._running_session_id = lambda: "sess-motion"
-    # 旋转表的另一道闸是"有没有观众"（`session_list.count() > 0`）——这里给一个假观众，
-    # 本用例要测的是**系统开关**那一道闸，不是观众判据。
-    panel.session_list.count = lambda: 1
-    _pump()
-    return panel, service, config
 
 
 def _bubble_with_running_step():
@@ -72,40 +58,6 @@ def test_the_enter_token_is_below_the_ceiling():
     assert theme.MOTION_ENTER_MS == 120
     assert 0 < theme.MOTION_ENTER_MS <= theme.MOTION_MS
     assert theme.MOTION_MS > 0
-
-
-# ------------------------------------------------------------ P0 · 侧栏旋转
-def test_the_spin_stops_and_parks_when_the_system_says_no(tmp_path, monkeypatch):
-    monkeypatch.setattr(theme, "system_animations_enabled", lambda: False)
-    panel, _service, _config = _panel_with_running_turn(tmp_path)
-    try:
-        panel._sync_spin_timer()
-        _pump()
-        assert panel._spin_timer.isActive() is False, "系统关动画时旋转表还在跑"
-        assert panel._spin_angle == 0, panel._spin_angle
-        delegate = panel.session_list.itemDelegate()
-        assert getattr(delegate, "_spin", 0) == 0, getattr(delegate, "_spin", None)
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_the_spin_runs_and_advances_when_the_system_allows_it(tmp_path, monkeypatch):
-    monkeypatch.setattr(theme, "system_animations_enabled", lambda: True)
-    panel, _service, _config = _panel_with_running_turn(tmp_path)
-    try:
-        panel._sync_spin_timer()
-        _pump()
-        assert panel._spin_timer.isActive() is True, "系统允许动画时旋转表没起来"
-        panel._advance_spin()
-        _pump()
-        delegate = panel.session_list.itemDelegate()
-        assert getattr(delegate, "_spin", 0) == 30, getattr(delegate, "_spin", None)
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
 
 
 # ------------------------------------------------------------ P0 · 步骤脉冲
@@ -155,30 +107,6 @@ def test_no_timer_is_added_when_motion_is_off(tmp_path, monkeypatch):
     finally:
         bubble.hide()
         bubble.deleteLater()
-
-
-# ------------------------------------------------------------ P0 · 辅助页暂停/返回
-def test_a_helper_page_pauses_the_spin_and_returning_resumes(tmp_path, monkeypatch):
-    monkeypatch.setattr(theme, "system_animations_enabled", lambda: True)
-    panel, _service, _config = _panel_with_running_turn(tmp_path)
-    try:
-        panel._sync_spin_timer()
-        _pump()
-        assert panel._spin_timer.isActive() is True
-        panel.open_settings()
-        _pump(6)
-        _pump_deferred()
-        assert panel._spin_timer.isActive() is False, "进辅助页没收表"
-        panel.back_to_conversation()
-        _pump(6)
-        _pump_deferred()
-        panel._sync_spin_timer()
-        _pump()
-        assert panel._spin_timer.isActive() is True, "返回对话页之后旋转没有恢复"
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
 
 
 # ------------------------------------------------------------ P1 · fade_in 本体
@@ -243,61 +171,6 @@ def test_a_second_fade_in_on_the_same_widget_settles_instead_of_restarting(monke
         widget.deleteLater()
 
 
-# ------------------------------------------------------------ P1 · 只给刚发出的用户气泡
-def test_only_the_just_sent_user_bubble_fades_in(tmp_path, monkeypatch):
-    monkeypatch.setattr(theme, "system_animations_enabled", lambda: True)
-    panel, service, _config = _panel(tmp_path)
-    try:
-        panel.resize(1200, 800)
-        panel.show()
-        _pump()
-        # 历史/普通挂载：不进动效
-        history = panel._add_bubble(cards_mod.ROLE_USER, "旧的一条")
-        assert history.surface.graphicsEffect() is None, "普通挂载的用户气泡不许淡入"
-        # 助手气泡：全程不挂
-        reply = panel._add_bubble(cards_mod.ROLE_ASSISTANT, "答一句")
-        assert reply.surface.graphicsEffect() is None
-        # 真发一条：走 `_dispatch_turn` 的那条路
-        panel.set_input_text("帮我整理待办")
-        panel.send_message()
-        _pump()
-        sent = [b for b in panel._bubbles if b.role == cards_mod.ROLE_USER][-1]
-        assert sent.surface.graphicsEffect() is not None, "刚发出的那条用户气泡没有入场动效"
-        assert _pump_until(lambda: sent.surface.graphicsEffect() is None, 2.0), (
-            "淡入结束后 effect 必须摘掉")
-        # 流式增量不许给助手气泡挂 effect
-        rid = service.sent[-1][2]
-        service.started.emit(rid)
-        service.delta.emit(rid, "正在整理…")
-        _pump()
-        assert reply.surface.graphicsEffect() is None and all(
-            b.surface.graphicsEffect() is None for b in panel._bubbles[1:]
-            if b.role == cards_mod.ROLE_ASSISTANT), "流式正文被挂上了 effect"
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_a_reopened_session_never_fades_in(tmp_path, monkeypatch):
-    monkeypatch.setattr(theme, "system_animations_enabled", lambda: True)
-    panel, _service, _config = _panel(tmp_path)
-    try:
-        panel.resize(1200, 800)
-        panel.show()
-        _pump()
-        panel._add_bubble(cards_mod.ROLE_USER, "第一条")
-        _pump(8)
-        panel.refresh_sessions()
-        _pump()
-        for bubble in panel._bubbles:
-            assert bubble.surface.graphicsEffect() is None, "重开会话时气泡不许淡入"
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
-
 def test_hiding_or_destroying_mid_fade_does_not_raise(monkeypatch):
     monkeypatch.setattr(theme, "system_animations_enabled", lambda: True)
     widget = QWidget()
@@ -310,33 +183,3 @@ def test_hiding_or_destroying_mid_fade_does_not_raise(monkeypatch):
     _pump(8)
     # 销毁之后迟到的那一帧只许被静默丢弃
     assert True
-
-
-def test_delivery_and_side_question_fade_only_on_their_first_reveal(monkeypatch):
-    monkeypatch.setattr(theme, "system_animations_enabled", lambda: True)
-    from pet.assistant.conversation_visual import DeliveryLedger
-    from pet.assistant.side_question_ui import SideQuestionPanel, SideQuestionResult
-
-    fact = SimpleNamespace(name="报告.md", path="D:/workspace/报告.md", bytes=128,
-                           source_label="新建", line=lambda: "报告.md")
-    delivery = DeliveryLedger()
-    side = SideQuestionPanel()
-    try:
-        delivery.set_entries((("turn:1", fact),), lambda *_: None)
-        assert delivery.graphicsEffect() is not None, "交付物首次出现没有短过渡"
-        assert _pump_until(lambda: delivery.graphicsEffect() is None, 2.0)
-        delivery.set_entries((("turn:1", fact),), lambda *_: None)
-        assert delivery.graphicsEffect() is None, "同一交付刷新不应反复淡入"
-
-        result = SideQuestionResult(sideQuestionId="side:1", status="completed",
-                                    question="问题", answer="回答")
-        side.apply_result(result)
-        assert side.graphicsEffect() is not None, "旁路首次出现没有短过渡"
-        assert _pump_until(lambda: side.graphicsEffect() is None, 2.0)
-        side.apply_result(result)
-        assert side.graphicsEffect() is None, "同一旁路刷新不应反复淡入"
-    finally:
-        delivery.hide()
-        side.hide()
-        delivery.deleteLater()
-        side.deleteLater()

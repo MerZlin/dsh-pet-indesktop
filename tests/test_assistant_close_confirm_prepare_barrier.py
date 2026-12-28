@@ -39,12 +39,7 @@ from pet.assistant import draft_store as draft_store_mod  # noqa: E402
 from pet.chat import attachment_tray as tray_mod  # noqa: E402
 from pet.chat.attachments import MAX_TEXT_TOTAL_CHARS  # noqa: E402
 from tests.test_assistant_p0_attachment_async import _docx, _warm  # noqa: E402
-from tests.test_assistant_panel import (  # noqa: E402
-    _panel,
-    _pump_deferred,
-    _pump_until,
-    app,
-)
+from tests.test_assistant_panel import _pump_deferred, _pump_until, app  # noqa: E402
 
 #: 屏障的等待上限（秒）：正常是毫秒级。比产品自己的取材超时（30 s）短，所以用例既不会
 #: 挂死，也不会被产品那条超时抢先收口。
@@ -91,21 +86,6 @@ class _UserAction(QObject):
     def run(self) -> None:
         self.ran = True
         self._action()
-
-
-def _preparing_panel(tmp_path, monkeypatch):
-    """一个**看得见**、正在等附件取材的面板（取材卡在屏障上，还没有任何派发）。"""
-    panel, service, cfg = _panel(tmp_path)
-    document = tmp_path / "简历.docx"
-    _docx(document, ("盛一峰",))
-    panel.add_attachments([document])
-    panel.resize(940, 680)
-    panel.show()
-    app.processEvents()
-    _warm(panel)
-    barrier = _ParseBarrier()
-    monkeypatch.setattr(tray_mod, "extract_docx_text", barrier.parse)
-    return panel, service, cfg, barrier
 
 
 def _close_while_preparing(panel, service, barrier, answer) -> dict:
@@ -171,117 +151,6 @@ def _teardown(panel) -> None:
     if shiboken6.isValid(panel):
         panel.deleteLater()
     _pump_deferred()
-
-
-def test_plain_text_send_cannot_overtake_in_flight_attachment_prepare(tmp_path, monkeypatch):
-    panel, service, _cfg, barrier = _preparing_panel(tmp_path, monkeypatch)
-    sent_while_preparing = []
-
-    def send_plain_text():
-        try:
-            panel.attachments.clear_attachments()
-            panel.set_input_text("第二句纯文本")
-            panel.send_message()
-            sent_while_preparing.extend(service.sent)
-        finally:
-            barrier.release.set()
-
-    probe = _UserAction(send_plain_text)
-    barrier.entered.connect(probe.run)
-    try:
-        panel.set_input_text("原来的附件消息")
-        panel.send_message()
-
-        assert probe.ran
-        assert sent_while_preparing == []
-        assert len(service.sent) == 1
-        assert "原来的附件消息" in _request_text(service)
-        assert panel.input_text() == "第二句纯文本"
-    finally:
-        barrier.release.set()
-        _teardown(panel)
-
-
-# --------------------------------------------------------------- 1. 关窗没答
-def test_a_close_question_nobody_has_answered_yet_leaves_the_prepare_alone(
-        tmp_path, monkeypatch):
-    """摆出确认条那一刻**什么都没动**；「不关」之后解析放行，恰好派发一次。"""
-    panel, service, _cfg, barrier = _preparing_panel(tmp_path, monkeypatch)
-    try:
-        seen = _close_while_preparing(
-            panel, service, barrier, lambda p: p.close_confirm.cancel_button.click())
-
-        assert seen["probe_ran"], "取材起点没回到 GUI 线程，这条用例失去意义"
-        # 关窗**还没答**：条在屏上，取材照常在路上，一个字都没被作废
-        assert seen["strip_open"] is True, "忙时点关闭必须先问一句"
-        assert seen["visible"] is True, "问法是页内确认条，不是把窗口关掉"
-        assert seen["preparing"] is True, "关窗还没答就把在途的取材收掉了"
-        assert seen["interrupt"] == "", (
-            f"关窗没答就把这一句作废了：{seen['interrupt']!r}")
-        assert seen["sent"] == [], "还没答就已经派发了"
-        # 答「不关」：条收起来，窗口还在，这一句没有被判死
-        assert seen["strip_after"] is False and seen["visible_after"] is True
-        # 解析放行之后**恰好一次**派发，取到的正文真的进了请求
-        assert len(service.sent) == 1, f"派发了 {len(service.sent)} 次，只允许一次"
-        assert "盛一峰" in _request_text(service), _request_text(service)
-        assert panel.isVisible() is True and panel.has_live_work() is True
-    finally:
-        _teardown(panel)
-
-
-# --------------------------------------------------------------- 2. Esc 也是「不关」
-def test_an_escape_answer_also_lets_the_parse_through_exactly_once(tmp_path, monkeypatch):
-    """`Esc` 与「不关」同一条口径：只收这一次确认，在途的取材照常放行。"""
-    panel, service, _cfg, barrier = _preparing_panel(tmp_path, monkeypatch)
-
-    def press_escape(p) -> None:
-        # 断言放在外面：槽里抛出的异常会被 PySide 吞掉，那样用例会以更难读的方式失败。
-        QTest.keyClick(p.close_confirm, Qt.Key.Key_Escape)
-
-    try:
-        seen = _close_while_preparing(panel, service, barrier, press_escape)
-
-        assert seen["probe_ran"], "取材起点没回到 GUI 线程，这条用例失去意义"
-        assert seen["strip_open"] is True, "关窗这一下必须先把条摆出来"
-        assert seen["preparing"] is True and seen["interrupt"] == ""
-        assert seen["sent"] == [] and seen["visible"] is True
-        assert seen["strip_after"] is False and seen["visible_after"] is True
-        assert len(service.sent) == 1, f"派发了 {len(service.sent)} 次，只允许一次"
-        assert "盛一峰" in _request_text(service), _request_text(service)
-    finally:
-        _teardown(panel)
-
-
-# --------------------------------------------------------------- 3. 真点「停并关闭」
-def test_a_confirmed_stop_and_close_drops_the_turn_and_keeps_the_draft(
-        tmp_path, monkeypatch):
-    """真点了「停并关闭」：零派发、窗口收起，正文与附件以草稿留在**这条会话**里。"""
-    panel, service, cfg, barrier = _preparing_panel(tmp_path, monkeypatch)
-    session_id = panel.current_session_id()
-    try:
-        assert session_id, "面板必须落在一条会话上，否则草稿无处安放"
-        seen = _close_while_preparing(
-            panel, service, barrier, lambda p: p.close_confirm.confirm_button.click())
-
-        assert seen["probe_ran"], "取材起点没回到 GUI 线程，这条用例失去意义"
-        # 答之前一个字节都没动：取材还在路上、零派发、窗口还看得见
-        assert seen["preparing"] is True and seen["interrupt"] == ""
-        assert seen["sent"] == [] and seen["visible"] is True
-        # 确认之后才收口：窗口收起，这一轮**零派发**
-        assert seen["visible_after"] is False, "确认之后必须真的关掉"
-        assert service.sent == [], f"停了之后还派发了：{service.sent}"
-        assert panel.isVisible() is False
-        assert not panel.preparing_attachments()
-        # 正文与附件以**草稿**留在它自己的会话里（读盘那份，不是读内存）
-        assert panel.current_session_id() == session_id
-        assert _draft_text(cfg, session_id) == "看看这份简历"
-        assert _draft_attachment_names(cfg, session_id) == ["简历.docx"]
-        # 迟到的取材结果一个字都不投：等 worker 退干净（它的最后一步就是 emit）再把
-        # GUI 队列跑空，然后仍要零派发。
-        assert _pump_until(_prepare_worker_gone, 5.0), "取材 worker 没有退干净"
-        assert service.sent == [], f"迟到的结果被投进了回合：{service.sent}"
-    finally:
-        _teardown(panel)
 
 
 # --------------------------------------- 关窗条必须如实（审计榜第 3 条，2026-12-05）

@@ -110,7 +110,7 @@ def test_every_send_text_call_uses_a_keyword_the_signature_accepts():
 def test_the_scan_sees_the_real_call_sites():
     """守卫不是空转：三条已知接线必须仍在扫描结果里（新增调用点也照常被检查）。"""
     names = {path.name for path, _ in send_text_calls()}
-    assert {"panel.py", "plan_approval.py", "goal_continue.py"} <= names, names
+    assert {"goal_continue.py"} <= names, names
 
 
 def test_a_renamed_keyword_is_reported_at_its_call_site(tmp_path):

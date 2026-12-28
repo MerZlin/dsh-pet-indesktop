@@ -32,11 +32,7 @@ from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.config import Config  # noqa: E402
 from pet.harness_client.errors import HarnessRpcError  # noqa: E402
 
-from tests.test_assistant_harness_approval import (  # noqa: E402
-    _config,
-    _panel,
-    _release,
-)
+from tests.test_assistant_harness_approval import _config, _release  # noqa: E402
 from tests.test_harness_client_support import (  # noqa: E402
     categories,
     harness_binary,
@@ -73,59 +69,6 @@ def _turn_ids(projection) -> set:
 def _steering_intents(projection) -> list:
     return [entry for entry in payloads(projection, "user_intent")
             if str(entry.get("intentKind") or "") == "steering"]
-
-
-def test_ended_turn_never_opens_a_new_turn_from_the_qt_window(tmp_path):
-    """T 结束、GUI 终态未投递：插话被拒、输入保留、不另起回合。
-
-    修前：`HarnessTurn.steer` 的 payload 没有 `turnId`，引擎按"一次普通新提交"受理，
-    另起一个没有任何消费者/任务的回合；面板按受理清掉了输入。
-    """
-    with isolated(tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        script = write_script(tmp_path, [
-            {"toolCalls": [{"name": "test.sleep", "arguments": {"ms": 150}}],
-             "finishReason": "tool_use"},
-            {"text": "first turn done", "finishReason": "stop"},
-            {"text": "steered or new", "finishReason": "stop"},
-        ])
-        config = _config(tmp_path / "config-root", workspace=workspace,
-                         script=script, verify=_PASS_VERIFY)
-        panel = _panel(config)
-        try:
-            panel.set_input_text("first turn")
-            panel.send_message()
-            lane = lane_mod.lane_for(panel)
-            assert lane is not None
-            turn = lane.turn
-            assert turn is not None, "第一轮没有派出去"
-            assert _wait_quiet(lambda: turn.terminal), "T 没有在服务端结束"
-            # 刻意**不**处理 Qt 事件：GUI 的终态回调仍然排在队列里，lane.turn 还是 T。
-            assert lane.turn is turn, "还没排空事件，GUI 不该已经收口"
-            # 等服务端把这一轮的占用/声明也放掉（修前那条"新开回合"的口子就在这个状态）。
-            assert _wait_quiet(lambda: not turn._claimed, timeout=10.0)
-            time.sleep(0.3)
-            projection = turn.client.projection(turn.identity)
-            before = _turn_ids(projection)
-            assert turn.harness_turn_id.startswith("turn:"), "回执里没有回合身份"
-
-            panel.set_input_text("also do this")
-            accepted = panel._offer_steering()
-
-            assert accepted is False, "T 结束之后插话不该被受理"
-            assert panel.input_text() == "also do this", "被拒的插话不许清掉输入"
-            deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline and _turn_ids(projection) == before:
-                time.sleep(0.05)
-            assert _turn_ids(projection) == before, (
-                f"插话另起了回合：{_turn_ids(projection) - before}")
-            assert not _steering_intents(projection), "T 已经结束，这句话不该进任何回合"
-            # 产品侧那条痕迹：未送达被落成一条「你的操作 · 插话未送达」的留痕行
-            # （引擎的转向回执只进存储、不进实时投影，见报告）。
-            assert lane._steer_receipts, "被拒的插话要留下一条未送达痕迹"
-        finally:
-            _release(panel)
 
 
 def _assistant(config) -> "session_mod.HarnessAssistant":

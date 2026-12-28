@@ -374,98 +374,10 @@ def test_radii_come_from_the_pinned_scale():
     assert not stray, f"圆角越界：{stray}"
 
 
-def test_pills_never_write_999_because_qt_does_not_round_it(tmp_path):
-    """药丸/正圆必须写半高：Qt 的 QSS 不把 999 裁剪成圆（999 画出来是方块）。
-
-    实测证据：36×36 的按钮 `border-radius: 999px` → 方块，`18px` → 正圆。所以这条钉两件事：
-    样式表里没有 999；发送/停止键的半径正好是它们 32px 边长的一半（设计侧本轮 36 → 32）。
-    """
-    sheet = _rendered_sheet()
-    assert "border-radius: 999px" not in sheet
-    for selector in ("QPushButton#assistant-send", "QPushButton#assistant-stop"):
-        decls = [item for name, item in _blocks(sheet) if name == selector]
-        # 设计侧本轮把输入区的附件/发送/停止键统一为 32×32，半径随之为半高 16（原 18px）。
-        assert decls and decls[0].get("border-radius") == "16px", selector
-    panel, _service, _ = _panel(tmp_path)
-    try:
-        # 同上：32px 边长的一半是 16，不是旧令牌的 18。
-        assert panel.send_button.width() // 2 == 16
-        assert panel.stop_button.width() // 2 == 16
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump()
-
-
-# ------------------------------------------------------- §7.3 第 6/8/9/10 条
-def _panel(tmp_path):
-    from tests.test_assistant_panel import _panel as build
-
-    return build(tmp_path)
-
-
 def _pump():
     from tests.test_assistant_panel import _pump_deferred
 
     _pump_deferred()
-
-
-def test_the_content_axis_is_the_same_edge_for_title_body_and_input(tmp_path):
-    """第 6 条（A1 改写）：主区左右留白不再是固定 32，而是 `min(760, 可用 − 48)`
-    之后剩下的**内容轴**；细头标题、正文、输入区共用同一条边缘。
-
-    原文断言 `(margins.left(), margins.right()) == (32, 32)`：那是"侧轨 + 主区"两列
-    时代的主区内边距。单列外壳把列居中在 760 上限里，940 档实测轴 = 77。
-    """
-    from PySide6.QtCore import QPoint
-
-    panel, service, _ = _panel(tmp_path)
-    try:
-        panel.resize(940, 680)
-        panel.show()
-        _pump()
-        axis = panel.content_axis()
-        margins = panel.conversation_layout.contentsMargins()
-        assert (margins.left(), margins.right()) == (axis, axis), margins
-        assert axis >= theme.CONTENT_AXIS_MIN
-        assert panel._header_row.contentsMargins().left() == axis, "细头标题同一条轴"
-        bottom = panel.state_label.parent()
-        assert bottom.objectName() == "assistant-bottom"
-        assert bottom.layout().contentsMargins().left() == axis
-        assert bottom.layout().contentsMargins().right() == axis
-
-        panel.set_input_text("把截图归档")
-        panel.send_message()
-        rid = service.sent[-1][2]
-        service.started.emit(rid)
-        service.delta.emit(rid, "看完了。")
-        service.finished.emit(rid, "看完了。")
-        _pump()
-
-        user, assistant = panel._bubbles[0], panel._bubbles[1]
-        viewport_width = panel.conversation.viewport().width()
-        user_left = user.surface.mapTo(panel.conversation_body, QPoint(0, 0)).x()
-        user_right = user.surface.mapTo(
-            panel.conversation_body, QPoint(user.surface.width(), 0)).x()
-        # 2026-11-01 结构回接：用户消息回到**右对齐**，所以钉的是"右缘同轴"——
-        # 气泡右边贴住内容轴的右缘（A3 那版钉的是左缘，那是左引文时代的判据）。
-        body_width = panel.conversation_body.width()
-        raster_slack = 8
-        assert user_right == body_width - axis - raster_slack, (
-            user_right, body_width, viewport_width, axis)
-        assert user_left >= axis, (user_left, axis)
-        avatar_left = assistant.avatar.mapTo(panel.conversation_body, QPoint(0, 0)).x()
-        assistant_left = assistant.surface.mapTo(panel.conversation_body, QPoint(0, 0)).x()
-        assert avatar_left == axis, (
-            avatar_left, axis, assistant.geometry(), assistant.avatar.geometry(),
-            assistant._row.geometry(), assistant._row.contentsMargins(),
-            panel.conversation_layout.contentsMargins())
-        # 回合头与正文共享内容轴，不再从头像外栏额外缩进。
-        assert assistant_left == axis
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump()
 
 
 def _bubble_with_steps(lines) -> "asst_cards.AssistantBubble":
@@ -497,32 +409,6 @@ def test_code_block_spans_the_card_content_width():
         bubble.deleteLater()
         for _ in range(3):
             app.processEvents()
-
-
-def test_the_running_step_offers_no_second_stop_entry(tmp_path):
-    """P1-3：当前步右侧那颗「取消」药丸已撤掉——执行中只留输入区那一个停止键。
-
-    反向守卫：步骤行里不许再长出第二个停止入口（同一个动作两个按钮，用户不知道点哪个，
-    而且那颗药丸还把步骤文字挤窄）。停止仍然走 `panel.stop_message` 这一条唯一入口。
-    """
-    from PySide6.QtWidgets import QPushButton
-
-    panel, service, _ = _panel(tmp_path)
-    try:
-        panel.set_input_text("跑一下测试")
-        panel.send_message()
-        rid = service.sent[-1][2]
-        service.started.emit(rid)
-        service.activity.emit(rid, "status", "🖥️ 正在跑一条命令：pytest -q")
-        _pump()
-        bubble = panel._bubbles[-1]
-        assert bubble.findChild(QPushButton, "assistant-step-cancel") is None
-        assert not [row for row in bubble.steps._rows if row.findChild(QPushButton)]
-        assert panel.stop_button.isHidden() is False, "唯一的停止键在输入区"
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump()
 
 
 def test_waterline_and_state_pills_are_gone():
@@ -687,55 +573,6 @@ def test_failed_reply_keeps_the_terminal_node_without_a_color_block():
         bubble.deleteLater()
 
 
-# --------------------------------------------------------------- 轻量操作行与徽标
-def test_the_turn_header_is_only_steps_and_menu(tmp_path):
-    """旧卡头和裸省略号不再生成，「N 步 ›」仍可展开和收起。"""
-    from tests.test_assistant_panel import _panel, _pump_deferred
-
-    panel, service, _ = _panel(tmp_path)
-    try:
-        panel.resize(940, 680)
-        panel.show()
-        _pump()
-        panel.set_input_text("把截图归档")
-        panel.send_message()
-        rid = service.sent[-1][2]
-        service.started.emit(rid)
-        service.activity.emit(rid, "status", "📁 看完目录 下载（42 项）")
-        service.activity.emit(rid, "status", "✍️ 写完 归档清单.md")
-        service.finished.emit(rid, "归档完了。")
-        _pump()
-
-        bubble = panel._bubbles[-1]
-        assert bubble.head is None
-        assert bubble.menu_button is None
-        assert bubble.findChild(QWidget, "assistant-bubble-head") is None
-        assert bubble.findChild(QWidget, "assistant-card-menu") is None
-        assert bubble.findChild(QWidget, "assistant-role") is None
-        assert bubble.findChild(QWidget, "assistant-bubble-state") is None
-        assert bubble.elapsed_label.isHidden() is True, bubble.elapsed_label.text()
-        toggle = bubble.steps.toggle
-        assert bubble.steps.summary_text() == "2 步 ›"
-        assert bubble.steps.isAncestorOf(toggle)
-        assert toggle.isHidden() is False
-        assert toggle.height() == asst_cards.ACTION_ROW_HEIGHT == 28, toggle.height()
-        assert bubble.steps.collapsed()
-        toggle.click()
-        assert not bubble.steps.collapsed()
-        toggle.click()
-        assert bubble.steps.collapsed()
-        menu = bubble.build_card_menu()
-        try:
-            labels = [action.text() for action in menu.actions() if not action.isSeparator()]
-            assert labels == ["复制结论", "重试", "打开记录"], labels
-        finally:
-            menu.deleteLater()
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
-
 class _Clock:
     """可推进的时钟（用时是"起止之差"，不是墙上时间——测试要能确定地推进它）。"""
 
@@ -821,129 +658,6 @@ def test_elapsed_time_stays_available_as_a_fact_without_being_shown_every_turn()
         assert short.elapsed_text() == ""
     finally:
         short.deleteLater()
-
-
-def test_b4_the_card_menu_only_lists_entries_with_a_real_backend(tmp_path):
-    """`⋯` 菜单三项都有真入口：复制结论（剪贴板）/ 重试（retry_requested）/ 打开记录（面板）。"""
-    from tests.test_assistant_panel import _panel, _pump_deferred
-
-    panel, service, _ = _panel(tmp_path)
-    try:
-        panel.resize(940, 680)
-        panel.show()
-        _pump()
-        panel.set_input_text("归档一下")
-        panel.send_message()
-        rid = service.sent[-1][2]
-        service.started.emit(rid)
-        service.error.emit(rid, "额度不够")
-        _pump()
-        bubble = panel._bubbles[-1]
-        menu = bubble.build_card_menu()
-        try:
-            actions = {action.text(): action for action in menu.actions()
-                       if not action.isSeparator()}
-            assert set(actions) == {"复制结论", "重试", "打开记录"}
-            # 复制结论：真的把结论写进剪贴板
-            actions["复制结论"].trigger()
-            _pump()
-            clipboard = QGuiApplication.clipboard()
-            assert "额度" in clipboard.text()
-            # 重试：走面板的重试入口（= 把上一条用户消息重发一次）
-            before = len(service.sent)
-            actions["重试"].trigger()
-            _pump()
-            assert len(service.sent) == before + 1
-            # 打开记录：打开抽屉的任务记录页
-            actions["打开记录"].trigger()
-            _pump()
-            assert panel.current_page() == "task_log"
-        finally:
-            menu.deleteLater()
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_b4_the_trust_badge_is_a_shield_on_a_28px_pill(tmp_path):
-    """§3 免确认徽标：16px 盾形矢量图标 + 文字，药丸高 = 令牌 BADGE_HEIGHT（28）、半径取半高 14，宽档时使用失败红色。"""
-    from PySide6.QtWidgets import QWidget
-
-    from pet.context_menus import icons as icon_provider
-    from tests.test_assistant_panel import _panel, _pump_deferred
-
-    # 盾形是共享 provider 的一条真分支（不是"认不出就画个圆"的兜底）
-    from PySide6.QtGui import QPixmap
-
-    host = QWidget()
-    try:
-        shield = icon_provider.vector_widget_icon(host, "shield", 16).pixmap(QPixmap(16, 16).size())
-        fallback = icon_provider.vector_widget_icon(host, "no-such-icon-name", 16).pixmap(
-            QPixmap(16, 16).size())
-        assert not shield.isNull()
-        assert shield.toImage() != fallback.toImage(), "shield 必须是真分支，不能落到兜底圆"
-    finally:
-        host.deleteLater()
-
-    sheet = _rendered_sheet()
-    badge_rule = [decls for selector, decls in _blocks(sheet)
-                  if selector == "QPushButton#assistantExecTrustBadge"]
-    assert badge_rule, "徽标要有一条 QSS 规则"
-    decls = badge_rule[0]
-    # 高度由 Python 侧 `setFixedHeight(theme.BADGE_HEIGHT)` 钉：QSS 的 min/max-height
-    # 量的是**内容盒**，加 1px 描边会变成 24（实测），所以样式表里不许再写高度。
-    assert "min-height" not in decls and "max-height" not in decls
-    # 顶栏三枚状态徽标是同一族 28px 药丸，半径随之为半高 14（令牌 BADGE_RADIUS）。
-    assert decls.get("border-radius") == f"{theme.BADGE_HEIGHT // 2}px", "药丸半径 = 药丸的半高"
-    # 默认颜色（非宽档）使用 INK_MUTED；宽档（免确认执行）使用 **WARN**——更宽的权限档
-    # 说的是"你要更少确认"，不是"出故障了"（2026-11-21 视觉清账）。
-    wide_rule = [decls for selector, decls in _blocks(sheet)
-                 if selector == "QPushButton#assistantExecTrustBadge[wide=\"true\"]"]
-    assert wide_rule, "宽档徽标要有一条 QSS 规则"
-    wide_decl = wide_rule[0]
-    assert wide_decl.get("color", "").upper() == PALETTE["WARN_TEXT"], "宽档徽标是琥珀，不是故障红"
-    assert wide_decl.get("background", "").upper() == PALETTE["WARN_BG"], "宽档背景应为警告浅底"
-    assert wide_decl.get("border", "").upper().endswith(PALETTE["WARN_EDGE"]), "宽档边框应为警告边缘色"
-
-    panel, _, cfg = _panel(tmp_path)
-    try:
-        panel.resize(940, 680)
-        panel.show()
-        _pump()
-        badge = panel.exec_trust_badge
-        assert isinstance(badge, QWidget)
-        # 默认徽标可见，但颜色是 INK_MUTED（非宽档）。宽档设置后变为 FAIL_TEXT。
-        assert badge.height() == theme.BADGE_HEIGHT, "药丸高度 = 令牌 BADGE_HEIGHT"
-        # 2026-11-23 收口（测试债）：徽标文字由**唯一词表**给出（`EXEC_TIER_LABELS` 经
-        # `mode_chip.MODE_LABELS`/`mode_label`），这里不再硬编码某一档的旧词——词表换词
-        # 是产品刻意的统一（旧「逐条确认」同时是写文件授权的一档，撞名），几何与盾形不变。
-        default_mode = mode_chip.mode_of(cfg)
-        assert badge.text() == mode_chip.mode_label(default_mode), (
-            badge.text(), default_mode)
-        assert badge.text() in set(mode_chip.MODE_LABELS.values()) | {
-            mode_chip.MODE_CUSTOM_LABEL}, "徽标文字必须来自唯一词表"
-        # 设为 Harness 宽档：host-auto + allow
-        cfg.set("assistant_harness_engine", "pipe")
-        cfg.set("assistant_harness_exec_tier", "host-auto")
-        cfg.set("assistant_harness_approval", "allow")
-        assert cfg.save() is True
-        panel.refresh_status()
-        _pump()
-        assert not badge.isHidden()
-        wide_mode = mode_chip.mode_of(cfg)
-        assert mode_chip.mode_is_wide(wide_mode) is True, wide_mode
-        assert badge.text() == mode_chip.mode_label(wide_mode), (badge.text(), wide_mode)
-        assert badge.property("wide") is True, "宽档属性应为 True"
-        assert badge.accessibleName() == (
-            f"当前权限：{mode_chip.mode_label(wide_mode)}（点击更改）"), badge.accessibleName()
-        assert badge.iconSize().width() == 16
-        assert not badge.icon().isNull()
-        # 验证宽档徽章样式应用到 QSS（已在上面检查），此处不赘述颜色和圆角
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
 
 
 def test_b5_the_rail_radii_are_theme_constants():
@@ -1376,36 +1090,6 @@ def _reduce_motion_keys_in_config() -> set[str]:
     return {match.group(1) for match in _REDUCE_MOTION_KEY.finditer(source)}
 
 
-def test_a7_visual_timers_stay_ungated_until_a_reduce_motion_key_exists():
-    """没有减少动画键时，两枚视觉 timer 都不许偷偷读一个"大概是它"的变量。
-
-    这条不是"别加键"，是"加了键要一起接线"：一旦 `pet/config.py` 里出现减少动画键，
-    本用例立刻变红，提示把两个消费点补上——这正是 A7 推迟掉的那部分工作。
-    """
-    keys = _reduce_motion_keys_in_config()
-    if not keys:
-        # 现状：没有键。此时任何"猜测式"读取都是凭空发明一个偏好，A7 明令不做。
-        for module, attribute in (
-            ("pet/assistant/panel.py", "_sync_spin_timer"),
-            ("pet/assistant/cards.py", "_sync_pulse"),
-        ):
-            source = (ROOT / module).read_text(encoding="utf-8")
-            assert "_REDUCE" not in source and "reduce_motion" not in source, (
-                f"{module} 里出现了减少动画的读取，但配置里没有这个键")
-        return
-    # 键已经存在：两个消费点必须都读它（否则用户按了开关什么都没有发生）。
-    missing = []
-    for module in ("pet/assistant/panel.py", "pet/assistant/cards.py"):
-        source = (ROOT / module).read_text(encoding="utf-8")
-        if not any(key in source for key in keys):
-            missing.append(module)
-    assert not missing, (
-        f"配置里已经有减少动画键 {sorted(keys)}，但这些模块还没认它：{missing}。"
-        "视觉 timer 的停表点只有两处：`panel._sync_spin_timer`（会话行转圈）与 "
-        "`cards.StepBar._sync_pulse`（步骤脉冲）。"
-    )
-
-
 def test_a7_motion_ms_is_the_single_zero_floor_duration_seam(monkeypatch):
     """`motion_ms` 的**时长接缝**：负数/0 都收到 0，正数原样。
 
@@ -1669,36 +1353,6 @@ def test_ui3_the_group_title_reads_one_size_above_the_row_title():
     toggle = _ui2_decls("QPushButton#assistantAdvancedToggle")
     assert toggle.get("font-size") == title["font-size"], (
         "「高级」是高级一层的组标题，字号不许和别的组标题不同档")
-
-
-def test_ui3_every_group_title_starts_on_the_same_left_axis(tmp_path):
-    """第 2 条（B3 改写）：三个组标题与组内行标题共用同一条左轴。
-
-    原文钉的是「高级」那枚展开钮的 `padding-left`（它比别的组标题右缩 9px）。B3 把「更多」
-    折叠层整条删掉之后，页里再没有"用按钮冒充组标题"的东西——判据换成更直接的一条：
-    **所有组标题与所有行标题起于同一个 x**（组面内距 `GROUP_PAD_X` 那一格）。
-    """
-    panel, _service, _cfg = _panel(tmp_path)
-    try:
-        panel.resize(940, 680)
-        panel.show()
-        _pump()
-        panel.open_settings()
-        _pump()
-        drawer = panel.settings_drawer
-        assert not hasattr(drawer, "advanced_toggle"), "「更多」折叠层已删除（§2.6 #33）"
-        drawer.groups[2].set_detail_open(True)
-        _pump()
-        labels = [group.title_label for group in drawer.groups]
-        for group in drawer.groups:
-            for row in group.rows:
-                labels.append(row.title_label)
-        lefts = {label.mapTo(drawer, label.rect().topLeft()).x() for label in labels}
-        assert len(lefts) == 1, f"组标题/行标题不在同一条左轴上：{sorted(lefts)}"
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump()
 
 
 def _ui3_row_host():

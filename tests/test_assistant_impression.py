@@ -21,7 +21,7 @@ from pet.assistant.impression import (  # noqa: E402
     ImpressionClock,
     ImpressionField,
 )
-from tests.test_assistant_panel import _panel, _pump_deferred  # noqa: E402
+from tests.test_assistant_panel import _pump_deferred  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -69,25 +69,3 @@ def test_reduced_motion_keeps_the_new_state_without_animating(monkeypatch):
         field.deleteLater()
         clock.deleteLater()
         _pump()
-
-
-def test_the_canvas_is_warm_and_the_empty_state_offers_real_actions(tmp_path):
-    assert theme.PAPER.upper() == "#FBFAF7"
-    panel, _service, _config = _panel(tmp_path)
-    try:
-        panel.show()
-        _pump_deferred()
-        assert panel.empty_state_visible()
-        assert len(panel.empty_state.suggestions) >= 2
-        for row in panel.empty_state.suggestions:
-            assert row.accessibleName()
-            assert row.isVisibleTo(panel.empty_state)
-        target = panel.empty_state.suggestions[0].accessibleName()
-        panel.empty_state.suggestions[0].click()
-        _pump_deferred()
-        assert panel.input_text() == target
-        assert panel.empty_state.sigil.height() <= 96
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()

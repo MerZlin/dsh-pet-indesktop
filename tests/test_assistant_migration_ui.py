@@ -37,7 +37,6 @@ from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 from pet.assistant import harness_import as import_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import migrate_ui  # noqa: E402
-from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.config import Config  # noqa: E402
 from tests.test_assistant_panel import _FakeService, _pump_deferred  # noqa: E402
 import sys
@@ -125,75 +124,6 @@ def _surface(*, runner=None, service_probe=None, lane=None, busy_probe=None):
         service_probe=service_probe if service_probe is not None else (lambda _cfg: ""),
         lane=lane, busy_probe=busy_probe,
     )
-
-
-def _panel(tmp_path):
-    cfg = Config(base=tmp_path)
-    service = _FakeService()
-    return asst_panel.AssistantPanel(cfg, service=service), cfg
-
-
-# ------------------------------------------------------------------ 1. 入口
-def test_the_settings_page_carries_the_migration_entry_that_opens_a_whole_page(tmp_path):
-    """D3.3 第 7 条改写：入口从侧栏第三颗搬进设置页高级一层。
-
-    旧断言读的是 `rail.migration_button`（侧栏常驻）。现在侧栏**没有**这颗按钮，入口是
-    设置页高级一层那一行（`drawer.rows["assistant_migration_entry"]` 的「打开」）。页骨架
-    与正文的判据原样保留：整页接管主区、标题、唯一的返回出口、正文懒建且复用。
-    """
-    panel, _cfg = _panel(tmp_path)
-    try:
-        rail = panel.sidebar
-        assert not hasattr(rail, "migration_button"), "侧栏不再常驻迁移入口"
-        assert rail.entry_for_page(asst_panel.PAGE_MIGRATION) is None
-        panel.show()
-        app.processEvents()
-        panel.open_settings()
-        app.processEvents()
-        assert panel.current_page() == asst_panel.PAGE_SETTINGS
-        drawer = panel.settings_drawer
-        assert "assistant_migration_entry" in drawer.rows
-        host = panel.settings_host
-        # 导航按钮现在是 "模型", "对话偏好", "记忆", "高级"
-        next(button for button in host.nav.findChildren(QPushButton)
-             if button.text() == "高级").click()
-        app.processEvents()
-        # B3：高级页的「更多」折叠层删掉了，迁移入口在「诊断与数据」组里（整组默认收起），
-        # 所以要展开那一组才看得见——它仍然是"一次性维护动作不进首屏"的同一条裁决。
-        assert drawer.rows["assistant_migration_entry"].isVisibleTo(panel) is False
-        drawer.groups[2].set_detail_open(True)
-        app.processEvents()
-        entry = drawer.rows["assistant_migration_entry"].findChild(QPushButton, "assistantMigrationBtn")
-        assert entry.isVisibleTo(panel) and entry.isEnabled()
-        host._body.ensureWidgetVisible(entry)
-        entry.click()
-        app.processEvents()
-        assert panel.current_page() == asst_panel.PAGE_MIGRATION
-        page = panel.page_stack.currentWidget()
-        assert page is panel.migration_page
-        assert page.width() == panel.page_stack.width()
-        assert page.height() == panel.page_stack.height()
-        # 同一套页骨架：标题 + 唯一的出口
-        assert asst_panel.PAGE_TITLES[asst_panel.PAGE_MIGRATION] == "旧数据迁移"
-        assert panel.page_back_button().text() == "返回对话"
-        # 页面正文按需建出来（进页才建，第二次进页复用同一份）
-        assert isinstance(panel.migration_surface, migrate_ui.MigrationSurface)
-        surface = panel.migration_surface
-        panel.back_to_conversation()
-        panel.open_settings()
-        host.select("drawer")
-        assert entry.isVisibleTo(panel)
-        entry.click()
-        app.processEvents()
-        assert panel.current_page() == asst_panel.PAGE_MIGRATION
-        assert panel.migration_surface is surface
-        # 侧栏只剩两颗底部入口，且此刻都不点亮（迁移页没有侧栏入口了）
-        assert bool(rail.settings_button.property("active")) is False
-        assert bool(rail.task_log_button.property("active")) is False
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
 
 
 # ------------------------------------------------------------------ 2. 默认只预览

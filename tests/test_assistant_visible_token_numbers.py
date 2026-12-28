@@ -345,34 +345,6 @@ def test_the_compact_ruler_is_the_one_definition():
     assert compact_tokens(8_192) == "8.2k"
 
 
-# ---------------------------------------------------------------- 5. K3.2 工作台组合控件
-def test_the_k32_context_usage_button_prints_compact_numbers():
-    """K3.2 主外壳的上下文按钮：悬停提示与展开菜单都只许紧凑写法。"""
-    from pet.assistant.k32_chrome import ContextUsageButton
-
-    btn = ContextUsageButton()
-    try:
-        btn.set_composition(_Composition())
-        tip = btn.toolTip()
-        assert tip == "已用 1.2k / 窗口 131k tokens（实测）", tip
-        btn.open_details()
-        rows = [
-            action.text() for action in btn._menu.actions()
-            if not action.isEnabled() and not action.isSeparator()
-        ]
-        assert rows == [
-            "上下文窗口：131k", "系统提示：1.2k", "工具定义：10k",
-            "历史消息：16", "动态尾部：30", "预留输出：8.2k",
-            "剩余窗口：未报",
-        ], rows
-        for text in (tip, *rows):
-            assert _LONG_INT.search(text) is None, text
-            assert _THOUSANDS.search(text) is None, text
-    finally:
-        btn._menu.close()
-        btn.deleteLater()
-
-
 def test_the_k32_identity_popover_prints_compact_numbers():
     """K3.2 恢复版的上下文弹层：分项、已用/窗口与累计都用同一把紧凑尺。"""
     from PySide6.QtWidgets import QWidget

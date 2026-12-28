@@ -97,28 +97,6 @@ def _panel_config(tmp_path) -> Config:
     return cfg
 
 
-def _host(tmp_path):
-    """一台**真面板**：确认条必须长在它的会话区里（没有面板 = 没有确认面）。
-
-    面板是显示的：确认条的"允许"要一次真实鼠标按下、而且这条得真的在页上
-    （`WriteConfirmStrip._on_page`）——这与改前"对话框必须是当前模态窗"同一个方向。
-    """
-    from pet.assistant.panel import AssistantPanel
-
-    panel = AssistantPanel(_panel_config(tmp_path))
-    panel.show()
-    assert _pump_until(panel.isVisible), "面板没有显示出来"
-    return panel
-
-
-def _hosted_bridge(tmp_path, **kwargs):
-    """一台真面板 + 一个写确认桥（`_make_write_bridge` 就是每回合的那一次装配）。"""
-    panel = _host(tmp_path)
-    bridge = (panel._make_write_bridge() if not kwargs
-              else wc.WriteConfirmBridge(panel, parent_provider=lambda: panel, **kwargs))
-    return panel, bridge
-
-
 # ---------------------------------------------------------------- 1. 默认方向是不许
 
 
@@ -248,130 +226,7 @@ def test_escape_and_enter_deny_and_never_allow():
         strip.take_down()
 
 
-def test_a_programmatic_click_cannot_allow(tmp_path):
-    """`confirm_button.click()` 没有真实按下 → **不产生授权**（条子继续等着）。"""
-    panel, bridge = _hosted_bridge(tmp_path)
-    thread, holder = _run_in_thread(lambda: bridge.ask("fs_write", "create"))
-    try:
-        assert _pump_until(lambda: bridge.dialog() is not None), "确认条没有摆出来"
-        strip = bridge.dialog()
-
-        strip.confirm_button.click()
-        app.processEvents()
-        assert holder.get("result") is None, "程序化 click() 竟然被当成用户同意"
-        assert strip.is_open(), "程序化 click() 把条子收掉了"
-        assert thread.is_alive(), "工具线程应该还在等回答"
-
-        # 真实鼠标点击才算
-        QTest.mouseClick(strip.confirm_button, Qt.MouseButton.LeftButton)
-        thread.join(ANSWER_BUDGET_S)
-        assert holder.get("result") is True, holder
-        assert bridge.last_reason() == "allowed"
-    finally:
-        bridge.cancel("用例收尾")
-
-
 # ---------------------------------------------------------------- 2. 跨线程纪律
-
-
-def test_the_bridge_builds_the_strip_on_the_gui_thread_and_the_worker_waits(tmp_path):
-    """工具线程 `ask()` → GUI 线程摆条 → 用户点允许 → 工具线程拿到 True。"""
-    panel, bridge = _hosted_bridge(tmp_path)
-    before = set(QApplication.topLevelWidgets())
-    thread, holder = _run_in_thread(lambda: bridge.ask("fs_write", "create"))
-
-    assert _pump_until(lambda: bridge.dialog() is not None), "确认条没有摆出来"
-    strip = bridge.dialog()
-    assert isinstance(strip, wc.WriteConfirmStrip), type(strip).__name__
-    assert app.thread() is strip.thread(), "条子不是在 GUI 线程摆的"
-    assert thread.is_alive(), "工具线程应该在等回答（不是自己先返回了）"
-    # 它真的在页里：站在输入框上方的**决策宿主**里（2026-11-21 起不再冒充消息）
-    assert strip.parent() is panel.decision_dock.holder("write-confirm"), strip.parent()
-    assert not panel.conversation_body.isAncestorOf(strip), "写确认条不许再进消息流"
-    assert (panel.decision_dock.mapTo(panel, QPoint()).y()
-            < panel.composer.mapTo(panel, QPoint()).y()), "条子要在输入框上方"
-    assert panel.isAncestorOf(strip), "条子必须长在这页里"
-    assert set(QApplication.topLevelWidgets()) - before == set(), "写确认不许再开窗口"
-
-    QTest.mouseClick(strip.confirm_button, Qt.MouseButton.LeftButton)
-    thread.join(ANSWER_BUDGET_S)
-    assert not thread.is_alive(), "点了允许之后等待方还没醒"
-    assert holder.get("result") is True
-    assert bridge.last_reason() == "allowed"
-    assert bridge.pending_count() == 0
-    # 点完之后这条必须离开屏幕（留在屏上的确认条是个"点了不算"的陷阱）
-    assert panel.decision_dock.cards("write-confirm") == (), "条子还留在决策宿主里"
-    assert bridge.dialog() is None
-
-
-def test_the_bridge_puts_the_real_target_on_the_strip(tmp_path):
-    """工具线程带进来的目标路径真的出现在条子上（不是只躺在参数里）。"""
-    path = "笔记/归档清单.md"
-    panel, bridge = _hosted_bridge(tmp_path)
-    thread, holder = _run_in_thread(lambda: bridge.ask("fs_write", "create", path))
-
-    assert _pump_until(lambda: bridge.dialog() is not None), "确认条没有摆出来"
-    strip = bridge.dialog()
-    joined = "\n".join(_labels(strip))
-    assert path in joined, joined
-    assert "fs_write" not in joined, f"工具名上了屏：{joined}"
-
-    QTest.mouseClick(strip.confirm_button, Qt.MouseButton.LeftButton)
-    thread.join(ANSWER_BUDGET_S)
-    assert holder.get("result") is True
-
-
-def test_a_denied_click_returns_false(tmp_path):
-    """点「不允许」→ 工具线程拿到 False。"""
-    panel, bridge = _hosted_bridge(tmp_path)
-    thread, holder = _run_in_thread(lambda: bridge.ask("fs_delete", "move"))
-    assert _pump_until(lambda: bridge.dialog() is not None)
-
-    strip = bridge.dialog()
-    strip.cancel_button.click()
-    thread.join(ANSWER_BUDGET_S)
-    assert not thread.is_alive()
-    assert holder.get("result") is False
-    assert bridge.last_reason() == "denied"
-    assert panel.conversation_layout.indexOf(strip) == -1, "「不允许」之后条子还留在页里"
-
-
-def test_escape_removes_the_strip_from_the_page(tmp_path):
-    """`Esc` = 不允许，而且这条必须当场离开会话区。
-
-    留在屏上的确认条是个"还能点、但点了不算"的陷阱；改前那一版是"点 × 关掉对话框"，
-    现在没有 × 了，`Esc` 就是那次关闭。
-    """
-    panel, bridge = _hosted_bridge(tmp_path)
-    thread, holder = _run_in_thread(lambda: bridge.ask("fs_write", "create"))
-    assert _pump_until(lambda: bridge.dialog() is not None)
-
-    strip = bridge.dialog()
-    QTest.keyClick(strip, Qt.Key.Key_Escape)
-    thread.join(ANSWER_BUDGET_S)
-    assert not thread.is_alive()
-    assert holder.get("result") is False
-    assert bridge.last_reason() == "escape", bridge.last_reason()
-    assert panel.conversation_layout.indexOf(strip) == -1, "Esc 之后条子还留在会话区里"
-    assert _pump_until(lambda: not panel.has_write_confirm())
-
-
-def test_taking_the_strip_away_without_an_answer_returns_false(tmp_path):
-    """条子在没有回答的情况下被摘掉（换页/关窗的收尾）= 不允许。
-
-    改前这一条是"点 × 关掉对话框"：关窗永远不等于同意。
-    """
-    panel, bridge = _hosted_bridge(tmp_path)
-    thread, holder = _run_in_thread(lambda: bridge.ask("fs_move", "move"))
-    assert _pump_until(lambda: bridge.dialog() is not None)
-
-    strip = bridge.dialog()
-    strip.take_down("closed")
-    thread.join(ANSWER_BUDGET_S)
-    assert not thread.is_alive(), "条子摘掉之后等待方仍挂着"
-    assert holder.get("result") is False
-    assert bridge.dialog() is None
-    assert panel.conversation_layout.indexOf(strip) == -1
 
 
 def test_a_bridge_built_off_the_gui_thread_refuses_without_hanging():
@@ -409,38 +264,6 @@ def test_no_host_panel_means_no_surface_instead_of_a_window():
         "没有宿主时开了一扇窗——那正是这次要去掉的东西")
 
 
-def test_a_host_that_cannot_build_the_strip_also_refuses(tmp_path):
-    """宿主摆不出条子（会话区没了）= 没有确认面：拒绝写，同样不许退回弹窗。"""
-    panel = _host(tmp_path)
-    bridge = wc.WriteConfirmBridge(panel, parent_provider=lambda: panel)
-
-    def boom(*_args, **_kwargs):
-        raise RuntimeError("会话区没了")
-
-    panel.show_inline_write_confirm = boom
-    before = set(QApplication.topLevelWidgets())
-    thread, holder = _run_in_thread(lambda: bridge.ask("fs_write", "create"))
-
-    assert _pump_until(lambda: not thread.is_alive(), budget=2.0), "工具线程没有被放回来"
-    assert holder.get("result") is False
-    assert bridge.last_reason() == "no_surface", bridge.last_reason()
-    assert set(QApplication.topLevelWidgets()) - before == set()
-
-
-def test_a_timeout_answers_false(tmp_path):
-    """超时 = 不允许（有界等待，界面不会被一条无限期的"等你点一下"挂住）。"""
-    panel, bridge = _hosted_bridge(tmp_path, timeout_s=0.2)
-    thread, holder = _run_in_thread(lambda: bridge.ask("fs_write", "create"))
-    thread.join(ANSWER_BUDGET_S)
-
-    assert not thread.is_alive(), "超时之后等待方没有醒"
-    assert holder.get("result") is False
-    assert bridge.last_reason() == "timeout"
-    assert bridge.pending_count() == 0
-    assert _pump_until(lambda: bridge.dialog() is None), "超时之后条子还留在页里"
-    assert panel.has_write_confirm() is False, "超时之后会话区里还挂着这条"
-
-
 def test_the_confirm_window_is_the_shared_user_confirm_budget():
     """写确认条与定时任务确认卡共用**同一份** 120 s，不各写一个 120 字面量。
 
@@ -456,26 +279,6 @@ def test_the_confirm_window_is_the_shared_user_confirm_budget():
     assert client_module.DEFAULT_REQUEST_TIMEOUT_S - wc.WRITE_CONFIRM_TIMEOUT_S == 5.0
     # 桥不传 `timeout_s` 时就是这个数：窗口长度只有一处定义。
     assert wc.WriteConfirmBridge()._timeout_s == wc.WRITE_CONFIRM_TIMEOUT_S
-
-
-def test_cancel_wakes_the_waiting_worker_immediately(tmp_path):
-    """停止/关窗走 `cancel()`：等待方立刻拿到 False（不用等满超时）。"""
-    panel, bridge = _hosted_bridge(tmp_path, timeout_s=30.0)
-    thread, holder = _run_in_thread(lambda: bridge.ask("fs_write", "create"))
-    assert _pump_until(lambda: bridge.dialog() is not None)
-
-    started = time.monotonic()
-    cancelled = bridge.cancel("用户按了停止")
-    thread.join(ANSWER_BUDGET_S)
-    elapsed = time.monotonic() - started
-
-    assert cancelled == 1
-    assert not thread.is_alive()
-    assert holder.get("result") is False
-    assert elapsed < 2.0, f"cancel 之后等了 {elapsed:.2f}s（应当立刻返回）"
-    assert _pump_until(lambda: not panel.has_write_confirm()), "取消之后条子还留在页里"
-    # 取消之后的每一次提问都不许再冒充"用户同意"
-    assert bridge.ask("fs_write", "create") is False
 
 
 # ---------------------------------------------------------------- 3. 授权层把真实目标交出去
@@ -546,31 +349,6 @@ def test_the_panel_injects_a_write_confirmer_into_the_turn(tmp_path):
         tier_provider=runtime.write_trust_provider)
     assert auth["confirmer"] is bridge
     assert auth["trust"]() == "confirm"
-
-
-def test_the_panel_creates_and_cancels_its_write_bridge(tmp_path):
-    """面板侧：`_make_write_bridge()` 造桥；`_close_write_surface()` 取消并收口。"""
-    panel = _host(tmp_path)
-    try:
-        bridge = panel._make_write_bridge()
-        assert isinstance(bridge, wc.WriteConfirmBridge)
-        assert bridge.surface_available() is True
-        panel._write_bridge = bridge
-        assert panel.write_confirmer() is bridge
-        # 没有等待中的请求时取消是幂等的
-        assert panel._close_write_surface("窗口关掉了") is False
-        assert panel.write_confirmer() is bridge
-        # 真的挂着一问时：取消让等待方立刻拿到"不允许"
-        bridge2 = panel._make_write_bridge()
-        panel._write_bridge = bridge2
-        thread, holder = _run_in_thread(lambda: bridge2.ask("fs_write", "create"))
-        assert _pump_until(lambda: bridge2.dialog() is not None)
-        assert panel._close_write_surface("用户按了停止") == 1
-        thread.join(ANSWER_BUDGET_S)
-        assert not thread.is_alive()
-        assert holder.get("result") is False
-    finally:
-        panel.deleteLater()
 
 
 # ---------------------------------------------------------------- 5. 设置页唯一入口
@@ -687,61 +465,6 @@ def test_the_write_tier_vocabulary_is_the_same_everywhere():
 
 
 # ---------------------------------------------------------------- 7. 条子摆着时撤权
-
-
-def test_revoking_the_write_capability_while_the_strip_is_open_denies(tmp_path):
-    """条子摆着的时候用户把写能力关掉：这一次点击**不许**再放行（零写）。
-
-    确认面在返回 allow 之前复查一遍"写能力还在不在"：条子是几秒前摆的，而这期间
-    设置页可以把它关掉。失效时按 `policy_changed` 收口，条子同时收掉。
-    """
-    state = {"allowed": True}
-    panel, bridge = _hosted_bridge(tmp_path, policy_provider=lambda: state["allowed"])
-    thread, holder = _run_in_thread(lambda: bridge.ask("fs_write", "create"))
-
-    assert _pump_until(lambda: bridge.dialog() is not None), "确认条没有摆出来"
-    state["allowed"] = False                      # 撤权（设置页把写能力关掉）
-    QTest.mouseClick(bridge.dialog().confirm_button, Qt.MouseButton.LeftButton)
-    thread.join(ANSWER_BUDGET_S)
-
-    assert not thread.is_alive()
-    assert holder.get("result") is False, "撤权之后点击仍然放行 = 零写承诺被打破"
-    assert bridge.last_reason() == "policy_changed", bridge.last_reason()
-    assert _pump_until(lambda: bridge.dialog() is None), "失效的那一条要收掉"
-    assert _pump_until(lambda: not panel.has_write_confirm()), "撤权之后条子还留在页里"
-
-
-def test_a_stricter_tier_does_not_cancel_the_click(tmp_path):
-    """写能力还在（只是档位更严）：用户点的「只允许这一次」照旧有效。"""
-    state = {"allowed": True}
-    panel, bridge = _hosted_bridge(
-        tmp_path, policy_provider=lambda: state["allowed"], tier_provider=lambda: "confirm")
-    thread, holder = _run_in_thread(lambda: bridge.ask("fs_write", "create"))
-
-    assert _pump_until(lambda: bridge.dialog() is not None)
-    QTest.mouseClick(bridge.dialog().confirm_button, Qt.MouseButton.LeftButton)
-    thread.join(ANSWER_BUDGET_S)
-
-    assert holder.get("result") is True, "档位更严不等于撤权"
-    assert bridge.last_reason() == "allowed"
-
-
-def test_a_policy_provider_that_blows_up_denies(tmp_path):
-    """复查本身坏掉 = 读不到写能力 = 不许写（fail-closed）。"""
-    from PySide6.QtCore import QTimer
-
-    def boom():
-        raise RuntimeError("读设置失败")
-
-    panel, bridge = _hosted_bridge(tmp_path, policy_provider=boom)
-    thread, holder = _run_in_thread(lambda: bridge.ask("fs_write", "create"))
-    assert _pump_until(lambda: bridge.dialog() is not None)
-    QTest.mouseClick(bridge.dialog().confirm_button, Qt.MouseButton.LeftButton)
-    QTimer.singleShot(0, app.quit)
-    thread.join(ANSWER_BUDGET_S)
-
-    assert holder.get("result") is False
-    assert bridge.last_reason() == "policy_changed"
 
 
 # ---------------------------------------------------------------- 键盘可达（2026-11-23）

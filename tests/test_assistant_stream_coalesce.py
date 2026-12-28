@@ -89,26 +89,6 @@ def test_a_short_answer_still_paints_every_delta():
         bubble.deleteLater()
 
 
-def test_the_legacy_delta_path_goes_through_the_merged_paint(tmp_path):
-    """`panel._on_delta`（老引擎）也走同一个合并入口——不是只有 Harness 那条被合并。"""
-    from tests.test_assistant_panel import _last_bubble, _panel, _send
-
-    panel, service, _ = _panel(tmp_path)
-    try:
-        rid = _send(panel, service)
-        service.delta.emit(rid, LONG_TEXT)
-        app.processEvents()
-        bubble = _last_bubble(panel)
-        renders = _count_renders(bubble)
-        for _ in range(20):
-            service.delta.emit(rid, "增量。")
-        app.processEvents()
-        assert len(renders) <= 1, f"老引擎的增量被逐条重排了（{len(renders)} 次）"
-        assert _wait_until(lambda: "增量。" in bubble.body.text()), "拍子到了却没上屏"
-    finally:
-        panel.deleteLater()
-
-
 @pytest.mark.parametrize("terminal", ["finish", "fail", "stopped", "inconclusive"])
 def test_every_terminal_paints_the_last_delta_and_stops_the_clock(terminal):
     """终态/取消/出错：最后一段必须立刻补上屏，并且定时器必须停。"""
@@ -206,40 +186,3 @@ def test_the_stream_beat_is_one_number():
         thinking.deleteLater()
         surface.deleteLater()
         bubble.deleteLater()
-
-
-def test_the_harness_view_path_goes_through_the_merged_paint(tmp_path):
-    """`harness_lane.on_view`（新引擎）走同一个合并入口——两条投影路径都得覆盖。"""
-    from pet.assistant import harness_lane as lane_mod
-    from tests.test_assistant_harness_e_ui_w9 import _lane_panel, _lane_view
-    from tests.test_harness_projection import durable, text_message
-
-    panel = _lane_panel(tmp_path)
-    try:
-        lane = lane_mod.lane_for(panel)
-        assert lane is not None, "这条面板拿不到 Harness 接线，用例就测不到 on_view"
-        panel._add_bubble(cards_mod.ROLE_ASSISTANT, "")
-        bubble = panel._active_bubble()
-        assert bubble is not None
-        messages = [durable("user_intent", {"submissionId": "submission:s1"}, 1),
-                    text_message(2, LONG_TEXT)]
-        lane.on_view(_lane_view(lane, messages))
-        assert bubble.text() == LONG_TEXT, "第一帧正文没上屏"
-        # 三帧投影先全建好（建投影是这次调用的主要耗时），再连发三帧：这样测到的是
-        # "同一拍里的增量有没有被合并"，不是"投影算得慢不慢"。3 帧若逐条上屏必是 3 次。
-        # 正文必须**逐帧长**（canonical 的 modelText 是整篇、不是增量），否则走的是
-        # "durable 重建整段替换"那一支，不是流式追加。
-        views = []
-        grown = LONG_TEXT
-        for extra in ("增量一。", "增量二。", "增量三。"):
-            grown += extra
-            messages.append(text_message(len(messages) + 1, grown))
-            views.append(_lane_view(lane, list(messages)))
-        renders = _count_renders(bubble)
-        for view in views:
-            lane.on_view(view)
-        assert len(renders) <= 1, f"Harness 的增量被逐条重排了（{len(renders)} 次）"
-        assert _wait_until(lambda: "增量三。" in bubble.body.text()), "拍子到了却没上屏"
-    finally:
-        panel.deleteLater()
-        app.processEvents()

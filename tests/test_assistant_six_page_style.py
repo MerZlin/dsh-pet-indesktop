@@ -286,61 +286,6 @@ def test_the_window_carries_the_same_stylesheet_as_the_panel(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_the_in_page_nav_marks_the_current_category_and_it_is_readable(tmp_path):
-    """页内导航（W63）：当前分类**同时**有 checked / active / 可访问名，而且够读。
-
-    这是"用户在设置页里怎么知道自己停在哪一类"的唯一线索（窗顶那排页签已经藏掉），所以
-    三样一起钉：样式表与上屏选中态的对比度均 ≥ 4.5、控件实际取得选中色、
-    可访问名写着「（当前）」；并且点击一类之后**只有那一类**是当前。
-    """
-    from PySide6.QtWidgets import QPushButton
-
-    from pet.assistant import panel as panel_mod
-    from tests.test_assistant_panel import _FakeService
-
-    checked = next(decls for selector, decls in _blocks(settings_visual.stylesheet())
-                   if "#assistant-settings-nav-item:checked" in selector)
-    assert checked.get("background") and checked.get("color"), checked
-    ratio = _ratio(checked["color"], checked["background"])
-    assert ratio + 1e-9 >= AA_NORMAL, (
-        f"当前分类 {checked['color']} on {checked['background']} = {ratio:.2f} < {AA_NORMAL}")
-    assert checked.get("font-weight") == "500", checked
-    assert '#assistant-settings-nav-item[active="true"]' in settings_visual.stylesheet()
-
-    panel = panel_mod.AssistantPanel(
-        Config(base=tmp_path / "cfg"), service=_FakeService())
-    try:
-        panel.show()
-        panel.open_settings()
-        app.processEvents()
-        host = panel.settings_host
-        assert host.nav.height() == 48
-        assert host._nav_width() == 0
-        next(button for button in host.nav.findChildren(QPushButton)
-             if button.text() == "记忆").click()
-        app.processEvents()
-        assert host.current_category() == "memory"
-        current = [button for button in host.nav.findChildren(QPushButton, "assistant-settings-nav-item")
-                   if button.isChecked()]
-        assert [button.category_key for button in current] == ["memory"], current
-        button = current[0]
-        assert button.property("active") is True
-        assert button.accessibleName() == "记忆（当前）", button.accessibleName()
-        palette = button.palette()
-        background = palette.color(QPalette.ColorRole.Button).name()
-        foreground = palette.color(QPalette.ColorRole.ButtonText).name()
-        assert background.lower() == checked["background"].lower()
-        assert foreground.lower() == checked["color"].lower()
-        assert _ratio(foreground, background) >= AA_NORMAL
-        assert host.ai_window().tabs.currentWidget().isVisibleTo(panel)
-        # B3：页脚「保存/撤销改动」整条删除（偏好即时），页面上不再有那枚按钮
-        assert not hasattr(panel.settings_drawer, "save_btn")
-    finally:
-        panel.close()
-        panel.deleteLater()
-        app.processEvents()
-
-
 def test_the_selected_mode_row_meets_wcag_aa_and_is_not_the_plain_row():
     """选中行有自己的底色 + 字色，两者对比度 ≥ 4.5，且底色与常态行不同。"""
     checked = _decl("assistant-mode-menu-item", ":checked")
@@ -385,54 +330,6 @@ def _composite_rows(menu) -> dict[str, dict]:
                 QPalette.ColorRole.ButtonText).name().upper(),
         }
     return rows
-
-
-def test_the_selected_row_is_readable_on_screen_in_the_real_panel(tmp_path):
-    """真面板 + 真弹层：当前那一档在屏上真的够读，而且真的换成了选中那一档的样子。
-
-    量的是重绘像素（菜单底 + 行底 + 字合成之后的样子），不是样式表文本。这条同时钉住
-    两件事：① `Qt.Popup` 的弹层**真的继承到了**面板那份样式表（`palette_text` 是令牌里
-    的 `INK`，而弹层自己的 `styleSheet()` 是空的）；② 选中那一行真的换了底色。
-    """
-    from tests.test_assistant_panel import _panel, _pump_deferred
-
-    panel, _service, _cfg = _panel(tmp_path)
-    try:
-        assert panel.mode_chip() is not None, "面板没有造出模式位"
-        panel.open_mode_menu()
-        _pump_deferred()
-        menu = panel.mode_menu()
-        assert menu.styleSheet() == "", "弹层自己挂了样式表——这条要验的是继承"
-        rows = menu.buttons()
-        current = menu.mode()
-        assert current in rows, (current, list(rows))
-        for button in rows.values():
-            button.style().unpolish(button)
-            button.style().polish(button)
-        _pump_deferred()
-        measured = _composite_rows(menu)
-        selected = measured[current]
-        assert selected["checked"], "当前这一档在弹层里没有打勾"
-        # ① 样式真的到了弹层里的控件上（不是原生渲染碰巧够读）。
-        assert selected["palette_text"] == theme.INK.upper(), (
-            f"弹层里的行没继承到面板的字体色：{selected['palette_text']}")
-        # ② 选中行真的换成了 `:checked` 那条规则的底色。
-        checked_rule = _decl("assistant-mode-menu-item", ":checked")
-        assert selected["background"].upper() == checked_rule["background"].upper(), (
-            f"选中行底色 {selected['background']} ≠ 规则里的 {checked_rule['background']}")
-        # ③ 上屏对比度够读（改前这一格在真 windows 平台实测 1.00–1.11）。
-        assert selected["ratio"] + 1e-9 >= AA_NORMAL, (
-            f"选中行上屏对比度 {selected['ratio']:.2f}"
-            f"（{selected['ink']} on {selected['background']}）< {AA_NORMAL}")
-        # ④ 未选中的行也必须够读，且与选中行不同底色——否则"哪一档"仍然没有线索。
-        other = next(mode for mode in rows if mode != current)
-        assert measured[other]["ratio"] + 1e-9 >= AA_NORMAL, measured[other]
-        assert measured[other]["background"].upper() != selected["background"].upper(), (
-            f"选中行与未选中行同底色（{selected['background']}），选中态看不出来")
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
 
 
 # ---------------------------------------------------------------------------

@@ -1122,19 +1122,6 @@ def test_every_ask_reason_code_reads_as_plain_language():
         assert sentence in line, f'没有换成一句人话：{line!r}'
 
 
-def test_the_core_ask_wording_is_one_sentence_with_the_panel_fallback():
-    """同一件事只有一句可见措辞：核心表与界面兜底**逐字相同**。
-
-    为什么必须相等：老会话落盘的 `activity` 行里还留着原因码，重开时由界面侧的
-    `ask_card.readable_step` 换成句子；新会话走核心表。两处不同 = 同一件事在
-    "老会话"与"新会话"里说两句不同的话。
-    """
-    from pet.assistant import ask_card as ask_card_mod
-
-    assert ask_card_mod.CODE_TEXTS == ap.ASK_REASON_TEXT
-    assert set(ask_card_mod.CODE_TEXTS) == set(ASK_CODES)
-
-
 def test_ask_codes_stay_in_the_failure_bucket_not_the_gate_bucket():
     """ask 码**不**进 `DENIED_CODES`：可见契约是「提问没成功：…」。
 
@@ -1164,34 +1151,6 @@ def test_plan_mode_readonly_is_a_gate_denial_with_the_panel_wording():
     assert line.startswith('🚫'), line
     assert code not in line and '计划模式' in line, line
     assert '没成功' not in line, line
-
-
-def test_the_panel_fallbacks_are_live_but_become_no_ops_for_the_new_lines():
-    """面板侧那两道 `readable_step` **必须留着**，补表之后对**新行**自动变 no-op。
-
-    它们是给**已经落盘的旧行**兜底的：老会话里的 activity 还带着英文码，重开时只有
-    它们能换成人话。所以判据不是"删掉它们"，而是"新行进来时一个字都不动"。
-    """
-    from pet.assistant import ask_card as ask_card_mod
-    from pet.assistant import plan_mode as plan_mode_mod
-
-    lines = []
-    for code in ASK_CODES:
-        lines.extend(ap.ProgressNarrator().narrate(
-            ap.result_progress('ask_user', {'question': '这题怎么答'}, ok=False,
-                               code=code)))
-    lines.extend(ap.ProgressNarrator().narrate(
-        ap.result_progress('fs_write', {'path': 'notes.txt'}, ok=False,
-                           code=plan_mode_mod.CODE_READONLY)))
-    assert len(lines) == len(ASK_CODES) + 1, lines
-    for line in lines:
-        assert ask_card_mod.readable_step(line) == line, line
-        assert plan_mode_mod.readable_step(line) == line, line
-    # 旧行（还带着码）仍然被它们救回来——兜底不是装饰
-    old = '🛠 调用工具没成功：ask_no_surface'
-    assert ask_card_mod.readable_step(old) != old
-    old_plan = '🛠 写文件没成功：plan_mode_readonly'
-    assert plan_mode_mod.readable_step(old_plan) != old_plan
 
 
 def test_the_ask_lines_stay_step_lines_in_the_assistant_panel():

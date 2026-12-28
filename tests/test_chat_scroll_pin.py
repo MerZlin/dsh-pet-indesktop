@@ -48,31 +48,21 @@ def _pump(seconds: float = 0.2) -> None:
         time.sleep(0.005)
 
 
-# ---------------------------------------------------------------- ① 共用一个模块
+# ------------------------------------------------------------ ② 合并语义（可观察）
 @pytest.mark.parametrize(
     "relative,import_line",
     [
         ("chat/widgets.py", "from .scroll_pin import ScrollPin"),
         ("chat/legacy_widgets.py", "from .scroll_pin import ScrollPin"),
-        ("assistant/panel.py", "from ..chat.scroll_pin import ScrollPin"),
     ],
 )
 def test_every_bottom_pin_host_uses_the_shared_module(relative, import_line):
-    """三个宿主都从 ``chat/scroll_pin.py`` 拿实现——不许各自再抄一份计时器。"""
+    """宿主都从 ``chat/scroll_pin.py`` 拿实现——不许各自再抄一份计时器。"""
     source = _source(relative)
     assert import_line in source
     assert "class ScrollPin" not in source, f"{relative} 又自己实现了一套贴底计时器"
 
 
-def test_the_assistant_panel_no_longer_schedules_with_single_shot():
-    """助手面板的贴底拍不再是 ``QTimer.singleShot``（没有句柄的那种排法）。"""
-    source = _source("assistant/panel.py")
-    assert "QTimer.singleShot(0, self, self._follow_bottom)" not in source
-    # 排拍的点必须是那一个实例，而不是随手再造一个计时器。
-    assert "self._scroll_pin_timer.request()" in source
-
-
-# ------------------------------------------------------------ ② 合并语义（可观察）
 class _Host(QObject):
     """最小的宿主替身（真 QObject：``ScrollPin`` 拿它当 Qt parent）：只记落地次数。"""
 
@@ -113,42 +103,3 @@ def test_a_request_after_the_shot_lands_again():
     pin.request()
     _pump()
     assert host.applied == 2
-
-
-# ------------------------------------------------- ③ 真实助手面板：接线与判据
-def test_the_assistant_panel_holds_a_pin_bound_to_its_follow_bottom(tmp_path):
-    """真实面板：贴着的是 ``ScrollPin``，``apply`` 就是它自己的 ``_follow_bottom``。"""
-    from pet.assistant import panel as asst_panel
-    from pet.config import Config
-
-    panel = asst_panel.AssistantPanel(Config(base=tmp_path))
-    try:
-        assert isinstance(panel._scroll_pin_timer, ScrollPin)
-        assert panel._scroll_pin_timer._apply == panel._follow_bottom
-        panel._scroll_to_bottom_soon()
-        assert panel._scroll_pin_timer._armed is True
-    finally:
-        panel.deleteLater()
-        _pump(0.05)
-
-
-def test_the_assistant_panel_keeps_the_same_criterion(tmp_path):
-    """同一条判据：用户上翻（``_stick_to_bottom`` 落下）之后贴底一拍不成立。"""
-    from pet.assistant import panel as asst_panel
-    from pet.config import Config
-
-    panel = asst_panel.AssistantPanel(Config(base=tmp_path))
-    try:
-        bar = panel.conversation.verticalScrollBar()
-        panel._scroll_to_bottom(force=True)
-        assert panel._stick_to_bottom is True
-        before = bar.value()
-        panel._stick_to_bottom = False           # 用户往上读了
-        bar.setValue(0)
-        panel._follow_bottom()                   # 迟到的那一拍
-        assert bar.value() == 0, "用户上翻后贴底拍不许改视口"
-        assert panel._stick_to_bottom is False
-        del before
-    finally:
-        panel.deleteLater()
-        _pump(0.05)

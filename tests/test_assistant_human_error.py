@@ -141,59 +141,6 @@ def test_the_helper_is_the_only_place_that_maps_errno():
     assert {name for name, _hit in owners} <= {"human_error.py"}, sorted(owners)
 
 
-# ---------------------------------------------------------------- 页面那一枚「重试」
-def test_the_task_log_page_offers_a_real_retry_when_it_cannot_read(tmp_path, monkeypatch):
-    """读不到记录：一句话 + 一枚能按的「重试」；按下去真的重读一次。"""
-    import os as _os
-
-    _os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    from pet.assistant import task_log as task_log_mod
-    from tests.test_assistant_panel import _FakeService, _pump_deferred
-    from tests.test_assistant_settings_visual_spec import _open_settings_panel
-
-    app = QApplication.instance() or QApplication([])
-    panel = _open_settings_panel(tmp_path, 1440, 900)
-    try:
-        panel.open_task_log()
-        app.processEvents()
-        drawer = panel.task_log_drawer
-        assert drawer is not None
-
-        calls = {"count": 0}
-        real_load = task_log_mod.load_day
-
-        def boom(*args, **kwargs):
-            calls["count"] += 1
-            raise PermissionError(errno.EACCES, "denied")
-
-        monkeypatch.setattr(task_log_mod, "load_day", boom)
-        drawer.refresh()
-        app.processEvents()
-        said = drawer.error_label.text()
-        assert said, "读不到要说出来"
-        assert "PermissionError" not in said and "Errno" not in said, said
-        assert not drawer.error_retry.isHidden(), "错误旁边要有能按的重试"
-        assert drawer.error_retry.text() == task_log_mod.RETRY_TEXT
-
-        loaded = {"ok": 0}
-
-        def counting(*args, **kwargs):
-            loaded["ok"] += 1
-            return real_load(*args, **kwargs)
-
-        monkeypatch.setattr(task_log_mod, "load_day", counting)
-        drawer.error_retry.click()
-        app.processEvents()
-        assert loaded["ok"] == 1, "「重试」要真的重读一次"
-        assert drawer.error_retry.isHidden(), "读回来了就收起错误与重试"
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
-
 # ---------------------------------------------------------------- 鱼群页上屏通路（审查 #4）
 class _FishClient:
     """鱼群页的一份文档 + 可注入的失败（读 / 保存）。"""

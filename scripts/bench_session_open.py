@@ -1,17 +1,13 @@
 """Benchmark projection replay and ready-to-scroll session open without model calls."""
 from __future__ import annotations
 
-import argparse
 import gc
 import hashlib
 import json
 import math
-import os
-import platform
 import sqlite3
 import statistics
 import sys
-import tempfile
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -201,158 +197,3 @@ def count_stdio():
         return raw_write(self, data)
 
     return methods, wire, patch.multiple(StdioTransport, read_available=read, write=write)
-
-
-def open_once(app, home, root, size, *, counters=None):
-    from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QTimer
-    from PySide6.QtWidgets import QAbstractSlider
-
-    from pet.assistant import harness_sessions
-    from pet.assistant.panel import AssistantPanel
-    from pet.config import Config
-
-    session_id = f'session:bench-{size}'
-    config = Config(base=home / 'product')
-    config.set('assistant_harness_engine', 'stdio')
-    config.set('assistant_harness_root', str(root))
-    config.set('chat_agent_write_root', str(home))
-    config.set('assistant_harness_script', str(home / 'provider.json'))
-    config.set('assistant_harness_args', ['--retention-events', str(max(100_000, size))])
-    harness_sessions.note_session(config, session_id, title='bench')
-    initial = time.perf_counter_ns() if counters is None else 0
-    panel = AssistantPanel(config)
-    client = None
-    try:
-        panel.resize(1100, 800)
-        panel.show()
-        app.processEvents()
-        lane = panel._harness_lane
-        client = lane.assistant().client()
-        projection = client.projection(lane.assistant().identity(session_id))
-        require(projection.high_watermark == 0, 'L2 opened before start')
-        original_bubbles = len(panel._bubbles)
-        loop = QEventLoop()
-        pin = panel._scroll_pin_timer._timer
-        expired = QTimer()
-        expired.setSingleShot(True)
-        expired.timeout.connect(loop.quit)
-        pin.timeout.connect(loop.quit)
-        require(client.hello.limits['retentionEvents'] >= size, 'retention would prune the fixture')
-        if counters is None:
-            sync_start = time.perf_counter_ns()
-        else:
-            methods, wire = counters
-            before = methods.copy(), wire['received']
-        panel.select_session(session_id)
-        if pin.isActive():
-            expired.start(2_000)
-            loop.exec()
-            require(expired.isActive(), 'L2 did not complete the queued scroll/layout turn')
-            expired.stop()
-        app.processEvents()
-        if counters is None:
-            stop = time.perf_counter_ns()
-        else:
-            during = dict(methods - before[0]), wire['received'] - before[1]
-            whole = dict(methods), wire['received']
-        require(projection.high_watermark == size and not projection.needs_resync,
-                f'L2 read sequence {projection.high_watermark}/{size}: {panel.state_text()}')
-        require(len(lane.history) == 1 and lane.history[-1].user_text == body(size // 4, '提问')
-                and lane.history[-1].assistant_text == body(size // 4, '回答'), 'L2 transcript mismatch')
-        require(len(panel._bubbles) == original_bubbles + 2 and panel._bubbles[-1].isVisible()
-                and panel.input_enabled(), 'L2 history/composer is not visible and enabled')
-        bar = panel.conversation.verticalScrollBar()
-        previous = bar.value()
-        require(bar.maximum() > bar.minimum(), 'L2 history has no scroll range')
-        action = (QAbstractSlider.SliderAction.SliderSingleStepSub if previous > bar.minimum()
-                  else QAbstractSlider.SliderAction.SliderSingleStepAdd)
-        bar.triggerAction(action)
-        require(bar.value() != previous, 'L2 history did not respond to scroll')
-        if counters is None:
-            return (sync_start - initial) / 1e6, (stop - sync_start) / 1e6
-        require(during[0].get('session.attach', 0) > 0 and during[0].get('blob.read', 0) > 0,
-                'L2 count missed session history or the user blob')
-        return {'open_rpc': during[0], 'open_wire_B': during[1],
-                'whole_rpc': whole[0], 'whole_wire_B': whole[1]}
-    finally:
-        panel._harness_lane.close()
-        if client is not None:
-            client.close()
-            require(client.transport.returncode is not None, 'benchmark child process did not exit')
-        panel.hide()
-        panel.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        app.processEvents()
-
-
-def measure(binary, sizes, repeats):
-    from PySide6 import __version__ as qt_version
-    from PySide6.QtWidgets import QApplication
-
-    from pet.harness_client import HarnessClient
-
-    app = QApplication([])
-    home = Path(os.environ['HOME'])
-    (home / 'provider.json').write_bytes(encoded({
-        'providerId': 'provider:scripted', 'modelId': 'model:bench', 'turns': [],
-        'limits': {'contextWindow': 131072, 'maxOutputTokens': 8192},
-    }))
-    print(json.dumps({'platform': platform.platform(), 'python': sys.version.split()[0],
-                      'qt': qt_version, 'sqlite': sqlite3.sqlite_version, 'binary': str(binary),
-                      'samples': repeats}, ensure_ascii=False), flush=True)
-    for size in sizes:
-        frames = list(events(size))
-        next_event = next(events(size, next_turn=True))
-        l1 = projection_bench(frames, next_event, repeats)
-        print(json.dumps({'N': size, 'L1': l1}), flush=True)
-        root = home / f'store-{size}'
-        with HarnessClient.open_stdio(str(root), binary=str(binary), workspace=str(home)):
-            pass
-        seed_store(root, frames)
-        del frames
-        starts, opens = [], []
-        for _ in range(repeats):
-            gc.collect()
-            setup_ms, open_ms = open_once(app, home, root, size)
-            starts.append(setup_ms)
-            opens.append(open_ms)
-        methods, wire, patch_stdio = count_stdio()
-        with patch_stdio:
-            counts = open_once(app, home, root, size, counters=(methods, wire))
-        print(json.dumps({'N': size, 'L2': {'setup_ms': stats(starts), 'open_ms': stats(opens),
-                                            'whole_ms': stats([a + b for a, b in zip(starts, opens, strict=True)]),
-                                            **counts}}), flush=True)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', type=Path)
-    parser.add_argument('--sizes', nargs='+', type=int, default=SIZES)
-    parser.add_argument('--repeats', type=int, default=7)
-    args = parser.parse_args()
-    if args.repeats < 5 or any(n < 4 or n % 4 for n in args.sizes):
-        parser.error('need at least five repeats and positive sizes divisible by four')
-    binary = args.binary or next((p for kind in ('debug', 'release')
-                                  if (p := TARGET / kind / 'pet-harness.exe').is_file()), None)
-    if not binary or not binary.is_file():
-        parser.error('missing prebuilt pet-harness; provide --binary')
-    binary = binary.resolve()
-    sys.dont_write_bytecode = True
-    sys.path.insert(0, str(REPO))
-    keep = ('SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATH', 'PATHEXT', 'SYSTEMDRIVE', 'NUMBER_OF_PROCESSORS')
-    env = {key: os.environ[key] for key in keep if key in os.environ}
-    with tempfile.TemporaryDirectory(prefix='pet-open-') as folder:
-        env.update(dict.fromkeys(('APPDATA', 'LOCALAPPDATA', 'HOME', 'USERPROFILE', 'TEMP', 'TMP'), folder))
-        env.update(PET_HARNESS_BIN=str(binary), QT_QPA_PLATFORM='offscreen', PYTHONDONTWRITEBYTECODE='1')
-        previous = os.getcwd()
-        os.chdir(folder)
-        try:
-            with patch.dict(os.environ, env, clear=True):
-                measure(binary, args.sizes, args.repeats)
-        finally:
-            gc.collect()
-            os.chdir(previous)
-
-
-if __name__ == '__main__':
-    main()

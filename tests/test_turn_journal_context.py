@@ -32,7 +32,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import turn as turn_mod  # noqa: E402
 from pet.assistant import turn_journal as journal_mod  # noqa: E402
 from pet.chat.agent_tools import ToolOutcome, ToolRegistry, ToolSpec  # noqa: E402
@@ -156,15 +155,6 @@ def _pump(seconds: float = 0.2) -> None:
     while time.monotonic() < deadline:
         app.processEvents()
         time.sleep(0.005)
-
-
-def _assistant_panel(tmp_path, provider, *, name="cfg"):
-    cfg = Config(base=tmp_path / name)
-    cfg.set("chat_agent_tools", True)
-    service = ChatService(provider=provider)
-    panel = asst_panel.AssistantPanel(cfg, service=service)
-    service.memory_extract_hook = None
-    return cfg, service, panel
 
 
 def _close_panel(panel, service):
@@ -521,106 +511,6 @@ def _journal_of(panel):
     journal = panel._journal
     assert journal is not None, "派发之后本回合必须有流水"
     return journal
-
-
-def test_the_stop_button_leaves_an_end_reason_in_the_fold(tmp_path):
-    provider = _BlockingAnswer()
-    cfg, service, panel = _assistant_panel(tmp_path, provider)
-    try:
-        panel.set_input_text("跑一个会被停下的回合")
-        panel.send_message()
-        assert _pump_until(lambda: provider.answer_started.is_set()), "最终请求没发出去"
-        journal = _journal_of(panel)
-        panel.stop_message()
-        assert _pump_until(lambda: not service.has_running_workers())
-        _pump(0.3)
-
-        folded = journal_mod.load_turn(cfg, journal.session_id, journal.turn_id)
-        assert folded is not None
-        assert folded.cancel_requested is True
-        assert folded.stopped_by_user is True
-        assert folded.generation_terminal == journal_mod.OUTCOME_STOPPED
-        assert folded.terminal == journal_mod.OUTCOME_STOPPED
-        assert "停止" in journal_mod.recovery_card_text(folded)[1]
-        # 停止就是停止：交付确实落定了（所以不再弹恢复卡），但生成终态如实是 stopped
-        assert folded.delivery_committed is True
-        assert folded.needs_recovery is False
-    finally:
-        _close_panel(panel, service)
-
-
-def test_app_exit_and_window_release_record_the_cancel_fact(tmp_path):
-    provider = _BlockingAnswer()
-    cfg, service, panel = _assistant_panel(tmp_path, provider)
-    try:
-        panel.set_input_text("应用退出时还在跑")
-        panel.send_message()
-        assert _pump_until(lambda: provider.answer_started.is_set())
-        journal = _journal_of(panel)
-        # `aboutToQuit` 与关窗收口（`detach`）走的是**同一个** `stop()` 入口。
-        service.shutdown()
-        _pump(0.3)
-
-        payload = _raw(journal.path)
-        cancels = [event for event in payload["events"]
-                   if event["kind"] == journal_mod.EVENT_CANCEL_REQUESTED]
-        assert cancels == [{"kind": journal_mod.EVENT_CANCEL_REQUESTED,
-                            "source": "shutdown"}], (
-            "退出也必须在流水里留下为什么结束，而不是只有一条没头的未完成回合")
-        folded = journal_mod.load_turn(cfg, journal.session_id, journal.turn_id)
-        assert folded is not None
-        assert folded.cancel_requested is True
-        assert folded.generation_terminal == journal_mod.OUTCOME_STOPPED
-        assert "停止" in journal_mod.recovery_text(folded)
-    finally:
-        _close_panel(panel, service)
-
-
-def test_a_provider_exception_leaves_an_end_reason_in_the_fold(tmp_path):
-    provider = _Scripted(fail_on_answer=RuntimeError("stream died"))
-    cfg, service, panel = _assistant_panel(tmp_path, provider)
-    try:
-        panel.set_input_text("provider 会抛异常")
-        panel.send_message()
-        journal = _journal_of(panel)      # 终态处理会把引用交回会话，先抓住
-        assert _pump_until(lambda: not service.has_running_workers())
-        _pump(0.3)
-        folded = journal_mod.load_turn(cfg, journal.session_id, journal.turn_id)
-        assert folded is not None
-        assert folded.cancel_requested is False
-        assert folded.generation_terminal == journal_mod.OUTCOME_FAILED
-        assert folded.terminal == journal_mod.OUTCOME_FAILED
-        failure = [event for event in folded.events
-                   if event["kind"] == journal_mod.EVENT_MODEL_CALL
-                   and event.get("state") == journal_mod.MODEL_FAILED]
-        assert failure, "provider 抛异常必须留下 failed 的模型请求事实"
-    finally:
-        _close_panel(panel, service)
-
-
-def test_closing_the_window_while_busy_is_not_an_interruption(tmp_path):
-    """忙时关窗只隐藏（K6B2）：它不是中断，所以一条 cancel 事实都不许有。"""
-    provider = _BlockingAnswer()
-    cfg, service, panel = _assistant_panel(tmp_path, provider)
-    try:
-        panel.set_input_text("关窗但他还在跑")
-        panel.send_message()
-        assert _pump_until(lambda: provider.answer_started.is_set())
-        journal = _journal_of(panel)
-        panel.close()
-        _pump(0.3)
-        assert panel.isHidden() is True, "忙时关窗只隐藏"
-        assert service.has_running_workers() is True, "关窗不许把这一轮停掉"
-        payload = _raw(journal.path)
-        assert [event for event in payload["events"]
-                if event["kind"] == journal_mod.EVENT_CANCEL_REQUESTED] == [], (
-            "只隐藏没有中断，凭空记一条取消就是把事实说反")
-        panel.stop_message()
-        assert _pump_until(lambda: not service.has_running_workers())
-        folded = journal_mod.load_turn(cfg, journal.session_id, journal.turn_id)
-        assert folded is not None and folded.cancel_requested is True
-    finally:
-        _close_panel(panel, service)
 
 
 # ---------------------------------------------------------------- 7. 有界

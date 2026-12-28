@@ -303,24 +303,6 @@ def test_a_read_failure_does_not_draw_an_empty_block():
     assert lane._background_busy is False, "读失败之后还挂在「在飞」状态，连一次都读不回来了"
 
 
-def test_first_failed_refresh_reports_unknown_instead_of_an_empty_list(tmp_path):
-    panel = _real_panel(tmp_path)
-    client = _FakeClient(error=ConnectionError("background.list disconnected"))
-    lane, _ = _wire(panel, client)
-    try:
-        panel.show()
-        assert _pump(lambda: client.list_calls > 0 and not lane._background_busy)
-        assert lane._background_panel is None
-        assert panel.attachment_notice.isVisible()
-        assert "后台服务状态未更新" in panel.attachment_notice_text()
-        client.error = None
-        assert lane.refresh_background_services()
-        assert _pump(lambda: not lane._background_busy)
-        assert "后台服务状态未更新" not in panel.attachment_notice_text()
-    finally:
-        panel.close()
-
-
 def test_failed_refresh_marks_previous_rows_stale_until_the_next_success():
     client = _FakeClient(services=[_service_wire()])
     lane, panel = _lane(client)
@@ -485,23 +467,6 @@ def test_background_uses_only_a_detail_rule_and_aligns_actions(background_card):
 # 就要有它"，同时钉住零轮询（不许用定时器把它变成轮询）。
 
 
-def _real_panel(tmp_path):
-    """真 `AssistantPanel` + 真接线层（只有传输被换成假 client，链路一行不替换）。"""
-    from pet.assistant import panel as asst_panel
-    from pet.config import Config
-
-    from tests.test_assistant_panel import _FakeService
-
-    base = tmp_path / "config-root"
-    workspace = tmp_path / "workspace"
-    workspace.mkdir(parents=True, exist_ok=True)
-    config = Config(base=base)
-    config.set("assistant_harness_engine", "stdio")
-    config.set("assistant_harness_root", str(base / "harness-store"))
-    config.set("chat_agent_write_root", str(workspace))
-    return asst_panel.AssistantPanel(config, service=_FakeService())
-
-
 def _wire(panel, client):
     """把真接线接到假 client 上，并数一数 `refresh_background_services` 被叫了几次。"""
     from pet.assistant import harness_lane as lane_mod
@@ -566,49 +531,6 @@ def _drop(panel) -> None:
     _pump_deferred()
 
 
-def test_a_frame_carrying_a_successful_exec_start_puts_the_row_on_the_page(tmp_path):
-    """回合进行中一帧到达 → 读**一次**、那一栏出现、「保留运行」能点。"""
-    client = _FakeClient(services=[_service_wire()])
-    panel = _real_panel(tmp_path)
-    try:
-        lane, calls = _wire(panel, client)
-        calls.clear()
-
-        lane.on_view(_view_with_exec_start())
-
-        assert calls, "回合进行中那一帧没有触发刷新：这一栏在回合结束前永远上不了屏"
-        assert _pump(lambda: lane._background_panel is not None), (
-            "回合进行中起的后台服务没有那一栏")
-        row = lane._background_panel.row_widgets()[0]
-        assert row.task_id() == "bg-1", row.task_id()
-        row.expand_button.click()
-        assert row.retain_button.isVisibleTo(row), "「保留运行」必须能点"
-        assert row.retain_button.text() == "保留运行", row.retain_button.text()
-        assert len(calls) == 1, f"一帧只该换一次列表读取：读了 {len(calls)} 次"
-        assert client.list_calls == 1, client.list_calls
-    finally:
-        _drop(panel)
-
-
-def test_the_same_exec_start_row_repeated_in_later_frames_reads_only_once(tmp_path):
-    """同一个工具行在后续每一帧里都会重投：按**事件**去重，不按帧数计费。"""
-    client = _FakeClient(services=[_service_wire()])
-    panel = _real_panel(tmp_path)
-    try:
-        lane, calls = _wire(panel, client)
-        calls.clear()
-        view = _view_with_exec_start()
-        for _ in range(5):
-            lane.on_view(view)
-
-        assert _pump(lambda: client.list_calls >= 1), client.list_calls
-        _pump(lambda: False, timeout=0.2)
-        assert len(calls) == 1, f"同一个 exec.start 重投 5 帧，却读了 {len(calls)} 次"
-        assert client.list_calls == 1, client.list_calls
-    finally:
-        _drop(panel)
-
-
 def _assert_no_repeating_timers(source: str, filename: str) -> None:
     tree = ast.parse(source, filename=filename)
     timer_types = {"QTimer", "QBasicTimer", "Timer"}
@@ -640,79 +562,6 @@ def _assert_no_repeating_timers(source: str, filename: str) -> None:
 def test_the_source_guard_rejects_repeating_timers(source, marker):
     with pytest.raises(AssertionError, match=rf"background_view\.py:\d+ 调用了 {marker}："):
         _assert_no_repeating_timers(source, "background_view.py")
-
-
-def test_the_row_never_polls_there_is_no_timer_behind_it(tmp_path):
-    """没有事件的 200 ms 里不读列表；允许一次性延后提示，禁止重复定时器刷新。
-
-    `singleShot` 只把页内提示挪到下一拍，避免它被会话加载清掉，不会周期性拉取列表。
-    """
-    from pet.assistant import harness_lane as lane_mod
-
-    client = _FakeClient(services=[_service_wire()])
-    panel = _real_panel(tmp_path)
-    try:
-        lane, calls = _wire(panel, client)
-        calls.clear()
-        lane.on_view(_view_with_exec_start())
-        assert _pump(lambda: lane._background_panel is not None)
-        reads = client.list_calls
-        calls.clear()
-
-        _pump(lambda: False, timeout=0.2)      # 什么都不发生
-
-        assert client.list_calls == reads, (
-            f"没有事件，却多读了 {client.list_calls - reads} 次列表：这就是轮询")
-        assert not calls, "没有事件却调了刷新"
-        for name in ("harness_lane.py", "background_view.py"):
-            source = (Path(lane_mod.__file__).parent / name).read_text(encoding="utf-8")
-            _assert_no_repeating_timers(source, name)
-    finally:
-        _drop(panel)
-
-
-def test_returning_to_the_conversation_page_reads_once_on_both_branches(tmp_path):
-    """`back_to_conversation` 的两个分支（restore=True / False）都要读一次。"""
-    from pet.assistant import panel as asst_panel
-
-    client = _FakeClient(services=[_service_wire()])
-    panel = _real_panel(tmp_path)
-    try:
-        lane, calls = _wire(panel, client)
-        for restore in (True, False):
-            panel.open_settings()
-            assert panel.current_page() == asst_panel.PAGE_SETTINGS, panel.current_page()
-            calls.clear()
-            panel.back_to_conversation(restore=restore)
-            assert len(calls) == 1, (
-                f"restore={restore}：回到对话页没有读一次后台服务（读了 {len(calls)} 次）")
-            assert _pump(lambda: lane._background_panel is not None), (
-                f"restore={restore}：回到对话页之后那一栏没有出现")
-            row = lane._background_panel.row_widgets()[0]
-            if not row.is_expanded():
-                row.expand_button.click()
-            assert row.retain_button.isVisibleTo(row)
-    finally:
-        _drop(panel)
-
-
-def test_reopening_the_assistant_window_reads_the_list_once(tmp_path):
-    """打开助手窗也是"打开助手页"：回合中藏着窗重开时，这一栏要按真值上屏（读一次）。"""
-    client = _FakeClient(services=[_service_wire()])
-    panel = _real_panel(tmp_path)
-    try:
-        lane, calls = _wire(panel, client)
-        calls.clear()
-        panel.show()
-        assert calls == [1], "窗口显示时没有读一次（回合中藏着窗重开时看不到那一栏）"
-        assert _pump(lambda: lane._background_panel is not None)
-        row = lane._background_panel.row_widgets()[0]
-        if not row.is_expanded():
-            row.expand_button.click()
-        assert row.retain_button.isVisibleTo(row)
-    finally:
-        _drop(panel)
-
 
 
 def test_background_disclosure_is_one_line_and_hides_pid_and_logs():

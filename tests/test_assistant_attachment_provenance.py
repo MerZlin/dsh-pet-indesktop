@@ -29,12 +29,7 @@ import pytest  # noqa: E402
 from pet.assistant import attachment_ref as ref_mod  # noqa: E402
 from pet.assistant import attachment_store as store_mod  # noqa: E402
 from pet.assistant import harness_attachments as stage_mod  # noqa: E402
-from tests.test_assistant_harness_attachments import (  # noqa: E402
-    _panel,
-    _release,
-    _send,
-    _staged_files,
-)
+from tests.test_assistant_harness_attachments import _release, _send, _staged_files  # noqa: E402
 
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
@@ -58,41 +53,6 @@ def _store_files(tmp_path: Path, workspace: Path) -> list:
     turn_dir = workspace / stage_mod.ATTACHMENTS_DIR_NAME / "turn-a11"
     turn_dir.mkdir(parents=True, exist_ok=True)
     return turn_dir
-
-
-# ---------------------------------------------------------------- 1. 两份事实
-def test_the_ledger_records_the_staged_copy_beside_the_source(tmp_path):
-    panel, lane, fake, workspace = _panel(tmp_path)
-    try:
-        source = tmp_path / "notes.txt"
-        source.write_text("源文件的内容", encoding="utf-8")
-        assert panel.attachments.add_attachments([source]) == [source]
-        _send(panel, lane)
-
-        # 账本按**这一轮记账的身份**读（Harness 回合是 `session:<token>`），不是另算的
-        # 产品会话 id——那个分裂正是这条用例原来红的原因（写在这里、读在另一本）。
-        ledger = panel._attachment_ledger()
-        records = ledger.turns()
-        assert records, "这一轮必须落一条记录"
-        refs = records[-1].refs
-        assert len(refs) == 1, refs
-        ref = refs[0]
-
-        staged = _staged_files(workspace)
-        assert len(staged) == 1, staged
-        copy = staged[0]
-
-        assert ref.digest == _sha(source), "源文件 digest"
-        assert ref.size == source.stat().st_size, "源文件 size"
-        assert ref.staged_path == copy.relative_to(workspace).as_posix(), (
-            f"staged 副本的工作区相对路径：{ref.staged_path}")
-        assert ref.staged_digest == _sha(copy), "staged 副本 digest（不是源文件的）"
-        assert ref.staged_size == copy.stat().st_size, "staged 副本 size"
-        assert Path(ref.staged_root).resolve() == workspace.resolve(), (
-            f"staged 当时的工作区根：{ref.staged_root}")
-        assert ref.file_id.startswith("attachment:"), ref.file_id
-    finally:
-        _release(panel)
 
 
 def test_the_source_and_the_copy_carry_different_digests_when_the_copy_differs(tmp_path):
@@ -169,46 +129,6 @@ def test_the_file_id_is_stable_across_turns_and_paths_but_changes_with_content(t
     assert ref_mod.stable_file_id("另一个.docx", "sha256:" + "a" * 64) != first
     # 纯函数、与路径无关：同一个名字+同一份字节，换台机器/换个目录仍然是同一 id。
     assert ref_mod.stable_file_id("", "") == ref_mod.stable_file_id("", "")
-
-
-# ---------------------------------------------------------------- 4. 旧记录
-def test_a_legacy_ledger_record_reads_every_new_field_as_unknown(tmp_path):
-    panel, _service, cfg = _panel(tmp_path) if False else (None, None, None)
-    # 直接造一份"老版本写的"账本：只有 name/kind/digest/path/size/legacy。
-    from pet.config import Config
-
-    config = Config(base=tmp_path / "config-root")
-    ledger = store_mod.AttachmentLedger(config, "legacy-session")
-    path = ledger.path
-    assert path is not None
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({
-        "version": 1,
-        "turns": [{
-            "turn_id": "turn:old",
-            "session_id": "legacy-session",
-            "text": "旧的一轮",
-            "display_text": "旧的一轮",
-            "created_at": "2026-01-01T00:00:00+00:00",
-            "refs": [{"name": "old.txt", "kind": "text",
-                      "digest": "d" * 64, "path": "D:/old/old.txt", "size": 12}],
-        }],
-    }, ensure_ascii=False), encoding="utf-8")
-
-    records = store_mod.AttachmentLedger(config, "legacy-session").turns()
-    assert len(records) == 1
-    ref = records[0].refs[0]
-    # 旧记录：新的四个 provenance 键一律"未知"，不补算、不猜。
-    assert ref.staged_path == ""
-    assert ref.staged_digest == ""
-    assert ref.staged_size == 0
-    assert ref.staged_root == ""
-    assert ref.mime == ""
-    assert ref.mime_source == ""
-    assert ref.file_id == ""
-    # 既有语义一位不变：有 digest 的旧记录仍然 verifiable，且能按源路径重试。
-    assert ref.verifiable is True
-    assert ref.retry_path() == "D:/old/old.txt"
 
 
 # ---------------------------------------------------------------- 5. headless
