@@ -13,7 +13,7 @@ from pet.assistant.harness_session import session_token
 from pet.assistant.task_log import TaskLogDrawer, _TaskRow, format_total_duration
 from pet.harness_client import SessionIdentity
 from tests.assistant_qt_support import wait_for_qt
-from tests.test_assistant_harness_sessions import _config, _release, app, write_script
+from tests.test_assistant_harness_sessions import _config, app, write_script
 from tests.test_assistant_panel import _FakeService, _pump_deferred
 
 SID = 'session:records'
@@ -281,18 +281,6 @@ def test_result_slots_and_overflow_cannot_claim_no_tools(tmp_path, monkeypatch):
 # 子任务坞：列表读取是后台的（帧里零 RPC；一次在飞；迟到按代次作废）
 # ---------------------------------------------------------------------------
 
-def _task_lane():
-    """一块假面板 + 一条真接线 + 一条 `task.spawn` 的父回合帧（与产品同一条路径）。"""
-    from tests.test_assistant_task_tree import _Turn, _fake_panel, _lane, _spawn
-
-    panel, _body, _layout = _fake_panel()
-    panel.config = {}                 # `close()` 要读这条设置（关窗是否保留在途回合）
-    lane = _lane(panel)
-    lane.turn = _Turn('turn:t1', 'id1')
-    view = SimpleNamespace(tools=(_spawn(),), turn_id='turn:t1', is_terminal=False)
-    return panel, lane, view
-
-
 class _GatedTaskClient:
     """`task.list` 的替身：先卡在闸门上（模拟一次慢 IPC），记下是谁、问了几次。"""
 
@@ -316,109 +304,6 @@ class _GatedTaskClient:
             self.done.set()
 
 
-def test_task_list_read_keeps_the_gui_heartbeat_and_never_stacks_requests():
-    """IPC 卡住时：帧立刻返回、心跳照跳；同一时刻只有一条读取在飞（连点不堆请求）。
-
-    修前 `_sync_task_tree` 在 GUI 线程里同步 `list_tasks`：一次慢 IPC 就把整个界面按在
-    那里，而每一次重画又是一次新的 RPC。
-    """
-    from pet.assistant import harness_lane
-    from tests.test_assistant_task_tree import _detached_info
-
-    client = _GatedTaskClient([_detached_info()])
-    panel, lane, view = _task_lane()
-    lane.assistant = lambda: SimpleNamespace(client=lambda: client)
-    try:
-        started = time.monotonic()
-        lane._sync_task_tree(view)
-        elapsed = time.monotonic() - started
-        assert elapsed < 0.5, f'帧被 IPC 按住了：{elapsed:.3f}s'
-        assert client.entered.wait(10), '后台读取根本没有派出去'
-        assert client.calls[0][0] != get_ident(), 'RPC 跑在 GUI 线程上'
-        assert lane._task_read_busy, '一次读取在飞时状态没记下来'
-
-        heartbeat = Event()
-        QTimer.singleShot(0, panel, heartbeat.set)
-        assert wait_for_qt(heartbeat.is_set, 10), 'IPC 卡住期间 GUI 心跳没有跳'
-        for _ in range(6):
-            lane._sync_task_tree(view)
-        assert len(client.calls) == 1, f'在飞期间又派了请求：{client.calls}'
-
-        client.gate.set()
-        assert wait_for_qt(lambda: not lane._task_read_busy, 10)
-        assert {row.task_id for row in lane._task_rows.values()} == {'task:7-0001'}
-        assert harness_lane.TASK_LIST_MAX_TURNS >= 1
-        # 结果是按回合并进来的：同一次读取里那条 detached 事实已经上屏。
-        assert all(row.detached for row in lane._task_rows.values())
-    finally:
-        client.gate.set()
-
-
-def test_task_list_reads_are_not_a_fixed_poll_and_a_finished_turn_stops_asking():
-    """没有新事实、也没有在跑的行：帧再多也不再问（不是定时轮询）。"""
-    from tests.test_assistant_task_tree import _detached_info
-
-    client = _GatedTaskClient([_detached_info(
-        phase='settled', result={'status': 'committed', 'resultRevision': 3})])
-    client.gate.set()
-    panel, lane, view = _task_lane()
-    lane.assistant = lambda: SimpleNamespace(client=lambda: client)
-    try:
-        lane._sync_task_tree(view)
-        assert wait_for_qt(lambda: 'turn:t1' in lane._task_lists, 10)
-        first = len(client.calls)
-        assert first >= 1
-        for _ in range(8):
-            lane._sync_task_tree(view)
-        assert wait_for_qt(lambda: not lane._task_read_busy, 10)
-        assert len(client.calls) == first, f'空闲帧还在问列表：{client.calls}'
-        assert {row.status for row in lane._task_rows.values()} == {'committed'}
-    finally:
-        client.gate.set()
-
-
-def test_a_task_list_result_from_before_a_session_switch_is_dropped():
-    """切会话之前派出去的读取：答案回来时按代次丢掉，一条也不许写进新会话的坞。"""
-    from tests.test_assistant_task_tree import _detached_info
-
-    client = _GatedTaskClient([_detached_info()])
-    panel, lane, view = _task_lane()
-    lane.assistant = lambda: SimpleNamespace(client=lambda: client)
-    try:
-        lane._sync_task_tree(SimpleNamespace(
-            tools=view.tools, turn_id='turn:t1', session_id='session:a', is_terminal=False))
-        assert client.entered.wait(10)
-
-        # 切到另一条会话（同一面板）：在飞的那一次作废，新的那一帧按新会话记。
-        lane._sync_task_tree(SimpleNamespace(
-            tools=(), turn_id='turn:t2', session_id='session:b', is_terminal=False))
-        assert lane._task_read_epoch >= 1
-        client.gate.set()
-        assert wait_for_qt(lambda: not lane._task_read_busy, 10)
-        assert 'turn:t1' not in lane._task_lists, '旧会话的答案被写进了新会话的坞'
-    finally:
-        client.gate.set()
-
-
-def test_closing_the_lane_drops_a_task_list_read_still_in_flight():
-    """关窗：worker 还在跑也不等它；答案回来一条都不写（代次作废）。"""
-    from tests.test_assistant_task_tree import _detached_info
-
-    client = _GatedTaskClient([_detached_info()])
-    panel, lane, view = _task_lane()
-    lane.assistant = lambda: SimpleNamespace(client=lambda: client)
-    try:
-        lane._sync_task_tree(view)
-        assert client.entered.wait(10)
-        lane.turn = None
-        lane.close()
-        client.gate.set()
-        assert wait_for_qt(lambda: not lane._task_read_busy, 10)
-        assert lane._task_lists == {}, '关窗之后迟到的答案还写进来了'
-    finally:
-        client.gate.set()
-
-
 def _settled_child():
     from tests.test_assistant_task_tree import _detached_info
 
@@ -429,84 +314,3 @@ def _settled_child():
 def _spawn_only_row(lane):
     """这一帧的**工具事实**：一行 task.spawn（与列表答案无关，任何连接都能重建它）。"""
     return {row.task_id: row.status for row in lane._task_rows.values()}
-
-
-def test_a_landed_list_answer_from_the_previous_connection_is_dropped_on_reconnect():
-    """旧连接的列表答案**已落地**、又有一条在飞之后换连线：旧快照不渲染，迟到也不写。
-
-    修前 `_invalidate_task_reads()` 只换代次，`_task_lists/_task_canonical/_task_rows` 还在，
-    下一帧仍把旧引擎的 committed 画进新连接的任务坞。
-    """
-    from tests.test_assistant_task_tree import _spawn
-
-    old = _GatedTaskClient([_settled_child()])
-    old.gate.set()
-    new = _GatedTaskClient([])
-    new.gate.set()
-    panel, lane, view = _task_lane()
-    # 与生产同形：连线就位之后 `assistant()` 回答的是**新**那一份。
-    lane.assistant = lambda: lane._assistant or SimpleNamespace(client=lambda: old)
-    other = _spawn('task:7-0002', operation='op-spawn-2')
-    try:
-        lane._sync_task_tree(view)
-        assert wait_for_qt(lambda: 'turn:t1' in lane._task_lists, 10)
-        assert _spawn_only_row(lane) == {'task:7-0001': 'committed'}, '前置：旧答案已落地'
-
-        # 这一帧带来一条新事实（父回合末尾又派了一个 child），于是又派了一次读取；
-        # 把它卡在闸门上：换连线的那一刻它还在飞。
-        old.gate.clear()
-        view2 = SimpleNamespace(tools=view.tools + (other,), turn_id='turn:t1',
-                                is_terminal=False)
-        lane._sync_task_tree(view2)
-        assert wait_for_qt(lambda: len(old.calls) == 2, 10), old.calls
-
-        panel.state_text = lambda: ''
-        lane._connection_ready(
-            SimpleNamespace(assistant=SimpleNamespace(client=lambda: new), notice=None))
-
-        # 立即重画：行只从这一帧的工具事实重建，旧列表的 committed 不许留下。
-        assert _spawn_only_row(lane) == {'task:7-0001': 'spawned',
-                                         'task:7-0002': 'spawned'}, lane._task_rows
-        assert lane._task_tree is not None and lane._task_tree.rows(), '重画把坞丢了'
-        assert lane._task_lists == {} and lane._task_canonical == {}, lane._task_lists
-        # 出生身份是从**这一帧的 spawn 事实**重建的，不是从旧快照继承的。
-        assert lane._child_parents.get('task:7-0001') == ('id1', 'turn:t1'), lane._child_parents
-
-        # 旧 worker 迟到：它手里那一份 committed 一条也不许写回来。
-        old.gate.set()
-        wait_for_qt(lambda: bool(lane._task_lists), 0.3)   # 给迟到投递一次落地的机会
-        assert lane._task_lists == {}, '旧连接的答案写回来了'
-        assert _spawn_only_row(lane) == {'task:7-0001': 'spawned',
-                                         'task:7-0002': 'spawned'}, lane._task_rows
-
-        # 新连接真的被问了一次，而且它的空答案是新的权威（旧 committed 不再参与）。
-        lane._sync_task_tree(view)
-        assert new.entered.wait(10), '换连线之后没有再读一次'
-        assert wait_for_qt(lambda: 'turn:t1' in lane._task_lists, 10)
-        assert lane._task_lists['turn:t1'].rows == (), lane._task_lists['turn:t1'].rows
-    finally:
-        old.gate.set()
-        new.gate.set()
-
-
-def test_a_landed_list_answer_from_the_previous_engine_is_dropped_on_engine_apply():
-    """换引擎与换连线同一条纪律：旧引擎**已经落地**的列表答案不许留到新引擎里。"""
-    old = _GatedTaskClient([_settled_child()])
-    old.gate.set()
-    panel, lane, view = _task_lane()
-    lane.assistant = lambda: lane._assistant or SimpleNamespace(client=lambda: old)
-    lane._assistant = SimpleNamespace(client=lambda: old, close=lambda: None)
-    lane.engine_needs_restart = lambda: True
-    panel._busy = False
-    try:
-        lane._sync_task_tree(view)
-        assert wait_for_qt(lambda: 'turn:t1' in lane._task_lists, 10)
-        assert _spawn_only_row(lane) == {'task:7-0001': 'committed'}, '前置：旧答案已落地'
-
-        assert lane.apply_engine_now() is True
-        assert _spawn_only_row(lane) == {'task:7-0001': 'spawned'}, lane._task_rows
-        assert lane._task_lists == {} and lane._task_canonical == {}, lane._task_lists
-        # 出生身份是从**这一帧的 spawn 事实**重建的，不是从旧快照继承的。
-        assert lane._child_parents.get('task:7-0001') == ('id1', 'turn:t1'), lane._child_parents
-    finally:
-        old.gate.set()

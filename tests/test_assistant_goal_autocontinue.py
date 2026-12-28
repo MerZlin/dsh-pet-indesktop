@@ -7,7 +7,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton
 
 from pet.assistant import goal_page, harness_session
-from tests.test_assistant_harness_sessions import _FakeService, _config, _pump, _release
+from tests.test_assistant_harness_sessions import _FakeService, _config, _pump
 from tests.test_harness_client_support import harness_binary, isolated, write_script
 
 pytestmark = pytest.mark.skipif(harness_binary() is None, reason="pet-harness is not built")

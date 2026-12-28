@@ -45,17 +45,6 @@ def test_the_chip_and_the_settings_page_use_one_table():
     assert mode_chip.MODE_LABELS == session_mod.EXEC_TIER_LABELS
 
 
-def test_chip_says_the_same_word_as_the_settings_page():
-    chip = mode_chip.ModeChip()
-    try:
-        for tier in session_mod.EXEC_TIERS:
-            chip.set_mode(tier)
-            assert chip.text().startswith(session_mod.EXEC_TIER_LABELS[tier]), (
-                tier, chip.text(), session_mod.EXEC_TIER_LABELS[tier])
-    finally:
-        chip.deleteLater()
-
-
 def test_no_word_is_used_by_two_different_axes():
     """四个轴里任意两个词不相等（尤其「逐条确认」不许同时是执行档与写授权）。"""
     exec_words = set(session_mod.EXEC_TIER_LABELS.values())

@@ -31,7 +31,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import harness_sessions as sessions_mod  # noqa: E402
 from pet.assistant import problem_notice  # noqa: E402
@@ -146,31 +145,6 @@ def _spy_new_assistants(monkeypatch) -> list:
 
     monkeypatch.setattr(session_mod, "HarnessAssistant", _NewAssistant)
     return created
-
-
-def _close_with_keep(panel, kept) -> str:
-    """走一次**真的**关窗保留：`lane.close()` → `_detach_and_keep` → `keep()`。
-
-    返回那条会话的线上 id（登记键就是它）。
-    """
-    lane = lane_mod.lane_for(panel)
-    assert lane is not None, "引擎开着却没有 Harness 接线"
-    lane._assistant = kept
-    lane.turn = _KeptTurn()
-    assert lane.keep_running_on_close() is True, "这条用例的前提是用户开了「关窗继续跑」"
-    lane_mod.close_lane(panel)             # 面板侧的那一次收口（挂墓碑 + lane.close()）
-    session_id = session_mod.session_token(panel._current_session_id())
-    assert session_id in sessions_mod.kept_ids(), "关窗保留没有把连接登记进 _KEPT"
-    return session_id
-
-
-def _drop(panel) -> None:
-    try:
-        lane_mod.close_lane(panel)
-    except Exception:  # noqa: BLE001 - 面板可能已经被释放
-        pass
-    panel.deleteLater()
-    _pump_deferred()
 
 
 def _session(tmp_path):

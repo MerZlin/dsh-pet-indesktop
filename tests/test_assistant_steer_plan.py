@@ -40,7 +40,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pet.assistant import problem_notice  # noqa: E402
 
-from tests.test_assistant_harness_attachments import _release, _send, _terminal_view  # noqa: E402
+from tests.test_assistant_harness_attachments import _send, _terminal_view  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 

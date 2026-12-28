@@ -81,9 +81,7 @@ CHAT_ONLY_TARGETS = (
     "pet.assistant.turn",
     "pet.assistant.usage",
     "pet.assistant.work_record",
-    # Harness 接线层与会话导航索引（`harness_lane` 仍被 `mode_chip`/`goal_criteria`/
-    # `harness_records` 懒加载引用），冻结包里靠这里进模块图。
-    "pet.assistant.harness_lane",
+    # Harness 会话导航索引：冻结包里靠这里进模块图（`harness_lane` 已随旧面板死栈退役）。
     "pet.assistant.harness_sessions",
     # ``pet/chat/__init__.py`` 的 PEP 562 表（``from pet.chat import ChatService``
     # 走 ``__getattr__`` ⇒ ``import_module(".service")``）。两者通常也被别处的静态

@@ -4,7 +4,6 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLineEdit, QScrollArea
 
-from tests.test_assistant_decision_priority import _show_approval
 from tests.test_assistant_goal_conversation import Owner, _wait_for_update, attest_identity_source
 from tests.test_assistant_goal_waiting_review import WaitingReviewConnection
 from tests.test_assistant_panel import _pump_deferred, _send, app

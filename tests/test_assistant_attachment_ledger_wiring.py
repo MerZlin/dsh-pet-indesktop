@@ -22,9 +22,8 @@ import time
 import pytest
 
 from pet.assistant import harness_attachments as stage_mod
-from pet.assistant import harness_lane as lane_mod
 
-from tests.test_assistant_harness_attachments import TEXT, _problems, _release, _send
+from tests.test_assistant_harness_attachments import TEXT, _problems, _send
 
 
 def _attachment(tmp_path):

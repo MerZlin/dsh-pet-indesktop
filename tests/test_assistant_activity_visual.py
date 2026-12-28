@@ -65,16 +65,6 @@ def _identity():
                            session_id="session:s", branch_id="branch:main")
 
 
-def _lane(panel, client=None):
-    from pet.assistant import harness_lane as lane_mod
-
-    lane = lane_mod.HarnessLane(panel)
-    identity = _identity()
-    lane.assistant = (lambda: None) if client is None else (
-        lambda: SimpleNamespace(client=lambda: client, identity=lambda _s: identity))
-    return lane
-
-
 def _subtask_rows(lane, panel, count=2):
     """用真实 lane 的 `_sync_task_tree` 把 child 挂进坞（与产品同一条路径）。"""
     turn_id = "turn:visual"
@@ -90,13 +80,6 @@ def _subtask_rows(lane, panel, count=2):
     lane._sync_task_tree(SimpleNamespace(tools=tools, turn_id=turn_id))
     lane.turn = None
     return lane._task_tree
-
-
-def _background_rows(panel):
-    lane = _lane(panel, _FakeClient(services=[_service_wire()]))
-    lane.refresh_background_services()
-    assert _pump_until(lambda: lane._background_panel is not None, 5), "没有后台服务一栏"
-    return lane, lane._background_panel
 
 
 def _visible_text(root):

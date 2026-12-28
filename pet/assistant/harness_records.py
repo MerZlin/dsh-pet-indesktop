@@ -342,22 +342,3 @@ def observe_schedule_receipts(drawer, config):
     service.receipt_status_changed.connect(timer.start, Qt.ConnectionType.QueuedConnection)
     drawer._schedule_receipts_timer = timer
     drawer._schedule_receipts_source = service
-
-
-def provider_for(panel):
-    """Snapshot GUI-owned state on the GUI thread; worker receives no widget."""
-    from .harness_lane import lane_for
-
-    # 每次读之前对一次"回执源是不是当前那个调度器"（幂等，见上）：读路径是唯一真源，
-    # 页上能不能自动冒出新回执只是它的接线。
-    observe_schedule_receipts(getattr(panel, "task_log_drawer", None),
-                              getattr(panel, "config", None))
-    lane = lane_for(panel)
-    current = lane._selected_session_id() if lane is not None else panel._current_session_id()
-    acquire = lane.connection_ticket(current) if lane is not None else None
-
-    def load(focus, previous, cancel, watch):
-        assistant = acquire(cancel) if acquire is not None and previous is None else None
-        return read(assistant, current, focus, previous, cancel, watch)
-
-    return load

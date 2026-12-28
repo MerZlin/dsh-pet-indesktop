@@ -135,15 +135,6 @@ def _config(tmp_path):
     return config
 
 
-def _lane(panel, tmp_path, *, failure=""):
-    from pet.assistant import harness_lane as lane_mod
-
-    lane = lane_mod.lane_for(panel)
-    assert lane is not None
-    lane._assistant = _FakeAssistant(str(tmp_path / "workspace"), failure=failure)
-    return lane
-
-
 # ---------------------------------------------------------------- ① 判定
 
 

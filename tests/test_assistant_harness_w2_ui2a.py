@@ -31,7 +31,6 @@ from PySide6.QtWidgets import QApplication, QToolButton  # noqa: E402
 
 from pet.assistant import cards as cards_mod  # noqa: E402
 from pet.assistant import harness_context as context_mod  # noqa: E402
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_projection as projection_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import jobs as jobs_mod  # noqa: E402
@@ -201,45 +200,6 @@ def test_the_six_image_transport_states_are_distinct():
         assert "视觉路由" in texts[state]
 
 
-def test_the_lane_does_not_claim_sent_when_the_declaration_is_false():
-    """面板这条链：明确声明不支持时，通知里一个"已"都不许有。"""
-    provider = _Provider(same=False, vision_model="qwen-vl-max",
-                         vision_base_url="https://dashscope.aliyuncs.com/v1",
-                         vision_api_key="sk-vision")
-    panel = _NoticePanel(_Config(provider))
-    lane = lane_mod.HarnessLane(panel)
-    context = context_mod.HarnessContext(
-        structured={"attachmentImages": [
-            {"kind": "image", "path": "a.png", "bytes": 4, "sha256": "sha256:" + "a" * 64},
-        ]})
-    lane._report_image_transport(context, assistant=None)
-    assert panel.notices, "图片这一轮必须当面说一句"
-    first = panel.notices[0]
-    assert "已" not in first
-    assert "没有" in first
-
-
-def test_the_lane_says_planned_first_and_actual_after_submit():
-    """两段式：提交前只说计划，提交结果回来才改口（H0-F04 的"通知在提交之前"）。"""
-    provider = _Provider(same=True)
-    panel = _NoticePanel(_Config(provider))
-    lane = lane_mod.HarnessLane(panel)
-    context = context_mod.HarnessContext(
-        structured={"attachmentImages": [
-            {"kind": "image", "path": "a.png", "bytes": 4, "sha256": "sha256:" + "a" * 64},
-        ]})
-    lane._report_image_transport(context, assistant=None)
-    assert len(panel.notices) == 1
-    assert "计划" in panel.notices[0]
-    assert "已" not in panel.notices[0]
-
-    lane._note_image_outcome(submitted=True)
-    assert "已随本次请求提交" in panel.notices[-1]
-
-    lane._note_image_outcome(submitted=False)
-    assert "没有" in panel.notices[-1] and "提交成功" in panel.notices[-1]
-
-
 # ================================================================ F05
 def test_a_completed_turn_offers_no_failure_recovery_card():
     """成功回合不出失败恢复卡，`can_continue` 也不许对所有终态都成立。"""
@@ -353,12 +313,6 @@ def test_a_terminal_wait_timeout_is_its_own_fault_kind():
     assert faults[0].kind != session_mod.FAULT_TRANSPORT
 
 
-def _release(panel) -> None:
-    lane_mod.close_lane(panel)
-    panel.deleteLater()
-    _pump_deferred()
-
-
 # ================================================================ F11
 class _ApprovalTurn:
     """只够 `HarnessLane.answer` 用的回合替身：`approve` 直接抛。"""
@@ -376,63 +330,6 @@ class _ApprovalTurn:
 
     def pending_approvals(self):
         return ()
-
-
-def test_an_expired_approval_is_not_shown_as_allowed():
-    """审批回执是"过期"时，卡上不许出现"已允许"。"""
-    from pet.harness_client import HarnessRpcError
-    from pet.harness_client.errors import RpcCode
-
-    panel = type("_P", (), {})()
-    panel._set_state = lambda *a, **k: None
-    # 真面板一定有这一格：`answer_detail` 的「这一轮已结束后还去撤」分支要读它
-    # （L2 撤销批次加的）。假面板缺它就会在审批回执路径上抛 AttributeError。
-    panel._undo_job = None
-    lane = lane_mod.HarnessLane(panel)
-    lane.turn = _ApprovalTurn(HarnessRpcError(int(RpcCode.APPROVAL_EXPIRED),
-                                             "approval_expired", "gone"))
-    verdict = lane.answer_detail("request:r1", "allow")
-    assert verdict.state == session_mod.APPROVAL_ACK_EXPIRED
-    assert "已允许" not in verdict.note("allow")
-
-
-def test_a_unknown_receipt_says_unconfirmed():
-    """回执认不出来（断链/超时/未知码）→ "未确认是否受理"，不说已允许也不说过期。"""
-    from pet.harness_client import HarnessTimeout
-
-    panel = type("_P", (), {})()
-    panel._set_state = lambda *a, **k: None
-    # 真面板一定有这一格：`answer_detail` 的「这一轮已结束后还去撤」分支要读它
-    # （L2 撤销批次加的）。假面板缺它就会在审批回执路径上抛 AttributeError。
-    panel._undo_job = None
-    lane = lane_mod.HarnessLane(panel)
-
-    lane.turn = _ApprovalTurn(HarnessTimeout("no answer"))
-    disconnected = lane.answer_detail("request:r1", "deny")
-    assert disconnected.state == session_mod.APPROVAL_ACK_DISCONNECTED
-    assert "未确认" in disconnected.note("deny")
-
-    lane.turn = _ApprovalTurn(RuntimeError("???"))
-    unknown = lane.answer_detail("request:r1", "deny")
-    assert unknown.state == session_mod.APPROVAL_ACK_UNCONFIRMED
-    assert "未确认" in unknown.note("deny")
-
-
-def test_an_identity_mismatch_is_its_own_branch():
-    """身份不匹配（`-32042 not_attached`）与过期、断链各说各的。"""
-    from pet.harness_client import HarnessRpcError
-    from pet.harness_client.errors import RpcCode
-
-    panel = type("_P", (), {})()
-    panel._set_state = lambda *a, **k: None
-    # 真面板一定有这一格：`answer_detail` 的「这一轮已结束后还去撤」分支要读它
-    # （L2 撤销批次加的）。假面板缺它就会在审批回执路径上抛 AttributeError。
-    panel._undo_job = None
-    lane = lane_mod.HarnessLane(panel)
-    lane.turn = _ApprovalTurn(HarnessRpcError(int(RpcCode.NOT_ATTACHED),
-                                             "not_attached", "wrong identity"))
-    verdict = lane.answer_detail("request:r1", "allow")
-    assert verdict.state == session_mod.APPROVAL_ACK_IDENTITY
 
 
 def test_continuation_quotes_the_real_pending_items():
@@ -463,42 +360,6 @@ class _RecordingBubble:
         key = (str(getattr(cell, "turn_id", "") or ""),
                str(getattr(cell, "operation_id", "") or ""))
         self.cards[key] = cell
-
-
-def test_tool_rows_are_identified_by_operation_not_by_text():
-    """同一工具同目标的不同 operation 不许合并；同一次调用的推进只有一张卡。"""
-    view = view_of(
-        tool_call(1, "operation:o1", name="fs.read", target="/tmp/a.txt"),
-        tool_call(2, "operation:o2", name="fs.read", target="/tmp/a.txt"),
-        transition(3, "operation:o1", "committed", from_state="started"),
-        tool_result(4, "operation:o1", "succeeded", summary="read ok"),
-    )
-    assert len(view.tools) == 2, "两次真调用必须是两行"
-    panel = type("_P", (), {})()
-    panel._undo_job = None   # 真面板有这一格（`answer_detail` 的收口分支读它）
-    # 真面板有这一格（`harness_session_id()` = `session_token(_current_session_id())`）。
-    # 这里的帧身份是 `view_of` 造出来的那一套（`session:s1`，已是 namespaced token），
-    # 所以面板这一格必须回同一个值——否则替身缺会话身份，迟到帧守卫会（正确地）把
-    # 这一帧当别人家的丢掉，用例就变成"什么都没测到"。
-    panel._current_session_id = lambda: IDENTITY_OBJ.session_id
-    # 守卫的第二维（分支）读的是撤回登记表，入口是 `panel.config`：替身给一份空配置，
-    # 于是"没有撤回记录 ⇒ 默认分支"这条真判据照常跑，而不是靠 AttributeError 被吞。
-    panel.config = {}
-    bubble = _RecordingBubble()
-    panel._active_bubble = lambda: bubble
-    panel._scroll_to_bottom = lambda **k: None
-    panel._note_turn_job = lambda text: None
-    panel._sync_empty_state = lambda: None
-    panel._sync_header_title = lambda: None
-    # 生产链路在同步活动行时也会把当前动作写进状态行（`_sync_activity` → `_set_state`）；
-    # 这个替身只关心卡片身份，所以给一个吸收调用，不等于那条路径不跑。
-    panel._set_state = lambda *a, **k: None
-    lane = lane_mod.HarnessLane(panel)
-    lane._sync_approval_card = lambda view: None
-    lane.on_view(view)
-    assert bubble.steps == [], "生产链路上不许再走字符串去重（F09 身份化要上屏）"
-    assert ("turn:t1", "operation:o1") in bubble.cards
-    assert ("turn:t1", "operation:o2") in bubble.cards
 
 
 def test_the_real_bubble_accepts_the_production_tool_row_call():
@@ -544,35 +405,6 @@ def test_tool_rows_carry_a_scoped_output_reference_and_exit_code():
     assert card["output_ref"]["digest"] == "sha256:" + "b" * 64
     # 默认摘要：卡上先给 short 版本，正文不复制一份结果进新事实库。
     assert "退出码：124" in card["detail"]
-
-
-def test_the_expanded_detail_reads_more_pages_through_the_scoped_reference():
-    """展开详情走 `blob.read`（受作用域保护）分页读，而不是 UI 自己复制正文。"""
-    view = view_of(
-        tool_call(1, "operation:o1", name="exec.run", target="/tmp/run.sh"),
-        tool_result(2, "operation:o1", "succeeded", outputRef=_blob_ref()),
-    )
-    row = view.tools[0]
-    seen = []
-
-    def read(digest, *, offset=0, max_bytes=0):
-        seen.append((digest, offset, max_bytes))
-        assert digest == "sha256:" + "b" * 64
-        return f"page@{offset}"
-
-    # 一次点击读"pages 页那么多字节"（`maxBytes` 就是 `blob.read` 的页大小）。
-    text = lane_mod.tool_output_preview(row, reader=read, page_bytes=4, pages=2)
-    assert seen == [("sha256:" + "b" * 64, 0, 8)]
-    assert "page@0" in text
-    # 分页入口只有一份实现：投影里的 `read_output_pages` 会推游标，界面据此往后读。
-    again, next_offset = projection_mod.read_output_pages(
-        row, read, offset=8, page_bytes=4, pages=2)
-    assert seen[-1] == ("sha256:" + "b" * 64, 8, 8)
-    assert "page@8" in again and next_offset == 16
-    # 没有引用的行不给读取入口（不许凭摘要去猜别的内容）。
-    bare = view_of(tool_call(3, "operation:o2", name="fs.read"))
-    assert lane_mod.tool_output_preview(bare.tools[0], reader=read) == ""
-    assert projection_mod.read_output_pages(bare.tools[0], read) == ("", 0)
 
 
 def test_the_detail_button_pages_the_real_output_on_click():

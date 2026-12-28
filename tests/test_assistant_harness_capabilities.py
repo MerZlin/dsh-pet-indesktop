@@ -26,7 +26,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from pet.assistant import harness_attachments as stage_mod  # noqa: E402
 from pet.assistant import harness_context as context_mod  # noqa: E402
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_projection as projection_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import terminal_report as report_mod  # noqa: E402
@@ -220,29 +219,6 @@ def test_an_image_with_no_workspace_copy_is_still_reported_as_unmapped():
         _Config(), session=None, user_text="看图", attachment=_Attachment())
     assert any(item.get("kind") == context_mod.UNMAPPED_IMAGE for item in context.unmapped)
     assert "attachments" not in context_mod.payload_for(context)
-
-
-def test_the_notice_says_whether_the_image_actually_went():
-    """H0-F04：窄签名只说**计划**；"发出了"必须由提交结果那一档来说。"""
-    planned = lane_mod.image_transport_notice(2, True)
-    unsent = lane_mod.image_transport_notice(2, False)
-    # 提交之前不许说"已发送"（修前这里断言的正是那句假话）。
-    assert "已按你的设置作为图片随请求发送" not in planned
-    assert "计划" in planned
-    from pet.assistant import image_degrade as degrade_mod
-
-    planned_degraded = lane_mod.image_transport_notice(
-        2, True, degraded=degrade_mod.DEGRADE_UNAVAILABLE, engine_note="本机没有 OCR 模型")
-    assert planned_degraded == planned
-    assert "没有作为图片送出" not in planned_degraded
-    assert "OCR" not in planned_degraded
-    sent = lane_mod.image_transport_notice(2, True, submitted=True)
-    assert "已随本次请求提交" in sent
-    assert sent != planned
-    assert "没有" in unsent and "未发送" in unsent
-    # 未发送那句必须给出可操作的下一步，而不是让用户以为模型看过。
-    assert "视觉路由" in unsent and "使用聊天模型看图" in unsent
-    assert sent != unsent
 
 
 # ---------------------------------------------------------------- 3. 超窗终态

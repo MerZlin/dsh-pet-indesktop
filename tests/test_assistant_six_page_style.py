@@ -207,39 +207,6 @@ def test_the_mode_chip_styles_the_wide_and_custom_variants():
         f"宽档没有用语义色 WARN_TEXT（{theme.WARN_TEXT}）：{wide}")
 
 
-def test_the_mode_chip_text_sits_inside_a_28px_chip():
-    """chip 里的字必须真的落在 chip 里、并且竖直居中（H0-W60 §2.3 的那条实测缺陷）。
-
-    这一条与样式是同一件事：给 chip 描边之后，"字贴在左上角"从"不显眼"变成"一眼能看出"。
-    """
-    from PySide6.QtCore import QPoint
-
-    from pet.assistant.mode_chip import ModeChip
-
-    chip = ModeChip()
-    try:
-        chip.set_mode("workspace")
-        chip.resize(chip.sizeHint())
-        chip.show()
-        app.processEvents()
-        label = chip.label
-        assert label.width() > 0 and label.height() > 0, label.geometry()
-        origin = label.mapTo(chip, QPoint(0, 0))
-        assert origin.x() >= 0 and origin.y() >= 0, (
-            f"字跑到 chip 外面去了：{origin} / {chip.rect()}")
-        assert origin.x() + label.width() <= chip.width(), (
-            f"字右侧溢出 chip：{origin.x() + label.width()} > {chip.width()}")
-        assert origin.y() + label.height() <= chip.height(), (
-            f"字下方溢出 chip：{origin.y() + label.height()} > {chip.height()}")
-        # 竖直居中：上下留白相差不超过 2px（不居中就是原来那条 (0,0) 的缺陷）。
-        top = origin.y()
-        bottom = chip.height() - (origin.y() + label.height())
-        assert abs(top - bottom) <= 2, (
-            f"字没有竖直居中：上 {top}px / 下 {bottom}px（chip 高 {chip.height()}）")
-    finally:
-        chip.deleteLater()
-
-
 # ---------------------------------------------------------------------------
 # 2. 真的落到控件上（defect ①的另一半：窗口继承不到面板样式表）
 # ---------------------------------------------------------------------------
@@ -406,54 +373,3 @@ class _StatusHost(_QuietHost):
 
     def _flash_attachment_notice(self, message: str) -> None:
         self.flashed.append(str(message))
-
-
-def _mode_host(tmp_path, kind, **extra):
-    from pet.assistant.mode_chip import ModeChipMixin
-
-    cfg = Config(base=tmp_path / kind.__name__)
-    cfg.set("assistant_harness_engine", "pipe")
-    for key, value in extra.items():
-        cfg.set(key, value)
-    cfg.save()  # 持久化 extra keys，保持 Harness pipe 语义
-    return cfg, type(f"Host_{kind.__name__}", (ModeChipMixin, kind), {})(cfg)
-
-
-def test_clicking_the_current_mode_says_already_that_tier_instead_of_nothing(tmp_path):
-    """点回同一档：不写盘（既有口径），但**必须说话**——静默等于控件坏了。"""
-    for kind in (_QuietHost, _LoudHost, _StatusHost):
-        cfg, host = _mode_host(tmp_path, kind)
-        try:
-            before = (cfg.get("assistant_harness_exec_tier"),
-                      cfg.get("assistant_harness_approval"))
-            assert host.choose_mode("workspace") is False, "同一档不该被算成一次修改"
-            assert (cfg.get("assistant_harness_exec_tier"),
-                    cfg.get("assistant_harness_approval")) == before, "同一档不许写盘"
-            notice = host.mode_notice()
-            assert "已经是这一档" in notice, f"点回同一档什么都没说：{notice!r}"
-            # 这一档的标签从 `mode_chip.MODE_LABELS` 取，不写死中文字面量：那一栏
-            # 2026-11 已经改过一次名（「工作区协作」→「逐条确认」），写死的断言把一次
-            # 正常的改名报成了产品缺陷。
-            assert mode_chip.MODE_LABELS["workspace"] in notice, notice
-            if isinstance(host, _StatusHost):
-                assert host.states and host.states[-1] == notice, (
-                    f"回执没走状态行：{host.states}")
-            elif isinstance(host, _LoudHost):
-                assert host.flashed and host.flashed[-1] == notice, (
-                    f"提示没有落到屏上那条行：{host.flashed}")
-        finally:
-            host.deleteLater()
-
-
-def test_changing_the_mode_clears_the_already_notice(tmp_path):
-    """真的改了档之后，上一条「已经是这一档」不许还挂着（它已经不成立了）。"""
-    _cfg, host = _mode_host(tmp_path, _QuietHost, assistant_harness_exec_tier="workspace")
-    try:
-        assert host.choose_mode("workspace") is False
-        assert "已经是这一档" in host.mode_notice()
-        host.choose_mode("read-only")
-        assert host.wait_for_mode(5.0), host.mode_notice()
-        assert host.mode_outcome() is True, host.mode_notice()
-        assert host.mode_notice() == "", f"改完档还留着旧提示：{host.mode_notice()!r}"
-    finally:
-        host.deleteLater()

@@ -1085,24 +1085,6 @@ def test_a_rubric_reference_that_is_not_a_digest_is_refused_here():
         goal_criteria.rubric_evidence(JUDGE_REF, "rubric:one")
 
 
-def test_nothing_the_new_criteria_copy_claims_verified_or_complete(tmp_path):
-    from pet.assistant import goal_attest
-
-    store = _store_with_judges(tmp_path)
-    missing = goal_criteria.host_judges(store)
-    texts = [
-        goal_criteria.ARTIFACT_MEANING,
-        goal_criteria.artifact_statement(goal_criteria.artifact_evidence("out/report.md")),
-        goal_criteria.rubric_statement(goal_criteria.rubric_evidence(JUDGE_REF, GOOD_DIGEST)),
-        missing.status(JUDGE_REF).caption(),
-        goal_criteria.host_judges(None).status(JUDGE_REF).caption(),
-        goal_criteria.artifact_scope_text(),
-    ]
-    for text in texts:
-        for claim in goal_attest.FORBIDDEN_CLAIMS:
-            assert claim not in text, f"判据文案不许说「{claim}」：{text!r}"
-
-
 # ---------------------------------------------------------------------------
 # W69-F1：评分规则从零写 —— 文本进来，ref 回去
 #

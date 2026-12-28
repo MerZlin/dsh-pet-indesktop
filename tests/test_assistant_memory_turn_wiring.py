@@ -28,7 +28,7 @@ pytest.importorskip("PySide6")
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import harness_sessions as sessions_mod  # noqa: E402
 from pet.assistant import memory_page as page_mod  # noqa: E402
-from tests.test_assistant_harness_attachments import _DoneView, _release, _send  # noqa: E402
+from tests.test_assistant_harness_attachments import _DoneView, _send  # noqa: E402
 
 #: 进程内那个 QApplication 必须由模块强引用（临时对象会被 GC，控件跟着失效）。
 _APP: list = []

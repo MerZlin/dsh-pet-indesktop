@@ -23,9 +23,7 @@
   "test_assistant_harness_task_resume_e2e.py": [
     "test_a_real_shards_batch_becomes_three_children_with_their_own_share_text",
     "test_a_two_item_batch_reaches_the_real_entry_point",
-    "test_a_batch_that_expands_past_four_is_refused_and_creates_nothing",
-    "test_a_real_settled_child_resumes_on_its_own_session_and_branch",
-    "test_a_child_without_a_role_is_refused_and_translated"
+    "test_a_batch_that_expands_past_four_is_refused_and_creates_nothing"
   ],
   "test_assistant_harness_wiring.py": [
     "test_a_submitted_turn_runs_a_tool_and_completes_only_with_verification",

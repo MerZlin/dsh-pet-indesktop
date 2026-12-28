@@ -38,7 +38,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pet.assistant import attachment_store as ledger_mod  # noqa: E402
 from pet.assistant import harness_attachments as stage_mod  # noqa: E402
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.config import Config  # noqa: E402
 
@@ -236,12 +235,6 @@ def _terminal_view(lane, **fields):
                      turn_id=getattr(lane.turn, "harness_turn_id", ""), **fields)
 
 
-def _release(panel) -> None:
-    lane_mod.close_lane(panel)
-    panel.deleteLater()
-    _pump_deferred()
-
-
 def _send(panel, lane, *, text: str = TEXT):
     """发送这一句（附件已经挂在托盘上），返回这一轮的提交。"""
     panel.set_input_text(text)
@@ -303,16 +296,6 @@ def test_a_concurrent_change_during_the_copy_is_reported_not_silently_kept(tmp_p
     assert result.ok is False, "复制期间源文件变了，就不能说这一轮引用的是它"
     assert any("改动" in problem for problem in result.problems), result.problems
     assert _staged_files(workspace) == [], "失败的那一轮不许留下半份副本"
-
-
-def test_the_artifacts_conclusion_says_what_was_not_checked():
-    text = lane_mod.conclusion_text("2 步已生效", artifacts=True)
-    assert "产物已核对（未做功能检查）" in text
-    assert "2 步已生效" in text
-    for forbidden in ("测试通过", "测试未通过", "全部通过"):
-        assert forbidden not in text
-    # 命令档是另一句话（别人的失败原因不许被我改写）
-    assert lane_mod.conclusion_text("2 步已生效", artifacts=False) == "2 步已生效"
 
 
 # ---------------------------------------------------------------- 5. 目录卫生

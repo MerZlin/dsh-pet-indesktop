@@ -25,38 +25,12 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import jobs as jobs_mod  # noqa: E402
 from pet.assistant import jobs_ui as jobs_ui_mod  # noqa: E402
 from pet.assistant import problem_notice  # noqa: E402
 from pet.assistant import theme  # noqa: E402
 from pet import agent_headless  # noqa: E402
-
-
-# ------------------------------------------------------------------ ⑤a 键表
-def test_the_harness_problem_keys_live_in_the_one_key_table():
-    """两个键在键表里有正式位置，lane 用的**就是**那一份（不是自己的副本）。
-
-    修前 `harness_lane.py` 里两行 `PROBLEM_FAULT = "harness_fault"` /
-    `PROBLEM_APPROVAL = "harness_approval"`：语义没错，位置不对——键表是"谁撤掉
-    自己那一条"的唯一判据，键不住在表里，下一个接线的人只会再写一份字符串。
-    """
-    assert problem_notice.PROBLEM_FAULT, "问题行键表里必须有连接故障这一档"
-    assert problem_notice.PROBLEM_APPROVAL, "问题行键表里必须有审批未确认这一档"
-    assert lane_mod.PROBLEM_FAULT is problem_notice.PROBLEM_FAULT, (
-        "lane 用的不是键表那一份：两处各有一份字符串就会漂")
-    assert lane_mod.PROBLEM_APPROVAL is problem_notice.PROBLEM_APPROVAL
-
-    # 键值互不相同：两条独立事实共用一个键，会让一方撤掉另一方。
-    keys = [value for name, value in vars(problem_notice).items()
-            if name.startswith("PROBLEM_") and isinstance(value, str)]
-    assert len(keys) == len(set(keys)), f"键表里有重复的键：{sorted(keys)}"
-
-    # 文本级钉子：lane 里不许再出现这两个键的**字面量定义**。
-    source = Path(inspect.getsourcefile(lane_mod)).read_text(encoding="utf-8")
-    assert 'PROBLEM_FAULT = "' not in source, "故障键又在 lane 里被重新定义了一遍"
-    assert 'PROBLEM_APPROVAL = "' not in source, "审批键又在 lane 里被重新定义了一遍"
 
 
 # ------------------------------------------------------------------ ⑤b 看图声明
@@ -209,21 +183,3 @@ def test_the_task_strip_does_not_paint_an_unconfirmed_job_as_running(tmp_path):
         "「正在跑 · 1 个任务」把一条没在跑的任务算进去了")
     assert jobs_ui_mod.status_text(after) == "未确认", (
         f"任务记录里它必须叫「未确认」，不是原样的状态字：{jobs_ui_mod.status_text(after)!r}")
-
-
-# ------------------------------------------------------------------ ⑤d 样式
-def test_the_need_confirm_bar_has_its_own_style():
-    """顶部那条带子的三个 objectName 都在样式表里有专属规则。
-
-    修前它们取默认 QFrame 外观：与状态行同一层级，用户看不出"这是一件要你动手的事"。
-    """
-    qss = (Path(theme.__file__).resolve().parent / theme.QSS_NAME).read_text(encoding="utf-8")
-    for name in (lane_mod.NEED_CONFIRM_OBJECT,
-                 lane_mod.NEED_CONFIRM_TEXT_OBJECT,
-                 lane_mod.NEED_CONFIRM_JUMP_OBJECT):
-        assert f"#{name}" in qss, f"样式表里没有 #{name} 的规则"
-    # 三个 objectName 互不相同（同一个名字写两遍等于没写）。
-    names = {lane_mod.NEED_CONFIRM_OBJECT, lane_mod.NEED_CONFIRM_TEXT_OBJECT,
-             lane_mod.NEED_CONFIRM_JUMP_OBJECT}
-    assert len(names) == 3
-

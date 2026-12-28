@@ -4,7 +4,7 @@ from contextlib import contextmanager
 import pytest
 from PySide6.QtCore import QTimer
 
-from pet.assistant import harness_context, harness_digest, harness_lane, harness_session
+from pet.assistant import harness_context, harness_digest, harness_session
 from pet.config import Config
 from tests.test_assistant_harness_wiring import app
 from tests.test_assistant_panel import _FakeService, _pump_deferred

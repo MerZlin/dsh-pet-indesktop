@@ -29,7 +29,7 @@ import pytest  # noqa: E402
 from pet.assistant import attachment_ref as ref_mod  # noqa: E402
 from pet.assistant import attachment_store as store_mod  # noqa: E402
 from pet.assistant import harness_attachments as stage_mod  # noqa: E402
-from tests.test_assistant_harness_attachments import _release, _send, _staged_files, _terminal_view  # noqa: E402
+from tests.test_assistant_harness_attachments import _send, _staged_files, _terminal_view  # noqa: E402
 from tests.test_assistant_panel import _seed_sessions  # noqa: E402
 from tests.test_assistant_rewind_dirs import _make_dir_link, _remove_dir_link  # noqa: E402
 

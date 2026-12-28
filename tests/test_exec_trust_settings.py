@@ -39,8 +39,6 @@ ROW_KEY = "chat_agent_exec_trust_mode"
 CONFIG_FILE = "config.json"
 
 
-from pet.assistant.mode_chip import ModeChipMixin as _ChipMixin
-
 def _cfg(tmp_path) -> Config:
     return Config(base=tmp_path / "cfg")
 
@@ -285,57 +283,6 @@ def test_the_write_tier_vocabulary_is_the_same_everywhere():
     assert trust_module.DEFAULT_WRITE_TRUST == "always"
     for value in (None, "", "confirm", "workspace", "always"):
         assert trust_module.write_trust(value) in trust_module.WRITE_TRUST_MODES
-
-
-# ------------------------ 2026-11-21：最高档 = 完全开放（写授权与执行同一次原子保存写下去）
-class _LegacyHost(_ChipMixin):
-    """只有 `config` 的裸宿主：走 `ENGINE_OFF` 那条 save_local_values 分支。"""
-
-    def __init__(self, config):
-        self.config = config
-        self.notes = []
-
-    def refresh_mode_chip(self):
-        return None
-
-    def _note_mode(self, text):
-        self.notes.append(str(text or ""))
-
-
-def test_the_open_tier_writes_the_write_trust_in_the_same_atomic_save(tmp_path):
-    """选了「完全开放」就**不能**还在写文件时弹确认：两个键走同一次保存。
-
-    改前只写 `chat_agent_tools` / `chat_agent_exec` / `chat_agent_exec_trust_mode`，
-    `chat_agent_write_trust_mode` 留在原值——界面说"读写不逐项问"，写盘仍然弹确认卡。
-    """
-    from pet.config import Config
-
-    config = Config(base=tmp_path)
-    config.set("chat_agent_write_trust_mode", "confirm")
-    config.save()
-    host = _LegacyHost(config)
-    assert host.choose_mode(session_mod.EXEC_TIER_HOST_AUTO, confirmed=True) is True
-    # 读侧（真配置重读，不是内存里的临时变量）
-    reread = Config(base=tmp_path)
-    assert reread.get("chat_agent_exec_trust_mode") == "always"
-    assert reread.get("chat_agent_write_trust_mode") == "always", (
-        "界面说完全开放，写文件却仍然弹确认")
-
-
-def test_a_lower_tier_does_not_touch_the_write_trust_key(tmp_path):
-    """别的档位一个字节都不写：工作区协作不会替用户把写授权改成 always。"""
-    from pet.config import Config
-
-    config = Config(base=tmp_path)
-    config.set("chat_agent_write_trust_mode", "confirm")
-    config.save()
-    host = _LegacyHost(config)
-    # 返回值可能是 False（"已经是这一档"不写盘）——这条只关心**别动写授权**那个键
-    host.choose_mode(session_mod.EXEC_TIER_WORKSPACE, confirmed=True)
-    reread = Config(base=tmp_path)
-    assert reread.get("chat_agent_write_trust_mode") == "confirm", (
-        "非最高档被顺手改成了 always")
-    assert reread.get("chat_agent_exec_trust_mode") == "confirm"
 
 
 def test_the_open_tier_copy_matches_what_the_code_actually_does():

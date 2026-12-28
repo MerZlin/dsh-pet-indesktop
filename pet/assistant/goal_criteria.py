@@ -39,9 +39,8 @@ rubric 那一档有两份**同一个东西**的两种形状，是因为写入面
    的按钮，再在几天后读到一条永远不通过的判据。所以这一档在**建之前**就问宿主：
    [`host_judges`] 读注册表、[`JudgeRegistry.status`] 回答"这一条能不能跑"，不能就具名
    说不可用 + 给出下一步（哪个文件、那条长什么样）。
-3. **产物档的措辞只有一份。** 那句话在 `harness_lane.ARTIFACT_SCOPE_TEXT`（W58 落地的那
-   一档：核对的是这一轮真的写下的字节，**没有**跑任何功能检查）。本模块不另写一句近义话，
-   只在本机读不到那一份时留空（[`artifact_scope_text`]），让调用方少说一句而不是编一句。
+3. **产物档与判据分开看。** 产物判据只核对这一轮写下的字节是否存在/合规，不等同于功能检查；
+   旧 lane 附带的产物范围文案函数已随旧面板死栈移除，本模块只保留仍在使用的判据与状态判定。
 
 本模块零 Qt：判定要能在没有窗口的进程里直接跑真值表。
 """
@@ -73,7 +72,6 @@ __all__ = [
     "RUBRIC_TIER_LABEL",
     "artifact_criterion",
     "artifact_evidence",
-    "artifact_scope_text",
     "artifact_statement",
     "find_store_root",
     "host_judges",
@@ -573,15 +571,3 @@ def _store_root_of(config: Any) -> Path | None:
         return Path(harness_session.harness_root(config))
     except Exception:  # noqa: BLE001 - 读不出来 = 这一屏不知道在哪，不是"没有 store"
         return None
-
-
-def artifact_scope_text() -> str:
-    """产物档收口那一句（**唯一一份**在 `harness_lane.ARTIFACT_SCOPE_TEXT`，W58）。
-
-    读不到那一份就返回空串：少说一句，也不在这里写第二句近义话。
-    """
-    try:
-        from . import harness_lane
-    except Exception:  # noqa: BLE001 - 拿不到那一份不是"没有这句话"
-        return ""
-    return str(getattr(harness_lane, "ARTIFACT_SCOPE_TEXT", "") or "")

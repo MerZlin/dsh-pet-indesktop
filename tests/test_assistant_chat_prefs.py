@@ -26,7 +26,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from pet.assistant import cards as asst_cards  # noqa: E402
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import ui_prefs  # noqa: E402
 from pet.config import Config  # noqa: E402
@@ -206,16 +205,6 @@ def test_thinking_expansion_is_local_to_each_message_and_new_messages_start_coll
             bubble.deleteLater()
 
 
-def test_step_expansion_preference_still_persists(tmp_path):
-    config = Config(base=tmp_path)
-    host = types.SimpleNamespace(panel=types.SimpleNamespace(config=config))
-    steps = types.MethodType(lane_mod.HarnessLane._remember_steps_preference, host)
-    steps(True)
-    assert _reload(tmp_path).get(ui_prefs.STEPS_EXPANDED_KEY) is True
-    steps(False)
-    assert _reload(tmp_path).get(ui_prefs.STEPS_EXPANDED_KEY) is False
-
-
 def test_step_expansion_uses_the_shared_write_helper(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(ui_prefs, "persist_bool", lambda *args: seen.append(args))
@@ -224,12 +213,6 @@ def test_step_expansion_uses_the_shared_write_helper(tmp_path, monkeypatch):
     assert [(key, value) for _config, key, value, _label in seen] == [
         (ui_prefs.STEPS_EXPANDED_KEY, True),
     ]
-
-
-def test_thinking_expansion_is_not_connected_to_a_global_preference():
-    source = (ROOT / "pet" / "assistant" / "harness_lane.py").read_text(encoding="utf-8")
-    assert "bubble.thinking_preference.connect" not in source
-    assert "bubble.steps_preference.connect(self._remember_steps_preference)" in source
 
 
 # =============================================================== 4. 配置默认值

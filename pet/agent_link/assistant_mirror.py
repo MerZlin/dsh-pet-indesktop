@@ -24,24 +24,12 @@ Cursor / OpenCode），把它们的状态翻译成桌宠动作。**自己的助�
    ``(kind, name)`` 送到桌宠。桌宠不在 / 接缝没装配 / 素材里没这个动作 / 桌宠侧
    抛异常，**一律静默降级**——只记一个原因码，不弹窗、不抛、不重试风暴。
 
-## 与跨来源事件四档仲裁的关系（两个正交的轴）
+## 三档动作优先级的职责
 
-下面的 ``PRIORITY_AMBIENT / PRIORITY_RESULT / PRIORITY_SALIENT`` 与
-``pet/agent_link/event_priority.py`` 的 ``TIER_*`` 回答两个不同的问题，不互相
-派生、也没有映射表：
-
-- **本文件的三档**管「**一个动作怎么上桌面**」：桌宠侧待播坑位只有一个，显著态
-  不许被随后的动作顶掉（判据在 ``request_link_anim(name, priority=)`` 那一侧）；
-- **event_priority 的四档**（①紧急停止 / ②安全点批量 / ③独立轻量 / ④纯呈现）
-  管「**一个事件怎么进队列**」：能不能合并、能不能丢、要不要等安全点、谁排前面，
-  判据只看事件自己的 ``method`` / ``subject``。
-
-落点因此是串行而不是重叠的：镜像事件（``mirror.*`` / ``pet.anim`` / ``anim``
-命名空间）在 event_priority 里**一律落 ④「纯呈现」**，它是什么动画优先级由
-:func:`priority_for_name` 在**出队之后、投递那一刻**反查本表决定。反过来，本表里
-是 ``SALIENT`` 的「等你回答」，在 event_priority 是 ②（保序、不可丢）——两个判断
-各说各的一半，谁都不覆盖谁。三档的取值（0/1/2）本批一字未改，event_priority 也
-不 import 它们。
+下面的 ``PRIORITY_AMBIENT / PRIORITY_RESULT / PRIORITY_SALIENT`` 管「**一个动作怎么上桌面**」：
+桌宠侧待播坑位只有一个，显著态不许被随后的动作顶掉（判据在 ``request_link_anim(name, priority=)``
+那一侧），投递时由 :func:`priority_for_name` 按本表反查。早期曾有一份未接入任何调用链的四档
+事件入队优先级草案文件（已于 2026-12-28 死代码审计删除），现行代码没有这套四档映射。
 
 ## 不做的事（刻意）
 

@@ -66,36 +66,6 @@ def _row(connection, *, expanded=True):
         row.close()
 
 
-def test_an_automatic_turn_is_not_rendered_as_a_user_message_without_receipts():
-    """自动续作的重开显示先认引擎事实，不只看本地 sidecar（审计 P3）。
-
-    改前 `_render_turn` 只用 `goal_action_history.is_continuation(turn_id)`（本地
-    `goal-actions/*.json`）。换机器 / 清配置之后那份文件不在，注入的续作提示词就会以
-    **用户消息**上屏。引擎已经在那一轮上留了 durable 证据（`automatic_goal_number`，
-    由 acceptances + `goal-start` 事件核过），这一条必须优先。
-    """
-    from pet.assistant.harness_history_ui import shows_user_text
-
-    class Receipts:
-        def __init__(self, known=()):
-            self.known = set(known)
-
-        def is_continuation(self, turn_id):
-            return turn_id in self.known
-
-    auto = SimpleNamespace(turn_id="turn:auto-1", automatic_goal_number=2,
-                           user_text="模型拟定的目标：…")
-    manual = SimpleNamespace(turn_id="turn:manual-1", automatic_goal_number=0,
-                             user_text="模型拟定的目标：…")
-    user = SimpleNamespace(turn_id="turn:user-1", automatic_goal_number=0, user_text="你好")
-
-    assert shows_user_text(auto, Receipts()) is False, "没有本地收据时把续作提示词当用户消息"
-    assert shows_user_text(auto, Receipts({"turn:auto-1"})) is False
-    assert shows_user_text(manual, Receipts({"turn:manual-1"})) is False
-    assert shows_user_text(manual, Receipts()) is True, "手动「继续」仍只认本地收据（既有设计）"
-    assert shows_user_text(user, Receipts()) is True
-
-
 def test_rev7_reason_is_localized_on_the_real_row(app, rev7):
     """rev7 那条真记录：先如实说"还不能签认"，提案到了才给「等你核对」。
 

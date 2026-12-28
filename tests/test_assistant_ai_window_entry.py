@@ -512,26 +512,6 @@ requires_harness = pytest.mark.skipif(
 )
 
 
-def _one_turn(panel, text: str):
-    """在面板这条真接线上跑一个回合，返回这一轮的投影读数（`lane.last_view`）。"""
-    import time as _time
-
-    from pet.assistant import harness_lane as lane_mod
-
-    lane = lane_mod.lane_for(panel)
-    assert lane is not None, "面板没有建出 Harness 接线"
-    panel.set_input_text(text)
-    panel.send_message()
-    started = _time.monotonic()
-    while panel._busy and _time.monotonic() - started < 240.0:
-        app.processEvents()
-        _time.sleep(0.02)
-    assert not panel._busy, f"回合没有收口：{panel.state_text()}"
-    view = lane.last_view
-    assert view is not None, "这一轮没有留下投影（终态没到）"
-    return view
-
-
 def _remember_memory(link) -> str:
     """经**这条真连接**写一条跨项目记忆；返回 **"" = 真的写进去了**，否则是没写进去的原因。
 

@@ -177,6 +177,8 @@
 
 ## PR 报告存档
 
+- [助手旧 lane 死栈与孤儿死模块清理（2026-12-28）](PR-REPORT-LEGACY-LANE-DEAD-STACK-CLEANUP-2026-12-28.md)：承接旧面板清理，切除 5 个零活调用桥接定义后删除 `harness_lane.py` 等 21 个生产不可达模块及死测试；附源码字面量扫描 `lru_cache` 与重试退避睡眠桩两处零弱化提速，实测收集与受影响测试证据。
+
 - [肥鱼助手废弃旧界面与死原型模块清理（2026-12-28）](PR-REPORT-ASSISTANT-LEGACY-UI-CLEANUP-2026-12-28.md)：彻底删除旧 `panel.py`/`sidebar.py`、24 个旧专属组件、6 个死 `k32_*` 原型模块和 5 个只渲染旧面板的脚本；清理 hidden-import 清单中的死模块；测试精确剔除旧栈引用并保留跨文件共享假后端，附受影响 2,041 条实跑与全量收集证据。
 
 - [Harness 真实质量、Kimi 兼容与整版验收（2026-12-24）](PR-REPORT-HARNESS-QUALITY-2026-12-24.md)：严格工具 schema、Kimi High 真实任务、Recall/reviewer/提醒成本、长历史分支索引、恢复版 UI 与 Windows 整版证据。**何时必读**：改模型工具声明、压缩恢复、自动 reviewer、提醒、分支可见性、交付探针或准备 4.5.0 PR 时。

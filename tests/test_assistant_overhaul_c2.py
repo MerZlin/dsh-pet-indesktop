@@ -30,14 +30,6 @@ def reading(window=128000):
                                           estimated=True, window=window)
 
 
-def test_custom_permission_clears_previous_check():
-    menu = mode_chip.ModeChipMenu()
-    menu.set_mode('workspace')
-    menu.set_mode(mode_chip.MODE_CUSTOM)
-    assert menu.mode() == mode_chip.MODE_CUSTOM
-    assert not any(b.isChecked() for b in menu.buttons().values())
-
-
 @pytest.mark.parametrize('window', [None, 10000])
 def test_estimate_survives_unknown_window_and_overflow(window):
     composition = reading(window)

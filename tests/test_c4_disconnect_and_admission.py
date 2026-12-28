@@ -11,7 +11,7 @@ from pet.harness_client.projection import (
 )
 from scripts.bench_session_open import events, seed_store
 from tests.test_assistant_harness_reconcile_e2e import _kill
-from tests.test_assistant_harness_sessions import _config, _pump, _release, app
+from tests.test_assistant_harness_sessions import _config, _pump, app
 from tests.test_harness_client_support import harness_binary, isolated, write_script
 from tests.test_harness_projection import display
 from tests.test_harness_turn_scope import FIRST, SECOND, _first_turn, _identity, _terminal, _user_intent, _wire

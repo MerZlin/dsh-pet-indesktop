@@ -51,7 +51,6 @@ from pet.assistant.decision_dock import (  # noqa: E402
     DecisionCard,
     DecisionDock,
 )
-from pet.assistant.harness_lane import HarnessLane  # noqa: E402
 from pet.harness_client import SessionIdentity  # noqa: E402
 from tests.test_assistant_panel import _pump_deferred, _pump_until  # noqa: E402
 
@@ -61,12 +60,6 @@ app = QApplication.instance() or QApplication([])
 def _identity():
     return SessionIdentity(profile_id="profile:p", backend_id="backend:b",
                            session_id="session:s", branch_id="branch:main")
-
-
-def _lane(panel):
-    lane = HarnessLane(panel)
-    lane.assistant = lambda: None
-    return lane
 
 
 def _ask_request():
@@ -83,15 +76,6 @@ def _ask_request():
         "options": ["按优先级", "按截止时间"], "defaultAnswer": "按优先级",
         "expiresAt": deadline.isoformat(), "operationId": "op-q", "requestId": "request:q",
     })
-
-
-def _show_question(panel, lane=None):
-    lane = lane or _lane(panel)
-    lane.on_question(_ask_request())
-    app.processEvents()
-    card = lane.pending_question()
-    assert card is not None, "提问卡没有出现"
-    return lane, card
 
 
 def _show_ask(panel):
@@ -203,19 +187,6 @@ def test_the_inline_form_puts_cancel_before_save():
         form.deleteLater()
 
 
-# ------------------------------------------- 5. 审批卡与问句同一条栏（ops5.5 复核 1/2/9）
-def _show_approval(panel, lane=None):
-    lane = lane or _lane(panel)
-    request = SimpleNamespace(request_id="request:a", summary="写入 项目笔记.md",
-                              options=("allow", "deny"),
-                              raw={"changeSummary": "项目笔记.md：补充三条待办"})
-    lane._sync_approval_card(SimpleNamespace(pending_approvals=(request,)))
-    app.processEvents()
-    card = lane._approval_card
-    assert card is not None, "审批卡没有画出来"
-    return lane, card
-
-
 def _content_left(widget, panel) -> int:
     """控件里**文字**的实际左缘（按 contentsRect 算，样式表 padding 已经扣掉）。"""
     return widget.mapTo(panel, widget.contentsRect().topLeft()).x()
@@ -223,39 +194,6 @@ def _content_left(widget, panel) -> int:
 
 def _styles(widget) -> str:
     return " ".join(widget.styleSheet().split())
-
-
-def test_the_approval_preview_uses_the_house_tokens():
-    """预览/摘要两种形态只用 `theme.SINK`：SINK 底、**无边框**、同心圆角（复核 ⑨ / P0①）。
-
-    改前这里各有一条 1px `theme.LINE` 边框（diff 8px 圆角、摘要 4px 圆角）：同一张卡上
-    出现两种"材料"，而且那条边框与卡片自己的发丝边叠成双层框。
-    """
-    from pet.assistant import harness_lane as lane_mod
-
-    for name in ("_APPROVAL_DIFF_STYLE", "_APPROVAL_SUMMARY_STYLE"):
-        style = getattr(lane_mod, name)
-        for old in ("#F5F6FA", "#DDE1E6"):
-            assert old not in style.upper(), (name, old)
-        assert theme.SINK.upper() in style.upper(), (name, theme.SINK)
-        assert "border: none" in " ".join(style.split()), (name, style)
-        assert f"border-radius: {theme.RADIUS_SECTION}px" in " ".join(style.split()), (name, style)
-        # 除 SINK 外不许再出现任何字面色（"第二材料"就是这么长出来的）
-        literals = [value for value in re.findall(r"#[0-9A-Fa-f]{6}", style)
-                    if value.upper() != theme.SINK.upper()]
-        assert not literals, (name, literals)
-
-
-# ------------------------------- 6. 窄窗容量：决策区自己滚，不压卡也不挤消息区
-def _three_cards(panel):
-    """三张待决定卡同时在：审批 / 提问 / 写确认（固定顺序见 `SLOT_ORDER`）。"""
-    lane, approval = _show_approval(panel)
-    lane.on_question(_ask_request())
-    app.processEvents()
-    strip, _decisions = _show_write(panel)
-    app.processEvents()
-    question = lane.pending_question()
-    return lane, (approval, question, strip)
 
 
 def test_decision_budget_is_a_pure_function_of_the_page_and_the_composer():

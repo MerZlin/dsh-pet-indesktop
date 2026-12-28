@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import types
 
-from pet.assistant import harness_lane as lane_mod
 from pet.assistant import harness_projection as proj
 from pet.assistant import plan_mode
 
@@ -36,67 +35,9 @@ class _Panel:
         return self._state
 
 
-def _extra(state, budget=None):
-    lane = lane_mod.HarnessLane(_Panel(state))
-    return lane._payload_extra(budget)
-
-
 # ---------------------------------------------------------------------------
 # ① 说出来：只在只读两态声明
 # ---------------------------------------------------------------------------
-
-def test_the_payload_declares_plan_mode_in_the_two_read_only_states():
-    for state in (plan_mode.STATE_PLANNING, plan_mode.STATE_AWAITING_APPROVAL):
-        extra = _extra(state)
-        # 载荷里现在有三个房客（`budgetTopUp` / `planMode` / `sourceKind`，后者是 P1-1 的
-        # 来路声明），所以这里断言的是「planMode 这一位说了什么」，不是「载荷只有它」。
-        assert (extra or {}).get("planMode") is True, (state, extra)
-
-
-def test_the_payload_says_nothing_outside_those_two_states():
-    # `off`（没开）与 `executing`（已经批准）都必须一个键都不带：前者是旧行为逐字节
-    # 不变，后者是"批准之后闸门必须打开"——写成 True 会让用户批准了也动不了手。
-    for state in (plan_mode.STATE_OFF, plan_mode.STATE_EXECUTING, "", "unknown-state"):
-        assert "planMode" not in (_extra(state) or {}), (state, _extra(state))
-
-
-def test_the_extra_really_lands_in_the_submitted_payload():
-    """第二个半环：`payload_extra` 经 `harness_context.payload_for` 真的进载荷。
-
-    只断言 `_payload_extra` 的返回值不够——提交链是"lane 给 extra → payload_for 合并"，
-    断在中间就会漏掉"给了没用"的一类缺陷。
-    """
-    from pet.assistant import harness_context as context_mod
-
-    context = context_mod.HarnessContext(text="write the note")
-    payload = context_mod.payload_for(context, extra=_extra(plan_mode.STATE_PLANNING))
-    assert payload["planMode"] is True
-    off = context_mod.payload_for(context, extra=_extra(plan_mode.STATE_OFF))
-    assert "planMode" not in off
-
-
-def test_the_budget_top_up_still_rides_the_same_extra():
-    extra = _extra(plan_mode.STATE_PLANNING, {"requests": 4})
-    # 三个房客各带自己的键，互不覆盖：追加预算、计划模式、来路。
-    assert extra == {
-        "budgetTopUp": {"requests": 4},
-        "planMode": True,
-        "sourceKind": "ui",
-    }, extra
-    assert _extra(plan_mode.STATE_OFF, {"requests": 4}) == {
-        "budgetTopUp": {"requests": 4},
-        "sourceKind": "ui",
-    }
-
-
-def test_an_unreadable_state_does_not_claim_plan_mode():
-    class Broken(_Panel):
-        def plan_state(self):
-            raise RuntimeError("磁盘读不出来")
-
-    lane = lane_mod.HarnessLane(Broken())
-    assert "planMode" not in (lane._payload_extra(None) or {})
-
 
 # ---------------------------------------------------------------------------
 # ② 说清楚：两个引擎的理由码换成同一句话

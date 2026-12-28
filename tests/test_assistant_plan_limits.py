@@ -207,47 +207,6 @@ class _Lane:
         return self._snapshot
 
 
-def test_the_bridge_carries_the_engines_declaration_into_the_plan_store(config):
-    """13 步在**声明为 13** 的引擎下能上卡：桥把声明的界原样交给计划状态机。"""
-    from pet.assistant import harness_lane as lane_mod
-
-    app = QApplication.instance() or QApplication([])
-    sid = _session_id()
-    pm.enter(config, sid)
-    panel = _Panel(config, sid)
-    wide = {"maxItems": 13, "maxItemChars": 12, "maxIdChars": 9}
-    described = proj.parse_plan_snapshot(_snapshot(
-        [{"id": str(index), "text": "做点事", "status": "pending"} for index in range(13)],
-        wide))
-    assert described.ok, described.error
-    lane = _Lane(panel, described)
-    lane_mod.HarnessLane._adopt_harness_plan(lane)
-
-    assert lane_mod.PROBLEM_PLAN_ADOPT not in panel._problems, panel._problems
-    stored = pm.snapshot(config, sid)
-    assert len(stored.steps) == 13, "引擎声明 13 步，产品就该收 13 步"
-    recorded = json.loads(stored.path.read_text(encoding="utf-8"))["limits"]
-    assert recorded == wide, ("落盘的界必须是引擎声明的那一份（不是产品自己的数字）", recorded)
-
-    # 真被拒时（凭据一步：安全判据，对模型也一样）要说给用户听，不是只写警告。
-    sid = _session_id()
-    pm.enter(config, sid)
-    panel2 = _Panel(config, sid)
-    credential = proj.parse_plan_snapshot(_snapshot(
-        [{"id": "1", "text": "用 sk-abcdef0123456789abcdef0123456789 登录",
-          "status": "pending"}],
-        {"maxItems": 13, "maxItemChars": 400, "maxIdChars": 9}))
-    assert credential.ok, credential.error
-    lane2 = _Lane(panel2, credential)
-    lane_mod.HarnessLane._adopt_harness_plan(lane2)
-    problems = getattr(panel2, "_problems", {})
-    assert lane_mod.PROBLEM_PLAN_ADOPT in problems, problems
-    assert "凭据" in str(problems[lane_mod.PROBLEM_PLAN_ADOPT][-1]), problems
-    panel.close()
-    panel2.close()
-    app.processEvents()
-
-
 # ---------------------------------------------------------------- 5. 走线：真引擎
 _PLAN_TURN = [
     {"text": "", "finishReason": "tool_use",

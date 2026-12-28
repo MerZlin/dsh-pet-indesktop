@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import ast
+import functools
 import tomllib
 from pathlib import Path
 
@@ -50,6 +51,7 @@ CONFIG_LAYER = PET / "config.py"
 DECLARATION_FILES = frozenset({"pet/features.py", "pet/module_manifest.py"})
 
 
+@functools.lru_cache(maxsize=4)
 def _string_literals_outside_config_layer() -> frozenset[str]:
     """``pet/`` 里 ``config.py`` 与声明层之外的字符串字面量（AST 取，注释不算）。"""
     literals: set[str] = set()

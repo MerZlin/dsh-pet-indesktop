@@ -35,7 +35,6 @@ from PySide6.QtCore import QPoint  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 from pet.assistant import cards as asst_cards  # noqa: E402
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import jobs as jobs_mod  # noqa: E402
 from pet.assistant import plan as plan_mod  # noqa: E402
 from pet.assistant import problem_notice  # noqa: E402
@@ -114,38 +113,6 @@ def _inconclusive_view():
     return _inconclusive_projection()
 
 
-def test_missing_criteria_pending_items_clear_the_previous_problem():
-    from tests.test_delivered_unverified_surface import _fifth_terminal_view
-
-    host = types.SimpleNamespace(panel=_ProblemRecorder())
-    for view in (_inconclusive_view(), _fifth_terminal_view()):
-        assert view.pending_items
-        host.panel._set_problem(problem_notice.PROBLEM_VERIFICATION, "上一轮待办")
-        lane_mod.HarnessLane._note_pending_items(host, view)
-        assert problem_notice.PROBLEM_VERIFICATION not in host.panel.problems
-
-
-def _pending_problem(items):
-    host = types.SimpleNamespace(panel=_ProblemRecorder())
-    view = types.SimpleNamespace(harness_reason_codes=({"code": "verification_failed"},),
-                                 pending_items=items)
-    lane_mod.HarnessLane._note_pending_items(host, view)
-    return host.panel.problems[problem_notice.PROBLEM_VERIFICATION]
-
-
-def test_pending_items_count_only_nonblank_lines_and_keep_their_order():
-    title, detail = _pending_problem(("核对日期", "  ", "确认附件"))
-    assert title == lane_mod.PENDING_ITEMS_NOTICE.format(count=2)
-    assert detail.splitlines() == ["待处理项：", "核对日期", "确认附件"]
-
-
-def test_unknown_pending_item_is_preserved_in_detail_only():
-    strange = "some future harness hint nobody mapped yet: check the widget"
-    title, detail = _pending_problem((strange,))
-    assert title == lane_mod.PENDING_ITEMS_NOTICE.format(count=1)
-    assert detail.splitlines() == ["待处理项：", strange]
-
-
 # ------------------------------------------------------------------ P3 inconclusive
 def test_the_inconclusive_bubble_says_unjudged_not_failed():
     """P3：气泡节点按档取「未判定：」，结论行写终态自己那句（不是"这一轮没做成"）。"""
@@ -162,25 +129,6 @@ def test_the_inconclusive_bubble_says_unjudged_not_failed():
     finally:
         bubble.deleteLater()
         _pump_deferred()
-
-
-def test_the_harness_terminal_routing_keeps_the_four_verdicts_apart():
-    """P3：Harness 那条路（评审截图 03 的真实来源）同源判据，且四值分流不串档。"""
-    view = _inconclusive_view()
-    assert lane_mod.bubble_terminal_verb(view) == "inconclusive", (
-        f"Harness 终态的落地方式认错了：{lane_mod.bubble_terminal_verb(view)!r}")
-    failed = types.SimpleNamespace(
-        terminal_state="failed", reason_codes=(reason.REASON_FAILED,),
-        job_view=lambda: {"status": jobs_mod.STATUS_FAILED})
-    assert lane_mod.bubble_terminal_verb(failed) == "fail"
-    cancelled = types.SimpleNamespace(
-        terminal_state="cancelled", reason_codes=(),
-        job_view=lambda: {"status": jobs_mod.STATUS_CANCELLED})
-    assert lane_mod.bubble_terminal_verb(cancelled) == "stopped"
-    done = types.SimpleNamespace(
-        terminal_state="completed", reason_codes=(reason.REASON_NORMAL_END,),
-        job_view=lambda: {"status": jobs_mod.STATUS_DONE})
-    assert lane_mod.bubble_terminal_verb(done) == "finish"
 
 
 # ------------------------------------------------------------------ P6 取消态去重

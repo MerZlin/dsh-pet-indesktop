@@ -201,28 +201,6 @@ def test_read_child_carries_the_parent_turn_too():
     assert view.tool_calls_known
 
 
-# --------------------------------------------------------------- ③ 拒绝可读
-def test_a_cross_turn_refusal_becomes_one_sentence_about_ownership():
-    from pet.assistant import harness_lane
-
-    error = HarnessRpcError(-32042, "not_attached",
-                            "task `task:7-0001` belongs to `turn:t1`",
-                            {"reason": "not_your_child"})
-    text = harness_lane._cancel_refusal_text(error)
-    assert "不属于当前回合" in text, text
-    assert "所有权" in text, text
-
-
-def test_a_timeout_is_not_reported_as_stopped():
-    from pet.assistant import harness_lane
-
-    error = HarnessRpcError(-32032, "framing_error", "task.cancel did not answer in time (id=9)")
-    text = harness_lane._cancel_refusal_text(error)
-    assert "不知道" in text, text
-    assert "停" in text
-    assert "已停止" not in text
-
-
 def test_the_three_cancel_outcomes_have_three_different_sentences():
     from pet.assistant import task_tree
 
@@ -262,18 +240,6 @@ def _rows(*, live=True):
     ])
 
 
-def _panel(rows, *, child_reader=None):
-    _qapp()
-    from PySide6.QtWidgets import QWidget
-
-    from pet.assistant import task_tree_view
-
-    host = QWidget()
-    panel = task_tree_view.SubtaskPanel(host, child_reader=child_reader)
-    panel.show_rows(rows)
-    return host, panel
-
-
 def _expand_and_wait(row, *, timeout_ms=20_000):
     """展开这一行，并真等到 `task.read` 的回音落地。
 
@@ -304,92 +270,6 @@ def _expand_and_wait(row, *, timeout_ms=20_000):
         row.childReadResolved.disconnect(stop)
     assert received, "这一行的工作线程没有回音（超时）"
     return received[0]
-
-
-def test_expanding_shows_the_childs_own_tool_lines_without_arguments():
-    view = client_mod.ChildTaskView.from_wire(_task_read_answer())
-    host, panel = _panel(_rows(), child_reader=lambda task_id: view)
-    row = panel.row_widgets()[0]
-    _expand_and_wait(row)
-    detail = row.detail_text()
-    # 动作与目标之间是主区那一套分隔符（`读取 · 项目笔记.md`）：展开区跟着主区改了写法，
-    # 断言因此从 `读取文件(notes.txt)` 更新成这一句（括号紧贴的调用式像调试输出）。
-    assert "✓ 读取文件 · notes.txt" in detail, detail
-    assert "fs.read" not in detail, detail
-    assert "成功" not in detail, detail
-    assert "30 ms" not in detail, detail
-    assert "never show this" not in detail, "参数正文不许上屏"
-    assert row.child_view() is view
-
-
-def test_without_a_reader_the_row_says_it_cannot_see_the_tool_lines():
-    host, panel = _panel(_rows())
-    row = panel.row_widgets()[0]
-    row.toggle()
-    assert "暂时无法查看工具调用" in row.detail_text(), row.detail_text()
-
-
-def test_a_child_from_an_earlier_process_says_unknown_not_empty():
-    view = client_mod.ChildTaskView.from_wire(
-        _task_read_answer(toolCalls=[], toolCallsKnown=False))
-    host, panel = _panel(_rows(), child_reader=lambda task_id: view)
-    row = panel.row_widgets()[0]
-    _expand_and_wait(row)
-    detail = row.detail_text()
-    assert "读不到" in detail, detail
-    assert "一次都没调" not in detail, detail
-
-
-def test_a_reader_that_raises_is_reported_not_swallowed():
-    def boom(task_id):
-        raise RuntimeError("连接断了")
-
-    host, panel = _panel(_rows(), child_reader=boom)
-    row = panel.row_widgets()[0]
-    _expand_and_wait(row)
-    assert "没能读取子任务调用记录" in row.detail_text(), row.detail_text()
-    assert "连接断了" in row.tool_log.toolTip()
-    assert "连接断了" not in row.detail_text()
-
-
-# --------------------------------------------------------------- 2. 只停这一个
-def test_the_row_cancel_stops_one_child_and_never_the_turn():
-    _qapp()
-    import types
-
-    from pet.assistant import harness_lane as lane_mod
-    from pet.assistant import task_tree
-
-    stopped = []
-
-    class _Turn:
-        turn_id = PRODUCT_TURN_ID
-        harness_turn_id = "turn:t1"
-        identity = _identity()
-
-        def cancel(self, **kwargs):            # pragma: no cover - 不该被调用
-            raise AssertionError("单停一个 child 时不许调 turn.cancel")
-
-    class _Client:
-        def cancel_child(self, identity, task_id, **kwargs):
-            stopped.append((task_id, dict(kwargs)))
-            return types.SimpleNamespace(
-                task_id=task_id, accepted=True, reason="cancel_requested",
-                phase="settled", phase_before="running", settled=True,
-                drained=True, quiescent=True, processes_still_running=(), note="")
-
-    panel, states = _fake_lane_panel()
-    lane = lane_mod.HarnessLane(panel)
-    lane.turn = _Turn()
-    lane.assistant = lambda: types.SimpleNamespace(client=lambda: _Client())
-    view = types.SimpleNamespace(tools=(_spawn_row(),), is_terminal=False)
-    lane._sync_task_tree(view)
-    lane._task_tree.row_widgets()[0].request_cancel()
-    assert [item[0] for item in stopped] == ["task:7-0001"], stopped
-    assert stopped[0][1]["turn_id"] == "turn:t1"
-    _settle_row(lane._task_tree.row_widgets()[0])
-    assert states, "状态行上要有一句"
-    assert "已停止这一个" in states[-1][0], states[-1]
 
 
 def _settle_row(widget, *, timeout=10.0):
@@ -437,42 +317,3 @@ def _fake_lane_panel():
         states=states,
     )
     return panel, states
-
-
-def test_the_lane_reads_the_child_with_the_parent_turn():
-    _qapp()
-    import types
-
-    from pet.assistant import harness_lane as lane_mod
-
-    asked = []
-
-    class _Turn:
-        turn_id = PRODUCT_TURN_ID
-        harness_turn_id = "turn:t1"
-        identity = _identity()
-
-    class _Client:
-        def read_child(self, identity, task_id, **kwargs):
-            asked.append((task_id, dict(kwargs)))
-            return types.SimpleNamespace(tool_calls=(), tool_calls_known=True,
-                                         tool_time_spent_ms=0)
-
-    panel, _states = _fake_lane_panel()
-    lane = lane_mod.HarnessLane(panel)
-    lane.turn = _Turn()
-    lane.assistant = lambda: types.SimpleNamespace(client=lambda: _Client())
-    lane._read_child_task("task:7-0001")
-    assert asked == [("task:7-0001", {"turn_id": "turn:t1"})], asked
-
-
-def test_reading_a_child_after_the_turn_ended_is_refused_loudly():
-    _qapp()
-    from pet.assistant import harness_lane as lane_mod
-
-    panel, _states = _fake_lane_panel()
-    lane = lane_mod.HarnessLane(panel)
-    lane.turn = None
-    with pytest.raises(Exception) as caught:
-        lane._read_child_task("task:7-0001")
-    assert "回合" in str(caught.value), caught.value

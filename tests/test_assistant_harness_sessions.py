@@ -25,7 +25,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import harness_sessions as sessions_mod  # noqa: E402
 from pet.assistant import session as session_view  # noqa: E402
@@ -88,12 +87,6 @@ def _write_question_script(tmp_path: Path) -> Path:
     ])
 
 
-def _release(panel) -> None:
-    lane_mod.close_lane(panel)
-    panel.deleteLater()
-    _pump_deferred()
-
-
 # ---------------------------------------------------------------- 1. 索引本身
 def test_the_index_lists_sessions_without_copying_any_content(tmp_path):
     with isolated(tmp_path):
@@ -137,34 +130,6 @@ def test_the_index_is_bounded(tmp_path):
         for index in range(sessions_mod.MAX_SESSIONS + 5):
             sessions_mod.note_session(config, f"session:s{index}", title=f"第 {index} 条")
         assert len(sessions_mod.list_sessions(config)) <= sessions_mod.MAX_SESSIONS
-
-
-def _send_to_question(panel):
-    lane = lane_mod.lane_for(panel)
-    assert lane is not None
-    assistant = lane.assistant()
-    assert assistant is not None
-    client = assistant.client()
-    identity = assistant.identity(lane.harness_session_id())
-    requests = Queue()
-
-    def receive(item):
-        if isinstance(item, QuestionRequest) and item.route_identity.key == identity.key:
-            requests.put_nowait(item)
-
-    unsubscribe = client.subscribe(receive)
-    try:
-        panel.set_input_text("问一句再答")
-        panel.send_message()
-        try:
-            request = requests.get(timeout=30)
-        except Empty as error:
-            raise AssertionError(f"未收到本会话的 question.request：{panel.state_text()}") from error
-        assert lane.turn is not None
-        assert request.route_identity.turn_id == lane.turn.harness_turn_id
-        return lane, request
-    finally:
-        unsubscribe()
 
 
 # ------------------------------------------- 用户原话只有一个出处（`userTextRef`）

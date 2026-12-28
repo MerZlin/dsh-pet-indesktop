@@ -52,7 +52,6 @@ from shiboken6 import isValid
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from pet.assistant import background_view as background_view_mod  # noqa: E402
-from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.config import Config  # noqa: E402
 from pet.harness_client import (  # noqa: E402

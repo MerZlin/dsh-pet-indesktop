@@ -473,35 +473,6 @@ def test_the_verify_default_comment_matches_verification_default(tmp_path):
         session_mod.verification_default(broken, workspace)
 
 
-def test_disabling_the_engine_bypasses_an_existing_lane_for_the_next_send(tmp_path):
-    """`assistant_harness_engine=off` 仍然生效——只是不再有开关可拨。
-
-    2026-11-30（设置瘦身第一批）：那一行删了，键的**读取保留**（显式选过旧引擎的用户继续
-    走旧引擎）。所以判据改成直接写配置：写盘之后下一回合真的不再派给 Harness。
-    """
-    from types import SimpleNamespace
-
-    from pet.assistant.harness_lane import lane_for, send_lane
-
-    cfg, drawer = _drawer(tmp_path, assistant_harness_engine="pipe")
-    lane = object()
-    panel = SimpleNamespace(config=cfg, _harness_lane=lane)
-    try:
-        assert drawer.findChild(QWidget, "settingRow_assistant_harness_engine") is None
-        # 派发判据只有一个入口：`(lane, "")` = 走 Harness；`(None, "")` = 引擎明确关着。
-        assert send_lane(panel) == (lane, "")
-        cfg.set("assistant_harness_engine", "off")
-        assert cfg.save() is True
-        assert Config(base=tmp_path / "config-root").get("assistant_harness_engine") == "off"
-        assert send_lane(panel) == (None, "")
-        assert lane_for(panel) is lane
-        cfg.set("assistant_harness_engine", "pipe")
-        assert cfg.save() is True
-        assert send_lane(panel) == (lane, "")
-    finally:
-        drawer.deleteLater()
-
-
 # =============================================================== 设置瘦身第一批（2026-11-30）
 def test_the_engine_switch_row_is_gone_but_the_read_is_kept(tmp_path, monkeypatch):
     """那一行删了，**读取保留**：显式选过旧引擎的用户没被强制切走。
