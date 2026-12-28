@@ -1,4 +1,5 @@
 """关窗与发送交接必须保留尚未交出去的输入。"""
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -181,6 +182,17 @@ def test_unknown_editor_waits_for_acceptance(history, tmp_path, monkeypatch, sav
     panel._set_composer_cursor(3)
     assert wait_for_qt(lambda: not panel._busy and lane.turn is None and lane.pending_question() is None,
                        budget=15)
+    # recall fork 触发的分支/历史回执经订阅线程异步投到 Qt 队列；wait_for_qt 在条件已成立时
+    # 直接返回不泵事件，残留信号若落到 send_message 的嵌套循环里会推进 _composer_epoch，
+    # 让准备阶段按 stale 拒发而根本走不到 subscribe。先泵到会话/输入代次连续多轮不变。
+    prev_ctx, stable = None, 0
+    settle_deadline = time.monotonic() + 10.0
+    while time.monotonic() < settle_deadline and stable < 5:
+        ui._pump_deferred()
+        cur_ctx = (panel._current_session_id(), panel._composer_epoch, lane._context_token())
+        stable = stable + 1 if cur_ctx == prev_ctx else 0
+        prev_ctx = cur_ctx
+    assert stable >= 5, 'composer/context did not settle before send'
     before = panel._composer_state()
     client = lane.assistant().client()
     seen = []

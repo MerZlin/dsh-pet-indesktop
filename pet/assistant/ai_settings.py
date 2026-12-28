@@ -562,7 +562,7 @@ class _ProbeThread(QThread):
         Qt 的 `finished` 信号在线程执行结束前发出（此刻 `wait(0)` 仍可能为 False），
         早摘强引用会让窗口已无引用时最后一个 Python 引用落在线程收尾段上。
         """
-        if not self.wait(2000):
+        if not self.wait(0):
             QTimer.singleShot(100, self, self._retire)
             return
         _LIVE_PROBES.discard(self)
@@ -3092,8 +3092,9 @@ class AiSettingsWindow(QDialog):
     def _probe_finished(self, thread=None):
         """只收口发出该 `finished` 的线程自己；过期线程只收线程对象，不碰当前新探测的 UI/绑定。
 
-        `wait` 返回 True 确认 OS 线程已退出后才摘 `_LIVE_PROBES` 强引用并 `deleteLater`；
-        `wait` 未成功时不摘表、不删除、不清窗口引用，并用弱引用单次 timer 稍后重试。
+        非阻塞 `wait(0)` 返回 True 确认 OS 线程已退出后才摘 `_LIVE_PROBES` 强引用并
+        `deleteLater`；未退出时不摘表、不删除、不清窗口引用，用弱引用单次 timer 稍后
+        重试（不在 GUI 线程 `wait(2000)` 长等，避免高负载下卡住事件泵）。
         """
         if thread is None:
             sender_t = None
@@ -3104,7 +3105,7 @@ class AiSettingsWindow(QDialog):
             thread = sender_t if isinstance(sender_t, QThread) else self._probe_thread
         is_current = thread is not None and thread is self._probe_thread
         if thread is not None and shiboken6.isValid(thread):
-            if not thread.wait(2000):
+            if not thread.wait(0):
                 if shiboken6.isValid(self):
                     wref = weakref.ref(self)
                     tref = weakref.ref(thread)

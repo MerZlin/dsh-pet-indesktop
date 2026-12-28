@@ -486,26 +486,93 @@ def test_live_permission_revocation_between_tools_keeps_list_but_blocks_writes(t
         ]
 
 
+def test_drain_until_survives_empty_poll_slice_timeout():
+    """短 poll 切片（1s）内无事件只是 Empty，不应吞掉整段回合预算；到点仍报 AssertionError。"""
+    item = SimpleNamespace(category="turn_terminal", payload={})
+    polls = []
+
+    class FlakyEmptyClient:
+        failure = None
+
+        def next_event(self, timeout=None):
+            polls.append(timeout)
+            if len(polls) == 1:
+                raise HarnessTimeout("no event arrived in time")
+            return item
+
+    got = drain_until(FlakyEmptyClient(), lambda e: e.category == "turn_terminal", timeout=5.0)
+    assert got == [item] and len(polls) == 2 and all(0 < t <= 1.0 for t in polls)
+
+    class SilentClient:
+        failure = None
+
+        def next_event(self, timeout=None):
+            raise HarnessTimeout("no event arrived in time")
+
+    with pytest.raises(AssertionError, match="no matching event before the deadline"):
+        drain_until(SilentClient(), lambda e: True, timeout=0.05)
+
+
+def test_drain_until_propagates_connection_errors_immediately():
+    from pet.harness_client.errors import HarnessTransportClosed
+
+    class ClosedClient:
+        failure = None
+
+        def next_event(self, timeout=None):
+            raise HarnessTransportClosed("connection closed")
+
+    with pytest.raises(HarnessTransportClosed):
+        drain_until(ClosedClient(), lambda e: True, timeout=60.0)
+
+
 def test_spawned_child_cannot_use_parent_schedule_connection(tmp_path):
     from dataclasses import replace
     from time import monotonic
 
+    # 顺序脚本由父子并发回合共享 FIFO：先把父自己的 schedule.create 放第 1 位（此时子任务
+    # 尚不存在，必属父回合），第 2 位放 task.spawn；spawn 之后父子交错弹取，由服务循环即时
+    # 答复全部父宿主请求，避免父回合卡在第二个未答复请求或抢不到 schedule.create。
     with closing(_schedule_stdio(tmp_path, [
+        _tools(("schedule.create", _CREATE)),
         _tools(("task.spawn", {"task": "Try calling schedule.create", "workspaceMode": "read_only"})),
-        *[_tools(("schedule.create", _CREATE)) for _ in range(2)],
-        *[_DONE for _ in range(4)],
+        *[_tools(("schedule.create", _CREATE)) for _ in range(6)],
+        *[_DONE for _ in range(16)],
     ])) as client:
         identity = make_identity("session:child-no-host")
         client.attach(identity)
         inbox = SimpleQueue()
         client.set_schedule_host_handler(inbox.put)
         _, submit = _submit(client, identity, "spawn-child")
-        approval = drain_until(client, lambda e: isinstance(e, ApprovalRequest))[-1]
-        client.respond_approval(approval, "allow", identity=identity)
-        request = inbox.get(timeout=60)
-        assert request.turn_id == submit.turn_id and request.verb == "create"
-        assert client.respond_schedule_host(request, {"status": "denied"})
-        _terminal_event(client, submit.turn_id, timeout=60)
+
+        host_requests = []
+        parent_done = False
+        approved_spawn = False
+        deadline = monotonic() + 60
+        while not (parent_done and approved_spawn) and monotonic() < deadline:
+            while True:
+                try:
+                    request = inbox.get_nowait()
+                except Empty:
+                    break
+                assert request.turn_id == submit.turn_id and request.verb == "create"
+                host_requests.append(request)
+                assert client.respond_schedule_host(request, {"status": "denied"})
+            try:
+                event = client.next_event(timeout=0.05)
+            except HarnessTimeout:
+                continue
+            if isinstance(event, ApprovalRequest):
+                approved = client.respond_approval(event, "allow", identity=identity)
+                assert approved.resolved and not approved.late and not approved.turn_ended, approved
+                approved_spawn = True
+            elif (getattr(event, "category", None) == "turn_terminal"
+                    and event.identity.session_id == identity.session_id
+                    and event.identity.turn_id == submit.turn_id):
+                parent_done = True
+        assert approved_spawn, "task.spawn approval was never requested"
+        assert parent_done, f"parent turn did not finish: requests={len(host_requests)}"
+        assert host_requests
         listing = client.list_tasks(identity, turn_id=submit.turn_id)
         assert len(listing.children) == 1
         child = listing.children[0]

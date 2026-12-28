@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
 from contextlib import closing, contextmanager
@@ -13,6 +14,35 @@ from ..harness_client.supervisor import HarnessSupervisor, release_shared_superv
 
 def product_identity(config):
     return "product:" + (str(getattr(config, "instance_id", "") or "local"))
+
+
+def _isolated_child_env(state_dir: Path) -> dict[str, str]:
+    """无密钥的最小系统环境：保留 SystemRoot/PATH，用户与临时目录隔离到 state_dir 下。
+
+    不能把字面 `{}` 交给 `Popen(env=...)`：Windows 子进程没有 SystemRoot/TEMP/APPDATA 时，
+    自解压与临时文件会退回 cwd 或系统兜底路径，高负载下握手和 RPC 超时。
+    """
+    base = state_dir / "child-env"
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "APPDATA": str(base / "appdata"),
+        "LOCALAPPDATA": str(base / "localappdata"),
+        "TEMP": str(base / "temp"),
+        "TMP": str(base / "temp"),
+        "USERPROFILE": str(base / "profile"),
+        "HOME": str(base / "profile"),
+        "XDG_CONFIG_HOME": str(base / "xdg-config"),
+        "XDG_CACHE_HOME": str(base / "xdg-cache"),
+        "XDG_DATA_HOME": str(base / "xdg-data"),
+    }
+    for key in ("SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT", "WINDIR"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    for key in ("APPDATA", "LOCALAPPDATA", "TEMP", "USERPROFILE",
+                "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
+        Path(env[key]).mkdir(parents=True, exist_ok=True)
+    return env
 
 
 def memory_lease(config, *, receipt_only=False):
@@ -76,7 +106,7 @@ def memory_lease(config, *, receipt_only=False):
                 if lease is None:
                     lease = shared.acquire(profile, transport="stdio", **(params | {
                         "extra_args": (*params["extra_args"], "--schedule-control-only"),
-                        "env": {},
+                        "env": _isolated_child_env(state_dir),
                     }))
             if not receipt_only and not same_path(workspace_path(), workspace):
                 raise HarnessConnectError("scheduled memory workspace moved during acquisition")
