@@ -576,27 +576,6 @@ def _child(task_id: str, role: str, phase: str = "settled"):
                            execution_model_id="model:child")
 
 
-def _wire(panel, client, monkeypatch, session="session:parent:one"):
-    """把 `conversation_usage` 的取数换成夹具客户端（**不往真面板上挂假 lane**）。
-
-    真面板 + 假 `_harness_lane` + `close()` 是本机既有的段错误形态（与本批无关，见
-    `tests/test_assistant_conversation_usage.py` 的两条既有做法：真面板替换 `refresh`，
-    或者假面板跑真 `snapshot`）。这里选第二种的等价形态：只替换取数入口
-    `_client_and_identity`，面板本身仍是真面板，关窗路径一行没变。
-    """
-    from pet.assistant import conversation_usage as conv
-
-    conv.reset_cache()
-    identity = SimpleNamespace(profile_id=client.profile_id, backend_id=client.backend_id,
-                              session_id=session, branch_id="branch:main")
-    monkeypatch.setattr(conv, "_client_and_identity",
-                        lambda _panel: (client, identity, session))
-    monkeypatch.setattr(conv, "engine_is_harness", lambda _panel: True)
-    # 引擎会话 id：分支真源（`message_recall.current_branch`）要靠它才问得出来
-    monkeypatch.setattr(ring_mod, "_engine_session", lambda _panel: session)
-    return {"session": session}
-
-
 def _pump(n: int = 4) -> None:
     for _ in range(n):
         app.processEvents()
@@ -611,292 +590,8 @@ def _close(panel) -> None:
     _pump_deferred()
     _pump()
 
-def _shown(tmp_path, width=1440, height=900):
-    from tests.test_assistant_panel import _panel, _pump_deferred
-
-    panel, service, config = _panel(tmp_path)
-    panel.resize(width, height)
-    panel.show()
-    _pump()
-    _pump_deferred()
-    return panel, service, config
-
-
-def test_the_model_switcher_mounts_the_ring_and_mounting_twice_is_a_no_op(tmp_path):
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        ring = panel.context_ring
-        assert isinstance(ring, ring_mod.ContextRingButton)
-        assert ring.parentWidget() is panel.composer
-        assert ring_mod.mount(panel, panel.composer) is ring, "重复挂载长出了第二枚环"
-        assert len(panel.composer.findChildren(ring_mod.ContextRingButton)) == 1
-    finally:
-        _close(panel)
-
-
-def test_the_ring_sits_in_the_model_band_immediately_left_of_the_model_pill(tmp_path):
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        ring = panel.context_ring
-        # 无读数时环是收起的（用户裁定），几何只在有读数时才存在
-        ring.set_composition(_measured(remainingTokens=107655))
-        _pump()
-        assert ring.isVisible(), "有读数之后环没有回到输入区"
-        assert ring.size().width() == theme.BADGE_HEIGHT and ring.height() == theme.BADGE_HEIGHT
-        assert ring.y() == panel.status_label.y(), "环与模型药丸不在同一条带上"
-        gap = panel.status_label.x() - (ring.x() + ring.width())
-        assert gap == panel.composer_actions.spacing() == 8, gap
-        band = [panel.attach_button, ring, panel.status_label, panel.send_button]
-        xs = [widget.x() for widget in band]
-        assert xs == sorted(xs) and len(set(xs)) == len(xs), xs
-        assert panel.status_label.fontMetrics().horizontalAdvance(panel.status_label.text()) <= panel.status_label.width() <= 200
-    finally:
-        _close(panel)
-
-
-@pytest.mark.parametrize(("width", "height"), [(1440, 900), (940, 680), (860, 580)])
-def test_the_ring_never_gets_squeezed_and_the_top_bar_never_overlaps(
-        tmp_path, width, height):
-    panel, _service, _config = _shown(tmp_path, width, height)
-    try:
-        panel._header_title_text = "一条足够长的会话名字用来证明标题会先让位"
-        panel._elide_header_title()
-        # 环在没有读数时是收起的：这条要证的正是"在场时不被挤掉"，先摆一份读数
-        panel.context_ring.set_composition(_measured(remainingTokens=107655))
-        _pump()
-        cluster = [w for w in panel.header.findChildren(QWidget) if w.isVisible()
-                   and w.objectName() in {
-                       "assistant-workspace", "assistant-status", "assistantExecTrustBadge",
-                       "assistantContextRing", "assistant-shell-min", "assistant-shell-close"}]
-        assert cluster, "顶栏一枚控件都没找到"
-        rects = sorted((w.rect().translated(w.mapTo(panel, QPoint())) for w in cluster),
-                       key=lambda r: r.left())
-        for left, right in zip(rects, rects[1:]):
-            assert left.right() < right.left(), ("顶栏控件重叠", left.getRect(), right.getRect())
-        assert all(r.left() >= 0 and r.right() <= panel.width() for r in rects), (
-            width, [r.getRect() for r in rects])
-        ring = panel.context_ring
-        assert ring.isVisible() and ring.width() == theme.BADGE_HEIGHT, "窄窗里环被挤掉了"
-        # 标题让位：环宽随 theme.BADGE_HEIGHT（32+10=42px）从标题格让出；860 档仍要保留至少 14px。
-        floor = 14 if width == 860 else 60
-        assert panel.title_label.width() >= floor, (width, panel.title_label.width())
-    finally:
-        _close(panel)
-
-
-def test_the_sheet_is_268_wide_anchored_right_and_inside_the_window(tmp_path):
-    panel, _service, _config = _shown(tmp_path, 940, 680)
-    try:
-        ring = panel.context_ring
-        ring.set_composition(_measured(remainingTokens=107655))
-        sheet = ring.open_sheet()
-        _pump()
-        try:
-            assert isinstance(sheet, QMenu)
-            assert sheet.objectName() == "assistant-context-sheet"
-            assert sheet.accessibleName() == "上下文占用明细"
-            assert sheet.width() == 268, sheet.width()
-            assert sheet.width() <= panel.width() - 48
-            offset = sheet.x() - panel.mapToGlobal(QPoint()).x()
-            assert 24 <= offset <= panel.width() - 24 - sheet.width(), offset
-            assert sheet.y() + sheet.height() == ring.mapToGlobal(QPoint()).y() - 6
-            pill_right = panel.status_label.mapToGlobal(
-                QPoint(panel.status_label.width(), 0)).x()
-            assert sheet.x() == max(panel.mapToGlobal(QPoint()).x() + 24, pill_right - sheet.width())
-        finally:
-            sheet.close()
-    finally:
-        _close(panel)
-
-
 def _sheet_labels(sheet) -> str:
     return "\n".join(label.text() for label in sheet.findChildren(QLabel) if label.text())
-
-
-def test_the_sheet_carries_no_button_and_no_tab_stop(tmp_path):
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        ring = panel.context_ring
-        ring.set_composition(_measured(remainingTokens=107655))
-        sheet = ring.open_sheet()
-        _pump()
-        try:
-            assert sheet.findChildren(QPushButton) == [], "浮层里不许有按钮"
-            for label in sheet.findChildren(QLabel):
-                assert label.focusPolicy() == Qt.FocusPolicy.NoFocus, label.text()
-        finally:
-            sheet.close()
-    finally:
-        _close(panel)
-
-
-def test_the_sheet_says_the_same_thing_the_reading_does(tmp_path):
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        ring = panel.context_ring
-        ring.set_composition(_measured(remainingTokens=107655))
-        sheet = ring.open_sheet()
-        _pump()
-        try:
-            text = _sheet_labels(sheet)
-            for expected in ("本次请求的上下文", "9.6%", "已用 12k / 128k", "总量实测",
-                             "分项估算", "系统", "4.1k", "工具", "1.9k", "历史", "5.2k",
-                             "当前消息", "1.1k", "为本轮生成预留", "8k", "剩余", "108k"):
-                assert expected in text, (expected, text)
-            assert "?" not in text and "本对话" not in text and "缓存" not in text, text
-        finally:
-            sheet.close()
-        ring.set_composition(_composition())        # 剩余缺报
-        sheet = ring.open_sheet()
-        _pump()
-        try:
-            text = _sheet_labels(sheet)
-            assert "剩余用量暂不可知；服务未提供这一项" in text, text
-            assert "未知" in text, text
-            assert "107,655" not in text and "112,000" not in text, text
-        finally:
-            sheet.close()
-    finally:
-        _close(panel)
-
-
-# ================================================================ 8. 键盘与角色（§7/§10.4）
-def test_the_keyboard_chain_lands_between_the_workspace_and_the_model(tmp_path):
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        ring = panel.context_ring
-        assert ring.focusPolicy() == Qt.FocusPolicy.StrongFocus
-        assert panel.attach_button.nextInFocusChain() is ring
-        assert ring.nextInFocusChain() is panel.status_label
-    finally:
-        _close(panel)
-
-
-def test_space_opens_the_sheet_and_escape_gives_the_focus_back(tmp_path):
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        ring = panel.context_ring
-        ring.set_composition(_measured(remainingTokens=107655))
-        ring.setFocus()
-        _pump()
-        QTest.keyClick(ring, Qt.Key.Key_Space)
-        _pump()
-        sheet = ring.opened_sheet()
-        assert sheet is not None and sheet.isVisible(), "Space 没有打开明细"
-        QTest.keyClick(sheet, Qt.Key.Key_Escape)
-        _pump()
-        assert not sheet.isVisible(), "Esc 没有关掉明细"
-        assert (ring.hasFocus() or app.focusWidget() is ring
-                or panel.focusWidget() is ring), "Esc 之后焦点没有回到环"
-        ring.setFocus()
-        QTest.keyClick(ring, Qt.Key.Key_Return)
-        _pump()
-        again = ring.opened_sheet()
-        assert again is not None and again.isVisible(), "Enter 没有打开明细（键盘不给打折）"
-        again.close()
-    finally:
-        _close(panel)
-
-
-def test_the_role_rows_are_main_plus_every_role_this_session_really_ran(tmp_path, monkeypatch):
-    parent = [_terminal("turn:a", 1, [_kernel_block(remainingTokens=107655)])]
-    client = _FixtureClient(
-        parent_events=parent,
-        children=[_child("task:1", "力工"), _child("task:2", "审核")],
-        child_events={"session:child1": [
-            _terminal("turn:c1", 1, [_kernel_block(windowTokens=64000, measured=None)])]})
-    panel, _service, _config = _shown(tmp_path, 940, 680)
-    try:
-        _wire(panel, client, monkeypatch)
-        panel.refresh_usage()
-        _pump()
-        ring = panel.context_ring
-        assert ring.state() == "measured"
-        assert "本对话" in panel.usage_label.toolTip()
-        texts = [text for _key, text in ring.role_rows()]
-        assert len(texts) == 3, texts
-        assert texts[0].startswith("主脑"), texts
-        assert texts[1].startswith("力工") and "64k" in texts[1], texts
-        assert texts[2].startswith("审核") and "读不到" in texts[2], texts
-    finally:
-        _close(panel)
-
-
-def test_down_and_enter_switch_the_ring_to_that_role(tmp_path, monkeypatch):
-    parent = [_terminal("turn:a", 1, [_kernel_block(remainingTokens=107655)])]
-    client = _FixtureClient(
-        parent_events=parent, children=[_child("task:1", "力工")],
-        child_events={"session:child1": [
-            _terminal("turn:c1", 1, [_kernel_block(windowTokens=64000, measured=None)])]})
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        _wire(panel, client, monkeypatch)
-        panel.refresh_usage()
-        _pump()
-        ring = panel.context_ring
-        assert ring.role_key() == "main"
-        sheet = ring.open_sheet()
-        _pump()
-        try:
-            QTest.keyClick(sheet, Qt.Key.Key_Down)
-            QTest.keyClick(sheet, Qt.Key.Key_Return)
-            _pump()
-        finally:
-            sheet.close()
-        assert ring.role_key() == "力工", ring.role_key()
-        assert ring.detail_text().split("\n")[0].startswith("本次请求的上下文 · 力工"), ring.detail_text()
-        assert ring.state() == "estimated", ring.state()
-        ring.select_role("main")
-        assert ring.detail_text().split("\n")[0].startswith("本次请求的上下文 · 主脑")
-        # 悬停那一行只说百分比（明细在点击之后）
-        assert "%" in ring.toolTip() and "\n" not in ring.toolTip(), ring.toolTip()
-    finally:
-        _close(panel)
-
-
-def test_a_selected_role_that_has_no_reading_keeps_naming_itself(tmp_path, monkeypatch):
-    parent = [_terminal("turn:a", 1, [_kernel_block(remainingTokens=107655)])]
-    client = _FixtureClient(parent_events=parent, children=[_child("task:1", "力工")])
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        _wire(panel, client, monkeypatch)
-        panel.refresh_usage()
-        _pump()
-        ring = panel.context_ring
-        ring.select_role("力工")
-        assert ring.role_key() == "力工"
-        assert ring.state() == "no_data", "角色没有读数就走无数据态，不静默退回主脑"
-        assert ring.detail_text().split("\n")[0] == "本次请求的上下文 · 力工 · 还没有读数"
-        # 但环本身留着：这是切回别的角色的唯一入口（收起就成了死路）
-        assert ring.isVisible(), "别的角色还有读数时，环不许因为选中角色空着而消失"
-        # 留着的环必须说清"是谁、为什么空"（不留一枚什么都不说的圈）
-        assert ring.toolTip() == "本次请求的上下文 · 力工 · 还没有读数", ring.toolTip()
-    finally:
-        _close(panel)
-
-
-def test_switching_the_conversation_returns_the_ring_to_the_main_brain(tmp_path, monkeypatch):
-    parent = [_terminal("turn:a", 1, [_kernel_block(remainingTokens=107655)])]
-    client = _FixtureClient(
-        parent_events=parent, children=[_child("task:1", "力工")],
-        child_events={"session:child1": [
-            _terminal("turn:c1", 1, [_kernel_block(windowTokens=64000)])]})
-    panel, _service, _config = _shown(tmp_path)
-    state = {"key": "session:one"}
-    try:
-        _wire(panel, client, monkeypatch)
-        monkeypatch.setattr(ring_mod, "session_key", lambda _panel: state["key"])
-        panel.refresh_usage()
-        _pump()
-        ring = panel.context_ring
-        ring.select_role("力工")
-        assert ring.role_key() == "力工"
-        state["key"] = "session:two"              # 换到另一条会话
-        panel.refresh_usage()
-        _pump()
-        assert ring.role_key() == "main", "角色选择只在内存里、只对本次会话有效"
-    finally:
-        _close(panel)
 
 
 def test_the_session_key_is_the_panel_session_plus_the_engine_session():
@@ -911,100 +606,6 @@ def test_the_session_key_is_the_panel_session_plus_the_engine_session():
     assert ring_mod.session_key(bare) == "||"
 
 
-def test_a_reopened_panel_starts_on_the_main_brain(tmp_path, monkeypatch):
-    parent = [_terminal("turn:a", 1, [_kernel_block(remainingTokens=107655)])]
-    client = _FixtureClient(
-        parent_events=parent, children=[_child("task:1", "力工")],
-        child_events={"session:child1": [
-            _terminal("turn:c1", 1, [_kernel_block(windowTokens=64000)])]})
-    first, _service, _config = _shown(tmp_path / "one")
-    try:
-        _wire(first, client, monkeypatch)
-        first.refresh_usage()
-        _pump()
-        first.context_ring.select_role("力工")
-        assert first.context_ring.role_key() == "力工"
-    finally:
-        _close(first)
-    second, _service2, _config2 = _shown(tmp_path / "two")
-    try:
-        assert second.context_ring.role_key() == "main", "重开面板回到主脑（不落盘、不是设置项）"
-    finally:
-        _close(second)
-
-
-# ================================================================ 9. 与用量刷新同拍、零新增请求
-def test_the_ring_refreshes_in_the_same_beat_as_the_usage_line(tmp_path, monkeypatch):
-    parent = [_terminal("turn:a", 1, [_kernel_block(remainingTokens=107655)])]
-    client = _FixtureClient(parent_events=parent)
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        _wire(panel, client, monkeypatch)
-        assert panel.context_ring.state() == "no_data", "还没跑过请求不许有读数"
-        panel.refresh_usage()
-        _pump()
-        assert panel.context_ring.state() == "measured"
-        assert "本对话" in panel.usage_label.toolTip(), "用量行与环同拍刷新"
-        calls = len(client.calls)
-        panel.refresh_usage()
-        _pump()
-        assert len(client.calls) == calls, f"环引入了额外请求：{client.calls[calls:]}"
-    finally:
-        _close(panel)
-
-
-def test_the_legacy_engine_has_no_reading_and_says_why(tmp_path):
-    """旧引擎没有这项读数 ⇒ 空环 + 一句为什么（不猜、不本地估算、不摆 0%）。"""
-    panel, _service, config = _shown(tmp_path)
-    try:
-        assert config.get("assistant_harness_engine") in (None, "", "off")
-        panel.refresh_usage()
-        _pump()
-        ring = panel.context_ring
-        assert ring.state() == "no_data"
-        assert ring.fraction() is None
-        assert ring.detail_text() == NO_DATA_TEXT
-        assert "0%" not in ring.detail_text() and "?" not in ring.detail_text()
-        # 空态整枚收起（用户裁定：顶栏不留一枚读起来像"加载失败"的空心灰环）
-        assert not ring.isVisible(), "无读数时环还留在顶栏"
-    finally:
-        _close(panel)
-
-
-def test_neither_account_mentions_the_other_ones_words(tmp_path, monkeypatch):
-    parent = [_terminal("turn:a", 1, [_kernel_block(remainingTokens=107655)])]
-    client = _FixtureClient(parent_events=parent)
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        _wire(panel, client, monkeypatch)
-        panel.refresh_usage()
-        _pump()
-        ring_text = panel.context_ring.detail_text()
-        usage_text = panel.usage_label.toolTip()
-        assert "本对话" not in ring_text and "缓存" not in ring_text, ring_text
-        assert "窗口" not in usage_text and "装配" not in usage_text, usage_text
-    finally:
-        _close(panel)
-
-
-def test_typing_a_draft_leaves_the_ring_reading_byte_identical(tmp_path, monkeypatch):
-    """草稿不进装配：输入框里没发出去的字一概不计（组成来自真实请求）。"""
-    parent = [_terminal("turn:a", 1, [_kernel_block(remainingTokens=107655)])]
-    client = _FixtureClient(parent_events=parent)
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        _wire(panel, client, monkeypatch)
-        panel.refresh_usage()
-        _pump()
-        before = panel.context_ring.detail_text()
-        panel.set_input_text("还没发出去的草稿，里面还有 12345 个字符的说明" * 4)
-        _pump()
-        assert panel.context_ring.detail_text() == before, "草稿不许进装配读数"
-        assert panel.context_ring.state() == "measured"
-    finally:
-        _close(panel)
-
-
 # ================================================================ 10. 角色三档措辞（§6）
 def test_each_role_row_states_which_of_the_three_tiers_it_is_in():
     """有组成 ⇒ 已用/窗口；只有累计 ⇒ 没有装配读数；整条读不到 ⇒ 读不到（不是 0）。"""
@@ -1016,26 +617,6 @@ def test_each_role_row_states_which_of_the_three_tiers_it_is_in():
     assert ring_mod.role_text("力工", None, has_totals=True) == "力工 · 没有装配读数"
     assert ring_mod.role_text("审核", None, has_totals=False) == "审核 · 读不到"
     assert "0" not in ring_mod.role_text("审核", None, has_totals=False)
-
-
-def test_the_school_caption_only_appears_when_roles_really_ran(tmp_path):
-    """单 Agent 会话没有「鱼群」段；真派过角色才有（主脑那一行永远在）。"""
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        ring = panel.context_ring
-        ring.set_view(SimpleNamespace(latest_assembly=_composition(), role_assemblies=(),
-                                      roles=()))
-        rows = ring.role_rows()
-        assert len(rows) == 1 and rows[0][0] == "main", rows
-        sheet = ring.open_sheet()
-        try:
-            assert [action.text() for action in ring.role_actions()] == [rows[0][1]]
-            captions = [label.text() for label in sheet.findChildren(QLabel)]
-            assert "鱼群" not in "\n".join(captions), captions
-        finally:
-            sheet.close()
-    finally:
-        _close(panel)
 
 
 # ================================================================ 11. 复核轮（Astra P1-1..3 / ops 视觉四项）
@@ -1123,30 +704,6 @@ def test_every_composition_carries_its_role_on_all_three_paths():
     assert child_latest.role == "审核"
 
 
-def test_the_view_fills_the_role_of_every_assembly(tmp_path, monkeypatch):
-    parent = [_terminal("turn:a", 1, [_kernel_block(remainingTokens=107655)])]
-    client = _FixtureClient(
-        parent_events=parent, children=[_child("task:1", "力工")],
-        child_events={"session:child1": [
-            _terminal("turn:c1", 1, [_kernel_block(windowTokens=64000)])]})
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        _wire(panel, client, monkeypatch)
-        panel.refresh_usage()
-        _pump()
-        from pet.assistant import conversation_usage as conv
-
-        view = conv.snapshot(panel)
-        assert view.latest_assembly.role == ring_mod.ROLE_MAIN
-        assert [composition.role for _label, composition in view.role_assemblies] == ["力工"]
-        ring = panel.context_ring
-        assert ring.composition().role == ring_mod.ROLE_MAIN
-        ring.select_role("力工")
-        assert ring.composition().role == "力工"
-    finally:
-        _close(panel)
-
-
 def test_a_legacy_role_entry_without_a_role_still_names_itself():
     """外层标签是唯一真源：组成里 role 为空时按外层补齐（旧缓存/旧数据也不出"角色未知"）。"""
     composition = ring_mod.from_usage_block(_kernel_block())
@@ -1173,60 +730,6 @@ def test_the_session_key_names_the_branch_and_an_unknown_branch_is_not_a_wildcar
     monkeypatch.setattr(message_recall, "current_branch",
                         lambda _cfg, _sid: (_ for _ in ()).throw(RuntimeError("读不到")))
     assert ring_mod.session_key(panel).endswith(ring_mod.BRANCH_UNKNOWN)
-
-
-def test_switching_the_branch_of_the_same_session_returns_to_the_main_brain(
-        tmp_path, monkeypatch):
-    from pet.assistant import message_recall
-
-    parent = [_terminal("turn:a", 1, [_kernel_block(remainingTokens=107655)])]
-    client = _FixtureClient(
-        parent_events=parent, children=[_child("task:1", "力工")],
-        child_events={"session:child1": [
-            _terminal("turn:c1", 1, [_kernel_block(windowTokens=64000)])]})
-    branch = {"value": ""}
-    monkeypatch.setattr(message_recall, "current_branch",
-                        lambda _cfg, _sid: branch["value"])
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        _wire(panel, client, monkeypatch)
-        panel.refresh_usage()
-        _pump()
-        ring = panel.context_ring
-        ring.select_role("力工")
-        assert ring.role_key() == "力工"
-        branch["value"] = "branch:new"        # 同一条会话，撤回后换到新分支
-        panel.refresh_usage()
-        _pump()
-        assert ring.role_key() == "main", "换了分支就不许带着旧选择（不串分支）"
-    finally:
-        _close(panel)
-
-
-def test_an_unreadable_branch_does_not_carry_a_cross_branch_selection(
-        tmp_path, monkeypatch):
-    from pet.assistant import message_recall
-
-    parent = [_terminal("turn:a", 1, [_kernel_block(remainingTokens=107655)])]
-    client = _FixtureClient(parent_events=parent, children=[_child("task:1", "力工")])
-    monkeypatch.setattr(message_recall, "current_branch", lambda _cfg, _sid: "")
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        _wire(panel, client, monkeypatch)
-        panel.refresh_usage()
-        _pump()
-        ring = panel.context_ring
-        ring.select_role("力工")
-        assert ring.role_key() == "力工"
-        def _broken(_cfg, _sid):
-            raise RuntimeError("读不到")
-
-        monkeypatch.setattr(message_recall, "current_branch", _broken)
-        panel.refresh_usage()
-        _pump()
-        assert ring.role_key() == "main", "读不到分支就只能保守回主脑"
-    finally:
-        _close(panel)
 
 
 def test_the_estimated_state_is_a_dashed_track_and_a_solid_grey_arc():
@@ -1257,49 +760,12 @@ def test_the_overflow_marker_sits_on_the_ring_at_twelve_oclock():
     assert ring.marker_center() == marker
 
 
-def test_the_sheet_states_the_percentage_once_and_the_tooltip_keeps_it(tmp_path):
-    """浮层里百分比只在标题行；悬停那一行也带百分比（两处各说一次，不重复）。"""
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        ring = panel.context_ring
-        ring.set_composition(_measured(remainingTokens=107655))
-        assert ring.toolTip() == "本次请求的上下文 · 9.6% · 点开看明细", ring.toolTip()
-        sheet = ring.open_sheet()
-        try:
-            text = _sheet_labels(sheet)
-            assert text.count("9.6%") == 1, text
-            assert "已用 12k / 128k" in text, text
-            assert "已用 12k / 128k · 9.6%" not in text, text
-        finally:
-            sheet.close()
-    finally:
-        _close(panel)
-
-
 def _right_column(sheet) -> list[tuple[int, int]]:
     """浮层里"右列"那几格（标题百分比 / 已用行口径 / 事实数值）的盒。"""
     block = sheet.findChild(QWidget, "assistant-context-block")
     return [(label.mapTo(block, QPoint(0, 0)).x() + label.width(), label.width())
             for label in block.findChildren(QLabel)
             if label.property("rightColumn")]
-
-
-def test_the_sheet_right_column_shares_one_right_edge(tmp_path):
-    """标题行、已用行与事实数值列共用同一条右缘（同一右边距，不各说各的）。"""
-    panel, _service, _config = _shown(tmp_path)
-    try:
-        ring = panel.context_ring
-        ring.set_composition(_measured(remainingTokens=107655))
-        sheet = ring.open_sheet()
-        try:
-            edges = _right_column(sheet)
-            assert len(edges) >= 8, edges          # 1 百分比 + 1 口径 + 6 事实
-            rights = {right for right, _width in edges}
-            assert len(rights) == 1, edges
-        finally:
-            sheet.close()
-    finally:
-        _close(panel)
 
 
 # ================================================================ 12. 真内核联调（真实 provider 回执与窗口）
@@ -1335,37 +801,6 @@ def test_a_missing_segment_with_a_receipt_is_not_a_lower_bound():
     assert receipt.used_partial() is False
     assert ring_mod.tooltip_lines(receipt)[1] == "已用 12k / 128k · 9.6%"
     assert "工具 未报" in "\n".join(ring_mod.tooltip_lines(receipt))
-
-
-# ================================================================ 13. 长角色名（Astra P2-2 的扫描性）
-def test_a_long_role_name_is_elided_in_the_title_and_fully_kept_in_the_tooltip(tmp_path):
-    """角色名（真子任务里就是 task id）太长时省略一行，不裁字、不换行，完整名进 tooltip。"""
-    panel, _service, _config = _shown(tmp_path)
-    long_label = "task:1795397173456-0001-给圆环用的子任务"
-    composition = _measured(remainingTokens=107655)
-    try:
-        ring = panel.context_ring
-        ring.set_view(SimpleNamespace(
-            latest_assembly=composition,
-            role_assemblies=((long_label, composition),),
-            roles=((long_label, None),)), key="session:long", certain=True)
-        ring.select_role(long_label)
-        sheet = ring.open_sheet()
-        try:
-            titles = [label for label in sheet.findChildren(QLabel)
-                      if label.text().startswith("本次请求的上下文")]
-            assert titles, "标题行不见了"
-            title = titles[0]
-            assert title.text() != f"本次请求的上下文 · {long_label}", "长名没有被省略"
-            assert title.toolTip() == f"本次请求的上下文 · {long_label}", title.toolTip()
-            assert title.text().endswith("…"), title.text()
-            metrics = QFontMetrics(title.font())
-            assert metrics.horizontalAdvance(title.text()) <= title.width(), (
-                title.text(), title.width())
-        finally:
-            sheet.close()
-    finally:
-        _close(panel)
 
 
 # ================================================================ 14. 总量实测 / 分项估算（Astra 第三轮 P1-4）

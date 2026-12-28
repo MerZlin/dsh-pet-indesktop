@@ -10,7 +10,6 @@ from PySide6.QtCore import QTimer
 
 from pet.assistant import harness_records, harness_sessions
 from pet.assistant.harness_session import session_token
-from pet.assistant.panel import AssistantPanel
 from pet.assistant.task_log import TaskLogDrawer, _TaskRow, format_total_duration
 from pet.harness_client import SessionIdentity
 from tests.assistant_qt_support import wait_for_qt
@@ -227,64 +226,6 @@ def test_many_short_turns_reuse_a_bounded_window_and_go_back_without_fetch(tmp_p
         assert drawer.row_widgets()[0].task_key() == top
     finally:
         _drop(drawer)
-
-
-@pytest.mark.parametrize('action', ['records', 'history', 'send'])
-def test_cold_task_records_reuses_kept_connection_without_blocking_heartbeat(tmp_path, monkeypatch, action):
-    entered, release, heartbeat = Event(), Event(), Event()
-    gui = get_ident()
-    client = _Client(1, lambda seq: _wire_event(seq, 'turn:a', 'turn_terminal', terminalState='completed'))
-
-    def ping(*, nonce, timeout):
-        assert nonce == 'kept' and timeout == harness_sessions.PROBE_TIMEOUT_S
-        entered.set()
-        assert get_ident() != gui, 'kept ping ran on GUI'
-        assert release.wait(15)
-
-    client.ping = ping
-    config = _config(tmp_path / 'cfg', workspace=tmp_path, script=write_script(tmp_path, []))
-    enabled = config.get('assistant_harness_engine')
-    config.set('assistant_harness_engine', 'off')
-    panel = AssistantPanel(config, service=_FakeService())
-    kept = _assistant(config, client, monkeypatch)
-    kept._client = client
-    kept.close = lambda: None
-    session_id = session_token(panel._current_session_id())
-    harness_sessions.keep(config, session_id, kept)
-    try:
-        panel.show()
-        config.set('assistant_harness_engine', enabled)
-        panel.open_task_log_for_session(SID)
-        drawer = panel.task_log_drawer
-        assert wait_for_qt(entered.is_set, 10)
-        QTimer.singleShot(0, drawer, heartbeat.set)
-        assert wait_for_qt(heartbeat.is_set, 10) and drawer.is_loading()
-        assert client.pages == 0
-        if action != 'records':
-            harness_sessions.note_session(config, SID)
-            panel.back_to_conversation()
-            panel.set_input_text('保留输入')
-            if action == 'history':
-                assert not panel.select_session(SID)
-            else:
-                panel.send_message()
-            assert not release.is_set()
-            assert '正在接回' in panel.state_text()
-            assert '无法连接' not in panel.state_text()
-            assert panel.input_text() == '保留输入' and not panel._busy
-        release.set()
-        assert wait_for_qt(lambda: panel._harness_lane._assistant is kept, 10)
-        if action == 'records':
-            assert wait_for_qt(lambda: not drawer.is_loading(), 10)
-            assert drawer.harness_rows()[0].terminal == 'completed'
-        else:
-            assert panel.input_text() == '保留输入' and not panel._busy
-            assert '正在接回' not in panel.state_text()
-    finally:
-        release.set()
-        harness_sessions.drop_kept(session_id)
-        _release(panel)
-        app.processEvents()
 
 
 @pytest.mark.parametrize('with_second_tool', [False, True])

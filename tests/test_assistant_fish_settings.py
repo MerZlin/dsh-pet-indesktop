@@ -223,30 +223,6 @@ def _visible_texts(widget: QWidget) -> list[str]:
     return [text for text in texts if text]
 
 
-# ---------------------------------------------------------------- 1. 位置与形态
-def test_the_fish_page_is_a_category_inside_the_assistant_settings(tmp_path):
-    """鱼群是助手设置页里的**一类**：左列有它、页签有它、没有第二个窗口。"""
-    from pet.assistant import settings_host
-    from tests.test_assistant_settings_visual_spec import _open_settings_panel
-
-    assert "鱼群" in settings_host.category_titles()
-    panel = _open_settings_panel(tmp_path, 1440, 900)
-    try:
-        host = panel.settings_host
-        window = host.ai_window()
-        host.select(settings_host.CATEGORY_FISH)
-        _pump()
-        assert host.current_category() == settings_host.CATEGORY_FISH
-        assert window.tabs.tabText(window.tabs.currentIndex()) == "鱼群"
-        fish = getattr(window, "fish_widget", None)
-        assert fish is not None, "页签里没有鱼群页对象"
-        assert isinstance(fish.page_view, SettingsPage), "鱼群页要用设置页那套行/组/页"
-        assert window.isAncestorOf(fish.widget)
-    finally:
-        panel.close()
-        panel.deleteLater()
-
-
 def test_the_page_has_no_modal_surface_and_no_second_window():
     import inspect
 
@@ -509,61 +485,6 @@ def test_the_copy_describes_automatic_delegation_and_no_stale_manual_roles():
         assert stale not in texts, (stale, texts)
     assert len(desc) <= 15, desc
     assert desc in texts, texts
-
-
-# ---------------------------------------------------------------- 5. 窄窗与刷新
-def test_the_page_fits_a_narrow_window_without_horizontal_scrolling(tmp_path):
-    from tests.test_assistant_settings_visual_spec import _open_settings_panel
-    from pet.assistant import settings_host
-
-    panel = _open_settings_panel(tmp_path, 860, 580)
-    try:
-        host = panel.settings_host
-        host.select(settings_host.CATEGORY_FISH)
-        for _ in range(3):
-            app.processEvents()
-        fish = host.ai_window().fish_widget
-        scroll = fish.widget
-        assert not scroll.horizontalScrollBar().isVisible()
-        assert fish.page_view.width() <= 720
-        assert fish.school_row.width() <= fish.page_view.width()
-    finally:
-        panel.close()
-        panel.deleteLater()
-
-
-def test_switching_back_reloads_the_school_from_the_committed_document(tmp_path):
-    from tests.test_assistant_settings_visual_spec import _open_settings_panel
-    from pet.assistant import settings_host
-    from pet.assistant.ai_settings_client import Draft
-
-    panel = _open_settings_panel(tmp_path, 1440, 900)
-    try:
-        host = panel.settings_host
-        window = host.ai_window()
-        fish = window.fish_widget
-        document = _document()
-        document["fishSchool"] = {"enabled": True, "roles": []}
-        reads = {"count": 0}
-
-        def load(_namespace):
-            reads["count"] += 1
-            return Draft(PAGE_MODELS, copy.deepcopy(document), 1)
-
-        monkey = pytest.MonkeyPatch()
-        monkey.setattr(fish.client, "load", load)
-        try:
-            host.select(settings_host.CATEGORY_MODELS)
-            _pump()
-            host.select(settings_host.CATEGORY_FISH)
-            _pump()
-        finally:
-            monkey.undo()
-        assert reads["count"] >= 1, "切回来没有重读"
-        assert fish.school_switch.isChecked() is True
-    finally:
-        panel.close()
-        panel.deleteLater()
 
 
 # ---------------------------------------------------------------- 6. 键盘与可访问性

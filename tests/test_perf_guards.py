@@ -131,40 +131,7 @@ cfg = Config(base=tempfile.mkdtemp())
 '''
 
 
-# ============================================================ 守卫 1：模块面
-def test_panel_import_does_not_reach_the_chat_engine():
-    """`import pet.assistant.panel` 不许在模块顶层把对话引擎 / 执行器拉起来。
-
-    依据：`docs/PR-REPORT-STARTUP-IMPORT-2026-10-30.md` §3 与
-    `docs/PR-REPORT-STARTUP-2-2026-10-30.md`（改前 `pet.chat.service` 累计 163.9 ms、
-    `exec_runtime` 78.1 ms）。这两条链一旦回到顶层，打开助手就等于把整个引擎读进内存，
-    而且是在 GUI 线程上读——用户看到的就是"桌宠不动了"。
-
-    判据是**模块面**不是毫秒：机器快慢不影响这个事实，所以它永远不会抖。
-    """
-    payload = _run(r'''
-import json, os, sys
-sys.path.insert(0, os.getcwd())
-import pet.assistant.panel  # noqa: F401
-print("JSON" + json.dumps({"loaded": sorted(sys.modules)}))
-''')
-    loaded = set(payload["loaded"])
-    offenders = [name for name in ENGINE_MODULES if name in loaded]
-    assert not offenders, (
-        "import pet.assistant.panel 在模块顶层拉起了重模块：%s\n"
-        "（各自耗时见 STARTUP-IMPORT 报告 §3；它们必须推迟到首帧之后的预热或首次使用）"
-        % ", ".join(offenders)
-    )
-
-
 # ============================================================ 守卫 2：构造
-_CONSTRUCT = _ENV + r'''
-import pet.assistant.panel as panelext
-t0 = time.perf_counter()
-panel = panelext.AssistantPanel(cfg, service=FakeService())
-print("JSON" + json.dumps({"construct_ms": (time.perf_counter() - t0) * 1000.0}))
-'''
-
 #: 构造 AssistantPanel 的中位数上限（ms）。
 #:
 #: 依据与余量：`docs/PR-REPORT-STARTUP-2-2026-10-30.md` §4.1 配对中位 **155.0 ms**
@@ -174,65 +141,13 @@ print("JSON" + json.dumps({"construct_ms": (time.perf_counter() - t0) * 1000.0})
 #: **这是一条数量级闸门，不是精确闸门**——这一点用变异检验量过（报告 §4.3 的 M2）：
 #: 把"设置页 import + 执行器 import + `refresh_status()`"搬回 `__init__` 之后，构造只从
 #: 228 涨到 **312–365 ms**（同级模块被别的路径备好了，那三笔并不相加），**700 不会红**。
-#: 精确那一侧由 `tests/test_assistant_startup2.py::test_first_construct_does_not_import_settings_page_or_exec_runtime`
-#: settings_page_or_exec_runtime` 的结构断言守（同一条变异实测把它打红）。
+#: 精确那一侧由 `tests/test_assistant_startup2.py` 中的冷导入结构断言 的结构断言守（同一条变异实测把它打红）。
 #: 所以这里宽一点是**故意的**：它挡的是"构造期去做一次几百毫秒的傻事"
 #: （冷缓存已经 341.8 ms、真机上再叠一次网络/keyring 就会破 700），不假装能挡 100 ms 级的回归。
 CONSTRUCT_BUDGET_MS = 700.0
 
 
-def test_opening_the_assistant_stays_under_the_construct_budget():
-    """打开助手（构造 `AssistantPanel`）中位数 ≤ 700 ms（数量级闸门）。
-
-    改前改后是同一把尺子：3 个**全新解释器**各构造一次，取中位数（单次样本在负载下能到
-    1.5 倍，中位数才是稳定口径）。**精确**那一档回归（构造期搬回几笔 import）本闸门不负责，
-    由 `tests/test_assistant_startup2.py` 的结构断言负责——报告 §4.3 有两条红证据。
-    """
-    samples = []
-    for _ in range(3):
-        samples.append(_run(_CONSTRUCT)["construct_ms"])
-    median = statistics.median(samples)
-    assert median <= CONSTRUCT_BUDGET_MS, (
-        "构造 AssistantPanel 中位 %.1f ms（3 次：%s，预算 %.0f ms）。"
-        "先查有没有把引擎/设置页/执行器搬回构造期——各自成本见 STARTUP-2 报告 §4.3。"
-        % (median, [round(v, 1) for v in samples], CONSTRUCT_BUDGET_MS)
-    )
-
-
 # ============================================================ 守卫 3：首发送
-_FIRST_SEND = _ENV + r'''
-import pet.assistant.panel as panelext
-panel = panelext.AssistantPanel(cfg, service=FakeService())
-svc = panel.service
-panel.show()
-deadline = time.time() + 60.0
-while time.time() < deadline and not panel.heavy_ready():
-    app.processEvents()
-    time.sleep(0.002)
-panel.set_input_text("第一句")
-t0 = time.perf_counter()
-panel.send_message()
-first = (time.perf_counter() - t0) * 1000.0
-for _ in range(10):
-    app.processEvents()
-svc.finished.emit(svc.sent[-1][2], "好的")
-for _ in range(10):
-    app.processEvents()
-steady = []
-for _ in range(5):
-    panel.set_input_text("后面的一句")
-    t0 = time.perf_counter()
-    panel.send_message()
-    steady.append((time.perf_counter() - t0) * 1000.0)
-    for _ in range(10):
-        app.processEvents()
-    svc.finished.emit(svc.sent[-1][2], "好")
-    for _ in range(10):
-        app.processEvents()
-print("JSON" + json.dumps({"first_ms": first, "steady_ms": steady,
-                           "ready": panel.heavy_ready(), "sent": len(svc.sent)}))
-'''
-
 #: 预热就绪后「首次发送 ÷ 稳态」的倍数上限。
 #:
 #: 依据与余量：`docs/PR-REPORT-STARTUP-2-2026-10-30.md` §4.1 配对读数 218.6 / 40.8 ms
@@ -252,34 +167,6 @@ FIRST_SEND_RATIO_BUDGET = 10.0
 #: 依据：STARTUP-2 的 `test_first_send_message_after_warmup_is_fast` 用 150 ms 卡正常态，
 #: 这里放宽到 900 是为了在 CI 抖动下只红在真回归上（实测首发送 281–304 ms）。
 FIRST_SEND_ABSOLUTE_BUDGET_MS = 900.0
-
-
-def test_first_send_after_warmup_is_a_small_multiple_of_the_steady_state():
-    """预热就绪后，首次发送 ≤ 稳态 × 10（且绝对值 ≤ 900 ms）。
-
-    为什么用倍数而不是绝对毫秒：`send_message` 的稳态成本本身随机器摆在 40–70 ms，
-    写死绝对值的闸门要么放过回归、要么天天红。倍数问的是"还有没有一次性开销"。
-    """
-    ratios = []
-    firsts = []
-    for _ in range(3):
-        payload = _run(_FIRST_SEND)
-        assert payload["ready"] is True, "预热就绪没跑到：%r" % (payload,)
-        assert payload["sent"] == 6, "两轮没有都派发出去：%r" % (payload,)
-        steady = statistics.median(payload["steady_ms"])
-        ratios.append(payload["first_ms"] / steady)
-        firsts.append(payload["first_ms"])
-    median_ratio = statistics.median(ratios)
-    assert median_ratio <= FIRST_SEND_RATIO_BUDGET, (
-        "首次发送是稳态的 %.2f 倍（3 次：%s，预算 %.1f）。首次 %s ms。"
-        "先查预热是否覆盖了发送路径要用的模块（heavy_imports.WARM_TARGETS）。"
-        % (median_ratio, [round(v, 2) for v in ratios], FIRST_SEND_RATIO_BUDGET,
-           [round(v, 1) for v in firsts])
-    )
-    assert statistics.median(firsts) <= FIRST_SEND_ABSOLUTE_BUDGET_MS, (
-        "首次发送中位 %.1f ms 超过 %.0f ms 兜底上限（稳态也一起烂了？）"
-        % (statistics.median(firsts), FIRST_SEND_ABSOLUTE_BUDGET_MS)
-    )
 
 
 # ============================================================ 守卫 4：记录页渲染
@@ -307,80 +194,6 @@ def _tasklog_samples(app, page, now, rounds: int = 3) -> list[list[float]]:
             batch.append((time.perf_counter() - start) * 1000.0)
         out.append(batch)
     return out
-
-
-def test_task_log_render_p95_stays_under_budget(tmp_path):
-    """任务记录页单次渲染 p95 ≤ 12 ms（3 批 × 20 次，取三批 p95 的中位）。
-
-    形状与 A5 验收完全一致（`a5-perf.py` 的口径）：30 条任务、一页 60 步、页面已建好、
-    只量 `refresh()` 本身。复用的是行/组头池——把池子拿掉（每次重建 30 行 × 6 控件）
-    就是 61.7–63.0 ms，回归会被这条当场挡住。
-    """
-    from PySide6.QtCore import QCoreApplication, QEvent
-
-    from tests.test_assistant_panel import _panel, app as qapp
-
-    def pump(times: int = 3) -> None:
-        for _ in range(times):
-            qapp.processEvents()
-            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-
-    from pet.assistant import task_log as task_log_mod
-    from pet.chat.agent_timeline import TimelineDay, TimelineTask, TimelineTool
-
-    now = datetime.now().astimezone()
-
-    def _task(index: int) -> TimelineTask:
-        return TimelineTask(
-            kind="turn",
-            started=now - timedelta(minutes=5 * index),
-            title="整理第 %d 个文件夹里的截图" % index,
-            tools=(
-                TimelineTool(name="fs_list", ok=True, duration_ms=8.0 + index,
-                             duration_provided=True),
-                TimelineTool(name="fs_write", ok=True, duration_ms=3.0,
-                             duration_provided=True),
-            ),
-            total_ms=11.0 + index,
-            total_provided=True,
-        )
-
-    tasks = tuple(_task(index) for index in range(TASKLOG_TASK_COUNT))
-    original = task_log_mod.load_day
-    task_log_mod.load_day = lambda *args, **kwargs: TimelineDay(day=now.date(),
-                                                                tasks=tasks)
-    panel = None
-    try:
-        panel, _service, _cfg = _panel(tmp_path)
-        panel.resize(940, 680)
-        panel.show()
-        pump()
-        panel.open_task_log()
-        pump(1)
-        page = panel.task_log_drawer
-        for _ in range(3):          # 池子的首次创建是固定成本，与"单次渲染"无关
-            page.refresh(now=now)
-            qapp.processEvents()
-        batches = _tasklog_samples(qapp, page, now)
-    finally:
-        task_log_mod.load_day = original
-        if panel is not None:
-            panel.close()
-            panel.deleteLater()
-            pump()
-
-    def _p95(values: list[float]) -> float:
-        ordered = sorted(values)
-        index = min(len(ordered) - 1, int(round(0.95 * (len(ordered) - 1))))
-        return ordered[index]
-
-    p95s = [_p95(batch) for batch in batches]
-    median_p95 = statistics.median(p95s)
-    assert median_p95 <= TASKLOG_RENDER_P95_BUDGET_MS, (
-        "任务记录页 refresh p95 %.3f ms（三批：%s，预算 %.0f ms）。"
-        "先查行/组头是否又变成每次重建（A5-TAIL 报告 §2 的归因表）。"
-        % (median_p95, [round(v, 3) for v in p95s], TASKLOG_RENDER_P95_BUDGET_MS)
-    )
 
 
 # ============================================================ 守卫 5：记忆注入

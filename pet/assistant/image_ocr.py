@@ -55,8 +55,8 @@ OCR_TIMEOUT_S = 22.0
 class LocalOcrText:
     """一张图的识别结果，形状与 `image_degrade.produce_ocr_text` 的消费者一致。
 
-    字段名照 `pet/assistant/ocr_cloud.OcrText` 的那一份（那边是云端实现）：两个生产者
-    输出同一种事实，`produce_ocr_text` 才不用认识第二个形状。`page_count` 是识别张数
+    字段名与 `produce_ocr_text` 的 OCR 结果契约一致（早期另有一份同形状的云端
+    OCR 类型，已随无接线模块删除）：同一种事实形状，`produce_ocr_text` 不用多认。`page_count` 是识别张数
     （一张图算一页，与文档 worker 的口径一致），不是计费页。
     """
 

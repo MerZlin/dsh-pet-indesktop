@@ -301,55 +301,6 @@ def _config_stub():
     return Config()
 
 
-# ---------------------------------------------------------------- 底栏清单（UI 消费侧）
-def test_the_todo_view_reads_the_log_and_never_falls_back_to_the_disk_ledger(monkeypatch):
-    """Harness 引擎下底栏清单读分支日志；磁盘账本一次都不许被读。
-
-    "按引擎选"而不是"按哪份读得到选"：后者会让一份过期的磁盘账本在日志还没有计划时
-    顶上来，而它们说的是两件事。
-    """
-    from pet.assistant.panel import AssistantPanel
-
-    calls = {"disk": 0}
-
-    def disk_ledger(*args, **kwargs):
-        calls["disk"] += 1
-        return [{"id": "1", "text": "磁盘账本里的条目", "status": "pending"}]
-
-    monkeypatch.setattr(plan_mod, "load_items", disk_ledger)
-
-    class View:
-        def __init__(self):
-            self.items = None
-            self.revision = None
-
-        def apply(self, items, revision=0):
-            self.items = list(items)
-            self.revision = revision
-            return True
-
-    class Lane:
-        def plan_items(self):
-            return [{"id": "1", "text": "日志里的条目", "status": "done"}]
-
-    class Stub:
-        todo_view = View()
-        config = object()
-        _harness_lane = Lane()
-
-        def _current_session_id(self):
-            return "session:s1"
-
-    stub = Stub()
-    AssistantPanel._refresh_todo_view(stub)
-
-    assert calls["disk"] == 0, "Harness 引擎下不许再读磁盘账本（两套事实源）"
-    assert stub.todo_view.items == [
-        {"id": "1", "text": "日志里的条目", "status": "done"}]
-    assert stub.todo_view.revision == 0, (
-        "回执没报 planRevision 时版本是 0（老引擎），不许编一个版本号")
-
-
 def test_the_todo_status_words_are_the_old_vocabulary_and_do_not_drift():
     """`TODO_STATUS` 的值必须正好是旧账本的三值词表（控件只认这一套）。"""
     assert set(proj.TODO_STATUS.values()) == set(plan_mod.STATUSES)

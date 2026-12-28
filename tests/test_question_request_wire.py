@@ -292,23 +292,6 @@ class _FakeTurn:
         return None
 
 
-def _panel(tmp_path, **settings):
-    from PySide6.QtWidgets import QApplication
-
-    from pet.assistant import harness_session as session_mod
-    from pet.assistant import panel as panel_mod
-    from pet.config import Config
-
-    from tests.test_assistant_panel import _FakeService
-
-    assert QApplication.instance() is not None or QApplication([]) is not None
-    config = Config(base=tmp_path / "config-root")
-    config.set("assistant_harness_engine", settings.pop("engine", session_mod.ENGINE_STDIO))
-    for key, value in settings.items():
-        config.set(key, value)
-    return panel_mod.AssistantPanel(config, service=_FakeService())
-
-
 def _pump(condition, budget: float = 120.0):
     """轮询等状态（事件同步，不猜固定时长；预算是 CI 慢 runner 的余量）。"""
     import time
@@ -326,64 +309,6 @@ def _pump(condition, budget: float = 120.0):
     return condition()
 
 
-def test_the_panel_draws_one_card_per_question_and_answers_on_it(tmp_path):
-    """面板收到提问 → 一张卡；同 id 重投不造第二张；点选项真的发 `question.respond`。"""
-    from pet.assistant import harness_lane as lane_mod
-    from pet.chat import question_card as question_mod
-
-    from tests.test_assistant_panel import _pump_deferred
-
-    panel = _panel(tmp_path)
-    client = _FakeClient()
-    try:
-        lane = lane_mod.lane_for(panel)
-        assert lane is not None, "引擎开着时 lane 必须建得起来"
-        lane.turn = _FakeTurn(client)
-        request = client_mod.question_from_notification(_params())
-        assert request is not None
-        lane.on_question(request)
-        # 提问卡站在输入框上方的决策宿主里（2026-11-21 起不再冒充消息）
-        cards = panel.decision_dock.holder("harness-question").findChildren(
-            question_mod.QuestionCard)
-        assert len(cards) == 1, "提问没有画成卡（用户什么都看不到）"
-        assert not panel.conversation_body.isAncestorOf(cards[0])
-        card = cards[0]
-        assert card.question_id == QUESTION
-        assert card.question_body() == "报告要用哪个文件名？"
-        assert card.option_labels() == ("report.md", "季度报告.md")
-
-        # 服务端重连重投同一问：同一个 id 不许变成第二张卡。
-        lane.on_question(request)
-        assert len(panel.decision_dock.holder("harness-question").findChildren(
-            question_mod.QuestionCard)) == 1, (
-            "同一 questionId 重投造出了第二张卡：同一个人会被问两次")
-
-        # 点选项 → 真的走 question.respond（参数就是卡自己那一份）。
-        option_buttons = [
-            child for child in card.findChildren(question_mod.QPushButton)
-            if child.objectName() == question_mod.OPTION_OBJECT
-        ]
-        assert len(option_buttons) == 2
-        option_buttons[1].click()
-        assert _pump(lambda: not card.is_pending, 5), "答复回执没有落卡"
-        assert [params["questionId"] for params in client.sent] == [QUESTION]
-        assert client.sent[0]["answer"] == "季度报告.md"
-        assert client.sent[0]["questionRevision"] == 2
-        assert client.sent[0]["identity"]["turnId"] == TURN
-        assert card.can_answer is False, "答复发出去之后卡不许还能点"
-
-        # 收口（终态）之后再投同一条：同一张控件不许被插进消息流第二遍。
-        lane._conclude_question_cards()
-        lane.on_question(request)
-        assert len(panel.decision_dock.holder("harness-question").findChildren(
-            question_mod.QuestionCard)) == 1, (
-            "收口之后的重投把同一张卡插了两遍")
-    finally:
-        lane_mod.close_lane(panel)
-        panel.deleteLater()
-        _pump_deferred()
-
-
 # ------------------------------------------------- ④ 真 harness 端到端（没构建就跳过）
 HARNESS_BINARY = harness_binary()
 
@@ -399,71 +324,3 @@ def _option_buttons(card):
         child for child in card.findChildren(question_mod.QPushButton)
         if child.objectName() == question_mod.OPTION_OBJECT
     ]
-
-
-@pytestmark_e2e
-def test_a_real_harness_turn_asks_the_person_and_takes_the_answer(tmp_path):
-    """真 `pet-harness` + 真面板：模型调 `user.ask` → 卡 → 点选项 → 服务端记下那答案。
-
-    判据落在**durable 事件**上（`question_answered` 的 `status`/`answer`/`answeredBy`），
-    不是"卡变了样子"：卡只是服务端决定的投影。
-    """
-    from pet.assistant import harness_lane as lane_mod
-    from pet.chat import question_card as question_mod
-
-    from tests.test_assistant_panel import _pump_deferred
-    from tests.test_harness_client_support import isolated, write_script
-
-    question_text = "界面用深色还是浅色？"
-    with isolated(tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        script = write_script(tmp_path, [
-            {"toolCalls": [{"name": "user.ask", "arguments": {
-                "question": question_text,
-                "options": ["深色", "浅色"],
-                "defaultAnswer": "先按深色做"}}],
-             "finishReason": "tool_use"},
-            {"text": "按浅色做", "finishReason": "stop"},
-        ])
-        panel = _panel(
-            tmp_path,
-            assistant_harness_script=str(script),
-            # `interactive` / `uiAvailable` 在 Harness 里是由审批档派生的
-            # （`crates/pet-harness/src/lib.rs:767-769`：只有 `ask` 时为真）。`allow` 档
-            # 下 `user.ask` 立刻回 `unavailable`，卡根本不会推过来——这条断言就是那个事实。
-            assistant_harness_approval="ask",
-            assistant_harness_root=str(tmp_path / "harness-store"),
-            chat_agent_write_root=str(workspace),
-        )
-        try:
-            lane = lane_mod.lane_for(panel)
-            assert lane is not None
-            panel.set_input_text("按我的偏好调一下界面")
-            panel.send_message()
-            assert _pump(lambda: bool(lane._question_cards)), (
-                f"提问没有画成卡：{panel.state_text()}")
-            card = next(iter(lane._question_cards.values()))
-            assert card.question_body() == question_text
-            assert card.option_labels() == ("深色", "浅色")
-            turn = lane.turn
-            assert turn is not None
-            client, identity = turn.client, turn.identity
-            buttons = _option_buttons(card)
-            assert len(buttons) == 2
-            buttons[1].click()
-            assert _pump(lambda: not panel._busy, budget=180.0), panel.state_text()
-            answered = [
-                event for event in client.projection(identity).events
-                if event.category == "question_answered"
-            ]
-            assert answered, "服务端没有记下这一问的结局"
-            payload = dict(answered[-1].payload)
-            assert payload.get("status") == "answered", payload
-            assert payload.get("answer") == "浅色", payload
-            assert payload.get("answeredBy") == "user", payload
-            assert card.status == question_mod.STATUS_ANSWERED, card.hint_text()
-        finally:
-            lane_mod.close_lane(panel)
-            panel.deleteLater()
-            _pump_deferred()

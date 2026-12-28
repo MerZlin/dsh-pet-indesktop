@@ -386,8 +386,7 @@ def test_the_memory_note_keeps_the_verbatim_keyword_and_never_the_run_together_o
 
     这条冲突原本是记在 `settings_copy.py` 里的待裁项：规格要求留住关键词「角色私事」，
     而逐字句写的是「角色的私事」。2026-11-25 已按**测试口径**收敛——
-    `tests/test_assistant_product_reset.py::test_memory_explains_sharing_and_hides_secondary_choices_until_needed`
-    secondary_choices_until_needed` 早已按「角色的私事」断言，两个关键词各自成立，
+    `tests/test_assistant_product_reset.py` 中的记忆共享口径用例 早已按「角色的私事」断言，两个关键词各自成立，
     没有第二解释。这条用例留下的是那条界线：谁把连写词塞回来，这里先红。
     """
     note = settings_copy.MEMORY_SCOPE_NOTE
@@ -468,83 +467,6 @@ def _pick(combo, index):
     """
     combo.setCurrentIndex(index)
     combo.activated.emit(index)
-
-
-@pytest.fixture
-def panel(tmp_path, monkeypatch):
-    """真实面板 + 页内设置宿主：宿主那条 `saved → SaveNotice` 的线也要一起验。"""
-    from pet.assistant.harness_config import HarnessConfigLink
-    from pet.assistant.panel import PAGE_SETTINGS, AssistantPanel
-    from pet.config import Config
-    from tests.test_assistant_ai_window_entry import FakeConnection
-    from tests.test_assistant_panel import _FakeService, _pump_deferred
-
-    config = Config(base=tmp_path)
-    config.set("assistant_harness_engine", "off")
-    panel = AssistantPanel(config, service=_FakeService())
-    connection = FakeConnection()
-    monkeypatch.setattr(panel, "_config_link", lambda: HarnessConfigLink(lambda: connection))
-    panel.resize(1440, 900)
-    panel.show()
-    panel.open_settings()
-    app.processEvents()
-    assert panel.current_page() == PAGE_SETTINGS
-    try:
-        yield panel
-    finally:
-        panel.close()
-        _pump_deferred()
-
-
-def test_the_preferences_page_is_three_groups_in_the_spec_order(panel):
-    """§1.3：`联网` / `窗口与任务` / `人设` 三组，组内行序逐条相等。"""
-    host = panel.settings_host
-    host.select("exec")
-    app.processEvents()
-    page = host.ai_window().execution_page
-
-    assert len(page.groups) == 3
-    assert [group.title_text for group in page.groups] == [title for title, _ in EXEC_LAYOUT]
-    for group, (title, expected_rows) in zip(page.groups, EXEC_LAYOUT, strict=True):
-        assert [row.title_text for row in group.rows] == list(expected_rows), title
-        # 组内 N 行 → N-1 条发丝线；组与组之间没有线（这一页只有组内那几条）
-        assert len(group.findChildren(QFrame, "settings-row-separator")) == len(group.rows) - 1
-
-    fact = page.groups[1].rows[1]
-    assert fact.title_label.isVisible() is False, "只读事实那一行没有行标题"
-    assert fact.desc_label.text().startswith("开关、增删与暂停都在「定时任务」面板里")
-    assert fact.accessibleName() == fact.desc_label.text()
-
-
-def test_the_preferences_page_has_no_save_button_and_reports_each_write_once(panel):
-    """§2.1 第 13 条：没有「保存偏好」；每改一个控件都由宿主 `SaveNotice` 给一次回执。"""
-    host = panel.settings_host
-    host.select("exec")
-    app.processEvents()
-    window = host.ai_window()
-    page = window.execution_page
-
-    assert not hasattr(window, "save_execution_button")
-    texts = [button.text() for button in page.findChildren(QAbstractButton)]
-    assert not [text for text in texts if "保存" in text], f"这一页还有保存按钮：{texts}"
-
-    notice = host.save_notice
-    written = []
-    page.saved.connect(lambda: written.append(1))
-
-    page.web_search._web_search_enabled.click()
-    assert written == [1] and notice.text() == "已保存"
-
-    written.clear()
-    notice.clear()
-    _pick(page.close_combo, 1)
-    assert written == [1] and notice.text() == "已保存"
-
-    written.clear()
-    notice.clear()
-    page.persona_edit.setPlainText("说话简短一点，别用列表")
-    assert page.commit_persona() is True
-    assert written == [1] and notice.text() == "已保存"
 
 
 def test_each_control_writes_its_key_to_disk_immediately(tmp_path):

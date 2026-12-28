@@ -29,13 +29,7 @@ import pytest  # noqa: E402
 from pet.assistant import attachment_ref as ref_mod  # noqa: E402
 from pet.assistant import attachment_store as store_mod  # noqa: E402
 from pet.assistant import harness_attachments as stage_mod  # noqa: E402
-from tests.test_assistant_harness_attachments import (  # noqa: E402
-    _panel,
-    _release,
-    _send,
-    _staged_files,
-    _terminal_view,
-)
+from tests.test_assistant_harness_attachments import _release, _send, _staged_files, _terminal_view  # noqa: E402
 from tests.test_assistant_panel import _seed_sessions  # noqa: E402
 from tests.test_assistant_rewind_dirs import _make_dir_link, _remove_dir_link  # noqa: E402
 
@@ -164,66 +158,6 @@ def test_a_linked_turn_directory_is_not_followed_and_is_reported(tmp_path):
     finally:
         if link.exists() or link.is_symlink():
             _remove_dir_link(link)
-
-
-# ---------------------------------------------------------------- 4. 面板路径
-def test_deleting_a_session_from_the_panel_frees_the_staged_copies(tmp_path):
-    panel, lane, fake, workspace = _panel(tmp_path)
-    try:
-        session_id = _seeded_current_session(panel)
-        source = tmp_path / "报告.txt"
-        source.write_text("面板这一轮带的附件", encoding="utf-8")
-        assert panel.attachments.add_attachments([source]) == [source]
-        _send(panel, lane)
-        session_id = panel._current_session_id()
-        staged = _staged_files(workspace)
-        assert staged, "这一轮必须真的复制进工作区"
-        before = sum(path.stat().st_size for path in staged)
-        # 回合必须先收口（在跑的会话不许删，这是既有规则）
-        lane.on_terminal(_terminal_view(lane))
-
-        from pet.assistant.harness_session import session_token
-
-        assert panel.delete_session(session_id) is False
-        assert panel.session_delete_confirm.is_open()
-        panel.session_delete_confirm.confirm_button.click()
-        assert fake.client().invalidations == [(session_token(session_id), 'delete')]
-
-        assert _staged_files(workspace) == [], "会话删了，它的 staged 副本也必须走"
-        ledger = store_mod.AttachmentLedger(panel.config, session_token(session_id))
-        assert not ledger.path.exists(), "账本文件也要走"
-        report = panel.attachment_discard_report()
-        assert report is not None and report.freed_bytes >= before, report
-        assert "释放" in panel.state_text() or "字节" in panel.state_text(), panel.state_text()
-    finally:
-        _release(panel)
-
-
-def test_clearing_the_conversation_frees_the_staged_copies(tmp_path):
-    panel, lane, fake, workspace = _panel(tmp_path)
-    try:
-        _seeded_current_session(panel, "要被清空的一条")
-        source = tmp_path / "素材.txt"
-        source.write_text("清空对话之前的那一份", encoding="utf-8")
-        assert panel.attachments.add_attachments([source]) == [source]
-        _send(panel, lane)
-        session_id = panel._current_session_id()
-        assert _staged_files(workspace)
-        # 清空对话同样只在空闲时允许
-        lane.on_terminal(_terminal_view(lane))
-
-        from pet.assistant.harness_session import session_token
-
-        sentence = panel.clear_current_conversation()
-        assert fake.client().invalidations == [(session_token(session_id), 'clear')]
-        assert sentence.startswith("已清空这段对话"), sentence
-        assert "释放" in sentence, f"清空结果要说清释放了多少字节：{sentence}"
-
-        assert _staged_files(workspace) == [], "清空对话之后副本也不该留着"
-        ledger = store_mod.AttachmentLedger(panel.config, session_token(session_id))
-        assert ledger.turns() == (), "账本里那些轮次已经没有对应的消息了"
-    finally:
-        _release(panel)
 
 
 # ---------------------------------------------------------------- 5. 边界

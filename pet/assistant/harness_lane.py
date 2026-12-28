@@ -6218,7 +6218,7 @@ class HarnessLane:
             self._drop_recovery_card()
             return
         # 复用面板**同一张**「继续 / 重试」卡（延迟 import：panel 已经被导入了）。
-        from .panel import _RecoveryCard as card_factory
+        from .recovery_card import _RecoveryCard as card_factory
         self._drop_recovery_card()
         token = self._context_token()
         card = card_factory(

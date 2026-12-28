@@ -40,7 +40,6 @@ from pet.assistant.harness_records import (  # noqa: E402
     RecordRow,
     RecordTool,
 )
-from pet.assistant.panel import AssistantPanel  # noqa: E402
 from pet.assistant.status_glyph import StatusGlyph  # noqa: E402
 from pet.assistant.task_log import TaskLogDrawer, _TaskRow  # noqa: E402
 from pet.chat.agent_timeline import TimelineDay, TimelineTask, TimelineTool  # noqa: E402
@@ -159,29 +158,6 @@ def test_a_neutral_terminal_is_not_drawn_as_pending():
 # ---------------------------------------------------------------------------
 # 2. 单一 TaskLogDrawer
 # ---------------------------------------------------------------------------
-
-def test_the_panel_owns_exactly_one_task_log_drawer_and_reuses_it(tmp_path):
-    panel = AssistantPanel(Config(base=tmp_path), service=_FakeService())
-    try:
-        panel.show()
-        panel.open_task_log()
-        app.processEvents()
-        drawer = panel.task_log_drawer
-        assert drawer is not None
-        assert len(panel.findChildren(TaskLogDrawer)) == 1
-        panel.back_to_conversation()
-        panel.open_task_log_for_session("session:missing")
-        app.processEvents()
-        assert panel.task_log_drawer is drawer
-        assert len(panel.findChildren(TaskLogDrawer)) == 1
-        panel.open_task_log()
-        app.processEvents()
-        assert panel.task_log_drawer is drawer
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
 
 # ---------------------------------------------------------------------------
 # 3. 分页区分空与不可读

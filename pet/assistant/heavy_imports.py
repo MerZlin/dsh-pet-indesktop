@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """助手「打开」路径上的重模块懒加载槽 + 首帧之后的有界预热（启动第二刀）。
 
-**为什么要这个模块**：`import pet.assistant.panel` 曾经在模块顶层把整个对话引擎
+**为什么要这个模块**：早期助手面板模块曾经在顶层把整个对话引擎
 拉进来（`pet.chat.service` → `pet.chat.providers` → `pet.chat.agent_tools` →
 docx / exec / urllib 一串），同目录 importtime 实测 164 ms；首次构造还顺手 import 了
 助手设置页（`pet.assistant.settings` → `pet.settings_widgets` → `pet.context_menus.*`）
@@ -10,8 +10,7 @@ docx / exec / urllib 一串），同目录 importtime 实测 164 ms；首次构�
 
 **两条硬要求**
 
-1. **首帧之前不 import 重模块**：先让顶栏 + 空态 + 输入区画出来（见 `panel.py` 的
-   `_WarmBridge` 与 `showEvent`）。
+1. **首帧之前不 import 重模块**：先让首屏界面画出来（懒加载槽与有界预热配合）。
 2. **首帧之后必须自己好起来，不许把卡顿留给用户的第一次点击/发送**：所以打开之后
    立刻做一次**预热**，按固定顺序 import 上面那一串；面板在预热完成时（GUI 线程）
    把真 `ChatService` 建出来并接线。

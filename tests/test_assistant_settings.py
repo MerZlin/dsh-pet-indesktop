@@ -406,38 +406,6 @@ def test_a_failed_write_stays_visible_across_a_plain_refresh(tmp_path, monkeypat
         drawer.deleteLater()
 
 
-def test_a_closed_panel_keeps_the_value_it_already_wrote(tmp_path):
-    """规格 §7.1：原用例是"关窗把草稿交给下一次打开的面板"。即时写入之后没有草稿要交接——
-    关窗重开读到的是**盘上那一份**（这就是替代守卫）。
-    """
-    from pet.assistant.panel import AssistantPanel
-    from pet.config import Config
-    from tests.test_assistant_panel import _FakeService, _pump_deferred
-
-    config = Config(base=tmp_path / "panel")
-    panel = AssistantPanel(config, service=_FakeService())
-    try:
-        panel.open_settings()
-        app.processEvents()
-        drawer = panel.settings_drawer
-        drawer.rows["chat_agent_write_root"].setText("D:/已经写下去的目录")
-        drawer._save_write_root()
-    finally:
-        panel.close()
-        _pump_deferred()
-
-    second = AssistantPanel(Config(base=tmp_path / "panel"), service=_FakeService())
-    try:
-        second.open_settings()
-        app.processEvents()
-        assert second.settings_drawer.rows["chat_agent_write_root"].text() == (
-            "D:/已经写下去的目录")
-        assert second.settings_drawer.is_dirty() is False
-    finally:
-        second.close()
-        _pump_deferred()
-
-
 def test_activate_is_idempotent(tmp_path):
     """规格 §7.1：草稿族删掉之后，`activate()` 只剩"面板的一个调用点"，必须幂等且无副作用。"""
     cfg = _cfg(tmp_path)
@@ -593,37 +561,6 @@ def test_the_page_writes_no_key_outside_the_three_groups(tmp_path):
         drawer.deleteLater()
 
 
-def test_keep_running_choice_is_written_immediately_and_survives_page_switches(tmp_path):
-    """规格 §7.1：原用例是"偏好行的草稿在页面里活下来"。即时写入之后换成：
-    在「对话偏好」页选一次就落盘，切页来回读到的是**盘上那一份**。
-    """
-    from pet.assistant.panel import AssistantPanel
-    from pet.config import Config
-    from tests.test_assistant_panel import _FakeService, _pump_deferred
-
-    config = Config(base=tmp_path / "switch")
-    panel = AssistantPanel(config, service=_FakeService())
-    try:
-        panel.open_settings()
-        host = panel.settings_host
-        host.select("exec")
-        app.processEvents()
-        page = host.ai_window().execution_page
-        page.close_combo.setCurrentIndex(1)
-        page.close_combo.activated.emit(1)
-        assert Config(base=tmp_path / "switch").get(
-            "assistant_keep_running_on_close") is True
-
-        host.select("models")
-        app.processEvents()
-        host.select("exec")
-        app.processEvents()
-        assert page.close_combo.currentData() is True, "切页回来要按盘上那一份回显"
-    finally:
-        panel.close()
-        _pump_deferred()
-
-
 # ------------------------------------------------- 间距 / 字号 / 写入目录的提示
 def test_every_spacing_token_is_on_the_four_px_grid():
     """规格 §7.1：常量从 `settings.py` 搬到 `theme` / `settings_rows`，四栅格判据原样保留。"""
@@ -745,7 +682,7 @@ def test_the_compatibility_seams_stay_because_panel_still_calls_them(tmp_path):
         drawer.unsaved_changed.connect(fired.append)
         drawer.rows["chat_agent_tools"].click()
         assert fired == []
-        # 模块级那一个：`pet/assistant/panel.py::AssistantPanel._sync_settings_flag` 在没有抽屉实例时按它报"上次关窗的草稿"
+        # 模块级那一个：旧面板在没有抽屉实例时曾按它报"上次关窗的草稿"
         assert settings_mod.has_stashed_draft(_cfg(tmp_path)) is False
         assert len(inspect.signature(settings_mod.has_stashed_draft).parameters) == 1
     finally:

@@ -30,7 +30,6 @@ from PySide6.QtWidgets import QApplication, QLabel, QToolButton  # noqa: E402
 
 from pet.assistant import cards as asst_cards  # noqa: E402
 from pet.assistant import mode_chip as mode_chip_mod  # noqa: E402
-from pet.assistant import queue_strip as queue_mod  # noqa: E402
 from pet.assistant import theme  # noqa: E402
 from pet.assistant.activity_dock import ActivityDock  # noqa: E402
 from pet.assistant.status_glyph import StatusGlyph  # noqa: E402
@@ -202,24 +201,6 @@ def test_the_runtime_row_status_is_painted_and_uses_token_colours():
     finally:
         running.hide()
         running.deleteLater()
-
-
-def test_the_queue_remove_affordance_is_drawn_not_typed():
-    """队列移除是自绘叉（图标），不是 `✕` 字符。"""
-    strip = queue_mod.QueueStrip()
-    try:
-        strip.render({"chips": ({"message_id": "m1", "first_line": "第一句"},),
-                      "summary": "排队 1 条 · 这一轮结束后自动发出",
-                      "can_send_now": True})
-        strip.show()
-        _pump()
-        remove = strip.findChild(QToolButton, "assistant-queue-item-remove")
-        assert remove is not None
-        assert not (set(remove.text()) & TYPED_STATUS), remove.text()
-        assert not remove.icon().isNull(), "自绘叉必须落成图标"
-    finally:
-        strip.hide()
-        strip.deleteLater()
 
 
 # ------------------------------------------------------------ 4. 危险色语义

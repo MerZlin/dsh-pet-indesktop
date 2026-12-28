@@ -138,53 +138,6 @@ def _deliver_queued() -> None:
     app.processEvents()
 
 
-# ---------------------------------------------------------------- 1. 会话检索预热
-def test_the_session_search_warm_builds_the_searcher_on_the_gui_thread(tmp_path):
-    """`SessionSearchController.warm()`：检索器（= 内核 + harness 检索源的 import）在 GUI 线程建。
-
-    改前：`warm()` 起一条 `assistant-search-warm`，`searcher_provider()` 在**那条线程**上
-    被第一次调用 → `from . import harness_search` 在后台线程载入模块。改后：provider 在
-    `warm()` 里（GUI 线程）调用，worker 只拿到建好的 searcher、只调 `warm()`。
-    """
-    from tests.test_assistant_search_wiring import _panel
-
-    panel, _service, _cfg = _panel(tmp_path)
-    try:
-        calls: list[str] = []
-
-        from pet.assistant import session_search as kernel
-
-        def fake_warm(self, **_kwargs):
-            calls.append(threading.current_thread().name)
-            return 0
-
-        original = kernel.SessionSearcher.warm
-        kernel.SessionSearcher.warm = fake_warm
-        try:
-            with _forgotten("pet.assistant.harness_search"), _ImportWatch() as watch:
-                controller = panel._ensure_search_controller()
-                thread = watch.thread("assistant-search-warm")
-                assert thread is not None, "预热没有起线程（这条用例盯的就是那条 worker）"
-                thread.join(120)
-        finally:
-            kernel.SessionSearcher.warm = original
-    finally:
-        panel.deleteLater()
-        app.processEvents()
-
-    assert watch.misses == [], (
-        "预热的 worker 里发生了真正的模块载入（这就是 0xC0000005 那条崩溃源）：%r"
-        % (watch.misses,))
-    assert "pet.assistant.harness_search" in watch.cached_at_start("assistant-search-warm"), (
-        "worker 起步时 harness 检索源还没在缓存里——它会在 worker 里被载入：%r"
-        % (sorted(watch.cached_at_start("assistant-search-warm"))[:0],))
-    assert calls == ["assistant-search-warm"], (
-        "检索器的预热没跑在 worker 上（说明 worker 与 provider 的边界变了）：%r" % (calls,))
-    assert controller.warm() is False, "预热只做一次（`_warmed` 已钉住）"
-    assert panel._session_searcher_for_use() is panel._session_searcher, (
-        "检索器不是同一个实例：GUI 线程建的那一个没被复用，第一次查询会重建（再付一遍冷态）")
-
-
 # ---------------------------------------------------------------- 2. 后台服务 RPC
 def test_the_background_action_worker_finds_the_rpc_module_already_cached():
     """`background_view.run_action`：RPC 调用面在调用线程（GUI）预取，worker 只读缓存。

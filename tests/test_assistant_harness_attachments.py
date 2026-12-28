@@ -40,7 +40,6 @@ from pet.assistant import attachment_store as ledger_mod  # noqa: E402
 from pet.assistant import harness_attachments as stage_mod  # noqa: E402
 from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
-from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.config import Config  # noqa: E402
 
 from tests.test_agent_docx import _PARAGRAPH_ONE, build_docx  # noqa: E402
@@ -237,24 +236,6 @@ def _terminal_view(lane, **fields):
                      turn_id=getattr(lane.turn, "harness_turn_id", ""), **fields)
 
 
-def _panel(tmp_path: Path, **extra):
-    """一个**引擎开着、但模型是替身**的面板（不连 pet-harness，也无任何凭据）。"""
-    workspace = tmp_path / "workspace"
-    workspace.mkdir(parents=True, exist_ok=True)
-    config = Config(base=tmp_path / "config-root")
-    config.set("assistant_harness_engine", session_mod.ENGINE_STDIO)
-    config.set("assistant_harness_root", str(tmp_path / "harness-store"))
-    config.set("chat_agent_write_root", str(workspace))
-    for key, value in extra.items():
-        config.set(key, value)
-    panel = asst_panel.AssistantPanel(config, service=_FakeService())
-    fake = _FakeAssistant(workspace)
-    lane = lane_mod.HarnessLane(panel)
-    lane._assistant = fake
-    panel._harness_lane = lane
-    return panel, lane, fake, workspace
-
-
 def _release(panel) -> None:
     lane_mod.close_lane(panel)
     panel.deleteLater()
@@ -280,115 +261,6 @@ def _problems(panel) -> str:
     return "\n".join(message for message, _detail in panel._problems.values())
 
 
-def test_next_turn_uses_the_new_panel_session_on_the_same_lane(tmp_path, monkeypatch):
-    monkeypatch.setenv("PET_HARNESS_BIN", str(tmp_path / "no-harness.exe"))
-    panel, lane, fake, _workspace = _panel(tmp_path)
-    try:
-        first = panel._current_session_id()
-        _send(panel, lane, text="第一轮")
-        assert fake.turns[-1].kwargs["session_id"] == first
-        lane.on_terminal(_terminal_view(lane))
-
-        panel.new_session()
-        second = panel._current_session_id()
-        assert second and second != first
-        assert panel._harness_lane is lane
-        _send(panel, lane, text="第二轮")
-
-        assert [turn.kwargs["session_id"] for turn in fake.turns] == [first, second]
-    finally:
-        _release(panel)
-
-
-@pytest.mark.parametrize("quiescent", [True, False])
-def test_accepted_turn_is_cancelled_before_close_if_consumer_fails(
-        tmp_path, monkeypatch, quiescent):
-    monkeypatch.setenv("PET_HARNESS_BIN", str(tmp_path / "no-harness.exe"))
-    panel, lane, fake, _workspace = _panel(tmp_path)
-    calls = []
-
-    def fail_start(turn):
-        assert turn.submitted
-        calls.append("start")
-        raise RuntimeError("consumer unavailable")
-
-    def cancel(turn, **_kwargs):
-        assert turn.submitted
-        calls.append("cancel")
-        return SimpleNamespace(cancel_requested=True, quiescent=quiescent)
-
-    monkeypatch.setattr(_FakeTurn, "start", fail_start)
-    monkeypatch.setattr(_FakeTurn, "cancel", cancel)
-    monkeypatch.setattr(_FakeTurn, "close", lambda _turn: calls.append("close"))
-    try:
-        accepted = lane.send_text(TEXT)
-
-        assert len(fake.turns) == 1
-        assert calls == ["start", "cancel", "close"]
-        assert accepted, "已经受理，队列不应按未派发重新入队"
-        if quiescent:
-            assert "这一轮已取消，可以再发" in panel.state_label.toolTip()
-        else:
-            assert panel.state_label.property("state") == lane_mod.STATE_UNCONFIRMED
-            assert "取消结果未确认" in panel.state_text()
-    finally:
-        _release(panel)
-
-
-# ---------------------------------------------------------------- 1. 进工作区
-def test_the_turn_copies_the_attachment_into_the_workspace_with_identical_bytes(tmp_path):
-    panel, lane, fake, workspace = _panel(tmp_path)
-    try:
-        source = build_docx(tmp_path / "季度报告.docx", [_PARAGRAPH_ONE])
-        digest = hashlib.sha256(source.read_bytes()).hexdigest()
-        assert panel.attachments.add_attachments([source]) == [source]
-
-        _send(panel, lane)
-
-        assert fake.turns, "这一句必须提交进 Harness（替身）"
-        staged = _staged_files(workspace)
-        assert len(staged) == 1, f"这一轮的附件没有复制进工作区：{staged}"
-        copy = staged[0]
-        assert copy.name == source.name
-        assert hashlib.sha256(copy.read_bytes()).hexdigest() == digest
-        assert copy.read_bytes() == source.read_bytes(), "复制出来的字节必须与源文件逐字节相同"
-        # 目录形状：<工作区>/.dsh-attachments/<turn>/<name>
-        assert copy.parent.parent == workspace / stage_mod.ATTACHMENTS_DIR_NAME
-
-        text = fake.turns[-1].kwargs["context"].text
-        relative = copy.relative_to(workspace).as_posix()
-        assert relative in text, f"正文必须列出工作区相对路径 {relative}：{text}"
-        assert stage_mod.ATTACHMENTS_DIR_NAME in text
-        # 正文里那句话说的是"原始文件在工作区里"，不是"只有一段摘录"
-        assert "工作区" in text
-    finally:
-        _release(panel)
-
-
-def test_two_attachments_with_the_same_name_get_distinct_workspace_paths(tmp_path):
-    panel, lane, fake, workspace = _panel(tmp_path)
-    try:
-        first_dir = tmp_path / "甲"
-        second_dir = tmp_path / "乙"
-        first_dir.mkdir()
-        second_dir.mkdir()
-        first = build_docx(first_dir / "报告.docx", [_PARAGRAPH_ONE])
-        second = build_docx(second_dir / "报告.docx", ["另一个版本的正文"])
-        assert len(panel.attachments.add_attachments([first, second])) == 2
-
-        _send(panel, lane)
-
-        staged = _staged_files(workspace)
-        assert len(staged) == 2, staged
-        assert len({path.name for path in staged}) == 2, "同名附件不许互相覆盖"
-        text = fake.turns[-1].kwargs["context"].text
-        for path in staged:
-            assert path.relative_to(workspace).as_posix() in text
-        assert {path.read_bytes() for path in staged} == {first.read_bytes(), second.read_bytes()}
-    finally:
-        _release(panel)
-
-
 def test_a_turn_id_cannot_escape_the_workspace(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -405,27 +277,6 @@ def test_a_turn_id_cannot_escape_the_workspace(tmp_path):
     assert ".." not in staged[0].relative_to(workspace).as_posix()
     # 逃逸尝试没有在任何别处落文件
     assert not (tmp_path / "逃逸").exists()
-
-
-# ---------------------------------------------------------------- 2. 失败可见、不发
-def test_a_copy_failure_is_visible_and_no_turn_is_submitted(tmp_path):
-    panel, lane, fake, workspace = _panel(tmp_path)
-    try:
-        # 让"建附件目录"这一步必然失败：同名位置已经是一个文件。
-        (workspace / stage_mod.ATTACHMENTS_DIR_NAME).write_text("占位", encoding="utf-8")
-        source = build_docx(tmp_path / "季度报告.docx", [_PARAGRAPH_ONE])
-        assert panel.attachments.add_attachments([source]) == [source]
-
-        _send(panel, lane)
-
-        assert fake.turns == [], "附件没能进工作区，这一句就不许提交"
-        assert stage_mod.ATTACHMENTS_DIR_NAME in _problems(panel), _problems(panel)
-        assert "工作区" in _problems(panel)
-        # 输入与附件原样留着（用户可以重附/去掉附件再发）
-        assert panel.input_text().strip() == TEXT
-        assert [Path(path) for path in panel.attachment_paths] == [source]
-    finally:
-        _release(panel)
 
 
 def test_a_concurrent_change_during_the_copy_is_reported_not_silently_kept(tmp_path):
@@ -454,171 +305,6 @@ def test_a_concurrent_change_during_the_copy_is_reported_not_silently_kept(tmp_p
     assert _staged_files(workspace) == [], "失败的那一轮不许留下半份副本"
 
 
-# ---------------------------------------------------------------- 3. 账本 / 清场 / 重试
-def test_the_harness_branch_records_the_ledger_and_clears_the_tray(tmp_path):
-    panel, lane, fake, workspace = _panel(tmp_path)
-    try:
-        source = build_docx(tmp_path / "季度报告.docx", [_PARAGRAPH_ONE])
-        assert panel.attachments.add_attachments([source]) == [source]
-
-        _send(panel, lane)
-
-        turn = fake.turns[-1]
-        display_text = turn.kwargs["context"].structured["displayText"]
-        assert display_text.startswith(TEXT) and source.name in display_text
-        assert panel.attachment_paths == [], "发出去的那一份要在成功后收走"
-
-        ledger = ledger_mod.AttachmentLedger(panel.config, turn.identity.session_id)
-        record = ledger.latest_for(display_text)
-        assert record is not None, "Harness 分支也要记附件账本（否则重试只能重发文字）"
-        assert record.names() == (source.name,)
-        assert record.text == TEXT
-        assert record.turn_id == turn.kwargs["turn_id"]
-    finally:
-        _release(panel)
-
-
-def test_retry_re_stages_the_same_original_attachment_from_the_ledger(tmp_path):
-    panel, lane, fake, workspace = _panel(tmp_path)
-    try:
-        source = build_docx(tmp_path / "季度报告.docx", [_PARAGRAPH_ONE])
-        original = source.read_bytes()
-        assert panel.attachments.add_attachments([source]) == [source]
-        _send(panel, lane)
-        first_turn = fake.turns[-1]
-        first_dir = _staged_files(workspace)[0].parent
-
-        lane.on_terminal(_terminal_view(lane))
-        assert panel.retry_last_turn() is True, _problems(panel)
-        assert panel.attachment_paths == []
-
-        assert len(fake.turns) == 2, "重试必须真的再提交一轮"
-        second_turn = fake.turns[-1]
-        assert second_turn.kwargs["context"].structured["userText"] == TEXT
-        staged = _staged_files(workspace)
-        assert len(staged) == 2, staged
-        retried = [path for path in staged if path.parent != first_dir]
-        assert len(retried) == 1, "重试要在新的回合目录里重新放一份"
-        assert retried[0].read_bytes() == original, "重试拿到的必须是原来那份字节"
-        assert source.name in second_turn.kwargs["context"].text
-        # 账本里仍然是那一条原文件引用（没有换成别的输入）
-        assert first_turn.kwargs["context"].structured["userText"] == \
-            second_turn.kwargs["context"].structured["userText"]
-    finally:
-        _release(panel)
-
-
-def test_retrying_a_pasted_image_keeps_the_snapshot_identity_and_clears_the_tray(tmp_path):
-    """重试一张粘贴的图：还是同一份快照（transient），不是被当成普通文件重记一遍。"""
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QImage
-
-    panel, lane, fake, _workspace = _panel(tmp_path)
-    try:
-        image = QImage(8, 6, QImage.Format.Format_RGB32)
-        image.fill(Qt.GlobalColor.red)
-        QApplication.clipboard().setImage(image)
-        panel.input.paste()
-        _pump_deferred()
-        assert panel.attachment_paths, "粘贴要先落进托盘"
-        _send(panel, lane, text="这张图里是什么")
-        display = fake.turns[-1].kwargs["context"].structured["displayText"]
-        ledger = ledger_mod.AttachmentLedger(
-            panel.config, lane.attachment_ledger_session())
-        original = ledger.latest_for(display)
-        assert original is not None and original.refs[0].transient is True
-        assert original.refs[0].path == ""
-        lane.on_terminal(_terminal_view(lane))
-
-        assert panel.retry_last_turn() is True, _problems(panel)
-        assert panel.attachment_paths == [], "重试后不该把附件留在输入区"
-        assert len(fake.turns) == 2, "重试必须真的再提交一轮"
-        retried = ledger.turns()[-1]
-        assert retried.turn_id != original.turn_id
-        assert retried.refs[0].transient is True, "快照身份不许在重试时退化成普通文件"
-        assert retried.refs[0].path == ""
-        assert retried.refs[0].digest == original.refs[0].digest
-        assert Path(retried.refs[0].stored_path).is_file()
-        assert retried.refs[0].stored_path != original.refs[0].stored_path, (
-            "重试要落一份新回合自己的快照，不能两家共用一份"
-        )
-        assert Path(original.refs[0].stored_path).is_file(), "上一轮的快照不能被搬走"
-        assert list(Path(ledger.path).parent.glob("*.json")) == [Path(ledger.path)]
-    finally:
-        QApplication.clipboard().clear()
-        _release(panel)
-
-
-@pytest.mark.parametrize("damage", ["changed", "deleted"])
-def test_retry_refuses_instead_of_silently_swapping_the_attachment(tmp_path, damage):
-    panel, lane, fake, workspace = _panel(tmp_path)
-    try:
-        source = build_docx(tmp_path / "季度报告.docx", [_PARAGRAPH_ONE])
-        assert panel.attachments.add_attachments([source]) == [source]
-        _send(panel, lane)
-        assert len(fake.turns) == 1
-
-        if damage == "changed":
-            source.write_bytes(build_docx(tmp_path / "别的.docx", ["换了内容"]).read_bytes())
-        else:
-            source.unlink()
-
-        lane.turn = None
-        panel._set_busy(False)
-        assert lane.retry_turn() is False, "原附件已经不是那一份时不许重试"
-        assert len(fake.turns) == 1, "被拒绝的重试一个回合都不许提交"
-        message = _problems(panel)
-        assert "重试" in message and source.name in message, message
-    finally:
-        _release(panel)
-
-
-# ---------------------------------------------------------------- 4. 验证档
-def test_the_default_verification_declares_no_spec(tmp_path):
-    """缺省 → **不声明** VerifySpec（W30-N07 裁决 §4：判据是用户给的，产品不替人猜）。
-
-    这条以前断言"缺省自动补产物档"，而那条默认按裁决删除了：猜出来的 artifacts 与用户
-    显式声明的 artifacts 在提交里长得一模一样，之后再也分不出是谁要求的；而 Harness
-    一旦收到显式 artifacts 就必须把它当约束，猜错会放过本该失败的回合。
-    """
-    panel, lane, fake, _workspace = _panel(tmp_path)
-    try:
-        _send(panel, lane)
-        assert fake.turns[-1].kwargs["verification"] is None, (
-            "缺省不该替用户声明判据：那一轮由 Harness 收成「已答复、未独立核验」")
-        assert lane._verify_mode == ""
-    finally:
-        _release(panel)
-
-
-def test_an_explicit_command_is_submitted_as_a_command_spec(tmp_path):
-    workspace = tmp_path / "workspace"
-    workspace.mkdir(parents=True, exist_ok=True)
-    command = json.dumps(["cmd", "/c", "exit", "0"])
-    panel, lane, fake, _workspace = _panel(
-        tmp_path, assistant_harness_verify=command)
-    try:
-        _send(panel, lane)
-        spec = fake.turns[-1].kwargs["verification"]
-        assert spec is not None and "mode" not in spec, spec
-        assert spec["command"] == ["cmd", "/c", "exit", "0"]
-        assert Path(spec["cwd"]) == workspace
-        assert lane._verify_mode == "command"
-    finally:
-        _release(panel)
-
-
-def test_only_an_explicit_off_submits_no_spec(tmp_path):
-    panel, lane, fake, _workspace = _panel(tmp_path, assistant_harness_verify="off")
-    try:
-        _send(panel, lane)
-        assert fake.turns[-1].kwargs["verification"] is None, (
-            "显式 off 同样不声明判据：这一轮不会被判完成（诚实失败）")
-        assert lane._verify_mode == ""
-    finally:
-        _release(panel)
-
-
 def test_the_artifacts_conclusion_says_what_was_not_checked():
     text = lane_mod.conclusion_text("2 步已生效", artifacts=True)
     assert "产物已核对（未做功能检查）" in text
@@ -627,40 +313,6 @@ def test_the_artifacts_conclusion_says_what_was_not_checked():
         assert forbidden not in text
     # 命令档是另一句话（别人的失败原因不许被我改写）
     assert lane_mod.conclusion_text("2 步已生效", artifacts=False) == "2 步已生效"
-
-
-def test_the_terminal_state_of_an_artifacts_turn_states_its_scope(tmp_path):
-    """配置里写 `artifacts` ⇒ 提交是产物档 ⇒ 终态那句话说清"没做功能检查"。"""
-    panel, lane, fake, _workspace = _panel(
-        tmp_path, assistant_harness_verify=session_mod.VERIFY_MODE_ARTIFACTS)
-    try:
-        _send(panel, lane)
-        spec = fake.turns[-1].kwargs["verification"]
-        assert spec == {"mode": "artifacts"}, spec
-        # Rust 的产物档**拒绝**提交里带 cwd（判据在它那边，这里只核形状）
-        assert "cwd" not in spec
-        assert lane._verify_mode == "artifacts"
-        lane.on_terminal(_terminal_view(lane))
-        state = panel.state_text()
-        assert "产物已核对（未做功能检查）" in state, state
-        assert "测试通过" not in state
-        job = panel.job_registry().jobs(panel.current_session_id())
-        assert job and job[0].status == "done"
-        assert "产物已核对（未做功能检查）" in job[0].summary, job[0].summary
-    finally:
-        _release(panel)
-
-
-def test_a_command_turn_conclusion_does_not_claim_the_artifacts_scope(tmp_path):
-    panel, lane, fake, _workspace = _panel(
-        tmp_path, assistant_harness_verify=json.dumps(["cmd", "/c", "exit", "0"]))
-    try:
-        _send(panel, lane)
-        lane.on_terminal(_terminal_view(lane))
-        state = panel.state_text()
-        assert "产物已核对" not in state, state
-    finally:
-        _release(panel)
 
 
 # ---------------------------------------------------------------- 5. 目录卫生

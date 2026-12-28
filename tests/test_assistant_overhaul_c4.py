@@ -28,26 +28,13 @@ from PySide6.QtWidgets import QApplication, QLabel, QToolButton  # noqa: E402
 
 from pet.assistant import cards as cards_mod  # noqa: E402
 from pet.assistant import problem_notice as notice_mod  # noqa: E402
-from pet.assistant import queue_strip as queue_mod  # noqa: E402
 from pet.chat.attachment_tray import AttachmentChip  # noqa: E402
 from pet.chat.attachments import MAX_TEXT_TOTAL_CHARS  # noqa: E402
-from tests.test_assistant_panel import _panel, _pump_deferred  # noqa: E402
+from tests.test_assistant_panel import _pump_deferred  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
 SIZES = ((860, 580), (940, 680), (1440, 900))
-
-
-# ------------------------------------------------------------------ 工具
-def _busy_panel(tmp_path):
-    panel, service, _cfg = _panel(tmp_path)
-    panel.set_input_text("长任务")
-    panel.send_message()
-    rid = service.sent[-1][2]
-    service.started.emit(rid)
-    app.processEvents()
-    assert panel._busy is True
-    return panel, service
 
 
 def _queue(panel, text: str) -> str:
@@ -87,51 +74,6 @@ def host():
     return _NoticeHost()
 
 
-# ============================================================ 1. 排队提示去重
-def test_queue_strip_does_not_repeat_the_composer_explanation(tmp_path):
-    """P2-02：队列条不再重复输入区那句「这一轮结束后自动发出」。
-
-    输入区占位符（忙时）是"当前这句会去哪"的唯一解释；队列条只报条数与当前状态，
-    所以同一句解释在可见界面上恰好出现一次。
-    """
-    panel, service = _busy_panel(tmp_path)
-    try:
-        _queue(panel, "顺便把日志也看一眼")
-        summary = panel.queue_strip.summary_text()
-        placeholder = panel.input.placeholderText()
-        assert placeholder == cards_mod.COMPOSER_BUSY_HINT
-        assert "这一轮结束后自动发出" not in summary, (
-            f"队列条把输入区那句解释又说了一遍：{summary!r}")
-        assert "排队" in summary and "1" in summary, summary
-        assert "这一轮结束后自动发出" in placeholder
-        # 悬停明细仍可查，但不与占位符逐字重复
-        detail = panel.queue_strip.summary.toolTip()
-        assert "Ctrl+Enter" in detail
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_queue_held_and_foreign_summaries_state_their_own_reason(tmp_path):
-    panel, service = _busy_panel(tmp_path)
-    try:
-        _queue(panel, "排队的一件")
-        panel.hold_queue()
-        held_summary = panel.queue_strip.summary_text()
-        assert "已停止" in held_summary and "这一轮结束后自动发出" not in held_summary, (
-            held_summary)
-
-        offered = panel._turn_queue.offer("别处排的", session_id="session:another")
-        assert offered.accepted
-        panel._sync_queue_strip()
-        foreign_summary = panel.queue_strip.summary_text()
-        assert "上一个会话" in foreign_summary
-        assert "这一轮结束后自动发出" not in foreign_summary, foreign_summary
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
 # ====================================================== 2. 附件拒收一次可读
 def _two_documents_one_rejected(tmp_path):
     """两份真实文本：大的那份占满预算（收下并说明会截断），小的那份被拒收。"""
@@ -140,64 +82,6 @@ def _two_documents_one_rejected(tmp_path):
     rejected = tmp_path / "AGENTS.md"
     rejected.write_text("验收要求", encoding="utf-8")
     return large, rejected
-
-
-def test_two_attachments_one_rejected_reports_the_reason_once(tmp_path):
-    """P1-07：一处按文件给出拒收原因与恢复，已接收清单独立留在托盘。"""
-    panel, _service, _cfg = _panel(tmp_path)
-    try:
-        panel.resize(940, 680)
-        panel.show()
-        _pump_deferred()
-        large, rejected = _two_documents_one_rejected(tmp_path)
-
-        accepted = panel.add_attachments([large, rejected])
-        _pump_deferred()
-
-        assert accepted == [large.resolve()]
-        assert panel.attachment_paths == [large.resolve()]
-        chips = _chips(panel)
-        assert len(chips) == 1 and chips[0].isVisibleTo(panel), "已接收清单独立且可见"
-
-        notice = panel.attachment_notice_text()
-        assert panel.attachment_notice_is_persistent() is True
-        assert "AGENTS.md" in notice and "去掉一份再试" in notice, notice
-        assert notice.count("AGENTS.md") == 1, f"同一份拒收原因只读一次：{notice!r}"
-        assert notice.count("·") >= 1, f"按条可读（每份一条）：{notice!r}"
-        # 托盘的重复说明行在这一侧收起：拒收归提示行，托盘只列已接收附件
-        tray_note = panel.attachments.rejected_note
-        assert tray_note.isVisibleTo(panel) is False, (
-            "拒收原因在托盘说明行与提示行各说了一遍")
-        assert panel.attachment_notice.isVisibleTo(panel) is True
-
-        # 拒收事实保留：5 秒普通提示的定时路径清不掉它
-        panel._clear_attachment_notice()
-        assert "AGENTS.md" in panel.attachment_notice_text()
-    finally:
-        panel.hide()
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_rejected_attachment_reason_stays_once_for_a_simple_bad_file(tmp_path):
-    panel, _service, _cfg = _panel(tmp_path)
-    try:
-        blob = tmp_path / "setup.exe"
-        blob.write_bytes(b"MZ\x90\x00binary")
-        assert panel.add_attachments([blob]) == []
-        _pump_deferred()
-        notice = panel.attachment_notice_text()
-        assert "exe" in notice, notice
-        assert notice.count("setup.exe") <= 1, notice
-        assert panel.attachments.rejected_note.isVisibleTo(panel) is False
-        # 显式关闭后这条拒绝不再成立（托盘同样不再显示）
-        panel.notice_close.click()
-        _pump_deferred()
-        assert panel.attachment_notice_text() == ""
-        assert panel.attachments.rejected_note.isVisibleTo(panel) is False
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
 
 
 # ============================================ 3. 持久问题不被临时提示覆盖
@@ -236,162 +120,3 @@ def test_a_flash_before_visible_problem_is_replaced_and_problem_survives(host):
     assert host.attachment_notice_is_persistent() is True
     host._clear_attachment_notice()
     assert host.attachment_notice_text() == "这个文件托不进去"
-
-
-# ============================================ 4. IME / 斜杠 / 纯附件 / 插话
-def test_ime_preedit_enter_does_not_send_or_close_the_slash_palette(tmp_path):
-    panel, service = _busy_panel(tmp_path)
-    try:
-        panel.resize(940, 680)
-        panel.show()
-        _pump_deferred()
-        panel.set_input_text("/")
-        _pump_deferred()
-        assert panel.slash_palette_open() is True
-
-        QApplication.sendEvent(panel.input, QInputMethodEvent("xinzeng", []))
-        _pump_deferred()
-        assert panel._ime_composing is True
-        QApplication.sendEvent(panel.input, QKeyEvent(
-            QEvent.Type.KeyPress, Qt.Key.Key_Return,
-            Qt.KeyboardModifier.NoModifier, ""))
-        _pump_deferred()
-        assert len(service.sent) == 1, "组合态 Enter 不许发送（只有忙时那一轮）"
-        assert panel.slash_palette_open() is True
-
-        commit = QInputMethodEvent("", [])
-        commit.setCommitString("命令")
-        QApplication.sendEvent(panel.input, commit)
-        _pump_deferred()
-        assert panel._ime_composing is False
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_escape_closes_the_slash_palette_without_touching_the_input(tmp_path):
-    panel, _service, _cfg = _panel(tmp_path)
-    try:
-        panel.resize(940, 680)
-        panel.show()
-        _pump_deferred()
-        panel.set_input_text("/n")
-        _pump_deferred()
-        assert panel.slash_palette_open() is True
-        text_before = panel.input_text()
-        cursor_before = panel.input.textCursor().position()
-        QApplication.sendEvent(panel.input, QKeyEvent(
-            QEvent.Type.KeyPress, Qt.Key.Key_Escape,
-            Qt.KeyboardModifier.NoModifier, ""))
-        _pump_deferred()
-        assert panel.slash_palette_open() is False
-        assert panel.slash_palette().isHidden() is True
-        assert panel.input_text() == text_before
-        assert panel.input.textCursor().position() == cursor_before
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_attachment_only_queue_keeps_its_empty_body_and_recall(tmp_path):
-    panel, service = _busy_panel(tmp_path)
-    try:
-        doc = tmp_path / "data.csv"
-        doc.write_text("a,b\n1,2\n", encoding="utf-8")
-        assert panel.add_attachments([doc])
-        panel.set_input_text("   ")
-        assert panel.queue_message()
-        app.processEvents()
-        assert panel.queue_count() == 1
-        item = panel._turn_queue.items()[0]
-        assert item.text == ""
-        assert item.attachments == (doc.resolve(),)
-        assert "1 个附件" in panel.queue_strip.row_texts()[0]
-
-        result = panel.recall_queued(item.message_id)
-        assert result.ok is True
-        assert result.text == ""
-        assert panel.input_text() == ""
-        assert panel.attachment_paths == [doc.resolve()]
-        assert panel.queue_count() == 0
-        assert len(service.sent) == 1
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_explicit_steer_still_targets_the_running_turn(tmp_path):
-    panel, service = _busy_panel(tmp_path)
-    try:
-        panel.set_input_text("顺便看一眼日志")
-        panel.send_message(steer=True)
-        app.processEvents()
-        steering = service.sent[-1][1].steering
-        assert steering is not None and steering.pending_count == 1
-        assert panel.queue_count() == 0, "插话不进下一轮队列"
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-# ================================================== 5. 三档窗口几何（offscreen）
-@pytest.mark.parametrize("width,height", SIZES)
-def test_queue_strip_and_notice_stay_above_the_composer_at_all_sizes(tmp_path, width, height):
-    panel, _service = _busy_panel(tmp_path)
-    try:
-        panel.resize(width, height)
-        panel.show()
-        _pump_deferred()
-        _queue(panel, "排队的一条消息")
-        big, rejected = _two_documents_one_rejected(tmp_path)
-        panel.add_attachments([big, rejected])
-        _pump_deferred()
-
-        strip = panel.queue_strip
-        notice = panel.notice_row
-        composer = panel.composer
-        assert strip.isVisibleTo(panel)
-        assert notice.isVisibleTo(panel)
-        strip_rect = _rect_in_panel(panel, strip)
-        notice_rect = _rect_in_panel(panel, notice)
-        composer_rect = _rect_in_panel(panel, composer)
-        assert strip_rect.width() > 0 and notice_rect.width() > 0
-        assert strip_rect.bottom() <= composer_rect.top() + 1, (strip_rect, composer_rect)
-        assert notice_rect.bottom() <= composer_rect.top() + 1, (notice_rect, composer_rect)
-        assert strip_rect.left() >= 0 and strip_rect.right() <= panel.width()
-        assert notice_rect.left() >= 0 and notice_rect.right() <= panel.width()
-        # 行内文字不宽过宿主：窄档下折行而不是撑出窗口
-        assert panel.attachment_notice.width() <= panel.width()
-    finally:
-        panel.hide()
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_queue_strip_clips_long_chip_text_and_keeps_remove_hit_target():
-    strip = queue_mod.QueueStrip()
-    try:
-        long_text = "这是一条很长很长的排队消息，用来检查队列条在窄窗口下的截断与热区" * 2
-        strip.render({
-            "chips": ({"message_id": "m1", "first_line": long_text,
-                       "full_text": long_text},),
-            "summary": "排队 1 条",
-            "detail": "回合进行中提交的消息按顺序排队，一条一个回合。",
-            "can_send_now": True,
-        })
-        strip.show()
-        _pump_deferred()
-        labels = [label for label in strip.findChildren(QLabel)
-                  if label.objectName() == "assistant-queue-item-text"]
-        assert labels and labels[0].text() == f"1. {long_text[:queue_mod.CHIP_CHARS - 1]}…"
-        assert labels[0].toolTip() == long_text
-        remove = strip.findChild(QToolButton, "assistant-queue-item-remove")
-        assert remove is not None
-        assert remove.width() >= queue_mod.REMOVE_HIT_SIZE
-        assert remove.height() >= queue_mod.REMOVE_HIT_SIZE
-    finally:
-        strip.hide()
-        strip.deleteLater()
-        _pump_deferred()

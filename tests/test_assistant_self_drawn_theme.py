@@ -21,9 +21,8 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QColor, QImage, QPalette, QPixmap  # noqa: E402
 from PySide6.QtWidgets import QApplication, QFrame, QListWidget, QListWidgetItem  # noqa: E402
 
-from pet.assistant import chrome, sidebar, theme  # noqa: E402
-from pet.assistant import panel as panel_mod  # noqa: E402
-from tests.test_assistant_panel import _panel, _pump_deferred  # noqa: E402
+from pet.assistant import chrome, theme  # noqa: E402
+from tests.test_assistant_panel import _pump_deferred  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -97,17 +96,6 @@ def _wait_until(predicate, budget=5.0):
     return predicate()
 
 
-def _show_sidebar(tmp_path, payload=None):
-    config = _cfg(tmp_path, payload)
-    rail = sidebar.AssistantSidebar(config=config)
-    rail.setStyleSheet(theme.stylesheet(config))
-    rail.resize(ideal_width := rail.width(), 420)
-    rail.show()
-    app.processEvents()
-    assert ideal_width == sidebar.SIDEBAR_WIDTH == 64
-    return rail, config
-
-
 def _rail_image(tmp_path, payload=None):
     config = _cfg(tmp_path, payload)
     view = QListWidget()
@@ -134,39 +122,6 @@ def _rail_image(tmp_path, payload=None):
     view.deleteLater()
     app.processEvents()
     return colors, config
-
-
-@pytest.mark.parametrize("label,payload,new_expected,entry_expected", [
-    ("default", None, theme.PRIMARY_DEEP.upper(), theme.INK_MUTED.upper()),
-    ("dark", DARK, DARK["PRIMARY_DEEP"].upper(), DARK["INK_MUTED"].upper()),
-])
-def test_sidebar_icons_read_current_tokens_and_keep_contrast(
-        tmp_path, label, payload, new_expected, entry_expected):
-    rail, config = _show_sidebar(tmp_path, payload)
-    try:
-        tokens = chrome.theme_tokens(config)
-        new_ink = _icon_ink(rail.new_session_button.icon(), 14)
-        entry_inks = [_icon_ink(rail.settings_button.icon(), sidebar.ENTRY_ICON),
-                      _icon_ink(rail.task_log_button.icon(), sidebar.ENTRY_ICON)]
-        search_ink = _icon_ink(rail.session_search.actions()[0].icon(), 14)
-        assert _close_colour(new_ink, new_expected), (label, new_ink)
-        for ink in entry_inks:
-            assert _close_colour(ink, entry_expected), (label, ink)
-        assert _close_colour(search_ink, entry_expected), (label, search_ink)
-        assert theme.contrast_ratio(
-            new_ink, chrome.token_hex("SURFACE_PAGE", tokens)) >= 4.5
-        for ink in entry_inks:
-            assert theme.contrast_ratio(
-                ink, chrome.token_hex("CANVAS", tokens)) >= 4.5
-        assert theme.contrast_ratio(
-            search_ink, chrome.token_hex("SURFACE", tokens)) >= 4.5
-        if label == "dark":
-            assert theme.INK_MUTED.upper() not in {
-                new_ink, search_ink, *entry_inks}
-    finally:
-        rail.close()
-        rail.deleteLater()
-        app.processEvents()
 
 
 @pytest.mark.parametrize("label,payload", [("default", None), ("dark", DARK)])
@@ -236,139 +191,3 @@ def test_status_dot_chevron_and_grip_use_effective_tokens(tmp_path):
             widget.close()
             widget.deleteLater()
         app.processEvents()
-
-
-def test_hot_reload_refreshes_icons_paints_and_status_dot(tmp_path):
-    panel, _service, cfg = _panel(tmp_path)
-    panel.resize(940, 680)
-    panel.show()
-    app.processEvents()
-    try:
-        theme_path = theme.user_theme_path(cfg)
-        assert _close_colour(_icon_ink(panel.sidebar.new_session_button.icon(), 14),
-                             theme.PRIMARY_DEEP.upper())
-        assert _close_colour(_icon_ink(panel.sidebar.settings_button.icon(),
-                                       sidebar.ENTRY_ICON), theme.INK_MUTED.upper())
-        panel.status_dot.set_kind("failed")
-        assert panel.status_dot.color() == theme.FAIL.upper()
-
-        _write_theme_atomically(theme_path, DARK)
-        assert _wait_until(
-            lambda: panel.styleSheet() == theme.stylesheet(cfg)
-            and _close_colour(_icon_ink(panel.sidebar.new_session_button.icon(), 14),
-                              DARK["PRIMARY_DEEP"].upper()))
-        assert _close_colour(_icon_ink(panel.sidebar.settings_button.icon(),
-                                       sidebar.ENTRY_ICON), DARK["INK_MUTED"].upper())
-        assert _close_colour(_icon_ink(panel.sidebar.session_search.actions()[0].icon(),
-                                       14), DARK["INK_MUTED"].upper())
-        assert panel.status_dot.color() == DARK["FAIL_TEXT"].upper()
-        icon_checks = [
-            (panel.sidebar.new_session_button.icon(), 14, "SURFACE_PAGE"),
-            (panel.sidebar.settings_button.icon(), sidebar.ENTRY_ICON, "CANVAS"),
-            (panel.sidebar.task_log_button.icon(), sidebar.ENTRY_ICON, "CANVAS"),
-            (panel.sidebar.session_search.actions()[0].icon(), 14, "SURFACE"),
-            (panel.minimize_button.icon(), 14, "SURFACE"),
-            (panel.close_button.icon(), 14, "SURFACE"),
-            (panel.attach_button.icon(), 16, "FIELD"),
-            (panel.send_button.icon(), 16, "PRIMARY"),
-            (panel.stop_button.icon(), 16, "SURFACE"),
-        ]
-        for icon, size, surface in icon_checks:
-            ink = _icon_ink(icon, size)
-            assert theme.contrast_ratio(ink, DARK[surface]) >= 4.5, (surface, ink)
-
-        # 主面板侧栏的条目也按新令牌绘制（同一份解析路径）。
-        panel.session_list.clear()
-        item = QListWidgetItem("核对交接文档")
-        panel.session_list.addItem(item)
-        panel.session_list.setCurrentItem(item)
-        app.processEvents()
-        rail_image = panel.session_list.viewport().grab().toImage()
-        rail_colors = {rail_image.pixelColor(x, y).name().upper()
-                       for x in range(rail_image.width())
-                       for y in range(rail_image.height())}
-        assert DARK["INK"].upper() in rail_colors, "暗色选中行文字未刷新到当前令牌"
-        assert theme.INK_MUTED.upper() not in rail_colors
-
-        _write_theme_atomically(theme_path, "{}")
-        assert _wait_until(
-            lambda: panel.styleSheet() == theme.stylesheet(cfg)
-            and _close_colour(_icon_ink(panel.sidebar.new_session_button.icon(), 14),
-                              theme.PRIMARY_DEEP.upper()))
-        assert _close_colour(_icon_ink(panel.sidebar.settings_button.icon(),
-                                       sidebar.ENTRY_ICON), theme.INK_MUTED.upper())
-        assert panel.status_dot.color() == theme.FAIL.upper()
-        panel.session_list.clear()
-        item = QListWidgetItem("核对交接文档")
-        panel.session_list.addItem(item)
-        panel.session_list.setCurrentItem(item)
-        app.processEvents()
-        restored = panel.session_list.viewport().grab().toImage()
-        restored_colors = {restored.pixelColor(x, y).name().upper()
-                          for x in range(restored.width()) for y in range(restored.height())}
-        assert theme.PRIMARY_DEEP.upper() in restored_colors, "恢复默认后选中行没有回到深主色"
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_rail_active_entry_keeps_readable_contrast_in_default_and_dark(tmp_path):
-    panel, _service, cfg = _panel(tmp_path)
-    panel.resize(940, 680)
-    panel.show()
-    _pump_deferred()
-    try:
-        panel.open_task_log()
-        _pump_deferred()
-        button = panel.sidebar.task_log_button
-        assert button.property("active") is True and button.isVisibleTo(panel)
-
-        def _colours():
-            button.style().unpolish(button)
-            button.style().polish(button)
-            _pump_deferred()
-            palette = button.palette()
-            return (palette.color(QPalette.ColorRole.ButtonText).name().upper(),
-                    palette.color(QPalette.ColorRole.Button).name().upper())
-
-        foreground, background = _colours()
-        assert background == theme.PRIMARY_SOFT.upper()
-        assert theme.contrast_ratio(foreground, background) >= 4.5
-
-        _write_theme_atomically(theme.user_theme_path(cfg), DARK)
-        assert _wait_until(lambda: panel.styleSheet() == theme.stylesheet(cfg))
-        foreground, background = _colours()
-        assert background == DARK["PRIMARY_SOFT"].upper()
-        assert foreground != DARK["PRIMARY_DEEP"].upper(), (
-            "暗色当前页仍用 PRIMARY_DEEP 压 PRIMARY_SOFT（仅 3.31:1），应换可读令牌")
-        assert theme.contrast_ratio(foreground, background) >= 4.5, (
-            foreground, background, theme.contrast_ratio(foreground, background))
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_self_drawn_modules_do_not_read_light_theme_colour_constants():
-    names = {
-        "PAPER", "SINK", "FIELD", "LINE", "LINE_STRONG", "INK", "INK_2", "INK_3",
-        "INK_4", "SURFACE", "SURFACE_PAGE", "SURFACE_HOVER", "SURFACE_SELECTED",
-        "SURFACE_RULE", "WATER", "WATER_SOFT", "DANGER", "DANGER_SOFT", "WARN",
-        "WARN_BG", "WARN_TEXT", "WARN_EDGE", "GILT", "CANVAS", "SIDEBAR",
-        "SIDEBAR_SOFT", "PRIMARY", "PRIMARY_DEEP", "PRIMARY_SOFT", "INK_MUTED",
-        "BORDER", "BORDER_SOFT", "BORDER_STRONG", "CARD_BORDER", "FAIL", "FAIL_BG",
-        "FAIL_TEXT", "FAIL_EDGE", "SUCCESS", "SUCCESS_SOFT", "SUCCESS_EDGE",
-        "SUCCESS_BG", "CODE_BG", "CODE_BORDER", "INLINE_ACTIVE",
-        "INLINE_SUCCESS", "INLINE_FAILURE", "INLINE_WARNING", "INLINE_INK",
-        "INLINE_MUTED", "INLINE_META", "INLINE_RULE", "INLINE_HOVER",
-    }
-    base = Path(panel_mod.__file__).parent
-    offenders = []
-    for filename in ("chrome.py", "sidebar.py", "panel.py"):
-        tree = ast.parse((base / filename).read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-                    and node.value.id == "theme" and node.attr in names):
-                offenders.append(f"{filename}:{node.lineno} theme.{node.attr}")
-    assert not offenders, offenders

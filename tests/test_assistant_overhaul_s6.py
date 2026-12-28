@@ -74,30 +74,6 @@ def _close_drawer(drawer) -> None:
     _settle()
 
 
-def _panel(tmp_path, *, engine="off", roots="", write_root="", size=(860, 580)):
-    from pet.assistant.harness_config import HarnessConfigLink
-    from pet.assistant.panel import PAGE_SETTINGS, AssistantPanel
-    from tests.test_assistant_ai_window_entry import FakeConnection
-    from tests.test_assistant_panel import _FakeService, _pump_deferred
-
-    config = _config(tmp_path / "panel-cfg", engine=engine, roots=roots,
-                     write_root=write_root)
-    panel = AssistantPanel(config, service=_FakeService())
-    connection = FakeConnection()
-    panel._config_link = lambda: HarnessConfigLink(lambda: connection)
-    panel.resize(*size)
-    panel.show()
-    _settle()
-    panel.open_settings()
-    _settle()
-    assert panel.current_page() == PAGE_SETTINGS
-    panel.settings_host.select("drawer")
-    _settle()
-    panel.settings_drawer.groups[2].set_detail_open(True)
-    _settle()
-    return panel, _pump_deferred
-
-
 def _visible(widget, drawer) -> bool:
     return bool(widget.isVisibleTo(drawer))
 
@@ -308,53 +284,6 @@ def test_engine_switch_reads_back_without_touching_permission_keys(tmp_path):
         _close_drawer(drawer)
 
 
-def test_engine_switch_reopen_keeps_migration_entry_available(tmp_path):
-    from pet.assistant.panel import PAGE_MIGRATION, AssistantPanel
-    from tests.test_assistant_ai_window_entry import FakeConnection
-    from tests.test_assistant_panel import _FakeService, _pump_deferred
-    from pet.assistant.harness_config import HarnessConfigLink
-
-    base = tmp_path / "migration"
-    panel, pump = _panel(tmp_path, engine="pipe")
-    try:
-        drawer = panel.settings_drawer
-        row = drawer.rows["assistant_migration_entry"]
-        assert row.isVisibleTo(drawer)
-        button = drawer.findChild(QAbstractButton, "assistantMigrationBtn")
-        assert button is not None and button.isEnabled()
-        button.click()
-        _settle()
-        assert panel.current_page() == PAGE_MIGRATION
-        drawer.migration_requested.emit()
-    finally:
-        panel.close()
-        panel.deleteLater()
-        pump()
-
-    # 用新 Config 重开面板，默认引擎选择仍按盘上那一份读回
-    cfg = Config(base=base)
-    cfg.set("assistant_harness_engine", "pipe")
-    cfg.save()
-    second = AssistantPanel(Config(base=base), service=_FakeService())
-    second._config_link = lambda: HarnessConfigLink(lambda: FakeConnection())
-    second.resize(940, 680)
-    second.show()
-    _settle()
-    second.open_settings()
-    _settle()
-    second.settings_host.select("drawer")
-    second.settings_drawer.groups[2].set_detail_open(True)
-    _settle()
-    try:
-        assert second.settings_drawer.rows["assistant_migration_entry"].isVisibleTo(
-            second.settings_drawer)
-        assert "执行引擎：内置" == second.settings_drawer.fact_labels[0].text()
-    finally:
-        second.close()
-        second.deleteLater()
-        _pump_deferred()
-
-
 # ================================================== 3. 依赖 / 重启 / 即时写入 / 失败回退
 def test_write_root_restart_note_and_failure_rollback_still_work(tmp_path, monkeypatch):
     base = tmp_path / "cfg"
@@ -469,51 +398,3 @@ def test_write_trust_scope_copy_and_legacy_write_are_preserved(tmp_path, monkeyp
         assert Config(base=tmp_path / "cfg").get("chat_agent_write_trust_mode") == "confirm"
     finally:
         _close_drawer(drawer)
-
-
-# ================================================== 4. 长路径与窄窗几何
-@pytest.mark.parametrize("width,height", SIZES)
-def test_long_extra_read_dirs_wrap_without_horizontal_scroll(tmp_path, width, height):
-    long_paths = [
-        "C:/Users/me/Documents/Projects/very_long_directory_name_for_extra_read_"
-        + "dirs_wrapping_test/" + "nested/" * 4 + "x" * 72,
-        "D:/数据/科研实训/2026年冬季学期/非常长的目录名称用于验证折行与滚动条/"
-        + "子目录/" + "y" * 56,
-    ]
-    panel, pump = _panel(tmp_path / f"{width}x{height}", engine="off",
-                         roots=";".join(long_paths), size=(width, height))
-    try:
-        drawer = panel.settings_drawer
-        scroll = panel.settings_page.findChild(QScrollArea, "ai-settings-page-drawer")
-        assert scroll is not None
-        assert scroll.horizontalScrollBar().maximum() == 0, (
-            width, scroll.horizontalScrollBar().maximum())
-        assert panel.settings_host._body.horizontalScrollBar().maximum() == 0
-
-        editor = drawer.extra_read_dirs
-        editor.ensurePolished()
-        _settle()
-        labels = editor.findChildren(QLabel, "assistantExtraReadDirsPath")
-        assert [label.text() for label in labels] == long_paths
-        assert editor.row_labels() == long_paths
-        for label in labels:
-            assert label.wordWrap() is True
-            assert label.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored
-            assert label.toolTip() == label.text()
-            assert bool(label.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse)
-            assert label.width() > 0
-            assert label.height() + 1 >= label.heightForWidth(label.width()), (
-                label.text()[:20], label.height(), label.heightForWidth(label.width()))
-            assert label.height() > label.fontMetrics().height() + 2, (
-                "长路径没有折行", label.text()[:20], label.width(), label.height())
-            box = label.rect().translated(label.mapTo(editor, label.rect().topLeft()))
-            assert box.right() <= editor.width(), (width, label.text()[:20], box, editor.width())
-
-        for button in editor.findChildren(QAbstractButton, "assistantExtraReadDirsRemove"):
-            assert button.isVisibleTo(editor)
-            box = button.rect().translated(button.mapTo(editor, button.rect().topLeft()))
-            assert box.right() <= editor.width()
-    finally:
-        panel.close()
-        panel.deleteLater()
-        pump()

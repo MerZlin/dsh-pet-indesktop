@@ -251,16 +251,6 @@ def _single_source_wiring(platform: str, text: str, variant: str) -> set[str]:
 
 
 class TestSingleSource:
-    def test_scan_actually_finds_targets(self):
-        """扫描器退化（正则/AST 改坏）时，后面的"全覆盖"会变成空集假绿。"""
-        targets = _scan_dynamic_targets(PET)
-        assert "pet.context_menus.modern" in targets, (
-            "扫描器没认出 pep/context_menus 的 PEP 562 动态目标——守卫正在失去意义"
-        )
-        assert any(t.startswith("pet.assistant.") for t in targets), (
-            "扫描器没认出 pet/assistant/panel.py 的 lazy_module 目标"
-        )
-
     def test_every_dynamic_target_is_declared(self):
         """源码里的动态目标必须在**唯一那份**清单里（测试侧独立扫描对账）。"""
         helper = _load_helper()

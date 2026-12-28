@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 import json
 import urllib.error
-from types import SimpleNamespace
 
 from PySide6.QtWidgets import QComboBox, QLineEdit
 
@@ -13,7 +12,7 @@ from pet.assistant.ai_settings_client import AiSettingsClient, PAGE_MODELS, prob
 from pet.chat import models
 from pet.config import Config
 from tests.test_assistant_ai_window_entry import add_model
-from tests.test_assistant_panel import _panel, _pump_deferred, app
+from tests.test_assistant_panel import _pump_deferred, app
 
 
 class Connection:
@@ -33,52 +32,6 @@ class Connection:
             self.document.update(copy.deepcopy(params['patch']))
             return {'revision': 2, 'document': self.document, 'activation': 'next_turn'}
         raise AssertionError(method)
-
-
-def test_empty_state_opens_complete_connection_form(tmp_path, monkeypatch):
-    panel, service, config = _panel(tmp_path)
-    settings = config.chat_settings()
-    settings.active_config.model = ''
-    config.set_chat_settings(settings)
-    panel.refresh_status()
-    secrets = {}
-    monkeypatch.setattr(models.SecretStore, 'available', True)
-    monkeypatch.setattr(models.SecretStore, 'set', lambda self, ref, value: secrets.setdefault(ref, value) == value)
-    monkeypatch.setattr(models.SecretStore, 'get', lambda self, ref: secrets.get(ref, ''))
-    connection = Connection()
-    monkeypatch.setattr(panel, '_config_link', lambda: connection)
-    monkeypatch.setattr(ai_settings_entry, 'extra_pages', lambda *a, **k: [])
-    try:
-        assert panel.empty_state.suggestions[0].title() == '先连上一个模型'
-        panel.empty_state.suggestions[0].click()
-        # W63：落点是**这一页**里的「模型与连接」分类（`settings_host`），不再开独立窗口。
-        assert panel.current_page() == 'settings', panel.current_page()
-        host = panel.settings_host
-        assert host.current_category() == 'models', host.current_category()
-        window = host.ai_window()
-        assert isinstance(window, AiSettingsWindow), '空态应直接落到连接表单那一类'
-        assert window.wait_for_idle()
-        key = window.findChild(QLineEdit, 'ai-settings-api-key')
-        assert key is not None and key.isEnabled() and not key.isReadOnly()
-        assert window.findChild(QComboBox, 'ai-settings-provider').isEnabled()
-        # B4：模型不再是一个可编辑下拉，而是列表 + 底部「添加模型」的手填兜底
-        add_input = window.findChild(QLineEdit, 'ai-settings-add-model-input')
-        assert add_input is not None
-        assert window.model_list.empty_label.isVisibleTo(window), "空模型表要给一句灰字空态"
-        key.setText('sk-first-message-test-only')
-        add_model(window, 'first-model')
-        assert window.model_list.models() == ['first-model']
-        window.save_key_button.click()          # 密钥是页面上唯一的显式动作
-        assert window.wait_for_idle()
-        assert '已保存' in window.status.text()
-        panel.set_input_text('你好')
-        panel.send_message()
-        assert service.sent and service.sent[-1][0][-1]['content'] == '你好'
-        assert service.sent[-1][1].model == 'first-model'
-        assert service.sent[-1][1].api_key == 'sk-first-message-test-only'
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
 
 
 def test_save_keeps_secret_only_in_keychain(tmp_path, monkeypatch):
@@ -149,37 +102,6 @@ def test_injected_probe_reports_success_and_four_distinct_failures(tmp_path, mon
         _pump_deferred()
 
 
-def test_visible_model_and_switch_preserves_connection_catalog(tmp_path, monkeypatch):
-    document = {'connections': [{'connectionId': 'conn:one', 'protocol': 'openai_chat',
-                'baseUrl': 'https://example.invalid/v1', 'credentialRef': 'provider/one',
-                'models': [{'id': 'model-a', 'facts': {'contextWindow': 64000}},
-                           {'id': 'model-b', 'facts': {'contextWindow': 32000}}],
-                'name': 'keep-me'}],
-                'assistantModelRef': {'connectionId': 'conn:one', 'modelId': 'model-a', 'protocol': 'openai_chat'}}
-    connection = Connection(document)
-    panel, _, config = _panel(tmp_path)
-    settings = config.chat_settings()
-    settings.active_config.model = 'model-a'
-    config.set_chat_settings(settings)
-    monkeypatch.setattr(panel, '_config_link', lambda: connection)
-    from tests.test_assistant_connection_probe import pump_until
-    try:
-        panel.refresh_status()
-        assert 'model-a' in panel.status_text(), '模型要显示在顶栏正文'
-        result = panel._command_model(SimpleNamespace(argument='model-b'))
-        assert isinstance(result, str) and result
-        pump_until(app, lambda: config.chat_settings().active_config.model == 'model-b'
-                   and 'model-b' in panel.status_text())
-        assert connection.document['assistantModelRef']['modelId'] == 'model-b'
-        assert connection.document['connections'] == document['connections']
-        assert connection.patches[-1]['patch'] == {'assistantModelRef': {
-            'connectionId': 'conn:one', 'modelId': 'model-b', 'protocol': 'openai_chat'}}
-        assert 'model-b' in panel.status_text()
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
 def test_form_preserves_all_models_and_facts_when_saving(app=app):
     document = {'connections': [
         {'connectionId': 'other', 'protocol': 'openai_chat', 'baseUrl': 'https://other.invalid',
@@ -229,49 +151,6 @@ def test_unavailable_keychain_refuses_to_write_without_plaintext_fallback(
         window.deleteLater()
         _pump_deferred()
 
-
-def test_real_loopback_probe_sends_key_and_model_switch_rejects_unknown(tmp_path, monkeypatch):
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    seen = []
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            seen.append((self.path, self.headers.get('Authorization')))
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json')
-            self.end_headers()
-            self.wfile.write(b'{"data":[{"id":"local-model"}]}')
-        def log_message(self, *args):
-            pass
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    thread = threading.Thread(target=server.serve_forever)
-    thread.start()
-    try:
-        result = ai_settings_entry.connection_probe({
-            'protocol': 'openai_chat', 'baseUrl': f'http://127.0.0.1:{server.server_port}/v1',
-            'apiKey': 'sk-loopback-test-only'})
-        assert result.ok and result.models == ['local-model']
-        assert seen == [('/v1/models', 'Bearer sk-loopback-test-only')]
-        assert probe_connection({'protocol': 'openai_chat', 'baseUrl': ''}).kind == 'bad_url'
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-    panel, _, _ = _panel(tmp_path)
-    connection = Connection()
-    monkeypatch.setattr(panel, '_config_link', lambda: connection)
-    from tests.test_assistant_connection_probe import pump_until
-    try:
-        panel._command_model(SimpleNamespace(argument='unknown'))
-        pump_until(app, lambda: '没有登记' in panel.state_label.text())
-        assert connection.patches == []
-        panel._command_model(SimpleNamespace(argument=''))
-        pump_until(app, lambda: '当前模型' in panel.state_label.text())
-        assert connection.patches == []
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
 
 def test_probe_result_ignores_connection_switch(tmp_path, monkeypatch):
     """探测请求若开始连接与完成连接不一致，不应合并模型并应明确提示。"""

@@ -65,30 +65,24 @@ ALWAYS_TARGETS = (
 #: **只有 chat 变体**带的动态目标（``pet.chat`` / ``pet.assistant`` 在 no-chat 变体里
 #: 被整包排除，再 hidden-import 与排除清单自相矛盾）。
 #:
-#: ``pet/assistant/panel.py`` 里 ``heavy_imports.lazy_module("…")`` 的**全部**字面量
-#: 都在这里。必须覆盖全部而不是"当前用到的几个"：少一个，冻结包在第一次打开
-#: 对应界面（任务记录 / 会话搜索 / 计划卡 / Harness 会话…）时才 ``ModuleNotFoundError``，
-#: 源码测试全绿、启动冒烟也看不到。
+#: ``pet.assistant`` 包里按字符串动态加载的 chat 专属模块（已随旧面板退役删除的
+#: ``plan_card`` / ``plan_view`` / ``search_ui`` / ``ask_card`` / ``conversation_usage``
+#: 已于 2026-12-28 从本表移除）。保留的都是树内仍存在的真实模块，冻结包里由这里进模块图，
+#: 避免运行期 ``ModuleNotFoundError`` 而源码测试与启动冒烟看不到。
 CHAT_ONLY_TARGETS = (
     "pet.assistant.context_spill",
     "pet.assistant.turn_journal",
     "pet.assistant.plan",
-    "pet.assistant.plan_card",
     "pet.assistant.plan_mode",
-    "pet.assistant.plan_view",
     "pet.assistant.jobs",
     "pet.assistant.jobs_ui",
     "pet.assistant.session_search",
-    "pet.assistant.search_ui",
-    "pet.assistant.ask_card",
     "pet.assistant.terminal_report",
     "pet.assistant.turn",
     "pet.assistant.usage",
-    "pet.assistant.conversation_usage",
     "pet.assistant.work_record",
-    # R2 接线（2026-11-05）加的两个：Harness 引擎的接线层与会话导航索引。两者都是
-    # `pet/assistant/panel.py` 的 `lazy_module("…")` 字面量，冻结包里靠这里才能进模块图
-    # ——否则引擎一开、侧栏一列 Harness 会话就 `ModuleNotFoundError`（源码测试全绿）。
+    # Harness 接线层与会话导航索引（`harness_lane` 仍被 `mode_chip`/`goal_criteria`/
+    # `harness_records` 懒加载引用），冻结包里靠这里进模块图。
     "pet.assistant.harness_lane",
     "pet.assistant.harness_sessions",
     # ``pet/chat/__init__.py`` 的 PEP 562 表（``from pet.chat import ChatService``

@@ -301,113 +301,12 @@ def test_transcript_carries_only_user_and_reply_text(tmp_path):
         assert tool_noise not in rendered
 
 
-# ------------------------------------------------------------------ 面板接线
-def _panel(tmp_path, **kwargs):
-    from pet.assistant import panel as panel_mod
-
-    cfg = Config(base=tmp_path)
-    panel = panel_mod.AssistantPanel(cfg, **kwargs)
-    return panel, cfg
-
-
-def test_panel_hooks_extraction_to_its_own_memory(tmp_path, monkeypatch):
-    """面板构造后把 hook 挂到自己的 `_schedule_memory_extract`（不是 chat 的）。"""
-    captured: list[dict] = []
-
-    def fake_schedule(**kwargs):
-        captured.append(kwargs)
-        return True
-
-    monkeypatch.setattr(me, "schedule_extraction", fake_schedule)
-    panel, cfg = _panel(tmp_path)
-    try:
-        hook = panel.service.memory_extract_hook
-        assert hook is not None, "助手面板必须挂上提炼 hook"
-        hook(USER_TEXT, REPLY_TEXT, object(), _provider_config())
-        assert captured, "hook 没有调到调度层"
-        call = captured[-1]
-        assert call["memory_path"] == asst_session.memory_path_for(cfg)
-        assert call["feature_id"] == "assistant"
-        assert call["user_text"] == USER_TEXT
-        assert call["reply_text"] == REPLY_TEXT
-    finally:
-        panel.deleteLater()
-        app.processEvents()
-
-
-def test_panel_extraction_runs_only_after_a_real_reply(tmp_path, monkeypatch):
-    """只在**真实助手回复完成**后调用：用户输入阶段与失败终态都不提炼。"""
-    from pet.assistant.panel import AssistantPanel
-
-    captured: list[dict] = []
-    monkeypatch.setattr(me, "schedule_extraction", lambda **kw: captured.append(kw) or True)
-
-    # 用真 ChatService（不联网：provider 换成本地假实现）
-    cfg = Config(base=tmp_path)
-    panel = AssistantPanel(cfg)
-    try:
-        panel.service.provider = _RecordingProvider('[]')
-        panel.set_input_text(USER_TEXT)
-        panel.send_message()
-        app.processEvents()
-        assert captured == [], "用户输入阶段不该提炼"
-
-        assert _pump_until(lambda: captured), "回复完成后必须安排提炼"
-        assert captured[-1]["feature_id"] == "assistant"
-    finally:
-        panel.deleteLater()
-        app.processEvents()
-
-
 class _ExplodingProvider:
     """真 ChatService 里的失败路径：`stream` 直接抛，服务发出 `error`。"""
 
     def stream(self, messages, config, cancel, **_kw):
         raise RuntimeError("boom")
         yield  # pragma: no cover - 只让它是个生成器
-
-
-def test_panel_extraction_skipped_on_error(tmp_path, monkeypatch):
-    from pet.assistant.panel import AssistantPanel
-
-    captured: list[dict] = []
-    monkeypatch.setattr(me, "schedule_extraction", lambda **kw: captured.append(kw) or True)
-    cfg = Config(base=tmp_path)
-    panel = AssistantPanel(cfg)
-    try:
-        panel.service.provider = _ExplodingProvider()
-        panel.set_input_text(USER_TEXT)
-        panel.send_message()
-        # P0-2 之后底部是「上一轮失败 · 可重试」：既说清失败，也说清可以重试
-        assert _pump_until(
-            lambda: "失败" in panel.state_text() and "可重试" in panel.state_text()
-        ), panel.state_text()
-        assert captured == [], "失败终态不该提炼（没有可提炼的助手正文）"
-    finally:
-        panel.deleteLater()
-        app.processEvents()
-
-
-def test_panel_extraction_off_switch(tmp_path, monkeypatch):
-    """关掉自动提炼：面板照旧挂 hook，但调度层直接拒（一次请求都不发）。"""
-    from pet.assistant.panel import AssistantPanel
-
-    cfg = Config(base=tmp_path)
-    cfg.set("chat_memory_auto_extract", False)
-    provider = _RecordingProvider()
-    panel = AssistantPanel(cfg)
-    try:
-        panel.service.provider = provider
-        panel.set_input_text(USER_TEXT)
-        panel.send_message()
-        app.processEvents()
-        assert _pump_until(lambda: panel.state_text() == "完成"), panel.state_text()
-        _join()
-        assert provider.complete_calls == []
-        assert asst_session.memory(cfg).load() == []
-    finally:
-        panel.deleteLater()
-        app.processEvents()
 
 
 # ------------------------------------------------------------------ 设置抽屉的说明

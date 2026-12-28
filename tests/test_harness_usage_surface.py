@@ -36,7 +36,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import harness_usage as usage_mod  # noqa: E402
-from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.config import Config  # noqa: E402
 from pet.harness_client import SessionIdentity, UsageReport  # noqa: E402
 from pet.harness_client import client as client_mod  # noqa: E402
@@ -74,10 +73,6 @@ def _config(base: Path, *, workspace: Path, script: Path, verify) -> Config:
     config.set("assistant_harness_verify", verify)
     assert config.save() is True
     return config
-
-
-def _panel(config):
-    return asst_panel.AssistantPanel(config, service=_FakeService())
 
 
 def _release(panel) -> None:
@@ -436,65 +431,6 @@ def test_client_usage_rejects_limits_above_the_server_ceiling():
         client.usage(_identity(), limit_rows=client_mod.USAGE_QUERY_MAX_ROWS + 1)
     with pytest.raises(ValueError):
         client.usage(_identity(), limit_rows=0)
-
-
-# ------------------------------------------------- 3. 真实面板路径
-def test_the_panel_shows_the_turns_usage_and_never_mixes_two_turns(tmp_path):
-    """两个真实回合：状态行有本轮汇总，悬停有本轮明细，且两轮的 requestId 不串。"""
-    with isolated(tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        target = workspace / "note.txt"
-        # The scripted provider reports exactly the counts the script declares and
-        # nothing else (`crates/pet-providers/src/script.rs:322`), so declaring them is
-        # what makes these rows *measured*. A script without them would prove the
-        # "no report" path instead, which is why the estimate case has its own test.
-        measured = {"inputTokens": 1_000, "outputTokens": 40}
-        script = write_script(tmp_path, [
-            {"text": "first answer", "finishReason": "stop", **measured},
-            {"text": "second answer", "finishReason": "stop", **measured},
-            {"text": "third answer", "finishReason": "stop", **measured},
-            {"text": "fourth answer", "finishReason": "stop", **measured},
-        ])
-        config = _config(
-            tmp_path / "config-root", workspace=workspace, script=script,
-            verify=json.dumps(["cmd", "/c", "type", str(target)] if sys.platform == "win32" else ["cat", str(target)]))
-        panel = _panel(config)
-        seen = []
-        try:
-            lane = None
-            for ordinal in (1, 2):
-                panel.set_input_text(f"turn {ordinal}")
-                panel.send_message()
-                lane = lane_mod.lane_for(panel)
-                assert lane is not None
-                assert _pump(lambda: not panel._busy), f"回合没有收口：{panel.state_text()}"
-                assert _pump(lambda: "次请求" in panel.state_text(), budget=10), panel.state_text()
-                seen.append({
-                    "state": panel.state_text(),
-                    "tooltip": panel._active_bubble().toolTip()
-                    if panel._active_bubble() is not None else "",
-                    "turnId": getattr(lane.last_view, "turn_id", ""),
-                })
-                # 新一轮要换一格气泡；否则第二轮的悬停会盖在第一轮上。
-                _pump_deferred()
-        finally:
-            _release(panel)
-
-    for entry in seen:
-        assert "次请求" in entry["state"], entry
-        assert "输入" in entry["state"], entry
-        assert "request:" in entry["tooltip"], entry
-        assert "实测" in entry["tooltip"], entry
-    # 两轮各自有 id，且第二轮的悬停里没有第一轮的 requestId。
-    assert seen[0]["turnId"] and seen[1]["turnId"]
-    assert seen[0]["turnId"] != seen[1]["turnId"]
-    first_ids = set(part.split(" · ")[1] for part in seen[0]["tooltip"].splitlines()[1:]
-                    if " · " in part)
-    second_ids = set(part.split(" · ")[1] for part in seen[1]["tooltip"].splitlines()[1:]
-                     if " · " in part)
-    assert first_ids and second_ids
-    assert not (first_ids & second_ids), (first_ids, second_ids)
 
 
 def test_a_turn_with_no_ledger_leaves_the_state_line_unchanged(tmp_path):

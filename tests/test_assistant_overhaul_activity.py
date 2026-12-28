@@ -44,7 +44,6 @@ from pet.assistant.background_view import (  # noqa: E402
     InlineDisclosure,
 )
 from pet.assistant.goal_conversation_card import GoalConversationCard, _GoalRow  # noqa: E402
-from pet.assistant.plan_card import PlanCard  # noqa: E402
 from pet.assistant.task_tree_view import SubtaskPanel  # noqa: E402
 from pet.harness_client.client import BackgroundService  # noqa: E402
 from tests.test_assistant_background_view import _service_wire  # noqa: E402
@@ -402,39 +401,6 @@ def test_switching_conversation_drops_a_late_goal_load(monkeypatch):
 # 4. 计划版本变化与焦点
 # ---------------------------------------------------------------------------
 
-def test_plan_revision_change_keeps_focus_and_renders_only_the_latest_version():
-    card = PlanCard()
-    host = _host(card, 860, 580)
-    seen = []
-    card.approve_requested.connect(seen.append)
-    try:
-        v1 = pm.PlanSnapshot(
-            state=pm.STATE_AWAITING_APPROVAL, present=True, revision=1,
-            goal="整理财务简报", steps=("读取原始台账", "核对报告数字", "写入简报清单"))
-        assert card.render(v1)
-        _settle()
-        card.approve_button.setFocus()
-        _settle()
-        assert card.approve_button.hasFocus()
-        v2 = pm.PlanSnapshot(
-            state=pm.STATE_AWAITING_APPROVAL, present=True, revision=2,
-            goal="整理财务简报（修订）", steps=("重新核对台账",))
-        assert card.render(v2)
-        _settle()
-        assert card.approve_button.hasFocus(), "刷新把键盘焦点从批准按钮上抢走了"
-        text = card.text()
-        assert "第 2 版" in text and "第 1 版" not in text
-        assert "整理财务简报（修订）" in text and "写入简报清单" not in text
-        assert card.approve_button.accessibleDescription() == "批准第 2 版并开始执行"
-        card.approve_button.click()
-        assert seen == [2], "批准必须带当前显示的版本"
-        assert card.steps_layout.count() == 1
-        assert card.minimumSizeHint().width() < 860
-    finally:
-        host.close()
-        card.deleteLater()
-
-
 # ---------------------------------------------------------------------------
 # 5. 活动坞空态与切会话清理
 # ---------------------------------------------------------------------------
@@ -460,20 +426,3 @@ def test_dock_collapses_after_clear_and_ignores_removed_widget_late_events():
     finally:
         host.close()
         dock.deleteLater()
-
-
-def test_dock_empty_on_a_real_panel_takes_zero_pixels(tmp_path):
-    from tests.test_assistant_panel import _panel, _pump_deferred
-
-    panel, _service_obj, _cfg = _panel(tmp_path)
-    try:
-        panel.resize(940, 680)
-        panel.show()
-        _settle()
-        assert panel.activity_dock.isHidden()
-        assert panel.activity_dock.height() == 0 or not panel.activity_dock.isVisible()
-        assert panel.goal_conversation_card.isHidden()
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()

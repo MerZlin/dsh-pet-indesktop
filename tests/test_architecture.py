@@ -377,34 +377,6 @@ OVERLAY_SHELL_PY_LINE_BUDGET = 6782  # 实测 6777（2026-10-31 #367 注入拆�
 # 只是框的形状，而「清空说什么话」是清空自己的语义，两套窗各写一遍正是这次漏掉的成因。
 CHAT_WIDGETS_PY_LINE_BUDGET = 2803  # 实测 2793（2026-11-14 C2 清空确认钩子 +4），余量 10
 
-# 2026-10-31 4.5 收口：助手面板加入第五个骨架守卫。此前它刻意无守卫（还有接线批次在
-# 继续增长它）；现在 P0 三修、检索/任务中心、写授权确认面都已落地，接线批停手，按规则
-# 钉成 `wc -l` 实测 **8106** + 10 行呼吸 = **8116**。它已经很大：新职责优先进
-# `pet/assistant/` 的责任模块（search_ui / jobs_ui / write_confirm / plan_* 是先例），
-# 不要靠压行或删注释达标；下一次真要长面板，先拆再按同一条规则校准。
-# 2026-11-10 R2-Wiring 校准：Harness 引擎接线（提交/停止/插话/审批/收口）按规则
-# **先拆职责**——整条约 300 行进了新模块 `pet/assistant/harness_lane.py`，面板只剩四行
-# 钩子（发送/停止/插话/释放）。钩子之后 `wc -l` 实测 **8124**，故按同一条规则
-# （实测 + 10 行呼吸）校准为 8133；预算数值只随实测走，不为过线压行或删注释。
-# 2026-11-10 R2 收尾（第三轮）：Harness 会话侧栏、关窗 detach、迁移入口按同一条规则
-# **先拆职责** —— 会话索引/读回进新模块 `pet/assistant/harness_sessions.py`，迁移入口进
-# `pet/assistant/harness_import.py`，面板只留钩子（列表合并 2 行、点击分叉 2 行、
-# 关窗策略 3 行、存活判据 2 行）。钩子之后 `wc -l` 实测 **8144**，预算按「实测 + 10 行
-# 呼吸」校准为 8154。
-# 2026-11-11 D3.3（助手 UI 高价值改进，7 项）：同样**先拆职责** —— 状态行那枚「重试」
-# 的控件、措辞接线、行内对齐全部进新模块 `pet/assistant/state_row.py`，面板只留一行钩子
-# （import 1 行 + `attach_state_action` 1 行 + `_set_state` 里的 `sync` 1 行）与文件卡的
-# 宿主标志 2 行；`header_title()` 的规则改写（只写用户起的会话名）与它的理由 3 行；
-# 迁移入口接线 +2 行（设置页信号）、撤掉侧栏那条 −1 行。改动之后 `wc -l` 实测 **8186**
-# （8173 → 8186，+13），预算按同一条规则「实测 + 10 行呼吸」校准为 **8196**。
-# 为什么这 13 行值得留：它们全是钩子与理由，没有一行是新逻辑——重试的显隐/措辞/接线
-# 在 `state_row.py`，文件卡的形状在 `attachment_tray.py` 与 QSS，迁移正文仍在 `migrate_ui.py`。
-# 2026-11-12 R3（附件进工作区 + 账本/清场 + 重试按账本解析 + 验证档三态）：整条职责进
-# 新模块 `pet/assistant/harness_attachments.py`（复制/校验/去重/预算/收回）与本协作对象
-# 的 `pet/assistant/harness_lane.py`，面板只多一个关键字（把**按下发送那一刻**的附件
-# 快照交给接线层：复制、记账、清场认同一份）。`wc -l` 实测 **8188**（+2），预算不动。
-# 2026-11-29：后台交付通知接线迁入 notify.py，实测 8136 → 8052。
-ASSISTANT_PANEL_PY_LINE_BUDGET = 8102  # 按拆分后实测 + 50 行余量下调。
 AGENT_LINK_INIT_PY_LINE_BUDGET = 5799  # 2026-11-29：摄入去重拆出后 5749 行，余量 50。
 # 为什么必须长：迁移页要一个**看得见**的入口（侧栏第三条）+ 一个整页接管主区的页，
 # 正文/按钮/进度/结果/拒绝项全部拆进 `pet/assistant/migrate_ui.py`，骨架只剩四处钩子
@@ -413,6 +385,34 @@ AGENT_LINK_INIT_PY_LINE_BUDGET = 5799  # 2026-11-29：摄入去重拆出后 5749
 
 def _read(name: str) -> str:
     return (PET_DIR / name).read_text(encoding="utf-8")
+
+
+def test_c_line_structural_line_budgets():
+    """4.5.0 C 线：主干骨架只许继续变薄。
+
+    拆开后职责已经有唯一归属（services/、settings_domains/、screen_host/、chat/ 下的
+    职责模块）；往骨架上继续加功能会重新制造上帝类。预算只是绊线：确实需要加时，
+    先拆对应职责，再按实测校准常量并写明日期与理由，不许压行/合并语句/删注释。
+    """
+    budgets = {
+        "app.py": APP_PY_LINE_BUDGET,
+        "modern_settings_dialog.py": MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET,
+        "overlay_shell.py": OVERLAY_SHELL_PY_LINE_BUDGET,
+        "chat/widgets.py": CHAT_WIDGETS_PY_LINE_BUDGET,
+        "agent_link/__init__.py": AGENT_LINK_INIT_PY_LINE_BUDGET,
+    }
+    over = [
+        f"{name}: {len(_read(name).splitlines())} > {budget}"
+        for name, budget in budgets.items()
+        if len(_read(name).splitlines()) > budget
+    ]
+    assert not over, (
+        "4.5.0 C 线骨架超过行数预算：\n"
+        + "\n".join(over)
+        + "\n新职责先拆进对应职责模块（services/ / settings_domains/ / screen_host/ / chat/）；"
+        "agent_link/__init__.py 的预算只下调。其余预算确需上调时须写明日期与理由并同步 AGENTS。"
+        "禁止压行/合并语句/删注释达标。"
+    )
 
 
 def test_pure_logic_modules_do_not_import_qt():
@@ -953,35 +953,6 @@ def test_app_shell_delegates_the_seven_service_clusters():
         for name in entry_points:
             assert name not in shell
             assert getattr(AppShell, name) is getattr(owner, name)
-
-
-def test_c_line_structural_line_budgets():
-    """4.5.0 C 线：主干骨架只许继续变薄。
-
-    拆开后职责已经有唯一归属（services/、settings_domains/、screen_host/、chat/ 下的
-    职责模块）；往骨架上继续加功能会重新制造上帝类。预算只是绊线：确实需要加时，
-    先拆对应职责，再按实测校准常量并写明日期与理由，不许压行/合并语句/删注释。
-    """
-    budgets = {
-        "app.py": APP_PY_LINE_BUDGET,
-        "modern_settings_dialog.py": MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET,
-        "overlay_shell.py": OVERLAY_SHELL_PY_LINE_BUDGET,
-        "chat/widgets.py": CHAT_WIDGETS_PY_LINE_BUDGET,
-        "assistant/panel.py": ASSISTANT_PANEL_PY_LINE_BUDGET,
-        "agent_link/__init__.py": AGENT_LINK_INIT_PY_LINE_BUDGET,
-    }
-    over = [
-        f"{name}: {len(_read(name).splitlines())} > {budget}"
-        for name, budget in budgets.items()
-        if len(_read(name).splitlines()) > budget
-    ]
-    assert not over, (
-        "4.5.0 C 线骨架超过行数预算：\n"
-        + "\n".join(over)
-        + "\n新职责先拆进对应职责模块（services/ / settings_domains/ / screen_host/ / chat/）；"
-        "agent_link/__init__.py 的预算只下调。其余预算确需上调时须写明日期与理由并同步 AGENTS。"
-        "禁止压行/合并语句/删注释达标。"
-    )
 
 
 def test_modern_settings_dialog_no_top_level_chat_import():

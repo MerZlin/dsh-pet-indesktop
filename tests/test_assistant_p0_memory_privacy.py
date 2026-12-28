@@ -28,7 +28,6 @@ from PySide6.QtCore import QEventLoop  # noqa: E402
 from PySide6.QtGui import QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.chat.models import ProviderConfig  # noqa: E402
 from pet.chat.service import ChatService  # noqa: E402
 from pet.config import Config  # noqa: E402
@@ -67,20 +66,6 @@ def _pump_until(predicate, budget: float = 8.0) -> bool:
     return predicate()
 
 
-def _panel(tmp_path, provider):
-    """真面板 + 真 ChatService；提炼 hook 换成记录器（不发请求）。"""
-    cfg = Config(base=tmp_path / "cfg")
-    cfg.set("chat_memory_enabled", True)
-    cfg.set("chat_memory_auto_extract", True)
-    service = ChatService(provider=provider)
-    panel = asst_panel.AssistantPanel(cfg, service=service)
-    calls: list = []
-    service.memory_extract_hook = (
-        lambda user_text, reply_text, provider_arg, provider_config:
-        calls.append((user_text, reply_text, provider_arg, provider_config)))
-    return panel, service, cfg, calls
-
-
 def _retire(panel, service) -> None:
     try:
         service.detach()
@@ -98,93 +83,6 @@ def _user_message_text(request) -> str:
         return content
     return "".join(
         str(part.get("text") or "") for part in content if isinstance(part, dict))
-
-
-# ------------------------------------------------------------------ 1. 附件正文
-def test_attachment_body_never_reaches_memory_extraction(tmp_path):
-    """拖一份文件发出去：文件正文进了模型请求，但**没有**进提炼输入。"""
-    provider = _RecordingProvider()
-    panel, service, _cfg, calls = _panel(tmp_path, provider)
-    try:
-        doc = tmp_path / "预算.txt"
-        doc.write_text(f"{SENTINEL}\n第二季度预算：先砍一半。", encoding="utf-8")
-        panel.add_attachments([doc])
-        panel.set_input_text("这份预算说了什么")
-        panel.send_message()
-
-        assert _pump_until(lambda: calls), "回复完成后必须真的走过一次提炼 hook"
-        user_text = calls[0][0]
-        assert user_text == "这份预算说了什么", (
-            f"提炼输入必须是用户原话，实际是：{user_text!r}")
-        assert SENTINEL not in user_text, "附件正文被当成用户原话提炼进记忆了"
-
-        # 反证：附件确实随请求发出去了（否则上面那条断言会因为"根本没发附件"而空转）。
-        assert provider.requests, "这一轮没有真的发出去"
-        sent = _user_message_text(provider.requests[-1])
-        assert SENTINEL in sent, "附件正文没有进模型请求：这条用例失去意义"
-        assert "这份预算说了什么" in sent
-    finally:
-        _retire(panel, service)
-
-
-def test_an_attachments_only_turn_extracts_nothing(tmp_path):
-    """只有附件、一个字都没打：合成出来的「请查看附件」不是用户原话，不许提炼。"""
-    provider = _RecordingProvider()
-    panel, service, _cfg, calls = _panel(tmp_path, provider)
-    try:
-        doc = tmp_path / "日志.txt"
-        doc.write_text(f"{SENTINEL}\n出错了。", encoding="utf-8")
-        panel.add_attachments([doc])
-        panel.send_message()
-
-        assert _pump_until(lambda: provider.requests), "只有附件也要真的发出去"
-        # 给提炼一点时间（它若被调用，会在 finished 之后立刻发生）
-        _pump_until(lambda: False, budget=0.3)
-        assert calls == [], f"没有用户原话时不该提炼，实际提炼输入：{calls}"
-    finally:
-        _retire(panel, service)
-
-
-def test_image_base64_never_reaches_memory_extraction(tmp_path):
-    """贴图发送：data URI 进了 vision 段，但 base64 不进提炼输入。"""
-    provider = _RecordingProvider()
-    panel, service, _cfg, calls = _panel(tmp_path, provider)
-    try:
-        png = tmp_path / "截图.png"
-        image = QImage(8, 6, QImage.Format.Format_RGB32)
-        image.fill(0xFF3366)
-        assert image.save(str(png))
-
-        panel.add_attachments([png])
-        panel.set_input_text("这张图里是什么")
-        panel.send_message()
-
-        assert _pump_until(lambda: calls), "回复完成后必须真的走过一次提炼 hook"
-        assert calls[0][0] == "这张图里是什么"
-        assert "base64" not in calls[0][0]
-
-        content = provider.requests[-1][-1]["content"]
-        assert isinstance(content, list), "图片必须走既有 vision 多段形态"
-        uri = content[1]["image_url"]["url"]
-        assert uri.startswith("data:image/png;base64,"), "图片没有真的进请求"
-    finally:
-        _retire(panel, service)
-
-
-# ------------------------------------------------------------------ 2. 普通原话
-def test_plain_user_words_are_still_extracted(tmp_path):
-    """注入不是"关掉提炼"的另一种写法：纯文字轮照样提炼（且就是那句原话）。"""
-    provider = _RecordingProvider(answer="记住了。")
-    panel, service, _cfg, calls = _panel(tmp_path, provider)
-    try:
-        panel.set_input_text("以后叫我盛一峰")
-        panel.send_message()
-
-        assert _pump_until(lambda: calls), "纯文字轮也必须提炼"
-        assert calls[0][0] == "以后叫我盛一峰"
-        assert calls[0][1] == "记住了。"
-    finally:
-        _retire(panel, service)
 
 
 # ------------------------------------------------------------------ 3. 注入字段的边界

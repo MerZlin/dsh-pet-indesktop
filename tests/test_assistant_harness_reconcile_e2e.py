@@ -32,7 +32,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
-from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.config import Config  # noqa: E402
 
 from tests.test_harness_client_support import (  # noqa: E402
@@ -99,91 +98,3 @@ def _kill(pid: int) -> None:
         )
     else:  # pragma: no cover - Windows only test
         os.kill(pid, signal.SIGKILL)
-
-
-def test_a_killed_unknown_operation_is_reconciled_from_the_panel(tmp_path):
-    with isolated(tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        script = write_script(tmp_path, [
-            {"toolCalls": [{"name": "test.sleep", "arguments": {"ms": 8000}}],
-             "finishReason": "tool_use"},
-            {"text": "the second turn must never be requested", "finishReason": "stop"},
-        ])
-        root = tmp_path / "config-root"
-        config = _config(root, workspace=workspace, script=script)
-        service = _FakeService()
-        panel = asst_panel.AssistantPanel(config, service=service)
-        session_id = ""
-        try:
-            panel.set_input_text("sleep, then be killed")
-            panel.send_message()
-            lane = lane_mod.lane_for(panel)
-            assert lane is not None
-            # 工具真的开始了：`started` 是 durable 记录，不是"等够了"。
-            started = _pump(
-                lambda: lane.turn is not None
-                and any(row.state == "started" for row in lane.turn.view().tools),
-                budget=90.0,
-            )
-            assert started, "the tool has to start before the kill"
-            session_id = lane.harness_session_id()
-            pid = _harness_pid(lane)
-            assert pid, "the supervisor records the pid it spawned"
-            _kill(pid)
-            # 被杀之后这一轮没有终态可拿：界面按"结果未知"收场，不冒充完成。
-            _pump(lambda: not panel._busy, budget=60.0)
-        finally:
-            lane_mod.close_lane(panel)
-            panel.deleteLater()
-            _pump_deferred()
-
-        # ---- 重开：Harness 恢复成 unknown，面板要摆出待核对项 --------------
-        panel2 = asst_panel.AssistantPanel(config, service=_FakeService())
-        try:
-            lane2 = lane_mod.lane_for(panel2)
-            assert lane2 is not None
-            assert lane2.open_session(session_id), "同一条会话必须能重新打开"
-            assert _pump(lambda: lane2._reconcile_card is not None, budget=90.0), (
-                "重启之后必须给出「结果没核对」卡，而不是只有一段历史"
-            )
-            card = lane2._reconcile_card
-            pending = tuple(lane2.last_view.reconcile_pending)
-            assert pending, "待核对项要从 durable 事件里读出来"
-            item = pending[0]
-            assert item["operationId"], item
-            assert item["turnId"], item
-            # 卡上点名了这件操作，且没写说明就点不动确认。
-            assert any(item["operationId"] in label.text() for label in card.item_labels)
-            assert card.confirm_button.isEnabled() is False
-            assert lane2.last_view.can_continue is False, "没人核对之前不许「继续」"
-
-            card.note_edit.setText("I looked at the workspace myself: nothing was written")
-            card.choice.setCurrentIndex(0)      # 已提交（用户自述）
-            assert card.confirm_button.isEnabled() is True
-            card.confirm_button.click()
-            assert _pump(lambda: lane2._reconcile_card is not None
-                         and "核对已记录" == lane2._reconcile_card.title_label.text(),
-                         budget=60.0), "确认之后卡要变成结果行"
-
-            view = lane2.last_view
-            assert view.can_continue is True, "核对之后才允许继续"
-            records = tuple(view.reconcile_records)
-            assert records and records[0]["operationId"] == item["operationId"]
-            assert records[0]["attestation"] == "user_attested"
-            assert records[0]["reconcileOwner"] == "user"
-            assert view.reconcile_pending == ()
-            # 用户说"已提交"不等于产品说工具成功：行还是 outcome_unknown。
-            row = next(row for row in view.tools if row.operation_id == item["operationId"])
-            assert row.outcome == "outcome_unknown", row
-            assert row.user_attested == "committed", row
-            text = lane2._reconcile_card.detail_label.text()
-            assert "用户自述" in text
-            assert "已验证" not in text
-        finally:
-            lane_mod.close_lane(panel2)
-            panel2.deleteLater()
-            _pump_deferred()
-
-    # 整条链路一次模型请求都没有为"核对"发生：脚本第二轮从未被取用。
-    assert service.sent == [], "Harness 引擎开着时不许回落到 ChatService"

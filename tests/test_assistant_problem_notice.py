@@ -54,17 +54,6 @@ def host():
 # ------------------------------------------------------------------ 结构
 
 
-def test_the_panel_really_uses_this_implementation():
-    """搬出来以后面板必须是**同一份实现**（不是复制一份、也不是偷偷留旧方法）。"""
-    from pet.assistant.panel import AssistantPanel
-
-    assert issubclass(AssistantPanel, notice_mod.ProblemNoticeMixin)
-    for name in ("_set_problem", "_clear_problem", "_render_problems",
-                 "_show_attachment_problem", "_flash_attachment_notice",
-                 "_reset_attachment_notice", "_on_attachments_changed"):
-        assert name not in AssistantPanel.__dict__, f"{name} 还留在 panel.py 里（两份实现）"
-
-
 def test_row_starts_hidden_with_a_close_button(host):
     assert host.notice_row.isHidden() is True
     assert host.attachment_notice.text() == ""

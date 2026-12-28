@@ -35,7 +35,6 @@ from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_projection as projection_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import jobs as jobs_mod  # noqa: E402
-from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import terminal_report as report_mod  # noqa: E402
 from pet.chat import terminal_reason as reason  # noqa: E402
 from pet.harness_client import SessionIdentity, projection as canonical  # noqa: E402
@@ -241,29 +240,6 @@ def test_the_lane_says_planned_first_and_actual_after_submit():
     assert "没有" in panel.notices[-1] and "提交成功" in panel.notices[-1]
 
 
-def test_the_real_panel_notice_never_claims_sent_for_a_false_declaration(tmp_path):
-    """真面板控件上的那一句：声明不支持时不许出现"已"。"""
-    provider = _Provider(same=False, vision_model="qwen-vl-max",
-                         vision_base_url="https://dashscope.aliyuncs.com/v1",
-                         vision_api_key="sk-vision")
-    panel = _lane_panel(tmp_path)
-    try:
-        lane = lane_mod.lane_for(panel)
-        panel.config.chat_settings = lambda: _ChatSettings(provider)
-        context = context_mod.HarnessContext(
-            structured={"attachmentImages": [
-                {"kind": "image", "path": "a.png", "bytes": 4,
-                 "sha256": "sha256:" + "a" * 64},
-            ]})
-        lane._report_image_transport(context, assistant=None)
-        shown = panel.attachment_notice.text()
-        assert shown, "图片这一轮必须当面说一句"
-        assert "已" not in shown, shown
-        assert "没有" in shown and "视觉路由" in shown
-    finally:
-        _release(panel)
-
-
 # ================================================================ F05
 def test_a_completed_turn_offers_no_failure_recovery_card():
     """成功回合不出失败恢复卡，`can_continue` 也不许对所有终态都成立。"""
@@ -377,53 +353,10 @@ def test_a_terminal_wait_timeout_is_its_own_fault_kind():
     assert faults[0].kind != session_mod.FAULT_TRANSPORT
 
 
-def _lane_panel(tmp_path: Path) -> asst_panel.AssistantPanel:
-    from pet.config import Config
-
-    base = tmp_path / "config-root"
-    workspace = tmp_path / "workspace"
-    workspace.mkdir(parents=True, exist_ok=True)
-    config = Config(base=base)
-    config.set("assistant_harness_engine", session_mod.ENGINE_PIPE)
-    config.set("assistant_harness_root", str(base / "harness-store"))
-    config.set("chat_agent_write_root", str(workspace))
-    return asst_panel.AssistantPanel(config, service=_FakeService())
-
-
 def _release(panel) -> None:
     lane_mod.close_lane(panel)
     panel.deleteLater()
     _pump_deferred()
-
-
-def test_the_panel_shows_the_unconfirmed_fault_instead_of_staying_busy(tmp_path):
-    """面板这一侧：断链后不再假忙，说"连接中断，执行结果尚未确认"，并给核对入口。"""
-    from pet.harness_client import HarnessTransportClosed
-    from pet.assistant.harness_lane import PROBLEM_FAULT
-
-    panel = _lane_panel(tmp_path)
-    try:
-        lane = lane_mod.lane_for(panel)
-        assert lane is not None
-        panel._set_busy(True)
-        lane.on_fault(session_mod.TurnFault(
-            session_mod.FAULT_TRANSPORT, HarnessTransportClosed("pipe closed")))
-        assert panel._busy is False, "断链之后不许继续显示「正在处理」"
-        assert "未确认" in panel.state_text()
-        assert "连接中断" in panel.state_text()
-        assert PROBLEM_FAULT in panel._problems, "故障必须是常显的问题行，不是 5 秒提示"
-        assert lane.can_reconnect() is True
-        # 不许伪造终态：没有 last_view，任务记录也没被结算成失败。
-        assert lane.last_view is None
-        # 顶部那条带子里必须有一个真的"重新连接"动作（不是只有一句提示）。
-        bar = lane.need_confirm_bar()
-        assert bar is not None and not bar.reconnect_button.isHidden()
-        fired = []
-        bar.reconnect_requested.connect(lambda: fired.append(True))
-        bar.reconnect_button.click()
-        assert fired, "「重新连接」必须真的发信号"
-    finally:
-        _release(panel)
 
 
 # ================================================================ F11
@@ -500,172 +433,6 @@ def test_an_identity_mismatch_is_its_own_branch():
                                              "not_attached", "wrong identity"))
     verdict = lane.answer_detail("request:r1", "allow")
     assert verdict.state == session_mod.APPROVAL_ACK_IDENTITY
-
-
-def test_the_card_only_says_allowed_after_the_server_confirms(tmp_path):
-    """卡面这一侧：服务端没确认就不许把卡收成"已允许"。"""
-    panel = _lane_panel(tmp_path)
-    try:
-        lane = lane_mod.lane_for(panel)
-        assert lane is not None
-        request = projection_mod.PendingApproval(
-            notification_id="notification:n1", request_id="request:r1",
-            summary="fs.write a.txt", options=("allow", "deny"))
-        lane._sync_approval_card(type("V", (), {"pending_approvals": (request,),
-                                                "tools": ()})())
-        card = lane._approval_card
-        assert card is not None
-        lane.turn = _ApprovalTurn(RuntimeError("boom"))
-        card.allow_button.click()
-        assert wait_for_qt(card.is_resolved, 5), "审批回执没有落卡"
-        # 服务端没确认：卡面（问句 + 来源行）一个字都不许写成"已允许"，
-        # 卡上只留一句"未确认"，同一句也上状态行——这才是不替用户重复批准。
-        assert "已允许" not in card.question_label.text()
-        assert "已允许" not in card.info_label.text()
-        assert "已允许" not in card._resolved, card._resolved
-        assert "未确认" in card._resolved, card._resolved
-        assert "已允许" not in panel.state_text(), panel.state_text()
-        assert "未确认" in panel.state_text(), panel.state_text()
-        # 卡留着，但它写的是一句诚实的回执（"还没确认受理"），不是"已允许"：
-        # 同一 tick 里删掉它等于用户点完什么都没看到（见 `_on_approval_answered`）。
-        assert lane._approval_card is card
-        assert card.is_resolved() and "已允许" not in card.hint_text(), card.hint_text()
-        assert card.hint_text() == card._resolved, card.hint_text()
-        assert card.allow_button.isHidden() and card.deny_button.isHidden(), (
-            "按钮收掉：既不许再点一次，也不许让人以为批完了")
-    finally:
-        _release(panel)
-
-
-@pytest.mark.parametrize("error", [None, RuntimeError("no receipt")], ids=["confirmed", "failed"])
-def test_consecutive_approval_answers_keep_the_receipt_and_retire_the_old_card(
-        tmp_path, error):
-    """连续三条审批：答完的那张留成回执卡，下一条来了才把旧的换下去。
-
-    改前这里断言"答完当场 `deleteLater()`"（`layout.count() == baseline`、卡对象已失效）。
-    那条断言钉的正是零回执：回执控件在同一个 tick 里被删掉，一次都没被画出来过。
-    现在的契约是：回执留在卡上 → 下一条审批来的时候才摘旧卡（摘掉之后才允许失效），
-    快捷键**立刻**撤（这条已经答过，Esc 不许再往服务端发一次）。
-    """
-    from PySide6.QtCore import QCoreApplication, QEvent
-    from shiboken6 import isValid
-
-    panel = _lane_panel(tmp_path)
-    lane = lane_mod.lane_for(panel)
-    try:
-        layout = panel._approval_panel_layout
-        baseline = layout.count()
-        turn = _ApprovalTurn(error)
-        lane.turn = turn
-        retired = []
-        card = None
-        for index in range(3):
-            request_id = f"request:r{index}"
-            request = projection_mod.PendingApproval(
-                notification_id=f"notification:n{index}", request_id=request_id,
-                summary="fs.write a.txt", options=("allow", "deny"))
-            lane._sync_approval_card(type("V", (), {"pending_approvals": (request,)})())
-            card = lane._approval_card
-            shortcut = lane._approval_shortcut
-            assert layout.count() == baseline + 1
-            card.allow_button.click()
-            # 快捷键立刻撤：这一条已经答过，Esc 不许再发一次
-            assert lane._approval_shortcut is None and not shortcut.isEnabled()
-            assert wait_for_qt(
-                lambda: len(turn.calls) == index + 1 and card.is_resolved(), 5), (
-                "审批回执没有落卡")
-            assert turn.calls[-1] == (request_id, "allow")
-            # 回执卡还在原位（同一格里只有一张：旧的被换掉了）
-            assert layout.count() == baseline + 1
-            assert lane._approval_card is card and card.is_resolved()
-            assert card.hint_text(), "回执必须落成卡上那一句只读事实"
-            assert lane._approval_shortcut is None
-            retired.append((card, shortcut))
-        assert len(turn.calls) == 3
-        # 三次之后只剩最后一张卡在册；前两张在下一条审批到来时被摘掉并销毁
-        assert lane._approval_card is retired[-1][0]
-        for widget, _shortcut in retired[:-1]:
-            if isValid(widget):
-                QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
-            assert not isValid(widget), "换卡之后旧卡必须收干净"
-    finally:
-        lane.turn = None
-        _release(panel)
-
-
-# ================================================================ F12
-def test_an_approval_does_not_yank_the_reader_to_the_bottom(tmp_path):
-    """用户正往上读历史时，来一条审批不许把他拽回底部。"""
-    panel = _lane_panel(tmp_path)
-    try:
-        lane = lane_mod.lane_for(panel)
-        assert lane is not None
-        panel._stick_to_bottom = False      # 用户已经上翻
-        request = projection_mod.PendingApproval(
-            notification_id="notification:n1", request_id="request:r1",
-            summary="fs.write a.txt", options=("allow", "deny"))
-        lane._sync_approval_card(type("V", (), {"pending_approvals": (request,),
-                                                "tools": ()})())
-        assert panel._stick_to_bottom is False, "审批不许强制恢复跟随"
-        assert lane._approval_card is not None
-        bar = lane.need_confirm_bar()
-        assert bar is not None and bar.isHidden(), "审批只在消息流中显示，不重复挂横幅"
-    finally:
-        _release(panel)
-
-
-def test_recovery_still_has_the_confirmation_jump(tmp_path):
-    """审批不再挂顶部横幅；恢复仍可使用原有跳转入口。"""
-    panel = _lane_panel(tmp_path)
-    try:
-        lane = lane_mod.lane_for(panel)
-        lane._show_need_confirm("有调用的结果还没核对")
-        bar = lane.need_confirm_bar()
-        assert bar is not None and not bar.isHidden()
-        jumped = []
-        bar.jump_requested.connect(lambda: jumped.append(True))
-        bar.jump_button.click()
-        assert jumped, "跳转按钮必须真的发信号"
-        lane._clear_need_confirm()
-        assert bar.isHidden()
-    finally:
-        _release(panel)
-
-
-# ================================================================ F13
-def test_every_partial_terminal_shows_its_pending_items(tmp_path):
-    """预算耗尽/验证失败的未完成项也要上屏，不只 inconclusive 那一档。"""
-    from pet.assistant.problem_notice import PROBLEM_VERIFICATION
-
-    view = view_of(terminal(5, "budget_exhausted", [{"code": "budget_tokens"}],
-                            pendingItems=["finish section 3"]))
-    assert view.pending_items == ("finish section 3",)
-    assert view.recovery_offer().detail, "恢复卡必须把未完成项摆出来"
-
-    panel = _lane_panel(tmp_path)
-    try:
-        lane = lane_mod.lane_for(panel)
-        lane._note_pending_items(view)
-        assert PROBLEM_VERIFICATION in panel._problems, "所有 partial 终态的未完成项都要常显"
-        assert "finish section 3" in panel._problems[PROBLEM_VERIFICATION][1]
-    finally:
-        _release(panel)
-
-
-def test_a_completed_turn_clears_the_pending_notice(tmp_path):
-    """反面守卫：没有未完成项的终态不许留着上一条的问题行。"""
-    from pet.assistant.problem_notice import PROBLEM_VERIFICATION
-
-    panel = _lane_panel(tmp_path)
-    try:
-        lane = lane_mod.lane_for(panel)
-        panel._set_problem(PROBLEM_VERIFICATION, "上一轮留下的")
-        completed = view_of(terminal(5, "completed", [{"code": "completed_verified"}],
-                                     verificationId="verification:v1"))
-        lane._note_pending_items(completed)
-        assert PROBLEM_VERIFICATION not in panel._problems
-    finally:
-        _release(panel)
 
 
 def test_continuation_quotes_the_real_pending_items():
@@ -752,67 +519,6 @@ def test_the_real_bubble_accepts_the_production_tool_row_call():
         assert buttons, "生产那一句接上之后，「详情」入口必须在真气泡里出现"
     finally:
         bubble.deleteLater()
-
-
-@pytest.mark.skipif(HARNESS_BINARY is None, reason="pet-harness is not built on this machine")
-def test_the_real_panel_shows_tool_cards_from_the_real_harness(tmp_path):
-    """真面板 + 真 `pet-harness`：工具行走**身份化**卡片，不是字符串去重（X5 生产验收）。
-
-    为什么非要真进程：`on_view` 是排队信号里的槽，槽里抛异常 Qt 只打一行 traceback，
-    用例照样是绿的。这一条用真回合把"接线接上了"变成可断言的事实。
-    """
-    from pet.config import Config
-
-    from tests.test_harness_client_support import isolated as _isolated
-    from tests.test_harness_client_support import write_script as _write_script
-
-    def _pump(condition, budget: float = 120.0) -> bool:
-        deadline = time.monotonic() + budget
-        while time.monotonic() < deadline:
-            app.processEvents()
-            if condition():
-                return True
-            time.sleep(0.02)
-        app.processEvents()
-        return condition()
-
-    with _isolated(tmp_path):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        target = workspace / "w2-card.txt"
-        script = _write_script(tmp_path, [
-            {"toolCalls": [{"name": "fs.write",
-                            "arguments": {"path": str(target).replace("\\", "/"),
-                                          "content": "w2 card"}}],
-             "finishReason": "tool_use"},
-            {"text": "wrote it", "finishReason": "stop"},
-        ])
-        base = tmp_path / "config-root"
-        config = Config(base=base)
-        config.set("assistant_harness_engine", session_mod.ENGINE_STDIO)
-        config.set("assistant_harness_script", str(script))
-        config.set("assistant_harness_approval", "allow")
-        config.set("assistant_harness_root", str(base / "harness-store"))
-        config.set("chat_agent_write_root", str(workspace))
-        config.set("assistant_harness_verify", "off")
-        assert config.save() is True
-        panel = asst_panel.AssistantPanel(config, service=_FakeService())
-        try:
-            panel.set_input_text("write the w2 card file")
-            panel.send_message()
-            lane = lane_mod.lane_for(panel)
-            assert lane is not None
-            assert _pump(lambda: not panel._busy), f"回合没有收口：{panel.state_text()}"
-            bubble = panel._bubbles[-1]
-            assert bubble.steps.tool_call_count() >= 1, "真回合必须有工具卡"
-            assert bubble.steps.tool_cards(), "工具卡必须带身份（不是拼接串）"
-            old_form = (" · started · ", " · committed · ", " · succeeded · ",
-                        " · failed · ", " · unknown · ")
-            leaked = [line for line in bubble.steps.lines()
-                      if any(token in line for token in old_form)]
-            assert leaked == [], f"身份化之后不许再塞拼接串行：{leaked}"
-        finally:
-            _release(panel)
 
 
 # ================================================================ B19

@@ -1203,20 +1203,19 @@ class AssistantSettingsDrawer(SettingsPage):
     def is_dirty(self) -> bool:
         """恒 False：这一页改完即写，没有"还没保存的改动"这种状态。
 
-        **兼容 seam**：`panel.py::AssistantPanel._sync_settings_flag`按它给侧栏「设置」挂未保存
-        标记，所以方法必须还在；值恒假就是即时写入的正确回答。
+        **兼容接口**：旧面板曾用它在侧栏「设置」挂未保存标记，所以方法必须还在；值恒假就是即时写入的正确回答。
         """
         return False
 
     def activate(self) -> None:
-        """面板打开这一页时调（`panel.py::AssistantPanel.open_task_log_for_session`）。**空实现**：即时写入之后没有草稿要保，
+        """旧面板打开这一页时调用的兼容钩子。**空实现**：即时写入之后没有草稿要保，
         也不需要"有草稿就别回填"那套判据；回填交给 `showEvent`。"""
 
     def sync_pending(self) -> None:
-        """面板切回对话页时调（`panel.py::AssistantPanel.back_to_conversation`）。**空实现**：没有待保存状态可广播。"""
+        """旧面板切回对话页时调用的兼容钩子。**空实现**：没有待保存状态可广播。"""
 
     def stash_pending(self) -> None:
-        """面板关窗时调（`panel.py::AssistantPanel._release`）。即时写入已经提交；若模型
+        """旧面板关窗时调用的兼容钩子。即时写入已经提交；若模型
         写盘或加载期提交还在排队，把真实 lane 连接交给存活控制器持有到最后一笔收口。"""
         try:
             from .ai_settings_entry import host_of
@@ -1243,8 +1242,8 @@ class AssistantSettingsDrawer(SettingsPage):
 def has_stashed_draft(config) -> bool:  # noqa: ARG001 - 兼容缝，参数保留调用形状
     """恒 False：进程级草稿注册表已随草稿机制删除。
 
-    **兼容 seam**：`panel.py::AssistantPanel._sync_settings_flag` 在没有抽屉实例时按它报"上一次关窗留下的
-    草稿"（`panel.py::AssistantPanel._sync_settings_flag`）；即时写入之后不存在这种草稿，所以恒假就是正确回答。参数保留
+    **兼容接口**：旧面板在没有抽屉实例时曾按它报"上一次关窗留下的
+    草稿"；即时写入之后不存在这种草稿，所以恒假就是正确回答。参数保留
     调用形状（`has_stashed_draft(config)`），删它就要同时改面板那一处分支。
     """
     return False

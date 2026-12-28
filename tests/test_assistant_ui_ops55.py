@@ -57,12 +57,6 @@ def _pump() -> None:
     _pump_deferred()
 
 
-def _panel(tmp_path):
-    from tests.test_assistant_panel import _panel as build
-
-    return build(tmp_path)
-
-
 def _shown_texts(widget) -> str:
     """这一格里**屏幕上看得到**的全部文字（隐藏控件不算）。"""
     parts = [label.text() for label in widget.findChildren(QLabel)
@@ -399,35 +393,6 @@ def test_the_copy_row_sits_below_the_body_on_hover():
         bubble.deleteLater()
 
 
-def test_an_older_turn_reveals_its_actions_on_hover(tmp_path):
-    """所有轮次保留动作槽；hover 只改变透明度且不推动下一条消息。"""
-    panel, service, _cfg = _panel(tmp_path)
-    try:
-        for text in ("第一件事", "第二件事"):
-            panel.set_input_text(text)
-            panel.send_message()
-            rid = service.sent[-1][2]
-            service.started.emit(rid)
-            service.delta.emit(rid, "做完了。")
-            service.finished.emit(rid, "做完了。")
-            _pump()
-        first, last = panel._bubbles[0], panel._bubbles[-1]
-        assert not last.action_row.isHidden(), "动作槽始终保留几何"
-        assert not first.action_row.isHidden(), "旧轮次也保留动作槽几何"
-        first_y = first.action_row.mapTo(panel.conversation_body, QPoint(0, 0)).y()
-        next_y = last.mapTo(panel.conversation_body, QPoint(0, 0)).y()
-        first.set_hovered(True)
-        assert not first.action_row.isHidden()
-        assert first.action_row.mapTo(panel.conversation_body, QPoint(0, 0)).y() == first_y
-        assert last.mapTo(panel.conversation_body, QPoint(0, 0)).y() == next_y
-        first.set_hovered(False)
-        assert not first.action_row.isHidden()
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump()
-
-
 def test_the_more_menu_is_a_vector_icon_available_on_hover_with_steps():
     """有无步骤都不生成旧卡头或裸省略号，悬停也不会恢复。"""
     with_steps = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "做完了。")
@@ -569,82 +534,6 @@ def test_a_configured_model_offers_a_small_set_of_real_work(tmp_path):
     config = Config(base=tmp_path)
     assert "说一句就好" in asst_cards.empty_hint(config)
     assert len(asst_cards.empty_intents(config)) >= 2
-
-
-def test_the_connect_row_opens_the_connection_form_and_never_fills_the_composer(tmp_path, monkeypatch):
-    """点「先连上一个模型」的落点是**填连接的那张表单**，不是输入框。
-
-    2026-11-17 重钉（两次）：先是"设置搬进了独立的「AI 与助手」窗口"，同日 W63 又搬回
-    **面板这一页**（用户红线：不许再额外弹窗）——六页成了 `PAGE_SETTINGS` 左列的六类。
-    所以落点重新是 `current_page() == PAGE_SETTINGS` **加上**"当前分类是「模型与连接」"；
-    并且**一个窗口都不许开**（`open_window` 被调就是这条红）。另加老那条：
-    "输入框里没有多出那句话"——旧实现退回填字就是这条红。
-    """
-    from pet.assistant import ai_settings_entry as entry_mod
-    from pet.assistant import settings_host as host_mod
-
-    opened = []
-    monkeypatch.setattr(entry_mod, "open_window",
-                        lambda owner, **kwargs: opened.append(owner))
-
-    panel, _service, config = _panel(tmp_path)
-    try:
-        _without_model(config)
-        panel.refresh_status()
-        _pump()
-        state = panel.empty_state
-        assert [row.title() for row in state.suggestions] == [
-            asst_cards.EMPTY_INTENT_CONNECT_MODEL[0]]
-        assert state.hint.isHidden() is True, "没连模型时不摆那句承诺"
-        state.suggestions[0].click()
-        _pump()
-        assert panel.current_page() == "settings", "点它必须落到设置页"
-        assert panel.settings_host.current_category() == host_mod.CATEGORY_MODELS, (
-            panel.settings_host.current_category())
-        assert opened == [], f"这条路仍然开了独立窗口：{opened}"
-        assert panel.input.toPlainText() == "", "这一行不是「填进输入框」，不许把标题写进去"
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump()
-
-
-def test_no_model_makes_the_greeting_and_the_composer_tell_the_truth(tmp_path):
-    """P2：没连模型时标题不再问「要我做点什么？」，输入区也不装作能发。
-
-    第三轮复审的三处说法互相矛盾：标题在邀请、输入框能打字、发送键能按——而此刻一步也
-    做不成。真能用的一步只有"去填一次模型"（那行建议本来就在），所以标题写事实、输入区
-    禁用并说明。反方向守住"不许变成常显"：模型一配回来，标题与输入区照旧。
-    """
-    from pet.assistant import chrome as asst_chrome
-
-    panel, _service, config = _panel(tmp_path)
-    try:
-        _without_model(config)
-        panel.refresh_status()
-        _pump()
-        assert panel.empty_state.title.text() == asst_chrome.MODEL_MISSING_TITLE
-        assert panel.empty_state.title.text() != asst_cards.EMPTY_TITLE, (
-            "没连模型时标题不许再问「要我做点什么？」")
-        assert panel.input.isEnabled() is False, "这一步发不出去，输入框不许装作能用"
-        assert panel.send_enabled() is False
-        assert panel.input.placeholderText() == asst_chrome.MODEL_MISSING_PLACEHOLDER
-        assert "模型" in panel.input.toolTip(), panel.input.toolTip()
-
-        _with_model(config)
-        panel.refresh_status()
-        _pump()
-        assert panel.empty_state.title.text() == asst_cards.EMPTY_TITLE
-        assert panel.input.isEnabled() is True
-        assert panel.input.placeholderText() == asst_cards.COMPOSER_IDLE_HINT
-        assert panel.send_enabled() is False, "配好了但还没写字：本来就不该能发"
-        panel.set_input_text("帮我整理下载")
-        _pump()
-        assert panel.send_enabled() is True, "配好模型之后发送键照旧回来"
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump()
 
 
 def test_the_connect_row_in_a_bare_host_uses_the_parent_chain_entry(monkeypatch):
@@ -803,22 +692,6 @@ def test_a_suggestion_row_measures_its_own_height_instead_of_fixing_it():
     finally:
         state.hide()
         state.deleteLater()
-        _pump()
-
-
-@pytest.mark.parametrize("width,height", ((940, 680), (860, 580)))
-def test_the_short_suggestions_stay_compact(tmp_path, width, height):
-    """反方向：短中文建议行仍是紧凑的一行（38px 当地板，不被撑高）。"""
-    panel, _service, _config = _panel(tmp_path)
-    try:
-        panel.resize(width, height)
-        panel.show()
-        _pump()
-        for row in panel.empty_state.suggestions:
-            assert row.height() == asst_cards.SUGGESTION_ROW_HEIGHT, row.height()
-    finally:
-        panel.close()
-        panel.deleteLater()
         _pump()
 
 
@@ -986,38 +859,6 @@ def test_the_card_menu_appears_on_hover_with_the_step_summary():
         assert bubble.findChild(QWidget, "assistant-bubble-head") is None
     finally:
         bubble.deleteLater()
-
-
-def test_a_busy_composer_says_where_the_next_sentence_goes(tmp_path):
-    """P1-3 / W9-UX §4：执行中 placeholder 说明**这句话会去哪**；停止入口只剩输入区那一个。
-
-    2026-11-15：忙时按 Enter 的默认动作改成**排队**，所以那句话从"补充一句"改成
-    "排队：这一轮结束后自动发出（Ctrl+Enter 插话）"——两条路（排队 / 插话）都要在
-    一句话里说清，否则用户不知道默认动作是什么。
-    """
-    panel, service, _cfg = _panel(tmp_path)
-    try:
-        # 2026-11-25：Ctrl+Enter 的说明已在发送键 tooltip 里，占位符只留排队语义。
-        assert asst_cards.COMPOSER_BUSY_HINT == "排队：这一轮结束后自动发出"
-        assert "排队" in asst_cards.COMPOSER_BUSY_HINT
-        # 反向断言：快捷键说明**不许**回到这一格（它在发送键 tooltip 里）。
-        assert "Ctrl+Enter" not in asst_cards.COMPOSER_BUSY_HINT
-        assert panel.input.placeholderText() == asst_cards.COMPOSER_IDLE_HINT
-        panel.set_input_text("帮我建个提醒")
-        panel.send_message()
-        rid = service.sent[-1][2]
-        service.started.emit(rid)
-        _pump()
-        assert panel.input.placeholderText() == asst_cards.COMPOSER_BUSY_HINT
-        assert panel.stop_button.isHidden() is False, "执行中的停止键在输入区"
-        assert not panel._bubbles[-1].findChildren(QWidget, "assistant-step-cancel")
-        service.finished.emit(rid, "好了。")
-        _pump()
-        assert panel.input.placeholderText() == asst_cards.COMPOSER_IDLE_HINT
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump()
 
 
 # ---------------------------------------------- 7. 失败原因是一条行内文字，不是输入框

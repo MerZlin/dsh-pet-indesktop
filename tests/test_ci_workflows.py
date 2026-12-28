@@ -768,6 +768,16 @@ class TestWindowsShardRunner:
             "ci_shards", ROOT / "scripts" / "ci_shards.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        # 真实隔离族已随旧面板删除而清空；隔离机制单测统一注入合成族验证
+        mod.ISOLATED_FAMILIES = (("tests/test_synthetic_crash_family.py",),)
+        # 真实隔离族已随旧面板删除而清空；隔离机制单测统一注入合成族验证
+        mod.ISOLATED_FAMILIES = (("tests/test_synthetic_crash_family.py",),)
+        # 真实隔离族已随旧面板删除而清空；隔离机制单测统一注入合成族验证
+        mod.ISOLATED_FAMILIES = (("tests/test_synthetic_crash_family.py",),)
+        # 真实隔离族已随旧面板删除而清空；隔离机制单测统一注入合成族验证
+        mod.ISOLATED_FAMILIES = (("tests/test_synthetic_crash_family.py",),)
+        # 真实隔离族已随旧面板删除而清空；隔离机制单测统一注入合成族验证
+        mod.ISOLATED_FAMILIES = (("tests/test_synthetic_crash_family.py",),)
         if monkeypatch is not None:
             monkeypatch.setattr(mod, "_resolve_identity", lambda env, **kw: ("a" * 64, "stable engine"))
         return mod
@@ -781,7 +791,7 @@ class TestWindowsShardRunner:
 
     @classmethod
     def _nodes(cls, mod):
-        """上面的文件序展开成 node 序：崩族文件给 3 条用例（与 k6b1 三条同形）。
+        """上面的文件序展开成 node 序：隔离族文件给 3 条用例（与逐用例隔离的崩溃族同形）。
 
         用例级隔离才看得出"一文件一进程"和"一用例一进程"的区别；只给 1 条用例时
         两种做法的调用次数一样，守卫就形同虚设。

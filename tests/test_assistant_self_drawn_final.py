@@ -166,53 +166,6 @@ def test_permission_badge_fallback_uses_effective_dark_tokens(tmp_path):
         _pump()
 
 
-def test_panel_permission_refresh_writes_badge_icon_once(tmp_path):
-    from tests.test_assistant_panel import _panel, _pump_deferred
-
-    panel, _service, cfg = _panel(tmp_path)
-    panel.resize(940, 680)
-    panel.show()
-    _pump_deferred()
-    try:
-        theme_path = theme.user_theme_path(cfg)
-        _write_atomic(theme_path, DARK)
-        theme.reset_cached_stylesheets()
-        panel._style()
-        _pump()
-        badge = panel.exec_trust_badge
-        calls: list[str] = []
-        original = badge.setIcon
-
-        def record(icon):
-            calls.append(_icon_ink(icon, theme.BADGE_ICON))
-            original(icon)
-
-        badge.setIcon = record
-        try:
-            panel.refresh_mode_chip()
-            _pump()
-        finally:
-            badge.setIcon = original
-
-        assert len(calls) == 1, f"盾标图标被写了 {len(calls)} 次：{calls}"
-        tokens = chrome.theme_tokens(cfg)
-        wide = bool(badge.property("wide"))
-        if wide:
-            expected = chrome.readable_hex(
-                "WARN_TEXT", chrome.token_colour("WARN_BG", tokens), tokens=tokens,
-                minimum=4.5, fallbacks=("WARN", "INK"))
-        else:
-            expected = chrome.readable_hex(
-                "INK_MUTED", chrome.token_colour("SURFACE", tokens), tokens=tokens,
-                minimum=4.5, fallbacks=chrome.MUTED_FALLBACKS)
-        assert _close_colour(calls[0], expected), (calls[0], expected)
-        assert _close_colour(_icon_ink(badge.icon(), theme.BADGE_ICON), expected)
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
-
 # ---------------------------------------------------------------- F9 停止图标语义
 def test_stop_icon_ink_is_neutral_at_rest_and_danger_on_failure(tmp_path):
     config = _cfg(tmp_path)

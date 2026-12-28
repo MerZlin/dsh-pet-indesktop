@@ -16,40 +16,14 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QScrollArea
 from pet.assistant import budget_top_up, goal_attest, plan_mode as pm
 from pet.assistant.goal_conversation_card import GoalConversationCard, _GoalRow
 from pet.assistant.goal_page import SpentLimit
-from pet.assistant.plan_card import PlanCard
 from pet.assistant.reconcile_card import ReconcileCard
 from tests.test_assistant_goal_conversation import (
     Owner, _button, _model, _texts, _visible_buttons, _wait_for_update, attest_identity_source,
 )
 from tests.test_assistant_goal_waiting_review import MANUAL_STATEMENT, WaitingReviewConnection
-from tests.test_assistant_panel import _panel, _pump_deferred
+from tests.test_assistant_panel import _pump_deferred
 
 app = QApplication.instance() or QApplication([])
-
-
-def test_plan_readonly_and_rendered_revision():
-    card = PlanCard()
-    seen = []
-    card.approve_requested.connect(seen.append)
-    draft = pm.PlanSnapshot(state=pm.STATE_PLANNING, present=True, steps=('查资料', '写报告'),
-                            goal='报告' + 'A' * 160, revision=4)
-    try:
-        for state in (pm.STATE_PLANNING, pm.STATE_AWAITING_APPROVAL):
-            card.render(replace(draft, state=state))
-            assert '第 4 版' in card.meta_label.text()
-            assert all(word in card.hint_label.text() for word in ('只读', '写', '删', '执行命令'))
-            assert card.minimumSizeHint().width() < 540
-            card.approve_button.click()
-        assert seen == [4]
-        assert '第 4 版' in card.approve_button.accessibleDescription()
-        card.render(replace(draft, status=pm.STATUS_APPROVED, state=pm.STATE_EXECUTING,
-                            steps=('写报告',)))
-        assert card.text().count('已批准') == 1 and '只读' not in card.text()
-        assert card.steps_layout.count() == 1
-        card.approve_button.click()
-        assert seen == [4]
-    finally:
-        card.deleteLater()
 
 
 def test_review_signs_one_criterion_and_resume_is_separate():
@@ -76,44 +50,6 @@ def test_review_signs_one_criterion_and_resume_is_separate():
         assert calls[-1] == ('resume', goal.goal_id)
     finally:
         row.close()
-
-
-@pytest.mark.parametrize('size', [(860, 580), (940, 680), (1440, 900)])
-def test_long_review_reaches_note_without_losing_messages(tmp_path, size):
-    panel, _, cfg = _panel(tmp_path)
-    owner = Owner()
-    conn = WaitingReviewConnection()
-    conn.goals[0]['acceptance']['criteria'][-1]['statement'] = '报告核对' * 240 + 'X' * 200
-    try:
-        panel.resize(*size)
-        panel.show()
-        sid = panel.current_session_id()
-        pm.enter(cfg, sid, goal='整理')
-        pm.submit(cfg, sid, ('整理材料',))
-        panel._refresh_plan_ui()
-        card = GoalConversationCard(lambda: conn, lambda link: attest_identity_source(owner, link))
-        panel.activity_dock.set_widget('goals', card)
-        _wait_for_update(card, card.refresh)
-        for _ in range(5):
-            app.processEvents()
-        assert panel.size().toTuple() == size
-        assert panel.conversation.viewport().height() >= 160
-        scroll = card.findChild(QScrollArea)
-        assert scroll and scroll.verticalScrollBar().maximum() > 0
-        assert scroll.horizontalScrollBar().maximum() == 0
-        edit = card.findChild(QLineEdit)
-        edit.setFocus()
-        edit.setText('复查了资料')
-        QTest.keyClick(edit, Qt.Key.Key_Tab)
-        app.processEvents()
-        sign = _button(card, '签认')
-        assert sign.hasFocus()
-        assert scroll.viewport().rect().contains(sign.mapTo(scroll.viewport(), sign.rect().center()))
-        assert conn.methods() == ['goal.list']
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
 
 
 def test_short_review_note_is_in_initial_view():

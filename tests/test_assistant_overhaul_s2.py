@@ -394,34 +394,3 @@ def test_long_copy_does_not_clip_at_three_sizes(tmp_path):
             holder.close()
             holder.deleteLater()
             _settle()
-
-
-# ============================================================ 8. 忙时关窗按所选停止
-def test_busy_close_default_asks_before_stopping_and_copy_matches(tmp_path):
-    from pet.assistant import close_confirm
-    from pet.assistant.panel import AssistantPanel
-    from tests.test_assistant_panel import _FakeService, _pump_deferred, _send
-
-    cfg = _config(tmp_path / "busy", engine=ENGINE_OFF, keep=False)
-    service = _FakeService()
-    panel = AssistantPanel(cfg, service=service)
-    try:
-        panel.resize(940, 680)
-        panel.show()
-        _settle()
-        _send(panel, service, "长任务")
-        assert panel.has_live_work()
-        panel.close()
-        _settle()
-        assert panel.isVisible(), "忙时关窗先问，不直接收口"
-        strip = panel.close_confirm
-        assert strip.isVisible()
-        assert strip.text_label.text() == close_confirm.TEXT
-        assert "停" in strip.confirm_button.text()
-        strip.cancel_button.click()
-        _settle()
-        assert panel.isVisible() and panel.has_live_work()
-        assert service.stopped_calls == 0
-    finally:
-        panel.deleteLater()
-        _pump_deferred()

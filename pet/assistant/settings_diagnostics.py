@@ -18,7 +18,7 @@
 **这一组不是偏好面**：轮数上限产品**没有**写入面（规格 §2.3 点名「这一版不提供修改」），
 额外可读目录由 `extra_read_dirs` 编辑同一个既有键。手改过的存量值继续按运行时口径生效，
 但不被设置页任何一次写入改写（守卫见
-`tests/test_assistant_settings_advanced.py::test_a_stored_rounds_value_is_never_rewritten_by_any_settings_write...`）。
+`tests/test_assistant_settings_advanced.py`）。
 
 **S6 引擎分域**：`scoped_facts` 给每条事实标上 `FACT_BOTH` / `FACT_BUILTIN` /
 `FACT_LEGACY` 作用域；页面据此只显示当前引擎适用事实（`facts()` 保留为只要文字的兼容入口）。

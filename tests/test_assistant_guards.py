@@ -44,7 +44,8 @@ FORBIDDEN_CHAT_MODULES = (
 #: （`sessions/<character_id>/`）是两个概念——但两者都只许写一处，而 `cards.py`
 #: 依赖 Qt（headless / 迁移这些 Qt-free 路径 import 不了），所以 2026-11-10 R2-Final
 #: 起角色常量与命名空间常量同住 `namespace.py`，`cards.py` 从它取。载体因此从 4 个
-#: 收窄到 3 个（`cards.py` 退出），见 `test_only_the_three_assistant_sources_carry_the_literal`。
+#: 收窄到 3 个（`cards.py` 退出），旧面板退役后为 2 个，见
+#: `test_only_the_two_assistant_sources_carry_the_literal`。
 NAMESPACE_LITERAL_FILES = (
     PET / "assistant" / "namespace.py",
     PET / "catalog.py",
@@ -311,15 +312,13 @@ def test_builtin_assets_have_no_reserved_character_dir():
     assert (ROOT / "assets" / "characters" / "shenshen").is_dir()
 
 
-def test_only_the_three_assistant_sources_carry_the_literal():
-    """守卫自证：助手包内写这个字面量的文件必须恰好是三个，各有各的理由。
+def test_only_the_two_assistant_sources_carry_the_literal():
+    """守卫自证：助手包内写这个字面量的文件必须恰好是两个，各有各的理由。
 
     - `namespace.py`：存储命名空间 + 消息角色常量（**唯一来源**，Qt-free）
     - `entry.py`：功能模块 id（`is_active("assistant")`，门控守卫要求字面量）
-    - `panel.py`：功能模块 id（`feature_id="assistant"`，记忆提炼的模块闸）
 
-    `cards.py` 在 2026-11-10 R2-Final 退出这一组：它的 `ROLE_*` 改成从 `namespace.py`
-    取（`cards` 依赖 Qt，而 Qt-free 的装配/迁移模块必须也能拿到同一对常量）。
+    旧 `panel.py` 与 2026-11-10 的 `cards.py` 均已退出这一组。
     多一处意味着有人绕过了常量（例如在新模块里手写 `"assistant"` 当地址用）。
     """
     carriers = []
@@ -335,8 +334,7 @@ def test_only_the_three_assistant_sources_carry_the_literal():
         if has:
             carriers.append(path.relative_to(PET).as_posix())
     carriers.sort()
-    assert carriers == ["assistant/entry.py", "assistant/namespace.py",
-                        "assistant/panel.py"], carriers
+    assert carriers == ["assistant/entry.py", "assistant/namespace.py"], carriers
 
 
 def test_assistant_brand_is_a_type_imprint_not_a_raster_logo():

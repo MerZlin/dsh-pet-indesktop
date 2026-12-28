@@ -475,65 +475,6 @@ def test_no_tool_broadcast_line_is_mistaken_for_an_orchestration_line():
             assert not ap.is_orchestration_line(line), (tool, line)
 
 
-# ---------------------------------------------------------------- F1 部署版形状端到端
-def _failed_card(tmp_path, lines, *, request_text: str = "看看下载里有什么"):
-    """走真实面板：真实回合的播报行 → 失败 → 卡上到底写了什么。"""
-    from tests.test_assistant_panel import _panel as build
-    from tests.test_assistant_panel import _send
-
-    panel, service, _cfg = build(tmp_path)
-    rid = _send(panel, service, request_text)
-    for line in lines:
-        service.activity.emit(rid, "status", line)
-    app.processEvents()
-    service.error.emit(rid, "网络连接失败：timed out")
-    app.processEvents()
-    return panel, panel._bubbles[-1]
-
-
-def test_a_real_read_only_failure_card_shows_the_read_only_fact(tmp_path):
-    """只读事实仍进入持久化/复制数据，但不在失败运行态下面再叠一张旧卡。"""
-    panel, bubble = _failed_card(tmp_path, _real_turn_lines(read_only=True))
-    try:
-        assert bubble.state() == asst_cards.STATE_FAILED
-        assert bubble.file_fact() == READ_ONLY_FACT
-        assert bubble.file_fact_label.isHidden()
-        assert bubble.file_fact_label.text() == READ_ONLY_FACT
-        assert READ_ONLY_FACT in bubble.details_text()
-    finally:
-        panel.deleteLater()
-        _pump()
-
-
-def test_a_real_write_failure_card_says_nothing_about_untouched_files(tmp_path):
-    """部署版形状：真实写类回合 + 失败 → 卡上**没有**任何"文件没有被改动"。"""
-    panel, bubble = _failed_card(tmp_path, _real_turn_lines(read_only=False))
-    try:
-        assert bubble.state() == asst_cards.STATE_FAILED
-        assert bubble.file_fact() == ""
-        assert bubble.file_fact_label.isHidden()
-        assert "文件没有被改动" not in _visible_text(bubble)
-    finally:
-        panel.deleteLater()
-        _pump()
-
-
-def test_a_real_turn_with_no_tool_at_all_says_nothing_on_the_card(tmp_path):
-    """真实回合只有编排行（没调任何工具）就失败 → 两句话都不上屏（宁可不说）。"""
-    lines = [ORCH_START, "无需工具，直接回答"]
-    panel, bubble = _failed_card(tmp_path, lines)
-    try:
-        assert bubble.state() == asst_cards.STATE_FAILED
-        assert bubble.file_fact() == ""
-        assert bubble.file_fact_label.isHidden()
-        shown = _visible_text(bubble)
-        assert "文件没有被改动" not in shown
-        assert "还没有调用任何工具" not in shown
-    finally:
-        panel.deleteLater()
-        _pump()
-
-
 # ------------------------------------------------- 工具行：动作与参数分层 + 图标不撒谎
 def _tool_row(bubble):
     rows = list(bubble.steps._rows)

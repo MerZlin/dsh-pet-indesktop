@@ -28,7 +28,6 @@ pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QVBoxLayout, QWidget  # noqa: E402
 
 from pet.assistant import plan as plan_mod  # noqa: E402
-from pet.assistant import plan_view  # noqa: E402
 from pet.assistant import task_tree  # noqa: E402
 from pet.assistant import theme  # noqa: E402
 from pet.assistant.activity_dock import ActivityDock  # noqa: E402
@@ -74,58 +73,6 @@ def _host(widget):
 # ---------------------------------------------------------------------------
 # 1. 真实计数
 # ---------------------------------------------------------------------------
-
-def test_progress_counts_every_valid_item_even_when_rows_are_not_shown():
-    many = [{"text": f"第 {index} 件事", "status": plan_mod.STATUS_PENDING}
-            for index in range(1, 21)]
-    many[15] = {"text": "执行到一半的那一件", "status": plan_mod.STATUS_IN_PROGRESS}
-    many[19] = {"text": "已经做完的那一件", "status": plan_mod.STATUS_DONE}
-
-    assert plan_view.progress_counts(many) == (1, 20)
-    assert plan_view.progress_text(many) == "完成 1/20"
-    assert plan_view.header_state(many) == "running"
-    assert plan_view.current_text(many) == "进行中「执行到一半的那一件」"
-
-    view = plan_view.PlanTodoView()
-    try:
-        assert view.apply(many) is True
-        # 画面只画前 12 行（不撑成一面墙），但标题计数与真实条数一致。
-        assert view.row_count() == plan_view.MAX_VIEW_ROWS
-        assert view.more_text() == f"还有 {20 - plan_view.MAX_VIEW_ROWS} 项未显示"
-        assert view.progress_text() == "完成 1/20"
-        assert view.counts() == (1, 20)
-        counts = view.status_counts()
-        assert counts["total"] == 20 and counts[plan_mod.STATUS_DONE] == 1
-        assert counts[plan_mod.STATUS_IN_PROGRESS] == 1
-        # 折叠时标题行中间保留当前项（即使它在未显示的后面几行里）。
-        assert view.header.current_text() == "进行中「执行到一半的那一件」"
-        view.set_expanded(True)
-        assert view.header.current_text() == "", "展开后清单行自己说当前项，标题不重复"
-        view.set_expanded(False)
-        assert view.header.current_text() == "进行中「执行到一半的那一件」"
-    finally:
-        view.deleteLater()
-
-
-def test_progress_current_action_prefers_running_then_pending_and_all_done():
-    view = plan_view.PlanTodoView()
-    try:
-        view.apply([
-            {"text": "先做这个", "status": plan_mod.STATUS_PENDING},
-            {"text": "正在做这个", "status": plan_mod.STATUS_IN_PROGRESS},
-        ])
-        assert view.current_text() == "进行中「正在做这个」"
-        assert view.header.current_text() == "进行中「正在做这个」"
-        view.apply([
-            {"text": "待办的一件", "status": plan_mod.STATUS_PENDING},
-            {"text": "做完了", "status": plan_mod.STATUS_DONE},
-        ])
-        assert view.current_text() == "待办「待办的一件」"
-        view.apply([{"text": "做完了", "status": plan_mod.STATUS_DONE}])
-        assert view.current_text() == "全部完成"
-    finally:
-        view.deleteLater()
-
 
 def test_background_counts_running_failed_stopped_and_done_separately():
     card = BackgroundServicesPanel()
@@ -213,45 +160,6 @@ def test_stopped_subtasks_are_counted_not_silently_dropped():
 # ---------------------------------------------------------------------------
 # 2. 折叠保留对象、当前动作与待处理状态
 # ---------------------------------------------------------------------------
-
-def test_collapsed_progress_background_and_fish_all_keep_visible_current_item():
-    todo = plan_view.PlanTodoView()
-    card = BackgroundServicesPanel()
-    fish = SubtaskPanel()
-    host = QWidget()
-    layout = QVBoxLayout(host)
-    layout.addWidget(todo)
-    layout.addWidget(card)
-    layout.addWidget(fish)
-    host.setStyleSheet(theme.stylesheet({}))
-    try:
-        todo.apply([
-            {"text": "读项目笔记", "status": plan_mod.STATUS_DONE},
-            {"text": "整理验收清单", "status": plan_mod.STATUS_IN_PROGRESS},
-            {"text": "写回笔记", "status": plan_mod.STATUS_PENDING},
-        ])
-        card.show_services([_service("bg-1")])
-        card.header.click()          # 折叠后台面板：对象与当前动作必须留在标题行
-        fish.show_rows((_child("task:1", "running", role="力工肥鱼",
-                               note="正在核对三条待办"),))
-        host.resize(700, 400)
-        host.show()
-        _settle()
-        visible = "\n".join(label.text() for label in host.findChildren(QLabel)
-                            if label.isVisible() and label.text())
-        assert "整理验收清单" in visible, visible
-        assert "python -m http.server" in visible, visible
-        assert "进行中" in visible, visible
-        assert "正在核对三条待办" in visible, visible
-        # 当前动作不是仅存在 tooltip 里：三个标题行中间那一格都真的有字。
-        assert todo.header.current_label.isVisibleTo(todo)
-        assert card.header.current_label.isVisibleTo(card)
-        assert fish.header.current_label.isVisibleTo(fish)
-        assert all(header.current_text() for header in
-                   (todo.header, card.header, fish.header))
-    finally:
-        host.close()
-
 
 def test_collapsed_background_and_subtask_rows_keep_current_action():
     service = _service("bg-1")
@@ -421,25 +329,6 @@ def test_panels_drop_stale_rows_when_the_batch_or_session_changes():
         panel.deleteLater()
 
 
-def test_todo_view_clears_old_rows_and_current_item_on_empty_ledger():
-    view = plan_view.PlanTodoView()
-    try:
-        view.apply([
-            {"text": "旧会话第一条", "status": plan_mod.STATUS_IN_PROGRESS},
-            {"text": "旧会话第二条", "status": plan_mod.STATUS_PENDING},
-        ])
-        holders = [holder for holder, _glyph, _body in view._rows]
-        assert view.current_text() == "进行中「旧会话第一条」"
-        view.apply([])
-        _settle()
-        assert view.row_texts() == [] and view.row_count() == 0
-        assert view.current_text() == "" and view.header.current_text() == ""
-        assert all(holder.parentWidget() is None for holder in holders)
-        assert view.isHidden()
-    finally:
-        view.deleteLater()
-
-
 # ---------------------------------------------------------------------------
 # 5. 停止对象明确 + 后台动作仍带原 taskId / revision
 # ---------------------------------------------------------------------------
@@ -513,51 +402,3 @@ def test_single_and_batch_subtask_stops_name_the_objects():
 # ---------------------------------------------------------------------------
 # 6. 三尺寸不裁切（offscreen）
 # ---------------------------------------------------------------------------
-
-@pytest.mark.parametrize("width,height", SIZES)
-def test_three_sizes_keep_dock_cards_inside_the_panel(tmp_path, width, height):
-    from tests.test_assistant_panel import _panel
-
-    panel, _service_obj, _config = _panel(tmp_path / f"a1-{width}-{height}")
-    try:
-        panel.resize(width, height)
-        panel.show()
-        _settle()
-        todo = panel.todo_view
-        todo.apply([
-            {"text": "读项目笔记", "status": plan_mod.STATUS_DONE},
-            {"text": "整理验收清单", "status": plan_mod.STATUS_IN_PROGRESS},
-            {"text": "写回笔记", "status": plan_mod.STATUS_PENDING},
-        ])
-        card = BackgroundServicesPanel(panel.activity_dock)
-        card.show_services([_service("bg-1")])
-        panel.activity_dock.set_widget("background", card)
-        fish = SubtaskPanel(panel.activity_dock)
-        fish.show_rows((_child("task:1", "running", role="力工肥鱼",
-                               note="正在核对三条待办"),))
-        panel.activity_dock.set_widget("subtasks", fish)
-        _settle()
-        _settle()
-        dock = panel.activity_dock
-        assert panel.height() == height
-        assert dock.isVisibleTo(panel)
-        from PySide6.QtCore import QPoint
-        dock_top = dock.mapTo(panel, QPoint(0, 0)).y()
-        composer_top = panel.composer.mapTo(panel, QPoint(0, 0)).y()
-        assert 0 <= dock_top and dock_top + dock.height() <= composer_top
-        assert todo.header.current_label.isVisibleTo(panel)
-        assert todo._scroll.horizontalScrollBar().maximum() == 0
-        for widget in (todo, card, fish):
-            top = widget.mapTo(panel, QPoint(0, 0)).y()
-            assert 0 <= top and top + widget.height() <= panel.height()
-        # 标题行里的当前项、计数与展开标记不能互相压住。
-        for header in (todo.header, card.header, fish.header):
-            meta_left = header.meta_label.mapTo(header, QPoint(0, 0)).x()
-            caret_left = header.width() - header.CARET_SLOT
-            assert meta_left + header.meta_label.width() <= caret_left + 1, (
-                header.objectName(), meta_left, header.meta_label.width(), caret_left)
-    finally:
-        panel.close()
-        panel.deleteLater()
-        from tests.test_assistant_panel import _pump_deferred
-        _pump_deferred()

@@ -77,7 +77,10 @@ def test_the_plain_line_names_the_write_root_only(tmp_path, no_exec_runtime):
     assert asst_turn.status_summary(cfg).startswith("工作区 项目")
 
 
-def test_the_default_read_roots_do_not_occupy_the_top_line(tmp_path, no_exec_runtime):
+def test_the_default_read_roots_do_not_occupy_the_top_line(tmp_path, no_exec_runtime, monkeypatch):
+    default_root = tmp_path / "default-read"
+    default_root.mkdir()
+    monkeypatch.setattr("pet.chat.agent_tools.default_fs_roots", lambda use_qt=True: (default_root,))
     cfg = _config(tmp_path)
     root = _workspace(tmp_path)
     cfg.set("chat_agent_write_enabled", True)

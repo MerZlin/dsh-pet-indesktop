@@ -24,7 +24,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pet.app import AppShell  # noqa: E402
-from pet.assistant.panel import AssistantPanel  # noqa: E402
 from pet.chat import memory_extract as me  # noqa: E402
 from pet.chat.models import ProviderConfig  # noqa: E402
 from pet.chat.service import ChatService  # noqa: E402
@@ -121,19 +120,6 @@ def _teardown_shell(shell) -> None:
         app.processEvents()
 
 
-def _assistant_panel(cfg) -> AssistantPanel:
-    """真助手面板（真 ChatService），provider 换成不联网的替身。"""
-    panel = AssistantPanel(cfg)
-    panel.service.provider = _ReplyProvider(TASK_REPLY)
-    return panel
-
-
-def _run_assistant_turn(panel: AssistantPanel) -> None:
-    panel.set_input_text("帮我改三个文件")
-    panel.send_message()
-    assert _pump_until(lambda: panel.state_text() == "完成"), panel.state_text()
-
-
 # ------------------------------------------------------------ 广播范围（真分发）
 def test_ai_completion_broadcasts_to_voice_and_island_listeners(tmp_path):
     """默认策略不变：AI 回复照常进朗读、照常进岛监听。"""
@@ -151,97 +137,3 @@ def test_ai_completion_broadcasts_to_voice_and_island_listeners(tmp_path):
         reader.stop()
         ChatService.unregister_global_finished(heard.append)
         ai.shutdown()
-
-
-def test_assistant_completion_skips_global_broadcast_but_still_extracts(tmp_path, monkeypatch):
-    """助手完成不进全局广播，但自己的信号/落盘/记忆提炼一样不少。"""
-    captured: list[dict] = []
-    monkeypatch.setattr(me, "schedule_extraction",
-                        lambda **kw: captured.append(kw) or True)
-
-    spoken = _Spoken()
-    reader = spoken.reader()
-    heard: list = []
-    ChatService.register_global_finished(heard.append)
-    ai = ChatService()
-    panel = None
-    try:
-        assert reader.start() is True
-        _complete_once(ai, AI_REPLY)
-        assert heard == [AI_REPLY] and spoken.lines == [AI_REPLY]
-
-        panel = _assistant_panel(Config(base=tmp_path))
-        assert panel.service is not ai, "助手必须用自己的 ChatService 实例"
-        _run_assistant_turn(panel)
-
-        # ① 全局广播一条都没多收（朗读不会被任务正文顶掉）
-        assert heard == [AI_REPLY], f"助手正文进了进程级广播：{heard}"
-        assert spoken.lines == [AI_REPLY], f"助手正文被念了出来：{spoken.lines}"
-        # ② 助手自己的 finished 终态与落盘照常
-        from pet.assistant import session as asst_session
-
-        store = asst_session.store(panel.config)
-        store.flush()
-        saved = store.load(panel.session.session_id, asst_session.character_id())
-        assert saved is not None
-        assert [m.role for m in saved.messages] == ["user", "assistant"]
-        assert saved.messages[-1].content == TASK_REPLY
-        # ③ 档 B 记忆提炼照常被调用（hook 挂在关了广播的那个 service 上）
-        assert captured and captured[-1]["feature_id"] == "assistant"
-        assert captured[-1]["reply_text"] == TASK_REPLY
-    finally:
-        if panel is not None:
-            panel.deleteLater()
-            app.processEvents()
-        reader.stop()
-        ChatService.unregister_global_finished(heard.append)
-        ai.shutdown()
-
-
-def test_assistant_panel_turns_off_the_broadcast_explicitly(tmp_path):
-    """关广播是**显式策略**：默认开、助手关，注入的 service 也一样关。"""
-    default_service = ChatService()
-    try:
-        assert default_service.broadcast_finished is True
-    finally:
-        default_service.shutdown()
-
-    own = _assistant_panel(Config(base=tmp_path))
-    try:
-        assert own.service.broadcast_finished is False
-    finally:
-        own.deleteLater()
-        app.processEvents()
-
-    injected = ChatService()
-    panel = AssistantPanel(Config(base=tmp_path), service=injected)
-    try:
-        assert injected.broadcast_finished is False, "注入的 service 也是助手的，必须关广播"
-    finally:
-        panel.deleteLater()
-        app.processEvents()
-
-
-# ------------------------------------------------------------ 灵动岛预览
-def test_island_preview_keeps_the_ai_reply_when_the_assistant_finishes(tmp_path):
-    """岛上的「最近消息」属于 AI 对话：助手任务的正文不许顶掉它。"""
-    shell = _make_shell(tmp_path)
-    shell._sync_dynamic_island()
-    ChatService.register_global_finished(shell._on_global_chat_finished)
-    ai = ChatService()
-    panel = None
-    try:
-        _complete_once(ai, AI_REPLY)
-        assert shell.island._last_message == AI_REPLY, "AI 回复没有进岛（基线不成立）"
-
-        panel = _assistant_panel(shell.config)
-        _run_assistant_turn(panel)
-        assert shell.island._last_message == AI_REPLY, (
-            f"助手任务正文顶掉了岛的 AI 预览：{shell.island._last_message!r}"
-        )
-    finally:
-        if panel is not None:
-            panel.deleteLater()
-            app.processEvents()
-        ai.shutdown()
-        _teardown_shell(shell)

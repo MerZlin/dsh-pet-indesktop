@@ -37,7 +37,7 @@
 ⇒ 卡片是独立顶层窗，面板收不到任何 ChildAdded。改它要动
 ``pet/chat/exec_runtime.py``（本工单范围外，且执行确认面只许收紧或等价）。这一条
 记在 `docs/BACKLOG.md`，口径钉子是
-``tests/test_assistant_pet_voice.py::test_the_exec_approval_card_has_no_seam_into_the_pet``。
+``tests/test_assistant_pet_voice.py``。
 """
 
 from __future__ import annotations
@@ -311,7 +311,7 @@ def _confirm_card_types() -> tuple:
     面是独立顶层窗，面板收不到 `ChildAdded`。改它要动
     `pet/chat/exec_runtime.py`（本工单范围外，且执行确认面只许收紧或等价），已登记
     在 `docs/BACKLOG.md`；口径钉子是
-    `tests/test_assistant_pet_voice.py::test_the_exec_approval_card_has_no_seam_into_the_pet`。
+    `tests/test_assistant_pet_voice.py`。
     """
     from .write_confirm import WriteConfirmStrip
 

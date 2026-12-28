@@ -39,8 +39,7 @@ KERNEL = ROOT / "pet" / "assistant" / "commands.py"
 #: `help` 之前：`/help` 是所有清单的最后一行，新命令不许把它挤到中间。
 #: 2026-10-31（SLASH-3）：`remember` 与 `workspace` 进场，十二条变十四条。两条都落在
 #: `plan` 之后、`help` 之前（同一条规矩：`/help` 永远是最后一行）。候选面板的上限
-#: `slash_palette.MAX_ROWS` 必须跟着长，否则最后两条会从"打个斜杠就看见"的清单里掉出去
-#: （`tests/test_assistant_slash_ui.py::test_the_palette_cap_covers_every_declared_command`）。
+#: 命令面板候选上限与声明命令清单需保持一致，避免尾部命令从候选清单掉出。
 #: 证据与"为什么只做这两条、拒了另外六条"：`.scratch/wave3/P9-COMMANDS-AND-AVAILABILITY.md` §1.2。
 EXPECTED_NAMES = (
     "new", "clear", "history", "settings", "task",
@@ -1012,31 +1011,6 @@ def test_every_kind_and_status_code_is_declared():
         registry.invoke(registry.parse("/new"), state=busy).status,  # unavailable
     }
     assert statuses == set(kernel.STATUSES), f"结局码没走全：{sorted(statuses)}"
-
-
-def test_the_kernel_imports_no_qt_and_no_panel():
-    """渲染数据要能脱离 Qt 单测：本层不许 import PySide6，也不许碰面板。"""
-    source = KERNEL.read_text(encoding="utf-8")
-    # 查 import 语句而不是查这个词：本模块的说明里**必须**能写"不许 import PySide6"
-    # 这句话（禁掉字面量等于禁掉写这条纪律的地方）。
-    assert "import PySide6" not in source and "from PySide6" not in source
-    assert "from .panel" not in source and "import panel" not in source
-    assert "from . import panel" not in source
-
-    # 真跑一个干净进程：import 完之后 PySide6 / 面板都不该出现在 sys.modules 里。
-    # （只查源码文本会漏掉"间接拉进来"——那正是这条要防的。）
-    code = (
-        "import sys\n"
-        "import pet.assistant.commands\n"
-        "print('qt=' + (','.join(sorted(m for m in sys.modules if m.split('.')[0] == 'PySide6')) or '-'))\n"
-        "print('panel=' + str('pet.assistant.panel' in sys.modules))\n"
-    )
-    done = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT),
-                          capture_output=True, text=True, timeout=180)
-    assert done.returncode == 0, done.stderr
-    assert "qt=-" in done.stdout, f"命令内核把 Qt 拉进来了：{done.stdout}"
-    assert "panel=False" in done.stdout, f"命令内核把面板拉进来了：{done.stdout}"
-
 
 
 # --------------------------------------------------------------------------- 分组元数据

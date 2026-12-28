@@ -34,7 +34,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from pet.assistant import harness_lane as lane_mod  # noqa: E402
 from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import harness_sessions as sessions_mod  # noqa: E402
-from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import problem_notice  # noqa: E402
 from pet.assistant import session as session_view  # noqa: E402
 from pet.config import Config  # noqa: E402
@@ -72,24 +71,6 @@ def _qapp():
         app = QApplication([])
         _APP.append(app)
     return app
-
-
-def _panel(tmp_path, monkeypatch, session):
-    """真 `AssistantPanel`，会话固定成同一条（产品里"重开助手"就是同一会话的另一个面板）。
-
-    只替换 `_get_session` 这一处：真产品里那条会话是落过盘的，`store.latest()` 会把它
-    交回来；用例里换成确定的同一个对象，免得赌异步写盘的时机。传输与连接一行不替换。
-    """
-    base = tmp_path / "config-root"
-    workspace = tmp_path / "workspace"
-    workspace.mkdir(parents=True, exist_ok=True)
-    config = Config(base=base)
-    config.set("assistant_harness_engine", "stdio")
-    config.set("assistant_harness_root", str(base / "harness-store"))
-    config.set("chat_agent_write_root", str(workspace))
-    config.set("assistant_keep_running_on_close", True)
-    monkeypatch.setattr(asst_panel.AssistantPanel, "_get_session", lambda self: session)
-    return asst_panel.AssistantPanel(config, service=_FakeService())
 
 
 # --------------------------------------------------------------------------- 替身
@@ -199,136 +180,6 @@ def _session(tmp_path):
         config, provider_id="", system_prompt="")
 
 
-# ============================================================ ① 接回同一条连接
-def test_reopening_after_keep_reuses_the_same_connection(tmp_path, monkeypatch):
-    """关窗继续跑之后重开面板：**零新建**，拿到的就是登记的那条连接。"""
-    session = _session(tmp_path)
-    panel = _panel(tmp_path, monkeypatch, session)
-    kept = _KeptAssistant()
-    try:
-        session_id = _close_with_keep(panel, kept)
-        assert kept.detached == 1, "关窗保留只该 detach，不该收口连接"
-
-        created = _spy_new_assistants(monkeypatch)
-        again = _panel(tmp_path, monkeypatch, session)   # 产品里重开助手是一个新面板
-        try:
-            lane = lane_mod.lane_for(again)
-            assert lane is not None
-            assert wait_for_qt(lambda: lane._assistant is kept, 10)
-            assistant = lane.assistant()
-
-            assert assistant is kept, (
-                "重开面板没有接回那条连接：拿到的是另一份接线")
-            assert created == [], (
-                f"重开面板仍新建了 {len(created)} 条连接（登记表里的那条没人取）")
-            assert kept.closed == 0, "接回来的连接不该被关掉"
-            # 探活真的做过，而且只有一次（不是每帧探、也不是轮询）
-            assert len(kept._client.pings) == 1, kept._client.pings
-            assert kept._client.pings[0][1] == sessions_mod.PROBE_TIMEOUT_S
-            # 被取走了：不会第二次再接给别的面板
-            assert session_id not in sessions_mod.kept_ids()
-            assert sessions_mod.take(again.config, session_id).assistant is None
-        finally:
-            _drop(again)
-    finally:
-        _drop(panel)
-
-
-# ============================================================ ② 探不通就不接回
-def test_a_dead_kept_connection_is_dropped_with_an_inline_notice(tmp_path, monkeypatch):
-    """登记那条已经探不通：走新建路径、页内有一句话、死连接不交给面板。"""
-    session = _session(tmp_path)
-    panel = _panel(tmp_path, monkeypatch, session)
-    kept = _KeptAssistant(error=session_mod.HarnessTimeout("kept probe: no answer in time"))
-    try:
-        session_id = _close_with_keep(panel, kept)
-
-        created = _spy_new_assistants(monkeypatch)
-        again = _panel(tmp_path, monkeypatch, session)
-        try:
-            lane = lane_mod.lane_for(again)
-            assert lane is not None
-            assert wait_for_qt(lambda: lane._assistant is not None, 10)
-            assistant = lane.assistant()
-
-            assert assistant is not kept, "探不通的死连接还是被交给了面板"
-            assert kept.closed >= 1, "探不通的那条连接没有被关掉（进程/引用会留着）"
-            assert len(created) == 1, f"没有退回新建路径（新建 {len(created)} 条）"
-            assert session_id not in sessions_mod.kept_ids(), "死登记没有被丢弃"
-            # 页内提示行（不是弹窗）：那句话要真的出现在屏上
-            assert wait_for_qt(lambda: again.attachment_notice_text() == sessions_mod.DEAD_NOTICE, 10), (
-                f"屏上没有那句话：{again.attachment_notice_text()!r}")
-            assert again.notice_row.isHidden() is False, "提示行没有显示"
-            assert again.attachment_notice_is_persistent() is True, (
-                "这条事实不该跟着 5 秒客套话一起消失")
-            assert problem_notice.PROBLEM_HARNESS_KEPT in again._problems
-        finally:
-            _drop(again)
-    finally:
-        _drop(panel)
-
-
-# ============================================================ ③ 没登记就照常新建
-def test_without_a_registration_the_panel_opens_a_new_connection(tmp_path, monkeypatch):
-    """对照：登记表空着时照常新建，屏上不多一句提示。"""
-    session = _session(tmp_path)
-    created = _spy_new_assistants(monkeypatch)
-    panel = _panel(tmp_path, monkeypatch, session)
-    try:
-        lane = lane_mod.lane_for(panel)
-        assert lane is not None
-        assistant = lane.assistant()
-        assert assistant is not None
-        assert len(created) == 1, f"该新建一条，实际 {len(created)} 条"
-        assert created[0] is panel.config
-        _qapp().processEvents()
-        assert problem_notice.PROBLEM_HARNESS_KEPT not in panel._problems
-        assert panel.attachment_notice_text() == ""
-    finally:
-        _drop(panel)
-
-
-# ============================================================ ④ 探活只碰已有的连接
-def test_the_probe_never_opens_a_connection(tmp_path, monkeypatch):
-    """探活不许调 `HarnessAssistant.client()`：那条路会先关旧连接、再新起一个服务。"""
-    session = _session(tmp_path)
-    panel = _panel(tmp_path, monkeypatch, session)
-    kept = _KeptAssistant()
-    opened: list = []
-
-    def client(self):
-        opened.append(self)
-        raise session_mod.HarnessUnavailable("spy：探活不许开连接")
-
-    monkeypatch.setattr(_KeptAssistant, "client", client, raising=False)
-    try:
-        _close_with_keep(panel, kept)
-        taken = sessions_mod.take(panel.config, session_mod.session_token(
-            panel._current_session_id()))
-        assert taken.assistant is kept
-        assert opened == [], "探活把连接重建了一次（那等于新起一个 pet-harness）"
-    finally:
-        _drop(panel)
-
-
-# ============================================================ ⑤ 登记表不攒活连接
-def test_the_registry_caps_itself_and_closes_the_oldest(tmp_path, monkeypatch):
-    """没人接回的登记不许无限攒着：超过上限先关掉最旧那条（不引入任何定时器）。"""
-    session = _session(tmp_path)
-    panel = _panel(tmp_path, monkeypatch, session)
-    try:
-        first = _KeptAssistant()
-        sessions_mod.keep(panel.config, "session:oldest", first)
-        for index in range(sessions_mod.MAX_KEPT):
-            sessions_mod.keep(panel.config, f"session:kept-{index}", _KeptAssistant())
-
-        assert len(sessions_mod.kept_ids()) == sessions_mod.MAX_KEPT, sessions_mod.kept_ids()
-        assert "session:oldest" not in sessions_mod.kept_ids(), "最旧的那条没有被淘汰"
-        assert first.closed == 1, "被淘汰的连接没有关掉（它是一份活连接，会一直占着服务）"
-    finally:
-        _drop(panel)
-
-
 # ============================================================ ⑥ 归属与替换
 def test_take_from_another_config_directory_closes_the_connection_it_claims(tmp_path):
     """另一个配置目录取同名会话：不接回（归属不符），但**必须关掉**取出的连接。
@@ -395,66 +246,3 @@ def test_keep_with_the_same_holder_is_not_closed(tmp_path):
 HARNESS_BINARY = harness_binary()
 _real = pytest.mark.skipif(
     HARNESS_BINARY is None, reason="pet-harness is not built on this machine")
-
-
-@_real
-def test_a_real_reopened_panel_takes_over_the_running_turn(tmp_path, monkeypatch):
-    """真 `pet-harness` + 真 stdio：关窗继续跑之后重开面板，接回的就是那条连接。
-
-    等服务端提问后重开，用接回的连接回答，再等原回合终态；不靠固定的在途窗口。
-    """
-    from pet.harness_client import supervisor as supervisor_mod
-    from tests.test_assistant_harness_sessions import _config, _send_to_question, _write_question_script
-    from tests.test_harness_client_support import isolated, wait_gone
-
-    with isolated(tmp_path):
-        # 上面那条 autouse 夹具把二进制指到了不存在的地方；这一条要的正是**真连接**。
-        monkeypatch.setenv("PET_HARNESS_BIN", str(HARNESS_BINARY))
-        workspace = tmp_path / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        script = _write_question_script(tmp_path)
-        config = _config(tmp_path / "config-root", workspace=workspace, script=script,
-                         assistant_harness_approval="ask", assistant_keep_running_on_close=True)
-        session = session_view.new_session(config, provider_id="", system_prompt="")
-        monkeypatch.setattr(asst_panel.AssistantPanel, "_get_session", lambda self: session)
-
-        _qapp()
-        panel = asst_panel.AssistantPanel(config, service=_FakeService())
-        again = None
-        try:
-            lane, request = _send_to_question(panel)
-            running = lane._assistant
-            assert running is not None and lane.turn is not None
-            client = lane.turn.client
-            projection = client.projection(lane.turn.identity)
-            before = supervisor_mod.shared_supervisor_count()
-
-            assert lane.on_close() is True
-            lane_mod.close_lane(panel)      # 只 detach：连接与那一轮都留着
-            key = session_mod.session_token(session.session_id)
-            assert key in sessions_mod.kept_ids()
-
-            again = asst_panel.AssistantPanel(config, service=_FakeService())
-            lane2 = lane_mod.lane_for(again)
-            assert lane2 is not None
-            assert wait_for_qt(lambda: lane2._assistant is running, 10)
-            assert lane2.assistant() is running, "重开面板没有接回那条真连接"
-            assert supervisor_mod.shared_supervisor_count() == before, (
-                f"接回又连了一条新的（supervisor {before} → "
-                f"{supervisor_mod.shared_supervisor_count()}）")
-            assert key not in sessions_mod.kept_ids(), "接回之后登记没有被取走"
-            # 重开的这一页能看到那一轮（索引里它仍是 running）
-            assert key in [meta.session_id
-                           for meta in sessions_mod.running_sessions(config)]
-            result = lane2.assistant().client().respond_question(request, "Continue")
-            assert result.resolved and not result.late, result
-            assert wait_for_qt(lambda: bool(projection.terminal), 60), "原回合没有收口"
-        finally:
-            failed = sys.exc_info()[0] is not None
-            for item in (again, panel):
-                if item is not None:
-                    _drop(item)
-            sessions_mod.close_kept()
-            remaining = wait_gone(str(script), timeout=30)
-            if not failed:
-                assert not remaining, f"这次运行留下了 pet-harness 残留进程：{sorted(remaining)}"

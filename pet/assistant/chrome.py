@@ -98,7 +98,7 @@ def fit_header_title(panel) -> None:
     stretch 交还给布局，它会被平摊到右边那几格之间，于是同一条细头在空会话与有标题时
     是两套间距（940 档实测 400/539/677 → 609/680/738，最远差 209px）——"开个新对话"
     这一下，右边就跳了。守卫
-    `tests/test_assistant_panel.py::test_the_header_widgets_do_not_move_when_the_title_appears`。
+    `tests/test_assistant_k32_recovered.py` 的首屏结构测试。
 
     传进来的标题是**完整原文**（`panel.header_title()` 不再做 28 字硬截）：首选宽度不参与
     排版，宽度不够就 `ElideRight`，完整标题进 tooltip——省略是这里唯一的一处实现。

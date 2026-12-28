@@ -5,7 +5,6 @@ from time import perf_counter
 import pytest
 
 from pet.assistant import harness_sessions
-from pet.assistant.panel import AssistantPanel
 from pet.harness_client import HarnessClient
 from pet.harness_client.projection import (
     ApprovalRequest, EventIdentity, SessionProjection, durable_from_envelope, event_from_notification,
@@ -37,87 +36,6 @@ def _fixture(tmp_path):
 def _clear(client, identity):
     wire = identity.to_wire(instance_id=client.instance_id, instance_epoch=client.instance_epoch)
     return client.call('history.invalidate', {'identity': wire, 'mode': 'clear'})
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="非 Windows 管道断连客户端身份或慢写顺序语义差异（留专项核查）")
-def test_static_second_window_retires_on_bare_eof_and_reopens(tmp_path, monkeypatch):
-    with isolated(tmp_path):
-        config, key = _fixture(tmp_path)
-        a, b = AssistantPanel(config), AssistantPanel(config)
-        try:
-            a.show()
-            b.show()
-            assert a.select_session(key) and b.select_session(key)
-            ap, bp = a._harness_lane._history_pager, b._harness_lane._history_pager
-            reader = bp.client
-            assert ap.client is not reader and a._bubbles and b._bubbles
-            missed = Event()
-            dispatch = reader._dispatch
-            observed = []
-            reader.subscribe(observed.append)
-
-            def drop_notice(frame):
-                if (frame.get('params') or {}).get('kind') == 'history_invalidated':
-                    missed.set()
-                else:
-                    dispatch(frame)
-
-            calls = []
-            call = HarnessClient._request
-
-            def record(self, method, *args, **kwargs):
-                calls.append(method)
-                return call(self, method, *args, **kwargs)
-
-            monkeypatch.setattr(reader, '_dispatch', drop_notice)
-            monkeypatch.setattr(HarnessClient, '_request', record)
-            ack = _clear(ap.client, ap.identity)
-            assert missed.wait(10) and b._bubbles
-            pid = a._harness_lane.assistant()._supervisor.read_state(reader.profile_id)['pid']
-            started = perf_counter()
-            _kill(pid)
-            assert _pump(lambda: reader.failure is not None, budget=15)
-            assert _pump(lambda: not b._bubbles, budget=5), 'bare EOF left stale history on screen'
-            retired = perf_counter()
-            assert _pump(lambda: bp.client is not None and bp.client is not reader
-                         and bp.client.projection(bp.identity).history_revision ==
-                         (ack['historyVersion'], ack['visibleThroughSequence']), budget=30)
-            assert not b._bubbles and not b._harness_lane.history
-            notices = [ev for ev in observed if getattr(ev, 'kind', '') == 'disconnect']
-            assert len(notices) == 1
-            assert (notices[0].instance_id, notices[0].instance_epoch) == (reader.instance_id, reader.instance_epoch)
-            assert 'session.submit' not in calls
-            print(f'kill→retire {(retired - started)*1000:.1f} ms, kill→restore {(perf_counter()-started)*1000:.1f} ms')
-        finally:
-            _release(b)
-            _release(a)
-
-
-def test_rejected_first_page_rereads_without_consuming_view(tmp_path, monkeypatch):
-    with isolated(tmp_path):
-        config, key = _fixture(tmp_path)
-        panel = AssistantPanel(config)
-        original = harness_sessions.open_transcript
-        reads = []
-
-        def invalidate_between_read_and_watch(*args, **kwargs):
-            page = original(*args, **kwargs)
-            reads.append(page)
-            if len(reads) == 1:
-                assert _clear(page.client, page.identity)['invalidated']
-            return page
-
-        monkeypatch.setattr(harness_sessions, 'open_transcript', invalidate_between_read_and_watch)
-        try:
-            panel.show()
-            assert panel.select_session(key)
-            lane = panel._harness_lane
-            assert not lane.rewind_turn and lane.last_view is not reads[0].view
-            assert _pump(lambda: len(reads) == 2, budget=10)
-            app.processEvents()
-            assert not panel._bubbles and not lane.history and not lane.rewind_turn
-        finally:
-            _release(panel)
 
 
 @pytest.mark.parametrize('reseed', [False, True])
@@ -161,7 +79,6 @@ def test_boundary_requires_evidence_after_previous_turns_are_evicted(reseed):
     projection.reset()
     projection.apply_display(frame(FIRST, 'old after reset'))
     assert not projection.current_turn and not projection.display_text()
-
 
 
 def _live(turn, seq):
@@ -300,116 +217,6 @@ def test_submit_receipt_claim_is_scoped_and_does_not_advance_cursor(case, monkey
         assert projection.high_watermark == (0 if case == 'reset' else before)
 
 
-@pytest.mark.parametrize('removed', [False, True])
-def test_anchor_retry_through_two_rejected_pages(tmp_path, monkeypatch, removed):
-    from dataclasses import replace
-
-    with isolated(tmp_path):
-        config, key = _fixture(tmp_path)
-        panel = AssistantPanel(config)
-        anchor = next(row['eventId'] for row in events(32) if row['category'] == 'model_message')
-        original = harness_sessions.open_transcript
-        reads = []
-        revealed = []
-        reveal = panel._reveal_message
-
-        def read(*args, **kwargs):
-            reads.append(kwargs.get('message_id'))
-            page = original(*args, **kwargs)
-            if len(reads) <= 2:
-                if removed and len(reads) == 2:
-                    assert _clear(page.client, page.identity)['invalidated']
-                return replace(page, history_revision=(-1, -1))
-            return page
-
-        def reveal_anchor(message_id):
-            revealed.append(message_id)
-            reveal(message_id)
-
-        monkeypatch.setattr(harness_sessions, 'open_transcript', read)
-        monkeypatch.setattr(panel, '_reveal_message', reveal_anchor)
-        try:
-            panel.show()
-            assert panel._harness_lane.open_session(key, message_id=anchor)
-            if removed:
-                assert _pump(lambda: '这条消息已不在当前会话历史中' in panel.state_label.text(), budget=10)
-                assert not panel._bubbles
-            else:
-                assert _pump(lambda: revealed == [anchor], budget=10)
-                assert any(b.property('harnessMessageId') == anchor for b in panel._bubbles)
-            assert reads == [anchor, anchor, anchor]
-        finally:
-            _release(panel)
-
-
-@pytest.mark.parametrize('retire', ['close', 'destroy', 'navigate'])
-def test_late_subscribe_eof_and_notice_share_one_worker(tmp_path, monkeypatch, retire):
-    from PySide6.QtCore import QCoreApplication, QEvent
-    from shiboken6 import isValid
-
-    from pet.harness_client.errors import HarnessTransportClosed
-
-    with isolated(tmp_path):
-        config, key = _fixture(tmp_path)
-        panel = AssistantPanel(config)
-        lane = panel._harness_lane
-        original = harness_sessions.open_transcript
-        entered, release = Event(), Event()
-        starts, workers, readers, applied = [], [], [], []
-        accept = lane.accept_history_page
-
-        def record(page, **kwargs):
-            applied.append(page)
-            return accept(page, **kwargs)
-
-        def read(*args, **kwargs):
-            from threading import current_thread
-
-            starts.append(args[1])
-            if len(starts) == 1:
-                page = original(*args, **kwargs)
-                readers.append(page.client)
-                page.client._fail(HarnessTransportClosed('late subscription'))
-                return page
-            workers.append(current_thread())
-            entered.set()
-            assert release.wait(15)
-            return None
-
-        monkeypatch.setattr(lane, 'accept_history_page', record)
-        monkeypatch.setattr(harness_sessions, 'open_transcript', read)
-        try:
-            panel.show()
-            assert panel.select_session(key) and entered.wait(10)
-            pager = lane._history_pager
-            reader = readers[0]
-            identity = pager.identity
-            pager._changed.emit(reader, dict(mode='recall', identity=identity.to_wire(
-                instance_id=reader.instance_id, instance_epoch=reader.instance_epoch)))
-            QCoreApplication.sendPostedEvents(pager, QEvent.Type.MetaCall)
-            if retire == 'destroy':
-                # Destructor must be safe even without HarnessLane.close().
-                pager.deleteLater()
-                QCoreApplication.sendPostedEvents(pager, QEvent.Type.DeferredDelete)
-                assert not isValid(pager)
-            elif retire == 'navigate':
-                lane.clear_history_pager()
-            else:
-                lane.close()
-            release.set()
-            for worker in workers:
-                worker.join(15)
-                assert not worker.is_alive()
-            app.processEvents()
-            assert starts == [key, key]
-            assert not applied
-        finally:
-            release.set()
-            for worker in workers:
-                worker.join(15)
-            _release(panel)
-
-
 def test_delegated_route_answers_real_child_rpc(tmp_path, monkeypatch):
     from pet.harness_client.identity import SessionIdentity, Submission
     from tests.test_harness_client_stdio import _open
@@ -480,61 +287,3 @@ def test_gap_claims_only_its_own_approval_bucket(terminal):
     else:
         projection.resolve_approval(request.request_id)
     assert not projection.pending_approvals()
-
-
-@pytest.mark.parametrize('missing', ['historyVersion', 'throughSequence', 'identity', 'subscriptionId'])
-def test_malformed_boundary_reopens_static_page(tmp_path, monkeypatch, missing):
-    with isolated(tmp_path):
-        config, key = _fixture(tmp_path)
-        a, b = AssistantPanel(config), AssistantPanel(config)
-        try:
-            assert a.select_session(key) and b.select_session(key)
-            ap, bp = a._harness_lane._history_pager, b._harness_lane._history_pager
-            reader = bp.client
-            assert a._bubbles and b._bubbles
-            dispatch = reader._dispatch
-            arrived = Event()
-
-            def damage(frame):
-                params = frame.get('params') or {}
-                if params.get('kind') == 'history_invalidated':
-                    params = dict(params)
-                    del params[missing]
-                    arrived.set()
-                    dispatch(dict(frame, params=params))
-                else:
-                    dispatch(frame)
-
-            monkeypatch.setattr(reader, '_dispatch', damage)
-            ack = _clear(ap.client, ap.identity)
-            assert arrived.wait(10)
-            assert _pump(lambda: not b._bubbles and bp.client is not reader and bp.client is not None
-                         and bp.client.projection(bp.identity).history_revision ==
-                         (ack['historyVersion'], ack['visibleThroughSequence']), budget=15)
-        finally:
-            _release(b)
-            _release(a)
-
-
-def test_malformed_fact_refresh_leaves_static_bubbles(tmp_path, monkeypatch):
-    with isolated(tmp_path):
-        config, key = _fixture(tmp_path)
-        panel = AssistantPanel(config)
-        try:
-            assert panel.select_session(key)
-            lane = panel._harness_lane
-            pager = lane._history_pager
-            client, identity = pager.client, pager.identity
-            bubbles = tuple(panel._bubbles)
-            assert bubbles
-            refreshed = []
-            monkeypatch.setattr(lane, '_refresh_memory_page', lambda **kwargs: refreshed.append(kwargs))
-            client._dispatch(dict(method='server.notice', params=dict(
-                kind='history_invalidated', mode='purge', version=1, throughSequence=0,
-                identity=identity.to_wire(instance_id=client.instance_id, instance_epoch=client.instance_epoch),
-                subscriptionId=client._subscriptions[identity.key], factRevision='bad',
-            )))
-            assert _pump(lambda: refreshed == [{'facts_changed': True}], budget=5)
-            assert tuple(panel._bubbles) == bubbles and pager.client is client and client.failure is None
-        finally:
-            _release(panel)

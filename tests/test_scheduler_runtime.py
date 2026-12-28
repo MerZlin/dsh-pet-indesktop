@@ -106,6 +106,14 @@ def _full_config(config_dir):
     )
 
 
+@pytest.fixture(autouse=True)
+def _deterministic_default_fs_roots(monkeypatch, tmp_path):
+    """默认只读根显式指向本用例真实存在的临时目录，不赌宿主家目录目录或 lru_cache 暖机顺序。"""
+    root = tmp_path / "default-read-root"
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("pet.chat.agent_tools.default_fs_roots", lambda use_qt=True: (root,))
+
+
 def _memory_file(config_dir, character: str, instance_id: str = ""):
     """调度器侧写入的记忆路径（`runtime._memory_face` 用的那个函数）。"""
     return memory_path(config_dir, instance_id, character)

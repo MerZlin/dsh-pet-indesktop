@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Harness 子进程的**真实所有权**（2026-11-21 泄漏收尾批）。
 
-现象：`test_assistant_turn.py::test_save_workspace_and_refresh_status_use_existing_harness_assistant_workspace`
+现象：`tests/test_assistant_turn.py`
 跑完之后盘上还留着一个 `pet-harness.exe serve`，`--root` 就是那条用例的临时目录（示例
 pid 35636）。
 
@@ -33,7 +33,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
 from pet.assistant import harness_session as session_mod  # noqa: E402
-from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.config import Config  # noqa: E402
 from pet.harness_client.supervisor import (  # noqa: E402
     owned_supervisor_count,
@@ -146,43 +145,3 @@ def test_an_abandoned_assistant_still_gets_its_service_stopped(tmp_path):
         assert owned_supervisor_count() == 0
     finally:
         reset_shared_supervisors_for_tests()
-
-
-def test_replacing_the_lanes_double_does_not_leave_the_panels_service_running(tmp_path):
-    """复现原用例的序列：构造面板（顺带起服务）→ 换成假 lane → 收尾后零残留。
-
-    红：改前这条序列会留一个 `serve`（`--root` 就是 tmp_path）。
-    """
-    cfg = _config(tmp_path)
-    panel = None
-    try:
-        panel = asst_panel.AssistantPanel(cfg, service=_FakeService())
-        real_lane = panel._harness_lane
-        # 构造面板就会起服务（这条路径本身），而起服务是异步的：等它真的出现在进程表里。
-        # "没起服务"在这里是**回归**，不是"这台机器测不了"——所以是硬断言，不是 skip。
-        cmdlines = _wait_started(tmp_path)
-        assert cmdlines, (
-            "面板构造之后必须真的起服务；没起服务说明启动路径坏了（不是缺 provider/二进制）")
-        assert_scripted(cmdlines)
-        # 与 FAILED 用例同一手法：把真正的 lane 换成假对象（真实 owner 就此被丢弃）
-        panel._harness_lane = SimpleNamespace(
-            _assistant=SimpleNamespace(workspace=str(tmp_path)),
-            assistant=lambda: None,
-            plan_items=lambda: None,
-            session_metas=lambda: [],
-            owns_session=lambda _sid: False,
-            clear_history_pager=lambda: None,
-            on_close=lambda: False,
-            close=lambda: None,
-        )
-        panel.refresh_status()
-        del real_lane
-    finally:
-        if panel is not None:
-            panel.deleteLater()
-            _pump_deferred()
-        reset_shared_supervisors_for_tests()
-
-    remaining = wait_gone(tmp_path)
-    assert remaining == set(), (
-        f"面板起的 serve 没有被收口：{sorted(remaining)}")

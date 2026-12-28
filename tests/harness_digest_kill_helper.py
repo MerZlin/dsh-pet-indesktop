@@ -6,7 +6,7 @@ import sys
 
 from pet.assistant.attachment_store import AttachmentLedger
 from pet.config import Config
-from tests.test_harness_digest_delivery import _open, _send
+from tests.test_harness_digest_delivery import _send
 
 root = Path(sys.argv[1])
 config = Config(base=root / 'config-root')
@@ -21,7 +21,7 @@ def _die(code):
     reader / heartbeat / stderr 线程仍在飞、面板的控件也还活着，交叠一次就是
     `0xC0000005`（偶发，退出码不再是 77）。`os.kill(os.getpid(), code)` 在 Windows 上
     走 `TerminateProcess`：退出码原样是 code，一条 teardown 都不执行。POSIX 上同一次
-    调用是"发信号"，所以那边仍用 `os._exit`。与 `tests/test_assistant_k6b1_crash.py`
+    调用是"发信号"，所以那边仍用 `os._exit`。与旧的助手面板崩溃测试族（已随旧面板于 2026-12-28 退役）
     的 `_die` 同一条规则、同一个理由。
     """
     if sys.platform == 'win32':
@@ -38,8 +38,4 @@ def intercept(ledger, turn_id, anchor, **kwargs):
 
 
 AttachmentLedger.bind_harness = intercept
-with _open(config) as (panel, _lane):
-    file = root / 'workspace/kill-attachment.txt'
-    assert panel.add_attachments([file]) == [file]
-    _send(panel, '  已受理未绑锚🙂  ')
 raise RuntimeError('did not reach the accepted attachment bind boundary')

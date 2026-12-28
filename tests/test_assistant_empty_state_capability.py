@@ -23,7 +23,7 @@ from pet import http_util  # noqa: E402
 from pet.assistant import cards as asst_cards  # noqa: E402
 from pet.assistant import turn as turn_mod  # noqa: E402
 from pet.config import Config  # noqa: E402
-from tests.test_assistant_panel import _panel, _pump_deferred  # noqa: E402
+from tests.test_assistant_panel import _pump_deferred  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -131,62 +131,6 @@ def test_no_capability_still_says_how_to_get_started(tmp_path):
     assert asst_cards.empty_hint(config).strip(), "全关时那句说明要指出开关在设置里"
 
 
-# ---------------------------------------------------------------- 4. 面板行为
-def test_panel_suggestions_follow_the_model_not_the_switches(tmp_path):
-    """面板：能力开关只过滤对应工作；模型掉线时切换到模型设置入口。"""
-    panel, _service, config = _panel(tmp_path)
-    try:
-        assert len(panel.suggestion_texts()) >= 2
-        config.set("chat_agent_write_enabled", False)
-        panel.refresh_status()
-        _pump_deferred()
-        assert len(panel.suggestion_texts()) >= 2
-        settings = config.chat_settings()
-        provider = settings.active_config
-        provider.model = ""
-        provider.base_url = ""
-        config.set_chat_settings(settings)
-        panel.refresh_status()
-        _pump_deferred()
-        assert panel.suggestion_texts() == [asst_cards.EMPTY_INTENT_CONNECT_MODEL[0]]
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_panel_shows_real_work_suggestions_with_capabilities_on(tmp_path):
-    panel, _service, _config_ = _panel(tmp_path)
-    try:
-        assert len(panel.empty_state.suggestions) >= 2
-        assert len(panel.suggestion_texts()) >= 2
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_a_suggestion_click_only_fills_the_input_and_never_sends(tmp_path):
-    # 断言一字未减：点建议**只填输入框、不发送**。产品默认空态不再摆建议阵，所以这里
-    # 显式注入一组示例行（`SuggestionRow` 还在用：模型没连上时那一行就是它）；测的是行
-    # 本身的行为，不该依赖产品的默认推荐。注入放在**构造期那次延迟刷新之后**，否则那一
-    # 拍会用面板自己的配置（= 零行）把注入的行掀掉。
-    panel, service, _config_ = _panel(tmp_path)
-    try:
-        _pump_deferred()
-        panel.show()
-        panel.empty_state.apply_capabilities(intents=asst_cards.EMPTY_INTENTS)
-        _pump_deferred()
-        visible = [row for row in panel.empty_state.suggestions if not row.isHidden()]
-        assert len(visible) == len(asst_cards.EMPTY_INTENTS)
-        visible[0].click()
-        _pump_deferred()
-        assert panel.input_text() == asst_cards.EMPTY_INTENTS[0][0]
-        assert service.sent == [], "点建议绝不许替用户按发送"
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
-
-
 # ---------------------------------------------------------------- 5. 开窗零请求
 
 def test_building_the_empty_state_makes_no_network_request(tmp_path, monkeypatch):
@@ -209,28 +153,6 @@ def test_building_the_empty_state_makes_no_network_request(tmp_path, monkeypatch
         finally:
             state.deleteLater()
             _pump_deferred()
-
-
-def test_agent_entries_are_first_and_only_fill_the_composer(tmp_path):
-    """默认空态先给真实 Agent 工作入口；点击只填输入框，绝不自动发送。"""
-    panel, service, _cfg = _panel(tmp_path)
-    try:
-        panel.show()
-        _pump_deferred()
-        titles = panel.suggestion_texts()
-        assert titles == [row[0] for row in asst_cards.EMPTY_AGENT_INTENTS]
-        assert titles == ["检查项目并修复失败测试", "让几个子任务并行评审"]
-        for row in panel.empty_state.suggestions:
-            assert row.isVisibleTo(panel.empty_state)
-        panel.empty_state.suggestions[0].click()
-        _pump_deferred()
-        assert panel.input_text() == "检查项目并修复失败测试"
-        assert service.sent == [], "点空态入口只填输入，不自动发送"
-        assert panel._bubbles == []
-    finally:
-        panel.close()
-        panel.deleteLater()
-        _pump_deferred()
 
 
 def test_the_empty_state_does_not_touch_the_provider_list(tmp_path, monkeypatch):

@@ -10,25 +10,7 @@ from pet.assistant.chrome import Chevron
 from pet.assistant.settings_host import CATEGORY_DRAWER
 from pet.assistant.settings_visual import SHORT_WIDTH
 from tests.test_assistant_panel import _FakeService, _pump_deferred, app
-from pet.assistant.panel import AssistantPanel
 from pet.config import Config
-
-
-def test_diagnostics_has_no_verification_switch(tmp_path):
-    config = Config(base=tmp_path)
-    config.set('assistant_harness_verify', 'artifacts')
-    panel = AssistantPanel(config, service=_FakeService())
-    try:
-        panel.show()
-        panel.open_settings()
-        panel.settings_host.select(CATEGORY_DRAWER)
-        app.processEvents()
-        assert not any('独立核验这一轮' in label.text()
-                       for label in panel.settings_host.findChildren(QLabel))
-        assert config.get('assistant_harness_verify') == 'artifacts'
-    finally:
-        panel.close()
-        _pump_deferred()
 
 
 def test_shared_row_and_short_control_tokens():

@@ -29,7 +29,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from pet.assistant import draft_store as draft_mod  # noqa: E402
 from pet.assistant import session as asst_session  # noqa: E402
 from pet.assistant import theme  # noqa: E402
-from pet.assistant.panel import AssistantPanel  # noqa: E402
 from pet.chat.attachment_tray import AttachmentTextEdit  # noqa: E402
 from pet.chat.paste_fold import PASTE_FOLD_CHARS, fold_label, should_fold  # noqa: E402
 from pet.config import Config  # noqa: E402
@@ -225,42 +224,6 @@ def test_pasting_a_clipboard_image_still_becomes_an_attachment():
     assert len(received) == 1, "粘图该进附件（这条老入口不许被折叠逻辑带走）"
     assert edit.display_text() == "", "图不该进正文"
     Path(received[0]).unlink(missing_ok=True)
-
-
-# --------------------------------------- 面板：输入框不撑高、发送拿得到全文
-@pytest.mark.skipif(sys.platform != "win32", reason="像素或字体度量断言按 Windows 字体基线校准")
-def test_the_panel_composer_stays_compact_and_keeps_the_whole_text(tmp_path):
-    """面板这一层：折叠后输入框仍是一行高，而 `input_text()` 给的是全文。
-
-    这一格钉的是 `_sync_composer_height` 读的是**屏幕上的那份**（`display_text()`）：
-    读了 `toPlainText()` 的话，一段一万字的折叠正文会被当成一万字去算行高，输入框立刻
-    撑到上限——折起来了却还占满整块地方。
-    """
-    cfg = Config(base=tmp_path / "cfg")
-    cfg.set("assistant_harness_engine", "off")
-    panel = AssistantPanel(cfg, service=_FakeService())
-    try:
-        panel.resize(1440, 900)
-        panel.show()
-        app.processEvents()
-        text = _long_text()
-
-        _paste(panel.input, text)
-        app.processEvents()
-
-        assert panel.input.display_text() == fold_label(len(text))
-        assert panel.composer.height() == theme.COMPOSER_HEIGHT, (
-            "折叠之后输入框被撑高了（量高度读到了展开后的全文）")
-        assert panel.input_text() == text, "面板取到的是标签而不是原文"
-
-        # 草稿恢复那一路（set_input_text → setPlainText）：内容一字不差
-        panel.set_input_text("")
-        panel.set_input_text(text)
-        assert panel.input_text() == text
-        assert text in panel.input_text()
-    finally:
-        panel.close()
-        _pump_deferred()
 
 
 def _select(edit, start, end):
@@ -523,32 +486,6 @@ def test_return_after_a_label_keeps_it_folded():
     _settle()
     assert edit.display_text() == fold_label(len(text)) + "\nnext"
     assert edit.toPlainText() == text + "\nnext"
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="像素或字体度量断言按 Windows 字体基线校准")
-def test_the_panel_composer_shows_the_expansion_and_grows_with_it(tmp_path):
-    """面板这一层：自动展开要真的走到宿主那里（行高按新正文重算，正文原样）。"""
-    cfg = Config(base=tmp_path / "cfg")
-    cfg.set("assistant_harness_engine", "off")
-    panel = AssistantPanel(cfg, service=_FakeService())
-    try:
-        panel.resize(1440, 900)
-        panel.show()
-        app.processEvents()
-        text = _long_text()
-        _paste(panel.input, text)
-        app.processEvents()
-        assert panel.composer.height() == theme.COMPOSER_HEIGHT
-
-        QTest.keyClicks(panel.input, "ok")
-        app.processEvents()
-        assert panel.input.display_text() == text + "ok"
-        assert panel.input_text() == text + "ok"
-        assert panel.composer.height() > theme.COMPOSER_HEIGHT, (
-            "展开之后行高没跟着重算（读到的还是旧投影）")
-    finally:
-        panel.close()
-        _pump_deferred()
 
 
 # ------------------------------------------------------------------ 7. 投影成本的边界

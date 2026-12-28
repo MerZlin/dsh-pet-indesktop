@@ -401,29 +401,6 @@ def test_the_picker_filter_is_derived_from_the_accept_surface():
     assert attachment_is_supported(Path("probe.tar.gz")), "复合后缀要单独认"
 
 
-def test_the_assistant_file_picker_uses_the_shared_filter(tmp_path, monkeypatch):
-    from pet.assistant import panel as panel_mod
-
-    captured = {}
-
-    def fake_picker(*args, **kwargs):
-        captured["filter"] = args[3] if len(args) > 3 else kwargs.get("filter", "")
-        return [], ""
-
-    monkeypatch.setattr(panel_mod.QFileDialog, "getOpenFileNames", fake_picker)
-    from tests.test_assistant_panel import _panel, _pump_deferred
-
-    panel, _service, _config = _panel(tmp_path)
-    try:
-        panel.attach_button.click()
-        _pump_deferred()
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
-    assert captured["filter"] == dialog_filter(), "选择器不许再有第二份字面量清单"
-    assert "所有文件 (*)" in captured["filter"]
-
-
 # ---------------------------------------------------------------- 接受面的其它反例
 
 @pytest.mark.parametrize("filename", ["legacy.doc", "archive.7z", "setup.exe"])

@@ -569,64 +569,6 @@ def test_missing_identity_dimension_is_named_without_sending():
     assert [name for name, _ in connection.calls] == ["goal.list"]
 
 
-def test_real_panel_refreshes_on_open_session_switch_and_turn_end(app, tmp_path, monkeypatch):
-    from pet.assistant import goal_conversation_card
-    from pet.assistant.panel import AssistantPanel
-    from pet.config import Config
-
-    connection = GoalConnection()
-    monkeypatch.setattr(goal_conversation_card, "goal_connection", lambda owner: connection)
-    config = Config(base=tmp_path)
-    config.set("assistant_harness_engine", "off")
-    panel = AssistantPanel(config)
-    widget = panel.goal_conversation_card
-    try:
-        _wait_for_update(widget, panel.show)
-        assert not panel.activity_dock.isHidden()
-        assert f"等你核对：{OBJECTIVE}" in _texts(widget)
-        def request_refresh():
-            # 排队中的重读既不置灰也不吞点击（2026-12-10）：卡片可以比引擎慢一拍，而一次
-            # 点击作用的是引擎的当前事实，不是这张卡上写着的字。
-            widget.refresh()
-            assert widget.isEnabled(), "刷新已排队时把整张卡置灰了"
-
-        _wait_for_update(widget, request_refresh)
-        old_session = panel.current_session_id()
-        connection.goals[0]["waitingReason"] = "unrecognized engine detail"
-        _wait_for_update(widget, panel.new_session)
-        assert panel.current_session_id() != old_session
-        assert "目标暂时无法推进，请查看详情。" in _texts(widget)
-        reason_label = next(label for label in widget.findChildren(QLabel)
-                            if label.text() == "目标暂时无法推进，请查看详情。")
-        assert reason_label.toolTip() == "第 3 节需要人工确认"
-        panel._set_busy(True)
-        connection.goals.clear()
-        _wait_for_update(widget, lambda: panel._set_busy(False))
-        assert widget.isHidden()
-        assert panel.activity_dock.isHidden()
-        assert [method for method, _ in connection.calls] == ["goal.list"] * 4
-
-        # 收口那一拍必须再刷一次：终态时 `_busy` 还是 True，任何"忙时不刷"的判据都会
-        # 跳过目标条；不在 `_set_busy(False)` 补一次，预算/进度就停在终态前的旧数字
-        # （实测：库里 usage=2，条上仍是 0）。
-        # 这里把库里的花费换掉，再走一次收口，界面必须读到新值。
-        connection.goals[:] = [{
-            "goalId": GOAL, "objective": OBJECTIVE, "status": "active",
-            "storedRevision": 4,
-            "acceptance": {"criteria": []}, "evidence": [],
-            "budgetSpent": {"workRequests": 2, "continuations": 1, "activeMs": 1000},
-            "budget": {"maxWorkRequests": 100, "maxContinuations": 20,
-                       "maxActiveMs": 60000},
-        }]
-        before = len(connection.calls)
-        panel._set_busy(True)
-        _wait_for_update(widget, lambda: panel._set_busy(False))
-        assert len(connection.calls) > before, "收口之后目标条没有重新读取引擎"
-        assert any("请求 2/100" in line for line in _texts(widget)), _texts(widget)
-    finally:
-        panel.close()
-
-
 def test_without_an_active_turn_the_row_still_says_idle(app):
     """反证（纯视图单元测试）：真的没在跑时，那句话一个字都不改。
 

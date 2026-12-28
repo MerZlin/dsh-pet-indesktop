@@ -66,9 +66,9 @@ IGNORES = [
 
 #: 需要用例级独立进程的族。这里仍然由本脚本负责跑——只是换进程（每节点一个），
 #: 所以"非零即门红"继续由本脚本兜住。
-ISOLATED_FAMILIES: tuple[tuple[str, ...], ...] = (
-    ("tests/test_assistant_k6b1_crash.py",),
-)
+# 当前为空：原旧助手面板崩溃族已随旧 `panel.py` 于 2026-12-28 一并退役。
+# 用例级隔离机制本身保留，由 test_ci_workflows.py 用合成族测试隔离粒度与核账逻辑。
+ISOLATED_FAMILIES: tuple[tuple[str, ...], ...] = ()
 SHARDS = 4
 SHARD_TIMEOUT_S = 30 * 60
 TEST_FAULTHANDLER_TIMEOUT_S = 120

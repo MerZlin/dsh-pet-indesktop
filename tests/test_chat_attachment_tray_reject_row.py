@@ -113,53 +113,6 @@ def test_a_batch_is_measured_the_moment_it_lands_not_one_event_loop_later(tmp_pa
         _settle()
 
 
-# ------------------------------------------------- 2. 混合批的行高与全通过批一致
-def test_a_batch_with_a_rejected_item_keeps_the_row_height_of_a_clean_batch(tmp_path):
-    """H0-W60 的三组实测：一次加 10 / 3 再加 7 / **3 再加 8（1 项被拒）**。
-
-    前两组 58，第三组 2。这里不写死像素（字体与 QSS 会变），只钉**三者一致**：
-    被拒项不许改变"这一行有多高"。宿主用真的助手面板——它的 `notice` 处理会当场
-    显示提示行（正是触发第二次重排的那条路）。
-    """
-    from tests.test_assistant_panel import _panel, _pump_deferred
-
-    rows = {}
-    for label, batch in (
-        ("one-shot-10", None),      # 一次加 10
-        ("3-then-7", 7),            # 3 再加 7（全通过）
-        ("3-then-8-1-rejected", 8),  # 3 再加 8（1 项被超限拒收）
-    ):
-        panel, _service, _cfg = _panel(tmp_path / label)
-        try:
-            panel.resize(720, 520)
-            panel.show()
-            _settle()
-            tray = panel.attachments
-            if batch is None:
-                tray.add_attachments(_files(tmp_path / label, CAP))
-            else:
-                tray.add_attachments(_files(tmp_path / label, 3))
-                _settle()
-                tray.add_attachments(_files(tmp_path / label, batch, start=3))
-            _settle()
-            rows[label] = (_row_heights(tray),
-                           len(tray.attachment_paths),
-                           [chip.isVisible() for chip in _chips(tray)])
-        finally:
-            panel.deleteLater()
-            _pump_deferred()
-
-    clean = rows["3-then-7"]
-    mixed = rows["3-then-8-1-rejected"]
-    assert clean[0] == rows["one-shot-10"][0], (
-        f"全通过的两组行高已经不一致：{clean[0]} vs {rows['one-shot-10'][0]}")
-    assert mixed[1] == CAP, f"这批应有 {CAP} 份附件落地，实际 {mixed[1]}"
-    assert mixed[0] == clean[0], (
-        f"含被拒项那一批的行高 {mixed[0]} 与全通过批 {clean[0]} 不一致"
-        f"（滚动区固定高 / 芯片行高）")
-    assert all(mixed[2]), f"有芯片在屏上不可见：{mixed[2]}"
-
-
 # ------------------------------------------------- 3. 说明行不向宿主多要宽度
 def test_the_rejection_line_demands_no_width_of_its_own(tmp_path):
     """说明行的**全文**比窄宿主宽得多（500+ px），但它一个像素都不许向宿主多要。
