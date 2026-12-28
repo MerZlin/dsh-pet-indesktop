@@ -1,0 +1,1235 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>petcore 现行架构与上手总图 (0.5.0 · 2026-11-23)</title>
+<style>
+  :root {
+    --bg: #f5f4ef;
+    --bg-soft: #ebe9e1;
+    --panel: #ffffff;
+    --panel-2: #faf9f5;
+    --ink: #18222f;
+    --ink-2: #334150;
+    --muted: #5d6c7d;
+    --line: #dcd9d0;
+    --line-strong: #c2beb2;
+    --accent: #0f766e;
+    --accent-soft: #e4f4f1;
+    --accent-border: #99d5cc;
+    --blue: #1d4ed8;
+    --blue-soft: #e8effd;
+    --amber: #b45309;
+    --amber-soft: #fdf0df;
+    --red: #b91c1c;
+    --red-soft: #fceaea;
+    --green: #15803d;
+    --green-soft: #e6f6ec;
+    --violet: #6d28d9;
+    --violet-soft: #f0eafc;
+    --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 8px 22px rgba(16, 24, 40, .05);
+    --radius: 12px;
+    --mono: "Cascadia Code", "JetBrains Mono", Consolas, "Liberation Mono", monospace;
+    --sans: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  }
+  html[data-theme="dark"] {
+    --bg: #0e131a;
+    --bg-soft: #151c26;
+    --panel: #17202b;
+    --panel-2: #1c2633;
+    --ink: #e8eef5;
+    --ink-2: #c6d2df;
+    --muted: #93a3b5;
+    --line: #273241;
+    --line-strong: #38475a;
+    --accent: #38c9ba;
+    --accent-soft: #11312e;
+    --accent-border: #1e5953;
+    --blue: #8cb4ff;
+    --blue-soft: #152440;
+    --amber: #f3b169;
+    --amber-soft: #33220d;
+    --red: #f39999;
+    --red-soft: #3b1818;
+    --green: #7ad59b;
+    --green-soft: #12311f;
+    --violet: #c4b5fd;
+    --violet-soft: #261b41;
+    --shadow: 0 1px 2px rgba(0,0,0,.3), 0 10px 28px rgba(0,0,0,.3);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 14.5px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  code, .mono {
+    font-family: var(--mono);
+    font-size: .86em;
+    background: var(--bg-soft);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 1px 5px;
+    word-break: break-word;
+  }
+  button { font: inherit; cursor: pointer; }
+  .wrap { max-width: 1260px; margin: 0 auto; padding: 0 20px; }
+
+  /* Top sticky header */
+  .topbar {
+    position: sticky; top: 0; z-index: 80;
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line);
+  }
+  .topbar-inner {
+    max-width: 1260px; margin: 0 auto; padding: 10px 20px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  }
+  .brand { font-weight: 700; font-size: 15.5px; white-space: nowrap; letter-spacing: -.02em; }
+  .brand span { color: var(--accent); }
+  .nav-tabs { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; }
+  .nav-tab {
+    border: 1px solid transparent; background: transparent; color: var(--muted);
+    padding: 6px 11px; border-radius: 8px; font-size: 13px; font-weight: 600;
+    transition: background .15s, color .15s;
+  }
+  .nav-tab:hover { background: var(--bg-soft); color: var(--ink); }
+  .nav-tab.active {
+    background: var(--accent-soft); color: var(--accent);
+    border-color: var(--accent-border);
+  }
+  .top-actions { display: flex; align-items: center; gap: 8px; }
+  .search-box {
+    width: 220px; padding: 6px 10px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+    font-size: 13px; outline: none;
+  }
+  .search-box:focus { border-color: var(--accent); }
+  .theme-btn {
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+    border-radius: 8px; padding: 6px 10px; font-size: 12.5px; white-space: nowrap;
+  }
+
+  /* Hero & KPI */
+  .hero { padding: 20px 0 14px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+  .eyebrow { font-size: 12px; font-weight: 600; color: var(--accent); letter-spacing: .04em; text-transform: uppercase; }
+  .hero h1 { margin: 4px 0 6px; font-size: 24px; line-height: 1.25; }
+  .hero p { margin: 0 0 14px; color: var(--ink-2); max-width: 900px; font-size: 14px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }
+  .kpi {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 12px; box-shadow: var(--shadow);
+  }
+  .kpi b { display: block; font-size: 17px; color: var(--ink); font-family: var(--mono); }
+  .kpi span { font-size: 12px; color: var(--muted); }
+
+  /* Panels & views */
+  main { padding: 18px 0 48px; }
+  .view { display: none; }
+  .view.active { display: block; }
+  .sec-title { margin: 0 0 4px; font-size: 19px; }
+  .sec-sub { margin: 0 0 14px; color: var(--muted); font-size: 13.5px; }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 15px 16px; box-shadow: var(--shadow);
+  }
+  .pill-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; align-items: center; }
+  .chip {
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink-2);
+    border-radius: 999px; padding: 5px 12px; font-size: 12.5px; font-weight: 500;
+  }
+  .chip:hover { border-color: var(--line-strong); background: var(--bg-soft); }
+  .chip.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); font-weight: 600; }
+
+  .badge {
+    display: inline-block; padding: 1px 7px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; border: 1px solid transparent; vertical-align: middle;
+  }
+  .b-teal { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+  .b-blue { background: var(--blue-soft); color: var(--blue); }
+  .b-amber { background: var(--amber-soft); color: var(--amber); }
+  .b-red { background: var(--red-soft); color: var(--red); }
+  .b-green { background: var(--green-soft); color: var(--green); }
+  .b-violet { background: var(--violet-soft); color: var(--violet); }
+  .b-gray { background: var(--bg-soft); color: var(--muted); border-color: var(--line); }
+
+  /* View 1: Layers */
+  .layers-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; align-items: start; }
+  .layer-box {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 12px 14px; margin-bottom: 10px; box-shadow: var(--shadow);
+  }
+  .layer-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 9px; gap: 8px; }
+  .layer-head h3 { margin: 0; font-size: 14.5px; }
+  .layer-rule { font-size: 12px; color: var(--muted); }
+  .mod-pills { display: flex; flex-wrap: wrap; gap: 7px; }
+  .mod-pill {
+    border: 1px solid var(--line); background: var(--panel-2); color: var(--ink);
+    border-radius: 9px; padding: 7px 10px; text-align: left; min-width: 148px; flex: 1 1 165px;
+    transition: transform .1s, border-color .15s, opacity .15s;
+  }
+  .mod-pill:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .mod-pill.selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); }
+  .mod-pill.dimmed { opacity: .28; }
+  .mod-pill.hl { border-color: var(--amber); background: var(--amber-soft); }
+  .mod-pill .m-name { font-family: var(--mono); font-weight: 700; font-size: 12.8px; display: block; }
+  .mod-pill .m-meta { font-size: 11.5px; color: var(--muted); display: flex; justify-content: space-between; margin-top: 2px; gap: 6px; }
+  .inspector { position: sticky; top: 72px; }
+  .inspector h3 { margin: 0 0 6px; font-size: 17px; }
+  .inspector .kv { margin: 8px 0; font-size: 13px; }
+  .inspector ul { margin: 6px 0 8px 18px; padding: 0; font-size: 13px; }
+  .inspector li { margin: 4px 0; }
+  .territory-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 16px; }
+
+  /* View 2: Chains */
+  .chain-layout { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
+  .step-list { display: flex; flex-direction: column; gap: 6px; }
+  .step-btn {
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+    border-radius: 10px; padding: 9px 11px; text-align: left; display: flex; gap: 9px; align-items: flex-start;
+  }
+  .step-btn:hover { border-color: var(--accent); }
+  .step-btn.active { border-color: var(--accent); background: var(--accent-soft); }
+  .step-num {
+    width: 22px; height: 22px; border-radius: 50%; background: var(--bg-soft); color: var(--ink-2);
+    font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .step-btn.active .step-num { background: var(--accent); color: #fff; }
+  .step-controls { display: flex; gap: 8px; margin-bottom: 12px; }
+  .btn-sm {
+    border: 1px solid var(--line); background: var(--panel-2); color: var(--ink);
+    border-radius: 7px; padding: 5px 10px; font-size: 12.5px;
+  }
+  .btn-sm:hover { border-color: var(--accent); color: var(--accent); }
+
+  /* Tables & Grids */
+  .cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 11px; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: var(--panel-2); font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  tr:hover td { background: color-mix(in srgb, var(--bg-soft) 50%, transparent); }
+
+  /* Tree */
+  details.tree-node { margin: 5px 0 5px 14px; }
+  details.tree-node summary { cursor: pointer; font-weight: 600; font-size: 13.5px; padding: 3px 0; }
+  .tree-leaf { margin: 4px 0 4px 22px; font-size: 13px; color: var(--ink-2); }
+
+  /* Checklist */
+  .check-item {
+    display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--panel); margin-bottom: 8px;
+  }
+  .check-item.done { background: var(--green-soft); border-color: color-mix(in srgb, var(--green) 35%, var(--line)); }
+  .check-item input[type="checkbox"] { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+  .progress-track { height: 8px; background: var(--bg-soft); border-radius: 999px; overflow: hidden; margin: 8px 0 12px; border: 1px solid var(--line); }
+  .progress-fill { height: 100%; background: var(--accent); width: 0%; transition: width .2s; }
+
+  .callout {
+    border: 1px solid var(--line); border-left: 4px solid var(--accent);
+    background: var(--panel-2); border-radius: 8px; padding: 10px 12px; font-size: 13px; margin: 10px 0;
+  }
+  .callout.warn { border-left-color: var(--amber); background: var(--amber-soft); }
+  .empty-hint { padding: 24px; text-align: center; color: var(--muted); }
+
+  @media (max-width: 920px) {
+    .layers-grid, .chain-layout { grid-template-columns: 1fr; }
+    .inspector { position: static; }
+    .search-box { width: 160px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">petcore <span>架构总图 0.5.0</span></div>
+    <div class="nav-tabs" role="tablist">
+      <button class="nav-tab active" data-view="layers">1. 五层架构</button>
+      <button class="nav-tab" data-view="chains">2. 五条黄金链路</button>
+      <button class="nav-tab" data-view="contracts">3. 端口与贡献 (22/27)</button>
+      <button class="nav-tab" data-view="mods">4. 20 个扩展生态</button>
+      <button class="nav-tab" data-view="data">5. 数据树与三端能力</button>
+      <button class="nav-tab" data-view="guide">6. 定位地图 &amp; AI审查单</button>
+    </div>
+    <div class="top-actions">
+      <input id="globalSearch" class="search-box" type="search" placeholder="搜索模块 / 端口 / 场景…" aria-label="全局搜索">
+      <button id="themeBtn" class="theme-btn" type="button">深色</button>
+    </div>
+  </div>
+</div>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">dsh-pet-indesktop · feat/petcore-vpet-architecture · 2026-11-23 源码实测基线</div>
+    <h1>从零看懂 <code>petcore</code>：Core + Mod 桌面宠物架构控制台</h1>
+    <p>
+      离线单文件交互导览（伴侣文本手册：<code>docs/PETCORE-ARCHITECTURE-MAP.md</code>）。用 5 层依赖边界、5 条端到端运行链路、27 个端口契约、20 个内置/示例扩展、290 个配置键真源与 12 条 AI 审查红线，帮你全面掌控当前近 9 万行重构核心。
+    </p>
+    <div class="kpis">
+      <div class="kpi"><b>287 py / 89,619 行</b><span>petcore 新核心 (22子包+根模块)</span></div>
+      <div class="kpi"><b>独立解码器</b><span>AST 禁止导入旧版 pet</span></div>
+      <div class="kpi"><b>22 / 27 HostPorts</b><span>已注入 22 端口 · 5 个恒为 None</span></div>
+      <div class="kpi"><b>20 个扩展</b><span>7 内置 + 1 demo + 12 示例 (23,244行)</span></div>
+      <div class="kpi"><b>290 个配置键</b><span>185 全局 + 105 每宠 (MAX_PETS=99)</span></div>
+      <div class="kpi"><b>235 个测试文件</b><span>含 9 项 AST 边界与 25 项菜单守卫</span></div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <!-- VIEW 1: 5 LAYERS -->
+  <section id="view-layers" class="view active">
+    <h2 class="sec-title">五层架构与依赖红线（点击任意子包查看入口与守卫）</h2>
+    <p class="sec-sub">依赖严格自顶向下；下方高亮按钮可一键透视 <code>tests/test_petcore_architecture.py</code> 守住的边界。</p>
+
+    <div class="pill-bar" id="layerHighlights">
+      <button class="chip active" data-hl="all">全部模块</button>
+      <button class="chip" data-hl="qt-free">高亮：零 Qt 边界</button>
+      <button class="chip" data-hl="net">高亮：网络唯一出口</button>
+      <button class="chip" data-hl="legacy">高亮媒体与素材入口</button>
+      <button class="chip" data-hl="hotspot">高亮：四大巨型文件热区</button>
+    </div>
+
+    <div class="layers-grid">
+      <div id="layersStack"></div>
+      <aside class="card inspector" id="layerInspector"></aside>
+    </div>
+
+    <h3 style="margin:24px 0 8px;font-size:17px;">仓库五大疆域（全仓视角）</h3>
+    <div class="territory-grid" id="territoriesBox"></div>
+
+    <h3 style="margin:20px 0 8px;font-size:17px;"><code>petcore/</code> 独立媒体与兼容入口（2026-12-27）</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>文件与行号</th><th>导入目标</th><th>作用</th></tr></thead>
+        <tbody id="legacyCouplingBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- VIEW 2: 5 GOLDEN CHAINS -->
+  <section id="view-chains" class="view">
+    <h2 class="sec-title">五条端到端黄金链路追踪器</h2>
+    <p class="sec-sub">选择一条核心业务链，逐拍点击查看线程上下文、精确 <code>文件:符号</code> 与关键防坑闸门。</p>
+
+    <div class="pill-bar" id="chainTabs"></div>
+    <div class="chain-layout">
+      <div>
+        <div class="step-controls">
+          <button class="btn-sm" id="prevStepBtn" type="button">← 上一步</button>
+          <button class="btn-sm" id="nextStepBtn" type="button">下一步 →</button>
+        </div>
+        <div class="step-list" id="chainSteps"></div>
+      </div>
+      <div class="card" id="chainDetail"></div>
+    </div>
+  </section>
+
+  <!-- VIEW 3: CONTRACTS -->
+  <section id="view-contracts" class="view">
+    <h2 class="sec-title"><code>HostPorts</code>（27 声明 / 22 实装 / 5 恒为 None）与 <code>Contribution</code></h2>
+    <p class="sec-sub">所有扩展不得绕过端口直连 Core 内部实现；调用可选端口前必须判空。</p>
+
+    <div class="pill-bar" id="portFilters">
+      <button class="chip active" data-pf="all">全部 (27)</button>
+      <button class="chip" data-pf="injected">已注入 (22)</button>
+      <button class="chip" data-pf="none">恒为 None (5)</button>
+      <button class="chip" data-pf="ui">展示与交互</button>
+      <button class="chip" data-pf="ai">AI / 通信 / 语音</button>
+      <button class="chip" data-pf="sys">数据 / 调度 / 系统</button>
+    </div>
+
+    <div class="cards-grid" id="portsGrid"></div>
+
+    <h3 style="margin:24px 0 8px;font-size:17px;"><code>Contribution</code> 11 种声明 vs 3 种运行期真实消费点</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>kind</th><th>运行期状态</th><th>消费与落点位置</th><th>说明</th></tr></thead>
+        <tbody id="contribBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- VIEW 4: 20 EXTENSIONS -->
+  <section id="view-mods" class="view">
+    <h2 class="sec-title">20 个扩展全图（7 Core 内置 + 1 接缝示例 + 12 示例 Mod）</h2>
+    <p class="sec-sub">注意区分：<code>petcore/builtin/features/</code> 无条件信任并内嵌到 Core 设置页；<code>examples/petcore-mods/</code> 须安装并授权才加载。</p>
+
+    <div class="pill-bar" id="modFilters">
+      <button class="chip active" data-mf="all">全部 (20)</button>
+      <button class="chip" data-mf="builtin">Core 内置 (7)</button>
+      <button class="chip" data-mf="demo">接缝示例 (1)</button>
+      <button class="chip" data-mf="example">示例 Mod (12)</button>
+      <button class="chip" data-mf="chat_view">含 chat_view (2)</button>
+    </div>
+
+    <div class="cards-grid" id="modsGrid"></div>
+
+    <div class="callout" style="margin-top:18px;">
+      <b>分工决策判据：新功能放 Core 还是做 Mod？</b>
+      需改主窗口/透明穿透/托盘/原生系统句柄，或为其它模块提供共享底座（HTTP/钥匙串/TTS/聊天骨架/截图遮罩/市场）→ <b>进 Core</b>；
+      默认基础陪伴功能且不能卸载 → <b>进 Core 内置特性（带 <code>host_page</code>）</b>；
+      业务玩法或外部联动（音乐/天气/待办/AI编排/Agent/QQ/OCR）→ <b>做可安装 Feature Mod</b>；
+      纯动画+素材 → <b>做 Content Mod (<code>character.&lt;id&gt;</code>)</b>。
+    </div>
+  </section>
+
+  <!-- VIEW 5: DATA & PLATFORMS -->
+  <section id="view-data" class="view">
+    <h2 class="sec-title">数据存储真源、七域迁移与三端平台能力矩阵</h2>
+    <p class="sec-sub">配置、密钥、扩展私有数据与缓存各有唯一落点；旧版 <code>pet/</code> 与新版 <code>petcore/</code> 数据目录彻底隔离。</p>
+
+    <div class="layers-grid">
+      <div class="card">
+        <h3 style="margin-top:0;"><code>&lt;data_root&gt;</code> 目录与真源树（点击展开）</h3>
+        <div id="dataTree"></div>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">密钥、配置作用域与七域迁移</h3>
+        <p style="font-size:13px;"><b>1. 配置文件作用域（290 键）：</b>全局 185 键只在 <code>config.json</code>；每宠 105 键在 <code>config.json</code>（主宠 slot 0）和 <code>config-pet-N.json</code>（子宠 1..98）。设置窗通过 <code>ScopedConfig</code> 统一读写。</p>
+        <p style="font-size:13px;"><b>2. 密钥只进系统钥匙串（<code>KeyringCredentials</code>）：</b></p>
+        <ul style="font-size:13px;margin:4px 0 10px 18px;">
+          <li><code>core.api</code>：各 AI 服务 API Key</li>
+          <li><code>core.web_search</code>：联网检索凭据</li>
+          <li><code>speech.&lt;provider&gt;</code>：豆包 / MiMo 等 TTS Key</li>
+          <li><code>community.bilibili</code>：B 站 SESSDATA</li>
+          <li><code>im.qq</code>：<code>webhook_token</code> / <code>access_token</code></li>
+        </ul>
+        <p style="font-size:13px;"><b>3. 七域迁移（<code>petcore/migration/</code>）：</b><br>
+          <code>config</code> → <code>slots</code> → <code>active_pets</code> → <code>sessions</code> → <code>todos</code> → <code>api</code> → <code>credentials</code>。<br>
+          支持 <code>--dry-run</code>、完成标记幂等防重跑、<code>--rollback</code> 按备份回滚。
+        </p>
+      </div>
+    </div>
+
+    <h3 style="margin:22px 0 8px;font-size:17px;">11 项跨平台桌面能力矩阵（真源：<code>petcore/platform/desktop.py</code>）</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>能力 ID</th><th>中文名</th><th>Windows</th><th>Linux (xcb / XWayland)</th><th>macOS (Cocoa)</th><th>源码与说明</th></tr></thead>
+        <tbody id="platformBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- VIEW 6: TASK ROUTER & CHECKLIST -->
+  <section id="view-guide" class="view">
+    <h2 class="sec-title">改代码定位地图（15 类高频场景） &amp; 审查 AI 的 12 条红线单</h2>
+    <p class="sec-sub">左边按“我想改什么”直达源码与聚焦命令；右边用于审查 AI 交付代码时的逐条核对。</p>
+
+    <h3 style="margin:8px 0 10px;font-size:16.5px;">高频改动定位表（支持右上角搜索框过滤）</h3>
+    <div class="table-wrap" style="margin-bottom:24px;">
+      <table>
+        <thead><tr><th>我想修改 / 排查</th><th>目标文件</th><th>关键类 / 函数</th><th>聚焦 pytest 命令</th></tr></thead>
+        <tbody id="routerBody"></tbody>
+      </table>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+      <h3 style="margin:0;font-size:16.5px;">审查 AI 改动的 12 条架构红线（点击可勾选）</h3>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span id="checkCount" class="badge b-teal">已核对 0 / 12</span>
+        <button id="resetChecksBtn" class="btn-sm" type="button">清空勾选</button>
+      </div>
+    </div>
+    <div class="progress-track"><div class="progress-fill" id="checkProgress"></div></div>
+    <div id="checklistBox"></div>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  var LAYERS = [
+    {
+      id: "L4",
+      title: "L4 · 入口、配置真源与扩展生态",
+      rule: "可依赖全部下层；Mod 只能走 contracts/HostPorts，不准直连 core 实现",
+      modules: [
+        {
+          id: "root_cli", name: "petcore/ 根模块", stats: "11 文件 / 4,429 行", tags: ["all"],
+          layer: "L4 入口与真源",
+          summary: "命令行分发入口（10 条子命令）、290 个配置键唯一真源与只读 Schema、路径解析及进程锁/日志/性能埋点。",
+          files: ["petcore/cli.py (main, _check)", "petcore/config.py (Config, ScopedConfig, DEFAULTS=290)", "petcore/settings_schema.py (SETTINGS=290)", "petcore/settings_cli.py", "petcore/settings_reset.py", "petcore/paths.py"],
+          guard: "test_petcore_cli.py / test_petcore_settings_cli.py（DEFAULTS 与 schema 键集严格对齐）",
+          chain: "chainA"
+        },
+        {
+          id: "builtin", name: "petcore/builtin/", stats: "10 文件 / 2,466 行", tags: ["all"],
+          layer: "L4 内置特性",
+          summary: "7 个 CORE_FEATURE_IDS 无条件加载且不可卸载，设置页通过 host_page 内嵌到 Core 页；外加 1 个 core.feature-demo 接缝示例。",
+          files: ["petcore/builtin/features/fun.self-talk/host/factory.py", "petcore/builtin/features/fun.click-talk/host/factory.py", "petcore/builtin/features/tool.quiet-mode/", "petcore/builtin/features/tool.quick-launch/", "petcore/builtin/features/tool.links/", "petcore/builtin/features/tool.memory-trim/", "petcore/builtin/features/tool.network-info/", "petcore/builtin/feature_demo/"],
+          guard: "test_petcore_builtin_mods.py + test_mods_use_ports_not_core_transport",
+          chain: "chainD"
+        },
+        {
+          id: "examples", name: "examples/petcore-mods/", stats: "91 文件 / 23,244 行", tags: ["all"],
+          layer: "L4 可安装 Mod 样板",
+          summary: "12 个独立业务扩展（音乐/AI对话/Agent联动/节日/语音报时/网页AI/天气/抽签/QQ/待办/文件解读/OCR），须安装并授信才运行。",
+          files: ["examples/petcore-mods/media.music/ (6,938行)", "examples/petcore-mods/ai.chat/ (5,509行)", "examples/petcore-mods/ai.agent/ (2,520行)", "examples/petcore-mods/im.qq/", "examples/petcore-mods/tool.ocr/"],
+          guard: "test_petcore_example_mods.py + test_mods_use_ports_not_core_transport",
+          chain: "chainD"
+        }
+      ]
+    },
+    {
+      id: "L3",
+      title: "L3 · CoreHost 与 Qt 图形外壳",
+      rule: "Qt 对象严禁离开 GUI 线程；不得直接 import urllib/requests；不得写死扩展菜单",
+      modules: [
+        {
+          id: "ui_shell", name: "petcore/ui/ (主壳)", stats: "41 文件 / 18,273 行", tags: ["all", "hotspot"],
+          layer: "L3 Qt 窗口与宿主",
+          summary: "CoreHost 生命周期装配、PetManager 99 宠调度与碰撞、PetWindow 渲染/控制器、灵动岛绘制与撞岛、气泡展示门、右键菜单与托盘、22/27 HostPorts 装配。",
+          files: ["petcore/ui/app.py (CoreHost, run · 2,199行)", "petcore/ui/pet_window.py (2,948行)", "petcore/ui/island.py (DynamicIsland · 2,573行)", "petcore/ui/pet_manager.py (PetManager)", "petcore/ui/ports.py (build_ports)", "petcore/ui/bubble.py", "petcore/ui/presentation_gate.py", "petcore/ui/menu_layout.py"],
+          guard: "三大巨型文件热点在 ui/ 主壳；test_no_network_stack_in_core 禁直接导网络库",
+          chain: "chainB"
+        },
+        {
+          id: "ui_settings", name: "petcore/ui/settings/", stats: "27 文件 / 13,691 行", tags: ["all", "hotspot"],
+          layer: "L3 设置系统",
+          summary: "非模态 11 页设置窗口（含实时 16ms 预览、取消回滚、全局/本宠作用域重置）、MenuEditor、Core 25 项菜单设置覆盖守卫、扩展聚合页与本地模型指南。",
+          files: ["petcore/ui/settings/dialog.py (SettingsDialog)", "petcore/ui/settings/pages_core.py (2,207行)", "petcore/ui/settings/coverage.py (25项覆盖表)", "petcore/ui/settings/page_api.py + local_model_guide.py", "petcore/ui/settings/page_extensions.py"],
+          guard: "test_petcore_settings_coverage.py + test_petcore_settings_search.py",
+          chain: "chainC"
+        },
+        {
+          id: "ui_chat", name: "petcore/ui/chat/", stats: "17 文件 / 8,648 行", tags: ["all"],
+          layer: "L3 对话窗家族",
+          summary: "桌面双栏 ChatWindow、手机窄窗 PhoneChatWindow（380/440 宽与常驻模式栏）、QuickChatBubble、Markdown/内联贴纸/回收站与 DSH 聊天视图。",
+          files: ["petcore/ui/chat/controller.py (ChatController)", "petcore/ui/chat/window.py", "petcore/ui/chat/phone_window.py", "petcore/ui/chat/quick.py", "petcore/ui/chat/inline_images.py"],
+          guard: "worker 线程 token/done/error 必须排队回 GUI 线程",
+          chain: "chainE"
+        },
+        {
+          id: "ui_screen", name: "petcore/ui/screen/", stats: "6 文件 / 1,841 行", tags: ["all"],
+          layer: "L3 截图识屏",
+          summary: "全屏选区遮罩、浮动动作条（问 AI / 翻译 / 提取文字）、结果窗与品牌图标，具体 OCR 引擎可由 tool.ocr 注册。",
+          files: ["petcore/ui/screen/controller.py (ScreenAskController)", "petcore/ui/screen/selection.py", "petcore/ui/screen/overlay.py", "petcore/ui/screen/ask_window.py"],
+          guard: "macOS 采集前必须先检查录屏权限 preflight",
+          chain: "chainE"
+        }
+      ]
+    },
+    {
+      id: "L2",
+      title: "L2 · 平台能力与媒体 / 内容适配层",
+      rule: "按文件格式兼容旧素材；8 个平台监控/前景探针保持零 Qt",
+      modules: [
+        {
+          id: "platform", name: "petcore/platform/", stats: "32 文件 / 9,382 行", tags: ["all", "qt-free"],
+          layer: "L2 跨平台与系统探针",
+          summary: "桌面 11 项能力矩阵与启动检查；Win/X11/macOS 透明输入、窗口层级、自启、全局快捷键、锁屏唤醒；外加 8 个严格零 Qt 探针（GPU/FPS/CPU/网络/前景）。",
+          files: ["petcore/platform/desktop.py (capabilities)", "petcore/platform/win.py / x11_input.py / macos.py", "petcore/platform/fullscreen.py / hotkeys.py / autostart.py / session.py", "零Qt探针: gpu.py, gpu_monitor.py, fps.py, fps_permission.py, sysmon.py, netmon.py, sampling.py, foreground.py"],
+          guard: "test_platform_probes_are_qt_free（8 探针禁止导 Qt）",
+          chain: "chainB"
+        },
+        {
+          id: "media", name: "petcore/media/", stats: "14 文件 / 2,129 行", tags: ["all", "legacy"],
+          layer: "L2 媒体解码与音频",
+          summary: "ClipLibrary（WebP 帧序列/精灵表 → WebM → GIF）、PreciseTimer 固定帧表、音效路由与内置点击音效包、自言自语配图挑选、缩略图缓存。",
+          files: ["petcore/media/clip.py (import petcore.media.codecs.frameseq_clip)", "petcore/media/backends.py (import petcore.media.codecs.webm_clip, petcore.media.codecs.gif_clip)", "petcore/media/provision.py (import petcore.media.codecs.frameseq_provision)", "petcore/media/webp_clip.py / sheet_clip.py / click_sound.py"],
+          guard: "test_petcore_does_not_import_legacy_runtime",
+          chain: "chainB"
+        },
+        {
+          id: "content", name: "petcore/content/", stats: "9 文件 / 1,114 行", tags: ["all", "legacy"],
+          layer: "L2 角色收集与打包",
+          summary: "合并只读内置角色与 mod 角色（body_box / head_box / move_strides），提供 pack-character / pack-legacy 与资源包导入校验。",
+          files: ["petcore/content/legacy.py (import petcore.media.codecs.frameseq_provision)", "petcore/content/collect.py (collect_characters)", "petcore/content/character_pack.py", "petcore/content/sprite_pack.py"],
+          guard: "test_petcore_does_not_import_legacy_runtime",
+          chain: "chainA"
+        }
+      ]
+    },
+    {
+      id: "L1",
+      title: "L1 · 领域服务与基础设施（含唯一网络出口）",
+      rule: "island / speech / chat 三包保持零 Qt；联网库只允许存在于 net / api / account",
+      modules: [
+        {
+          id: "net", name: "petcore/net/", stats: "18 文件 / 6,635 行", tags: ["all", "net"],
+          layer: "L1 唯一底层网络出口",
+          summary: "全项目 HTTP 出口：直连优先与单次代理回退、GitHub 公益镜像轮询与签名直链解析、TTS 各家底层协议、分段/流式下载、WebSearch、OneBot Webhook。",
+          files: ["petcore/net/http.py", "petcore/net/github_mirrors.py", "petcore/net/packs.py", "petcore/net/tts.py", "petcore/net/websearch.py", "petcore/net/webhook.py"],
+          guard: "test_no_network_stack_in_core（允许导 urllib/http/socket 的三包之一）",
+          chain: "chainE"
+        },
+        {
+          id: "api", name: "petcore/api/", stats: "9 文件 / 2,247 行", tags: ["all", "net"],
+          layer: "L1 模型规格与凭据",
+          summary: "api.json 服务模板管理、KeyringCredentials 系统钥匙串（绝不落盘密钥）、SSE 流式对话（select+read1 防慢首字毒化、思考参数、联网失败纯 API 兜底）。",
+          files: ["petcore/api/chat.py (stream_chat · 1,286行)", "petcore/api/credentials.py (KeyringCredentials)", "petcore/api/store.py", "petcore/api/presets.py"],
+          guard: "test_no_network_stack_in_core；ApiRequest repr 不得含密钥",
+          chain: "chainE"
+        },
+        {
+          id: "account", name: "petcore/account/", stats: "4 文件 / 523 行", tags: ["all", "net"],
+          layer: "L1 账户余额与峰谷算价",
+          summary: "账户余额 HTTP 查询、DeepSeek 北京时间高峰/空闲档位计算（pricing.py）与异步气泡投递 presenter。",
+          files: ["petcore/account/service.py", "petcore/account/pricing.py", "petcore/account/presenter.py"],
+          guard: "test_no_network_stack_in_core（允许网络库三包之一）",
+          chain: "chainE"
+        },
+        {
+          id: "mods", name: "petcore/mods/", stats: "12 文件 / 2,737 行", tags: ["all"],
+          layer: "L1 扩展加载与安装器",
+          summary: "包发现、mod.json 校验、.trusted 授信与 allow_feature_mods 闸门、FeatureManager 装配/停止、安全解包（防 zip-slip）与 URL 安装预览。",
+          files: ["petcore/mods/loader.py", "petcore/mods/feature.py (FeatureManager)", "petcore/mods/manifest.py", "petcore/mods/trust.py", "petcore/mods/install.py (open_archive)", "petcore/mods/url_install.py"],
+          guard: "test_petcore_mods_trust.py / test_petcore_remote_archive_limits.py",
+          chain: "chainD"
+        },
+        {
+          id: "interop", name: "petcore/interop/", stats: "5 文件 / 2,198 行", tags: ["all"],
+          layer: "L1 分层记忆服务",
+          summary: "AI / DSH / QQ 共用记忆卡片存储、相关性打分与上下文渲染、密钥脱敏、以及外部 DSH/feiyu 记忆只读镜像融合。",
+          files: ["petcore/interop/memory.py (MemoryStore · 1,442行)", "petcore/interop/external_memory.py (541行)"],
+          guard: "外部记忆严格只读，不可反写来源目录",
+          chain: "chainE"
+        },
+        {
+          id: "island_core", name: "petcore/island/", stats: "3 文件 / 1,203 行", tags: ["all", "qt-free"],
+          layer: "L1 灵动岛零Qt排版与扩展契约",
+          summary: "第三方段注册与 120px 超宽降级裁决、五态圆点优先级归并、呼吸位移整数化与折叠档位数学。",
+          files: ["petcore/island/layout.py (783行)", "petcore/island/segments.py (409行)"],
+          guard: "test_island_speech_chat_are_qt_free（严禁导 Qt）",
+          chain: "chainB"
+        },
+        {
+          id: "speech", name: "petcore/speech/", stats: "4 文件 / 706 行", tags: ["all", "qt-free"],
+          layer: "L1 零Qt语音调度与缓存",
+          summary: "统筹 5 家合成后端（edge / sapi / doubao / mimo / local 含 gpt_sovits）、音色预检兜底、非空缓存指纹校验与 ASR 封装。",
+          files: ["petcore/speech/service.py (SpeechService)", "petcore/speech/cache.py", "petcore/speech/asr.py"],
+          guard: "test_island_speech_chat_are_qt_free（严禁导 Qt）",
+          chain: "chainE"
+        },
+        {
+          id: "chat_core", name: "petcore/chat/", stats: "3 文件 / 523 行", tags: ["all", "qt-free"],
+          layer: "L1 零Qt会话存储",
+          summary: "按槽位和历史时间桶存储对话 JSON，支持 30 天回收站软删与恢复。",
+          files: ["petcore/chat/session_store.py", "petcore/chat/history_buckets.py"],
+          guard: "test_island_speech_chat_are_qt_free（严禁导 Qt）",
+          chain: "chainE"
+        },
+        {
+          id: "ops_services", name: "storage / migration / market / update / community", stats: "23 文件 / 6,654 行 (+模板)", tags: ["all"],
+          layer: "L1 运维与数据基础设施",
+          summary: "storage/ 负责数据根指针与目录搬迁；migration/ 负责旧版 7 域幂等迁移；market/ 市场分发；update/ Core 在线更新；community/ 致谢与 B 站缓存。",
+          files: ["petcore/storage/roots.py", "petcore/migration/__init__.py", "petcore/market/model.py & install.py", "petcore/update/service.py", "petcore/community/service.py", "petcore/menu_templates/petcore-default-v1.json"],
+          guard: "test_petcore_migration*.py / test_petcore_market*.py",
+          chain: "chainA"
+        }
+      ]
+    },
+    {
+      id: "L0",
+      title: "L0 · 纯逻辑核与公共契约（全仓最稳底座 · 零 Qt）",
+      rule: "contracts 只允许 8 个标准库；engine 只允许标准库 + contracts",
+      modules: [
+        {
+          id: "engine", name: "petcore/engine/", stats: "21 文件 / 2,545 行", tags: ["all", "qt-free"],
+          layer: "L0 纯物理与行为核",
+          summary: "动画目录/播放器/权重决策、body_box 钳制、多宠内切三圆链碰撞、胶囊体育场岛墙几何、边缘探头、键盘分段驱动、PointerArbiter。",
+          files: ["petcore/engine/geometry.py / motion.py / collision.py", "petcore/engine/island_field.py / edge.py / pointer.py", "petcore/engine/catalog.py / animation.py / behavior.py / keyboard_drive.py"],
+          guard: "test_engine_is_qt_free + test_engine_only_depends_on_stdlib_and_contracts + test_engine_public_modules_exist",
+          chain: "chainB"
+        },
+        {
+          id: "contracts", name: "petcore/contracts/", stats: "17 文件 / 1,674 行", tags: ["all", "qt-free"],
+          layer: "L0 公共端口与类型契约",
+          summary: "mod 与 core 之间的唯一公共接口层：声明 27 个 HostPorts Protocol、11 种 Contribution、FeatureDefinition、能力表与 Worker JSONL 协议。",
+          files: ["petcore/contracts/host.py (HostPorts, 27字段)", "petcore/contracts/contributions.py (11 kind)", "petcore/contracts/feature.py (FeatureDefinition)", "petcore/contracts/capabilities.py"],
+          guard: "test_contracts_are_stdlib_plus_contracts（仅限 8 个标准库根模块）",
+          chain: "chainD"
+        }
+      ]
+    }
+  ];
+
+  var TERRITORIES = [
+    { name: "petcore/", scale: "287 py / 89,619 行", data: "%APPDATA%/dsh-pet-core/", desc: "当前开发主轴：单进程多宠窗口（MAX_PETS=99）+ Core + Mod 宿主。" },
+    { name: "examples/petcore-mods/", scale: "91 py / 23,244 行", data: "feature-data/<owner>/", desc: "12 个可安装功能扩展样板：AI对话、Agent、音乐、天气、待办、QQ、OCR 等。" },
+    { name: "pet/", scale: "220 py / 129,976 行", data: "%APPDATA%/dsh-pet-standalone/", desc: "旧发布线 v4.3.4：OverlayShell/PetWindow 并行参照线，提供可迁移的旧数据，独立构建。" },
+    { name: "android/ + integrations/", scale: "69 + 9 文件", data: "独立移动/桥目录", desc: "Android 0.2.1 悬浮宠；DSH / Hermes 本地事件桥接目录，由 ai.agent 只读消费。" },
+    { name: "games/", scale: "工作区未追踪", data: "游戏各自存档", desc: "肥鱼三国杀 Godot / Noname 独立工程，与 petcore 主程序运行与存档隔离。" }
+  ];
+
+  var LEGACY_COUPLING = [
+    { loc: "petcore/content/legacy.py:230", target: "petcore.media.codecs.frameseq_provision", desc: "加载旧资产目录时复用帧序列可用性/转换逻辑" },
+    { loc: "petcore/media/provision.py:55", target: "petcore.media.codecs.frameseq_provision", desc: "启动后后台线程按预算转换 WebM → WebP 帧序列" },
+    { loc: "petcore/media/clip.py:218", target: "petcore.media.codecs.frameseq_clip.FrameSeqClip", desc: "帧序列播放后端（固定 PreciseTimer 节拍）" },
+    { loc: "petcore/media/backends.py:9", target: "petcore.media.codecs.webm_clip.WebMClip", desc: "WebM 透明视频解码回退后端" },
+    { loc: "petcore/media/backends.py:15", target: "petcore.media.codecs.gif_clip.GifClip", desc: "GIF 动图兜底播放后端" }
+  ];
+
+  var CHAINS = {
+    chainA: {
+      title: "链路 A：冷启动与首帧后 120ms 三拍异步装配",
+      summary: "解释「为什么窗口 381ms 就能先露脸点击，1 秒后全部扩展与灵动岛才补齐」：主壳建最小窗口与端口，重活切三拍延后到首帧绘制之后。",
+      steps: [
+        { title: "CLI 子命令与参数解析", layer: "L4 入口", thread: "主线程启动", loc: "petcore/cli.py:main()", flow: "识别 10 条子命令（settings/mods/market/update/migrate/pack-*/autostart/provision/--check）。GUI 或 --check 均调用 Config.load(root, persist=not args.check) 确保 --check 严格只读。", pit: "windowed 打包下 stdout/stderr 可能为 None，cli._ensure_streams() 先兜底接 devnull；--root \"\" 会被视作未指定。" },
+        { title: "环境隔离与平台启动门槛检查", layer: "L2 平台", thread: "QApplication 前", loc: "petcore/platform/desktop.py:prepare_environment() & startup_problem()", flow: "Linux 下自动设置 QT_QPA_PLATFORM=xcb 与隔离 PySide6 私有插件路径（防混载宿主 GTK/GVfs/Qt）；探测原生 Wayland 误用或缺失 libxcb-xfixes0 提前给出明确报错。", pit: "必须在创建 QApplication 实例前运行，否则插件一旦错误加载会直接原生 abort。" },
+        { title: "单实例锁与 CoreHost 基础设施装配", layer: "L3 宿主", thread: "GUI 主线程", loc: "petcore/ui/app.py:run() & CoreHost.__init__()", flow: "拿 QLockFile(petcore.lock)；仅撤销旧版搬迁待删记录，保留旧目录备份；随后装配 QtScheduler、AudioOutputRouter、MemoryService、Webhook、ApiStore/Keyring、Speech、Community、Chat/QuickChat/ScreenAsk、MenuModel。", pit: "API 服务列表播种失败不阻塞启动；api.json 绝不存密钥。" },
+        { title: "内容加载与主宠首帧上屏", layer: "L2→L3", thread: "GUI 主线程", loc: "CoreHost.load_content() → PetManager.create_primary() → attach_window_shell()", flow: "只读加载内置角色与 content 包；创建 slot 0 主宠窗口，按 body_box 恢复位置并渲染首帧 show()；attach_window_shell 仅注入 22/27 HostPorts，接着 restore() 恢复子宠并挂上托盘/快捷键。", pit: "不在这里同步 import 扩展！首帧前阻塞越短越好。" },
+        { title: "首帧后 120ms 三拍异步导入扩展", layer: "L3→L4", thread: "GUI 主线程（singleShot(0) 切片让出事件循环）", loc: "petcore/ui/app.py:feature_load_steps()", flow: "120ms 后依次分三拍执行：拍1 load_builtins()（7个内置 + demo）→ 拍2 load_user_mods()（仅加载 enabled 且位于用户/安装受信任根目录的 host-only feature）→ 拍3 publish()（注册扩展菜单、重建 MenuModel、构建灵动岛）。", pit: "0ms 定时器可能排在首帧 paint 前，必须留 120ms 缓冲；非 host-only(worker) 扩展会被诊断跳过。" },
+        { title: "后台常驻监听启动", layer: "L2→L3", thread: "GUI 定时器 + 后台线程", loc: "app.py:run() 收尾段", flow: "按配置启动 1Hz 全屏躲避监视器、2s 外部配置热检查、非 off 时启动首跑 WebM→WebP 后台供给线程（60s/1剪辑限额）、安装 SessionWatcher（Windows 锁屏/注销时冻结 ffmpeg 派生防 0xc0000142）。", pit: "关闭全屏躲避开关时连 1Hz 定时器都不创建，做到空闲零轮询。" }
+      ]
+    },
+    chainB: {
+      title: "链路 B：桌宠渲染、交互、物理与双碰撞通道",
+      summary: "解释桌宠的「手感、点得到、不穿模、不卡死」：指针仲裁 + 身体框钳制 + 逆变换顺序 + 两套独立碰撞机制。",
+      steps: [
+        { title: "指针穿透与点击/拖动/弹弓仲裁", layer: "L0→L3", thread: "GUI 主线程", loc: "petcore/engine/pointer.py:PointerArbiter & ui/pet_window.py", flow: "开启穿透后，Windows 仅做左键穿透（SendInput 转发单击、左键长按 ≥250ms 拖动、右键单击反馈、右键长按 ≥350ms 弹菜单）；拖拽中右键切换 SlingshotController 拉弓发射，松手 0.35s 内抑制右键菜单。", pit: "Windows 上严禁给整窗永久挂 WS_EX_TRANSPARENT，否则右键菜单与长按全丢。" },
+        { title: "拖动倾斜、弹簧抛掷与键盘分段驱动", layer: "L0→L3", thread: "GUI 主线程", loc: "petcore/ui/motion.py:MotionController & engine/keyboard_drive.py", flow: "拖拽按最近 ~120ms 水平拖速产生 ±7° 倾斜；甩飞进入 _tick_throw() 物理步；每次离地→接触边沿触发 Q 弹与音效；WASD 键盘移动通过 GetAsyncKeyState 轮询按 move_segments 推进并在松手播摔倒收尾。", pit: "切 thrown 前必须重锚内部 _x/_y = window.x()/y()，否则被撞瞬间瞬移。" },
+        { title: "动画节拍、探头与贴边身体框钳制", layer: "L0→L2→L3", thread: "GUI 主线程", loc: "media/clip.py(PreciseTimer) & ui/edge_probe.py & pet_window.py:_clamp_position()", flow: "帧序列固定用 PreciseTimer（防 2 倍速 48fps 被系统颗粒吞成 32fps）；待机一圈结束才掷骰；探头与贴边一律用 body_local_rect()，把身体框钳进屏幕并集而非整窗透明画布。", pit: "探头或 thrown 期间只允许 idle/转向，禁止普通随机动作或播放循环覆盖状态。" },
+        { title: "双碰撞通路：多宠圆链 vs 灵动岛同步硬墙", layer: "L0→L3", thread: "GUI 主线程", loc: "pet_manager.py:_tick_collision() & ui/island_collision.py:IslandField", flow: "多宠（≥2 只时开 16ms 表，单宠直接停表）：先身体框矩形粗筛，再跑 engine/collision.py 内切三圆链；灵动岛墙直接挂在 _clamp_position() 上同步阻挡与拍飞，无独立碰撞定时器。", pit: "漫游预探目标点调 clamp 必须传 settle=False；拖拽中的宠不参与多宠碰撞以免一路推翻别人。" },
+        { title: "绘制与逐像素透明命中严格互逆", layer: "L2→L3", thread: "GUI 主线程", loc: "pet_window.py:paintEvent() & is_transparent_at()", flow: "renderer.frame_pixmap() 只转 QPixmap 不预缩放；paintEvent 施加 _mirrored()、叠加旋转角（探头+黄金回旋+击飞+拖动倾斜）与 Q 弹形变；命中检测按「先 Q 弹逆变换、再旋转逆变换」查像素 alpha。", pit: "两个逆变换顺序如果写反或旋转角未叠加，45° 探头或朝右时会大片点不到。" }
+      ]
+    },
+    chainC: {
+      title: "链路 C：配置真源、菜单布局与设置闭环",
+      summary: "解释「290 个配置键如何做到主/子宠隔离、实时预览且取消能完整回滚、菜单永不和设置脱节」。",
+      steps: [
+        { title: "唯一真源与全局/每宠作用域路由", layer: "L4 真源", thread: "任意（写带锁）", loc: "petcore/config.py:DEFAULTS(290) & GLOBAL_CONFIG_KEYS(185) & ScopedConfig", flow: "Config 管全局 config.json（含 slot 0 主宠）；ScopedConfig 把读写按是否在 GLOBAL_CONFIG_KEYS 中路由到主配置或 config-pet-N.json（剩余 105 个每宠独立键）。", pit: "子宠播种新文件时严禁复制主宠的位置、screen_name 与朝向；每宠键误从主配置读是最常见多宠 bug。" },
+        { title: "11 页非模态设置与 16ms 实时预览", layer: "L3 设置 UI", thread: "GUI 主线程", loc: "petcore/ui/settings/dialog.py:SettingsDialog", flow: "非模态窗口不阻塞桌宠点击拖拽；控件变动立即写内存配置并在 16ms 后防抖调用 CoreHost.apply_live_settings()；只有点击「保存」或标题栏 X 才调用 config.save() 落盘；「取消」/Esc 还原打开时的 _snapshot 并重应用。", pit: "「重置本宠 / 重置全局」写盘后必须直接 done(Accepted) 跳过 _commit()，否则旧控件值会把重置覆盖回去。" },
+        { title: "菜单动作组装、扩展隔离与覆盖率守卫", layer: "L1→L3", thread: "GUI 主线程", loc: "ui/menu_actions.py & ui/menu_layout.py & ui/settings/coverage.py", flow: "Core 动作由 core_items() 注册（25 个覆盖项 + modern_settings 豁免）；默认布局来自 petcore-default-v1.json，支持别名/显隐/本地图标；属于扩展的菜单项由 Contribution(kind='menu') 动态注入，绝不写进 core_items()。", pit: "新增 Core 菜单项必须在 coverage.py 登记并在对应设置页做出真实入口，否则 test_petcore_settings_coverage.py 直接红。" },
+        { title: "统一菜单弹窗层级与行尾对勾", layer: "L3 菜单渲染", thread: "GUI 主线程", loc: "petcore/ui/menu.py:show_context_menu() & ui/menu_style.py:MenuCheckLayer", flow: "弹出期间启用 menu_session() 抑制桌宠与气泡 raise_()；菜单跟随宿主置顶状态；勾选项保留 18px 左侧图标，对勾单独画在行尾。", pit: "直接调 QMenu.exec() 而不走 show_context_menu() 会导致菜单被置顶气泡压在下面。" },
+        { title: "公开 Schema、CLI 修改与 2s 外部监听", layer: "L4→L3", thread: "CLI / GUI 定时器", loc: "petcore/settings_schema.py & settings_cli.py & app.py:start_config_watch()", flow: "petcore settings CLI 带目录锁读写并回读；主程序每 2 秒轮询外部配置变化热生效，若设置窗口正在打开则延后生效。", pit: "新增任何配置键必须同步补进 settings_schema.py，否则 CLI 测试失败。" }
+      ]
+    },
+    chainD: {
+      title: "链路 D：Core + Mod 扩展加载与跨线程通信",
+      summary: "解释「Mod 怎么被发现、为什么开发期放仓库 mods/ 不生效、后台线程怎么安全回调 UI」。",
+      steps: [
+        { title: "多目录扫描与同名覆盖顺序", layer: "L1 加载器", thread: "GUI 启动期", loc: "petcore/mods/loader.py:load_mods()", flow: "按「用户数据根 mods/ → 安装目录 {app}/mods/ → 仓库 mods/ → 额外 --mods-dir」扫描，同 ID 后者覆盖前者；提取 character content 包与 feature 包清单。", pit: "开发期把 feature mod 直接放进仓库 mods/ 会因为不在受信任用户/安装根下而被强制标成 disabled。" },
+        { title: "Manifest 校验与授信闸门", layer: "L1 校验与授信", thread: "GUI 启动期", loc: "petcore/mods/manifest.py & trust.py", flow: "校验 schema、id、api_version、路径防逃逸；content 包禁止含可执行后缀；feature 包必须同时满足「在 user_mods_dirs 内」且（「allow_feature_mods 为真」或「带 .trusted 标记」）。", pit: "卸载或从链接导入 ZIP 时必须经 mods/install.py::open_archive 防 zip-slip 与符号链接逃逸。" },
+        { title: "入口导入与 FeatureDefinition 采集", layer: "L1→L4", thread: "GUI 主线程", loc: "petcore/mods/feature.py:FeatureManager.load()", flow: "把 entrypoint 解析为包内路径并加载（支持包内相对 import），调用 create_host(FeatureContext)，拿到返回的 FeatureDefinition（contributions、runtime_factory、settings_factory、view_factories）。", pit: "不要把实际贡献写进 mod.json 期望静态生效——当前 menu/settings_page/chat_view 全在 create_host() 返回的 Python 对象里。" },
+        { title: "Runtime 启动与端口隔离访问", layer: "L4→L0 契约", thread: "GUI 主线程 + Mod 自有后台线程", loc: "runtime.start() → context.ports (HostPorts)", flow: "Mod 通过 context.ports 拿 22 个已注入端口（http/speech/api/chat/memory/presentation/scheduler/webhook…）；命令表暴露在 runtime.commands；设置页由 Core 宿主统一嵌入「扩展管理」或指定 host_page。", pit: "Mod 运行时代码不得 import petcore.net/api/account/platform/ui；commands/menu/windows/input/capabilities 5 个端口恒为 None。" },
+        { title: "跨线程唯一回流通道与按 Owner 卸载", layer: "L3 调度", thread: "任意线程 → GUI 主线程", loc: "petcore/ui/ports.py:QtScheduler & FeatureManager.stop_owner()", flow: "Mod 在后台线程执行阻塞 HTTP/TTS/OCR 后，必须调用 ports.scheduler.call_later(0, fn) 将 UI 更新排回主线程；重载扩展时 stop_owner() 取消订阅与定时器并清理 sys.modules。", pit: "同进程无沙箱隔离，Mod 死循环会卡死主线程，因此所有耗时 IO 严禁在回调内同步跑。" }
+      ]
+    },
+    chainE: {
+      title: "链路 E：AI 对话、本地模型、语音与联动",
+      summary: "解释「ChatWindow、QuickChat、ai.chat、本地 GGUF/GPT-SoVITS、TTS 语音、记忆与 QQ/Agent 是如何各司其职又串在一起的」。",
+      steps: [
+        { title: "Core UI 骨架 vs ai.chat 业务编排分工", layer: "L3 vs L4", thread: "GUI 主线程", loc: "petcore/ui/chat/ & examples/petcore-mods/ai.chat/", flow: "Core 提供双栏 ChatWindow、PhoneChatWindow（380/440 宽与常驻 mode bar）、QuickChatBubble、ScreenAsk 选区与会话存储；ai.chat 负责系统提示词（上限 20000）、人设卡、表情包白名单替换与翻译/识屏指令组装。", pit: "Core 对话窗新按钮必须同时覆盖桌面顶栏和手机版 ⋮ 菜单，且不能破坏 phone_view_bar 常驻。" },
+        { title: "分层记忆检索与只读外部镜像", layer: "L1 记忆", thread: "GUI / 后台线程", loc: "petcore/interop/memory.py & external_memory.py", flow: "AI/DSH/QQ 共用 MemoryPort 读写分层记忆卡，按相关性打分与预算裁剪拼进提示词，自动脱敏凭据；外部 DSH/feiyu 记忆通过只读镜像同步融合。", pit: "只有 Core 拥有记忆文件单写者权，扩展与外部桥不得直接写 memory JSON 文件。" },
+        { title: "流式请求、本地慢首字兼容与联网兜底", layer: "L1 API/网络", thread: "Mod 后台线程", loc: "petcore/api/chat.py:stream_chat() & net/websearch.py", flow: "用 select+read1 读 SSE 避免本地 llama.cpp/GGUF 慢首字把缓冲毒化成超时；剥离意外输出的工具调用文本；联网搜索传输层失败且未吐字时自动降级用纯 API 重发并告知模型网络不可达。", pit: "planner 预检走 pollute=False，避免污染进程级直连固定结论。" },
+        { title: "5 家语音后端与展示会话防互抢", layer: "L1→L3 语音与气泡", thread: "后台合成 → GUI 播报", loc: "petcore/speech/service.py & net/tts.py & ui/presentation_gate.py", flow: "支持 edge/sapi/doubao/mimo/local（含 gpt_sovits/OpenAI 兼容/通用 JSON）；local 强制直连；仅缓存非空音频；歌词等持续展示走 begin_scene/refresh_scene(owner)，自言自语让路时连语音一起跳过。", pit: "播放音量必须取 SpeechResult.volume；点击查余额时点击台词必须等余额气泡收起（或 9s 兜底）后再冒泡。" },
+        { title: "多端联动：Agent 桥、QQ Webhook 与本地 OCR", layer: "L4→L1 联动", thread: "守护线程 / 回环 HTTP", loc: "examples/petcore-mods/ai.agent & im.qq & tool.ocr", flow: "ai.agent 只读消费 DSH/agent-events JSONL 六态并驱动动作/气泡；im.qq 通过 Core WebhookPort（强制非空 token）接 OneBot 消息注入聊天或回复；tool.ocr 首次提取文字时懒加载随包 RapidOCR 模型（+145MB 常驻）。", pit: "im.qq token 为空时 WebhookPort 拒绝启动；记忆/气泡等跨线程结果都经 QtScheduler 回主线程。" }
+      ]
+    }
+  };
+
+  var PORTS = [
+    { name: "presentation", status: "injected", domain: "ui", impl: "_PresentationAdapter", desc: "冒泡、图片气泡、say_sequence、begin/refresh/end_scene 占用闸门、play_animation(loop)、squash Q 弹与 play_event。" },
+    { name: "pets", status: "injected", domain: "ui", impl: "PetRegistry", desc: "枚举全部在线 PetHandle（主宠+子宠），查询 body_rect/animations、移动与按槽位触发动画。" },
+    { name: "interaction", status: "injected", domain: "ui", impl: "InteractionAdapter", desc: "订阅点击 on_click、拖入文件 on_drop、帧/节拍回调 on_tick（支持自动 attach 到新生成的子宠）。" },
+    { name: "quiet", status: "injected", domain: "ui", impl: "QuietMode", desc: "全局免打扰状态读写（quiet_active / set_quiet），抑制普通定时提醒但放行点击/确认类答复。" },
+    { name: "reminders", status: "injected", domain: "ui", impl: "ReminderDelivery", desc: "统一投递带守卫的定时提醒（待办、节日等），支持点击回调与按 owner/slot 取消。" },
+    { name: "audio", status: "injected", domain: "ui", impl: "AudioAdapter", desc: "音频播放与路由控制，内部绑定 AudioOutputRouter。" },
+    { name: "storage", status: "injected", domain: "sys", impl: "StorageAdapter", desc: "给扩展分配隔离目录 <data_root>/feature-data/<owner>/（卸载扩展时保留用户数据）。" },
+    { name: "credentials", status: "injected", domain: "sys", impl: "KeyringCredentials", desc: "系统钥匙串读写删，严格禁止密钥进入 config.json 或 api.json。" },
+    { name: "resources", status: "injected", domain: "sys", impl: "ResourcesAdapter", desc: "只读获取随包资源路径（如 OCR 模型、内置音效包），不让 mod 直接 import petcore.paths。" },
+    { name: "config", status: "injected", domain: "sys", impl: "QtConfigPort", desc: "读取全局配置；set() 仅用于用户显式点击切换并立即落盘，严禁作高频状态存储。" },
+    { name: "scheduler", status: "injected", domain: "sys", impl: "QtScheduler", desc: "【跨线程铁律唯一入口】任意线程可调用 call_later/call_every，回调保证回到 GUI 主线程执行。" },
+    { name: "system", status: "injected", domain: "sys", impl: "SystemAdapter", desc: "查询屏幕信息、平台标识与键鼠空闲秒数 idle_seconds()。" },
+    { name: "worker", status: "injected", domain: "sys", impl: "WorkerNoticePort", desc: "宿主级 worker 启动与通知封装（当前第三方 feature worker 尚未开放）。" },
+    { name: "http", status: "injected", domain: "ai", impl: "CoreHttpPort", desc: "扩展唯一合法的 GET/HTTP 出口：直连优先 + 有界单次代理切换 + 脱敏错误原因。" },
+    { name: "api", status: "injected", domain: "ai", impl: "CoreApiPort", desc: "读取可用 AI 服务规格与生成含凭据的 ApiRequest（repr 不打印密钥）。" },
+    { name: "chat", status: "injected", domain: "ai", impl: "ChatController", desc: "控制主/手机版对话窗口展示、切换扩展 chat_view、流式推字与 record() 静默落库。" },
+    { name: "quick_chat", status: "injected", domain: "ai", impl: "QuickChatController", desc: "驱动桌宠旁轻量化快速对话气泡。" },
+    { name: "screen", status: "injected", domain: "ai", impl: "QtScreenPort", desc: "按配置抓屏或激活窗口截图供主动识屏分析。" },
+    { name: "screen_ask", status: "injected", domain: "ai", impl: "ScreenAskController", desc: "拉起全屏选区、注册本地 OCR 后端以及弹出截图问答/翻译结果窗。" },
+    { name: "speech", status: "injected", domain: "ai", impl: "CoreSpeechPort", desc: "调用 5 家 TTS 后端合成并经 AudioAdapter 播放（必须带 on_error 回调防静默吞音）。" },
+    { name: "memory", status: "injected", domain: "ai", impl: "MemoryService", desc: "分层记忆卡片的写入、检索、prompt 渲染、整理与外部镜像同步。" },
+    { name: "webhook", status: "injected", domain: "ai", impl: "CoreWebhookPort", desc: "Core 持有本地回环 HTTP socket，token 为空拒绝启动，仅在回环回调业务 handler。" },
+    { name: "commands", status: "none", domain: "sys", impl: "恒为 None", desc: "替代方案：在 runtime.commands 字典直接暴露命令供菜单调用。" },
+    { name: "menu", status: "none", domain: "ui", impl: "恒为 None", desc: "替代方案：在 FeatureDefinition 返回 Contribution(kind='menu')。" },
+    { name: "windows", status: "none", domain: "ui", impl: "恒为 None", desc: "替代方案：扩展在菜单回调里自建非模态 QDialog / QWidget 并自行管理关闭。" },
+    { name: "input", status: "none", domain: "ui", impl: "恒为 None", desc: "替代方案：拖放文件改用 interaction.on_drop(...)。" },
+    { name: "capabilities", status: "none", domain: "sys", impl: "恒为 None", desc: "替代方案：capabilities 当前仅作 mod.json 声明与 --check 展示，无运行期强制拦阻。" }
+  ];
+
+  var CONTRIBS = [
+    { kind: "menu", state: "live", target: "FeatureManager.menu_contributions() → MenuModel", note: "注册为 <owner>:<id>，默认归入右键「扩展」子菜单（Core 内置跳过）。" },
+    { kind: "settings_page", state: "live", target: "FeatureManager.settings_pages() → ExtensionsPage / Core host_page", note: "内置特性带 host_page 内嵌到 Core 页；其余入「扩展管理」左侧竖向导航。" },
+    { kind: "chat_view", state: "live", target: "FeatureManager.chat_views() + view_factories", note: "为对话窗追加一页 QWidget（当前 ai.chat 记忆页与 tool.ai-browser 网页 AI 使用）。" },
+    { kind: "command / hotkey / card / phrases / sound / theme / seasonal / install_hook (8种)", state: "idle", target: "无运行期消费者", note: "仅存在于 contracts/contributions.py 与 manifest 校验白名单，新增功能勿指望它们自动挂载。" }
+  ];
+
+  var MODS = [
+    { id: "fun.click-talk", group: "builtin", zh: "点击台词", ver: "1.1.0", lines: 328, contribs: ["settings_page (interaction)"], ports: ["presentation"], note: "Core 内置；配合余额气泡排队，支持点击随机台词与朗读。" },
+    { id: "fun.self-talk", group: "builtin", zh: "自言自语", ver: "1.2.0", lines: 1241, contribs: ["settings_page (interaction)"], ports: ["presentation", "scheduler"], note: "Core 内置；含每日 1000+ 台词循环播放池、自语配图与语音。" },
+    { id: "tool.quiet-mode", group: "builtin", zh: "免打扰", ver: "1.0.0", lines: 265, contribs: ["menu", "settings_page (interaction)"], ports: ["quiet (via host)"], note: "Core 内置；一键开启临时安静窗口并缓存被吞提醒。" },
+    { id: "tool.quick-launch", group: "builtin", zh: "快捷启动", ver: "1.0.0", lines: 164, contribs: ["menu", "settings_page (menu)"], ports: ["presentation"], note: "Core 内置；在右键菜单挂载用户自定义外部程序/URL 快捷入口。" },
+    { id: "tool.links", group: "builtin", zh: "链接与项目主页", ver: "1.0.0", lines: 150, contribs: ["menu", "settings_page (about)"], ports: [], note: "Core 内置；集中管理项目开源主页与作者常用链接。" },
+    { id: "tool.memory-trim", group: "builtin", zh: "回收内存", ver: "1.0.0", lines: 132, contribs: ["menu", "settings_page (about)"], ports: ["presentation"], note: "Core 内置；主动执行内存修剪并冒泡汇报回收效果。" },
+    { id: "tool.network-info", group: "builtin", zh: "本机网络信息", ver: "1.0.0", lines: 124, contribs: ["menu", "settings_page (about)"], ports: ["presentation"], note: "Core 内置；展示本机系统代理、网卡与连通状态。" },
+    { id: "core.feature-demo", group: "demo", zh: "功能接缝示例", ver: "1.0.0", lines: 62, contribs: ["menu"], ports: ["presentation"], note: "Core 接缝最小可运行参考实现，设置侧归入「基础扩展」。" },
+    { id: "media.music", group: "example", zh: "音乐", ver: "1.4.0", lines: 6938, contribs: ["menu", "settings_page"], ports: ["config", "storage", "presentation", "pets", "scheduler", "http"], note: "最大示例扩展：SMTC+窗口识别、歌词直连/单次回退、唱歌循环与朋友的酒节拍。" },
+    { id: "ai.chat", group: "example", zh: "AI 对话", ver: "1.6.0", lines: 5509, contribs: ["menu", "settings_page", "chat_view"], ports: ["api", "chat", "quick_chat", "config", "presentation", "scheduler", "screen", "screen_ask", "memory", "quiet", "storage"], note: "人设卡/角色扮演、提示词组装、记忆管理 chat_view、主动识屏与表情包回复。" },
+    { id: "ai.agent", group: "example", zh: "Agent 联动", ver: "1.1.0", lines: 2520, contribs: ["menu", "settings_page"], ports: ["scheduler", "config", "presentation", "storage", "pets", "audio", "resources"], note: "只读监控 DSH/Claude/OpenCode/Cursor 六态事件流，触发联动动作与音效。" },
+    { id: "fun.festival", group: "example", zh: "节日提醒", ver: "1.1.0", lines: 1793, contribs: ["menu", "settings_page"], ports: ["pets", "presentation", "reminders", "scheduler", "speech", "storage"], note: "中西节日、节气与自定义生日提醒播报。" },
+    { id: "voice.chime", group: "example", zh: "语音报时", ver: "1.1.1", lines: 1153, contribs: ["menu", "settings_page"], ports: ["config", "presentation", "speech", "quiet", "scheduler"], note: "整点/半点语音报时与个性化台词。" },
+    { id: "tool.ai-browser", group: "example", zh: "AI 网页", ver: "2.0.0", lines: 1139, contribs: ["menu", "settings_page", "chat_view"], ports: ["chat", "presentation", "storage", "config"], note: "在对话窗注入网页 AI 嵌入页，复用手机版常驻模式栏返回 AI。" },
+    { id: "tool.weather", group: "example", zh: "天气", ver: "1.0.0", lines: 988, contribs: ["menu", "settings_page"], ports: ["config", "presentation", "scheduler", "http"], note: "中国天气网(直连) + open-meteo 双源 15s 预算查询。" },
+    { id: "fun.divination", group: "example", zh: "抽签", ver: "1.1.0", lines: 971, contribs: ["menu", "settings_page"], ports: ["interaction", "pets", "presentation", "quiet", "reminders", "scheduler", "speech", "storage"], note: "每日一签 / 运势占卜交互。" },
+    { id: "im.qq", group: "example", zh: "QQ 互通", ver: "0.1.0", lines: 805, contribs: ["settings_page"], ports: ["webhook", "credentials", "chat", "config", "scheduler", "http", "api", "memory", "presentation"], note: "OneBot 回环 Webhook + 钥匙串凭据接入 QQ 群/私聊。" },
+    { id: "reminder.todo", group: "example", zh: "待办提醒", ver: "1.1.0", lines: 619, contribs: ["menu", "settings_page"], ports: ["pets", "presentation", "reminders", "scheduler", "speech", "storage"], note: "日程管理 + 到点气泡/可选语音提醒。" },
+    { id: "tool.file-reader", group: "example", zh: "文件解读", ver: "1.0.0", lines: 518, contribs: ["menu", "settings_page"], ports: ["interaction", "presentation", "scheduler", "api", "chat", "config"], note: "只读解析拖入的文本文件（20,000 文件/200,000 字符上限），不写盘。" },
+    { id: "tool.ocr", group: "example", zh: "本地 OCR", ver: "1.0.0", lines: 291, contribs: [], ports: ["resources", "screen_ask"], note: "无独立菜单；启动时向 screen_ask 注册 RapidOCR 引擎，首次识字懒加载。" }
+  ];
+
+  var DATA_TREE = [
+    { name: "引导指针：<默认配置目录或绿色版exe旁>/location.json", desc: "仅存放数据根与缓存根重定向路径；坏指针自动回落默认目录而不破坏原文件。", children: [] },
+    {
+      name: "<data_root>/ （默认 %APPDATA%/dsh-pet-core/）",
+      desc: "由 Config / CoreHost 管理的全部持久化状态",
+      children: [
+        { name: "config.json", desc: "185 全局键 + 主宠(slot 0) 105 每宠键 + active_pets + menu_layout" },
+        { name: "config-pet-N.json (N=1..98)", desc: "子宠独立每宠配置（禁止放全局键；不继承主宠位置/屏幕/朝向）" },
+        { name: "api.json", desc: "AI 服务规格列表（base_url / model / 协议；严禁出现 API Key）" },
+        { name: "mods-state.json", desc: "停用扩展 ID 集合" },
+        { name: "petcore.lock", desc: "QLockFile 单实例互斥锁（--instance NAME 独占目录）" },
+        { name: "mods/<id>/", desc: "用户安装或 ZIP/URL 导入的 feature / content 包（安装器随附包在 {app}/mods/ + .trusted）" },
+        { name: "feature-data/<owner>/", desc: "各扩展经 StoragePort.data_dir 获得的私有数据（卸载保留）" },
+        { name: "chat/ & memory/", desc: "会话历史/30天回收站 & 分层人格记忆卡片" },
+        { name: "community/ & logs/", desc: "致谢运行时缓存/signature.png & 轮转日志 petcore.log" },
+        { name: "cache/ (可由 cache_root 拆盘)", desc: "TTS 音频缓存、动画缩略图、市场分段下载缓存" }
+      ]
+    }
+  ];
+
+  var PLATFORMS = [
+    { id: "desktop_input", zh: "桌宠定位与逐像素穿透", win: ["ok", "支持（含仅左键穿透 SendInput）"], lin: ["warn", "xcb 支持 XFixes（原生 Wayland 不支持）"], mac: ["warn", "Cocoa NSWindow ignoresMouseEvents（整窗）"], src: "win.py / x11_input.py / macos.py" },
+    { id: "autostart", zh: "登录自启", win: ["ok", "注册表 Run 键"], lin: ["ok", "用户级 XDG .desktop"], mac: ["ok", "用户级 LaunchAgent"], src: "autostart.py (区分 sys.frozen)" },
+    { id: "screen_capture", zh: "屏幕截图与选区", win: ["ok", "支持"], lin: ["ok", "支持"], mac: ["warn", "先检查系统录屏权限 preflight"], src: "screenshot.py / macos.py" },
+    { id: "global_hotkeys", zh: "全局快捷键", win: ["ok", "RegisterHotKey"], lin: ["no", "不支持"], mac: ["no", "不支持"], src: "hotkeys.py" },
+    { id: "fullscreen_detection", zh: "全屏自动隐藏", win: ["ok", "1Hz 探测（2 拍确认）"], lin: ["no", "不支持"], mac: ["no", "不支持"], src: "fullscreen.py / fullscreen_hide.py" },
+    { id: "foreground_window", zh: "前台窗口识别", win: ["ok", "支持"], lin: ["no", "不支持"], mac: ["no", "不支持"], src: "foreground.py (零 Qt)" },
+    { id: "microphone", zh: "系统麦克风 (ASR)", win: ["ok", "支持"], lin: ["no", "不支持"], mac: ["no", "不支持"], src: "mic.py / asr_windows.py" },
+    { id: "system_speech", zh: "系统本地语音 (SAPI)", win: ["ok", "支持"], lin: ["no", "不支持"], mac: ["no", "不支持"], src: "sapi.py" },
+    { id: "system_media", zh: "系统媒体识别 (SMTC)", win: ["ok", "支持（专用线程自愈）"], lin: ["no", "不支持"], mac: ["no", "不支持"], src: "media.music 运行时" },
+    { id: "gpu", zh: "GPU 占用监控", win: ["ok", "支持 (PDH)"], lin: ["no", "不支持"], mac: ["no", "不支持"], src: "gpu.py / gpu_monitor.py (零 Qt)" },
+    { id: "game_fps", zh: "游戏帧率", win: ["warn", "随包 PresentMon（需 Performance Log Users 权限）"], lin: ["no", "不支持"], mac: ["no", "不支持"], src: "fps.py / fps_permission.py (零 Qt)" }
+  ];
+
+  var ROUTES = [
+    { task: "加一个全局或每宠配置键", files: "petcore/config.py, petcore/settings_schema.py", entry: "DEFAULTS, GLOBAL_CONFIG_KEYS, SETTINGS", test: "pytest -q tests/test_petcore_settings_cli.py" },
+    { task: "加一个 Core 右键菜单项", files: "petcore/ui/menu_actions.py, petcore/ui/settings/coverage.py, petcore/menu_templates/petcore-default-v1.json", entry: "core_items(), CORE_MENU_SETTINGS_COVERAGE", test: "pytest -q tests/test_petcore_settings_coverage.py" },
+    { task: "改右键菜单样式 / 编辑器 / 图标", files: "petcore/ui/menu.py, menu_model.py, menu_layout.py, menu_style.py, icons.py", entry: "show_context_menu(), MenuModel, resolve()", test: "pytest -q tests/test_petcore_menu*.py" },
+    { task: "改设置页 / 搜索定位 / 作用域重置", files: "petcore/ui/settings/dialog.py, pages_core.py, page_*.py, petcore/settings_reset.py", entry: "SettingsDialog, reveal_text(), apply_reset()", test: "pytest -q tests/test_petcore_settings*.py" },
+    { task: "改拖动 / 抛掷 / 探头 / Q 弹 / 旋转命中", files: "petcore/ui/pet_window.py, motion.py, edge_probe.py, effects.py, engine/pointer.py", entry: "_clamp_position(), paintEvent(), is_transparent_at()", test: "pytest -q tests/test_petcore_edge*.py tests/test_petcore_motion*.py" },
+    { task: "改多宠生成与碰撞逻辑", files: "petcore/ui/pet_manager.py, petcore/engine/collision.py, petcore/engine/spawn.py", entry: "PetManager.spawn(), _tick_collision(), collide()", test: "pytest -q tests/test_petcore_collision*.py tests/test_petcore_max_pets*.py" },
+    { task: "改灵动岛段 / 状态点 / 声纳 / 撞岛", files: "petcore/island/layout.py, segments.py, petcore/ui/island.py, island_collision.py, engine/island_field.py", entry: "DynamicIsland, IslandField, dot_state()", test: "pytest -q tests/test_petcore_island*.py" },
+    { task: "改动画后端 / 帧序列 / 角色内容包", files: "petcore/media/clip.py, library.py, webp_clip.py, petcore/content/collect.py, character_pack.py", entry: "ClipLibrary, create_frame_clip(), collect_characters()", test: "pytest -q tests/test_petcore_clip*.py tests/test_petcore_character*.py" },
+    { task: "改气泡样式或防抢占闸门", files: "petcore/ui/bubble.py, bubble_style.py, presentation_gate.py, petcore/ui/ports.py", entry: "SpeechBubble._present(), PresentationGate", test: "pytest -q tests/test_petcore_bubble*.py tests/test_petcore_presentation*.py" },
+    { task: "开发或调试一个 Feature Mod", files: "petcore/mods/loader.py, feature.py, examples/petcore-mods/<id>/host/, petcore/ui/ports.py", entry: "FeatureManager.load(), build_ports(), create_host()", test: "pytest -q tests/test_petcore_example_mods.py tests/test_petcore_builtin_mods.py" },
+    { task: "改 AI 对话 / 本地 LLM / 记忆融合", files: "petcore/api/chat.py, petcore/ui/chat/controller.py, window.py, phone_window.py, petcore/interop/memory.py", entry: "stream_chat(), ChatController, MemoryStore", test: "pytest -q tests/test_petcore_ai_mod.py tests/test_petcore_memory*.py" },
+    { task: "改语音 TTS / 本地 GPT-SoVITS", files: "petcore/speech/service.py, petcore/net/tts.py, petcore/ui/speech_channel.py, ui/settings/page_voice.py", entry: "SpeechService.synthesize(), PROVIDER_SPECS", test: "pytest -q tests/test_petcore_speech*.py" },
+    { task: "改下载镜像 / 插件市场 / 自动更新", files: "petcore/net/github_mirrors.py, packs.py, petcore/market/, petcore/update/service.py, mods/url_install.py", entry: "expand_github_urls(), UpdateService, preview_zip()", test: "pytest -q tests/test_petcore_market*.py tests/test_petcore_github*.py" },
+    { task: "改 Win/Linux/macOS 平台能力", files: "petcore/platform/desktop.py, win.py, x11_input.py, macos.py, autostart.py, fullscreen.py", entry: "capabilities(), startup_problem(), create_controller()", test: "pytest -q tests/test_petcore_posix*.py" },
+    { task: "改老版本七域数据迁移", files: "petcore/migration/__init__.py, config_data.py, sessions.py, todos.py, accounts.py", entry: "migration.run(), plan(), rollback()", test: "pytest -q tests/test_petcore_migration*.py" }
+  ];
+
+  var CHECKLIST = [
+    { id: "c1", title: "1. 零 Qt 与唯一网络出口未破防", detail: "engine / island / speech / chat / 8 探针禁止 import PySide6；urllib/http/socket 只允许在 net / api / account；PetCore 禁止导入旧版 pet。", cmd: "tests/test_petcore_architecture.py" },
+    { id: "c2", title: "2. Mod 严守 HostPorts 通道与判空", detail: "builtin 与 examples 不得 import core 的 net/api/account/platform/ui（settings_page.py 除外）；对 5 个恒 None 或可选端口均做了判空。", cmd: "tests/test_petcore_architecture.py" },
+    { id: "c3", title: "3. 密钥零落盘、零日志打印", detail: "API Key、OneBot token、SESSDATA 只进系统钥匙串 KeyringCredentials，绝不写入 config.json / api.json 或 repr/log。", cmd: "审查 api/credentials.py 调用点" },
+    { id: "c4", title: "4. Core 菜单覆盖与扩展不写死", detail: "新增 Core 菜单项已在 ui/settings/coverage.py 登记并在设置页做出入口；扩展菜单走 Contribution(kind='menu')，没写进 core_items()。", cmd: "tests/test_petcore_settings_coverage.py" },
+    { id: "c5", title: "5. 290 键作用域与 Schema 同步", detail: "新键已进 config.py::DEFAULTS、明确是否列入 GLOBAL_CONFIG_KEYS（全局 vs 每宠）、并同步进 settings_schema.py。", cmd: "tests/test_petcore_settings_cli.py" },
+    { id: "c6", title: "6. 身体框钳制与 Q弹/旋转逆变换一致", detail: "贴边/落位/探头走 body_local_rect()；paintEvent 与 is_transparent_at 同为「先 Q 弹逆变换，再旋转逆变换」。", cmd: "tests/test_petcore_edge*.py" },
+    { id: "c7", title: "7. 后台线程严禁碰 Qt 控件", detail: "HTTP / TTS / OCR 等耗时操作都在后台线程运行，回到 GUI 必须统一经 ports.scheduler.call_later(...) 并带代次防并发覆写。", cmd: "全局搜索 call_later / Worker" },
+    { id: "c8", title: "8. 展示会话闸门与非置顶不抢前台", detail: "持续气泡走 begin_scene/refresh_scene/hide(owner)；非置顶气泡走 SpeechBubble._present()；菜单统一走 show_context_menu。", cmd: "tests/test_petcore_presentation*.py" },
+    { id: "c9", title: "9. 帧节拍固定 PreciseTimer 且空闲无空转", detail: "帧序列保持 PreciseTimer；无每帧预缩放；隐藏/锁屏/单宠时已停掉或降频非必要定时器。", cmd: "tests/test_petcore_clip*.py" },
+    { id: "c10", title: "10. 代理分流与本地服务直连纪律", detail: "本地 TTS 走 direct_only=True；单次 prefer_direct 不污染全局直连钉；清单元数据与无摘要 ZIP 绝不走第三方加速代理。", cmd: "tests/test_petcore_github*.py" },
+    { id: "c11", title: "11. 手机版对话窗与多宠子宠兼容", detail: "对话窗按钮同时覆盖桌面顶栏和手机 ⋮ 菜单且保留常驻 mode bar；交互事件正确 attach 到 spawn() 出来的子宠。", cmd: "tests/test_petcore_click_listeners.py" },
+    { id: "c12", title: "12. 变更日志、索引与禁用品牌词检查", detail: "已追加 PETCORE-LOG.md 与 PETCORE-LOG-INDEX.md；新文档已入 docs/INDEX.md；零出现禁用外部品牌词。", cmd: "tests/test_petcore_docs.py + -k external_brand" }
+  ];
+
+  // Theme toggle
+  var root = document.documentElement;
+  var themeBtn = document.getElementById("themeBtn");
+  function setTheme(theme) {
+    root.setAttribute("data-theme", theme);
+    themeBtn.textContent = theme === "dark" ? "浅色" : "深色";
+    try { localStorage.setItem("petcore_map_theme", theme); } catch (e) {}
+  }
+  try {
+    var savedTheme = localStorage.getItem("petcore_map_theme");
+    if (savedTheme === "dark" || savedTheme === "light") setTheme(savedTheme);
+  } catch (e) {}
+  themeBtn.addEventListener("click", function () {
+    setTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+  });
+
+  // Tab navigation
+  var activeView = "layers";
+  var navTabs = Array.prototype.slice.call(document.querySelectorAll(".nav-tab"));
+  var views = Array.prototype.slice.call(document.querySelectorAll(".view"));
+  function switchView(id) {
+    activeView = id;
+    navTabs.forEach(function (btn) { btn.classList.toggle("active", btn.dataset.view === id); });
+    views.forEach(function (sec) { sec.classList.toggle("active", sec.id === "view-" + id); });
+  }
+  navTabs.forEach(function (btn) {
+    btn.addEventListener("click", function () { switchView(btn.dataset.view); });
+  });
+
+  // View 1: Layers & Inspector
+  var selectedModId = "ui_shell";
+  var currentHl = "all";
+  var searchQuery = "";
+
+  function findModuleById(id) {
+    for (var i = 0; i < LAYERS.length; i++) {
+      for (var j = 0; j < LAYERS[i].modules.length; j++) {
+        if (LAYERS[i].modules[j].id === id) return LAYERS[i].modules[j];
+      }
+    }
+    return LAYERS[0].modules[0];
+  }
+
+  function renderLayers() {
+    var stack = document.getElementById("layersStack");
+    var q = searchQuery.trim().toLowerCase();
+    stack.innerHTML = LAYERS.map(function (layer) {
+      var pills = layer.modules.map(function (m) {
+        var badges = "";
+        if (m.tags.indexOf("qt-free") >= 0) badges += '<span class="badge b-teal">零Qt</span> ';
+        if (m.tags.indexOf("net") >= 0) badges += '<span class="badge b-blue">网络出口</span> ';
+        if (m.tags.indexOf("legacy") >= 0) badges += '<span class="badge b-amber">素材兼容</span> ';
+        if (m.tags.indexOf("hotspot") >= 0) badges += '<span class="badge b-red">巨型热区</span> ';
+
+        var matchesSearch = !q || (m.name + " " + m.summary + " " + m.files.join(" ")).toLowerCase().indexOf(q) >= 0;
+        var matchesHl = currentHl === "all" || m.tags.indexOf(currentHl) >= 0;
+        var cls = "mod-pill";
+        if (m.id === selectedModId) cls += " selected";
+        if ((!matchesHl && currentHl !== "all") || !matchesSearch) cls += " dimmed";
+        else if (currentHl !== "all" && m.tags.indexOf(currentHl) >= 0) cls += " hl";
+
+        return '<button type="button" class="' + cls + '" data-mod="' + esc(m.id) + '">' +
+          '<span class="m-name">' + esc(m.name) + '</span>' +
+          '<span class="m-meta"><span>' + esc(m.stats) + '</span><span>' + badges + '</span></span>' +
+          '</button>';
+      }).join("");
+      return '<div class="layer-box">' +
+        '<div class="layer-head"><h3>' + esc(layer.title) + '</h3><span class="layer-rule">' + esc(layer.rule) + '</span></div>' +
+        '<div class="mod-pills">' + pills + '</div></div>';
+    }).join("");
+
+    Array.prototype.slice.call(stack.querySelectorAll(".mod-pill")).forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        selectedModId = btn.dataset.mod;
+        renderLayers();
+        renderInspector();
+      });
+    });
+  }
+
+  function renderInspector() {
+    var m = findModuleById(selectedModId);
+    var box = document.getElementById("layerInspector");
+    var chainObj = CHAINS[m.chain];
+    box.innerHTML =
+      '<div class="badge b-teal" style="margin-bottom:6px;">' + esc(m.layer) + '</div>' +
+      '<h3>' + esc(m.name) + '</h3>' +
+      '<div class="kv"><b>代码体量：</b><code>' + esc(m.stats) + '</code></div>' +
+      '<p style="font-size:13.5px;margin:8px 0;">' + esc(m.summary) + '</p>' +
+      '<div class="kv"><b>核心入口与文件：</b></div>' +
+      '<ul>' + m.files.map(function (f) { return '<li><code>' + esc(f) + '</code></li>'; }).join("") + '</ul>' +
+      '<div class="callout"><b>守卫与红线</b>' + esc(m.guard) + '</div>' +
+      '<button type="button" class="btn-sm" id="jumpChainBtn">去追踪关联链路：' + esc(chainObj.title) + ' →</button>';
+    document.getElementById("jumpChainBtn").addEventListener("click", function () {
+      activeChain = m.chain;
+      activeStep = 0;
+      renderChains();
+      switchView("chains");
+    });
+  }
+
+  document.getElementById("layerHighlights").addEventListener("click", function (e) {
+    var btn = e.target.closest(".chip");
+    if (!btn) return;
+    currentHl = btn.dataset.hl;
+    Array.prototype.slice.call(this.querySelectorAll(".chip")).forEach(function (c) {
+      c.classList.toggle("active", c === btn);
+    });
+    renderLayers();
+  });
+
+  document.getElementById("territoriesBox").innerHTML = TERRITORIES.map(function (t) {
+    return '<div class="card"><div style="display:flex;justify-content:space-between;gap:6px;align-items:center;">' +
+      '<code>' + esc(t.name) + '</code><span class="badge b-gray">' + esc(t.scale) + '</span></div>' +
+      '<p style="font-size:13px;margin:8px 0 4px;">' + esc(t.desc) + '</p>' +
+      '<div style="font-size:12px;color:var(--muted);">配置/数据：<code>' + esc(t.data) + '</code></div></div>';
+  }).join("");
+
+  document.getElementById("legacyCouplingBody").innerHTML = LEGACY_COUPLING.map(function (r) {
+    return '<tr><td><code>' + esc(r.loc) + '</code></td><td><code>' + esc(r.target) + '</code></td><td>' + esc(r.desc) + '</td></tr>';
+  }).join("");
+
+  // View 2: Chains
+  var activeChain = "chainA";
+  var activeStep = 0;
+
+  function renderChains() {
+    var tabsEl = document.getElementById("chainTabs");
+    var keys = Object.keys(CHAINS);
+    tabsEl.innerHTML = keys.map(function (k) {
+      return '<button type="button" class="chip ' + (k === activeChain ? "active" : "") + '" data-chain="' + k + '">' + esc(CHAINS[k].title) + '</button>';
+    }).join("");
+    Array.prototype.slice.call(tabsEl.querySelectorAll(".chip")).forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        activeChain = btn.dataset.chain;
+        activeStep = 0;
+        renderChains();
+      });
+    });
+
+    var ch = CHAINS[activeChain];
+    if (activeStep >= ch.steps.length) activeStep = 0;
+    var stepsEl = document.getElementById("chainSteps");
+    stepsEl.innerHTML = ch.steps.map(function (st, idx) {
+      return '<button type="button" class="step-btn ' + (idx === activeStep ? "active" : "") + '" data-step="' + idx + '">' +
+        '<span class="step-num">' + (idx + 1) + '</span>' +
+        '<span><strong style="display:block;font-size:13.2px;">' + esc(st.title) + '</strong>' +
+        '<span style="font-size:11.5px;color:var(--muted);">' + esc(st.layer) + ' · ' + esc(st.thread) + '</span></span>' +
+        '</button>';
+    }).join("");
+    Array.prototype.slice.call(stepsEl.querySelectorAll(".step-btn")).forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        activeStep = Number(btn.dataset.step);
+        renderChains();
+      });
+    });
+
+    var cur = ch.steps[activeStep];
+    document.getElementById("chainDetail").innerHTML =
+      '<div class="badge b-blue" style="margin-bottom:6px;">' + esc(ch.title) + ' · 第 ' + (activeStep + 1) + ' / ' + ch.steps.length + ' 拍</div>' +
+      '<p style="font-size:13px;color:var(--muted);margin:0 0 12px;">' + esc(ch.summary) + '</p>' +
+      '<h3 style="margin:0 0 8px;">' + esc(cur.title) + '</h3>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">' +
+        '<span class="badge b-teal">' + esc(cur.layer) + '</span>' +
+        '<span class="badge b-violet">' + esc(cur.thread) + '</span>' +
+      '</div>' +
+      '<p style="font-size:13.5px;"><b>源码路标：</b><code>' + esc(cur.loc) + '</code></p>' +
+      '<p style="font-size:13.8px;"><b>数据与控制流：</b>' + esc(cur.flow) + '</p>' +
+      '<div class="callout warn"><b>高频坑 / 架构防线</b>' + esc(cur.pit) + '</div>';
+  }
+
+  document.getElementById("prevStepBtn").addEventListener("click", function () {
+    var total = CHAINS[activeChain].steps.length;
+    activeStep = (activeStep - 1 + total) % total;
+    renderChains();
+  });
+  document.getElementById("nextStepBtn").addEventListener("click", function () {
+    var total = CHAINS[activeChain].steps.length;
+    activeStep = (activeStep + 1) % total;
+    renderChains();
+  });
+
+  // View 3: Ports & Contributions
+  var portFilter = "all";
+  function renderPorts() {
+    var q = searchQuery.trim().toLowerCase();
+    var list = PORTS.filter(function (p) {
+      if (portFilter === "injected" && p.status !== "injected") return false;
+      if (portFilter === "none" && p.status !== "none") return false;
+      if ((portFilter === "ui" || portFilter === "ai" || portFilter === "sys") && p.domain !== portFilter) return false;
+      if (q && (p.name + " " + p.impl + " " + p.desc).toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    });
+    var grid = document.getElementById("portsGrid");
+    if (!list.length) {
+      grid.innerHTML = '<div class="empty-hint">当前筛选无匹配端口。</div>';
+      return;
+    }
+    grid.innerHTML = list.map(function (p) {
+      var stBadge = p.status === "injected"
+        ? '<span class="badge b-green">已注入</span>'
+        : '<span class="badge b-red">恒为 None</span>';
+      return '<div class="card">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+        '<code>HostPorts.' + esc(p.name) + '</code>' + stBadge + '</div>' +
+        '<div style="font-size:12px;color:var(--muted);margin:6px 0 4px;">实现：<code>' + esc(p.impl) + '</code></div>' +
+        '<p style="font-size:13px;margin:0;">' + esc(p.desc) + '</p></div>';
+    }).join("");
+  }
+
+  document.getElementById("portFilters").addEventListener("click", function (e) {
+    var btn = e.target.closest(".chip");
+    if (!btn) return;
+    portFilter = btn.dataset.pf;
+    Array.prototype.slice.call(this.querySelectorAll(".chip")).forEach(function (c) { c.classList.toggle("active", c === btn); });
+    renderPorts();
+  });
+
+  document.getElementById("contribBody").innerHTML = CONTRIBS.map(function (c) {
+    var b = c.state === "live" ? '<span class="badge b-green">运行期生效</span>' : '<span class="badge b-gray">未接消费方</span>';
+    return '<tr><td><code>' + esc(c.kind) + '</code></td><td>' + b + '</td><td><code>' + esc(c.target) + '</code></td><td>' + esc(c.note) + '</td></tr>';
+  }).join("");
+
+  // View 4: 20 Mods
+  var modFilter = "all";
+  function renderMods() {
+    var q = searchQuery.trim().toLowerCase();
+    var list = MODS.filter(function (m) {
+      if (modFilter === "builtin" && m.group !== "builtin") return false;
+      if (modFilter === "demo" && m.group !== "demo") return false;
+      if (modFilter === "example" && m.group !== "example") return false;
+      if (modFilter === "chat_view" && m.contribs.indexOf("chat_view") < 0) return false;
+      if (q && (m.id + " " + m.zh + " " + m.note + " " + m.ports.join(" ")).toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    });
+    var grid = document.getElementById("modsGrid");
+    if (!list.length) {
+      grid.innerHTML = '<div class="empty-hint">当前筛选无匹配扩展。</div>';
+      return;
+    }
+    grid.innerHTML = list.map(function (m) {
+      var gb = m.group === "builtin" ? '<span class="badge b-teal">Core 内置</span>'
+        : (m.group === "demo" ? '<span class="badge b-blue">接缝示例</span>' : '<span class="badge b-amber">示例 Mod</span>');
+      var portsHtml = m.ports.length ? m.ports.map(function (p) { return '<code>' + esc(p) + '</code>'; }).join(" ") : '<span class="muted">无端口调用</span>';
+      return '<div class="card">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
+        '<div><strong>' + esc(m.zh) + '</strong> <code style="font-size:11.5px;">' + esc(m.id) + '</code></div>' + gb + '</div>' +
+        '<div style="font-size:12px;color:var(--muted);margin:5px 0;">v' + esc(m.ver) + ' · ' + esc(m.lines) + ' 行 Python · 贡献：' + (m.contribs.length ? esc(m.contribs.join(", ")) : "无") + '</div>' +
+        '<p style="font-size:13px;margin:4px 0 8px;">' + esc(m.note) + '</p>' +
+        '<div style="font-size:12px;">端口：' + portsHtml + '</div></div>';
+    }).join("");
+  }
+
+  document.getElementById("modFilters").addEventListener("click", function (e) {
+    var btn = e.target.closest(".chip");
+    if (!btn) return;
+    modFilter = btn.dataset.mf;
+    Array.prototype.slice.call(this.querySelectorAll(".chip")).forEach(function (c) { c.classList.toggle("active", c === btn); });
+    renderMods();
+  });
+
+  // View 5: Data Tree & Platforms
+  function renderTree(nodes) {
+    return nodes.map(function (n) {
+      if (!n.children || !n.children.length) {
+        return '<div class="tree-leaf"><code>' + esc(n.name) + '</code> — ' + esc(n.desc) + '</div>';
+      }
+      return '<details class="tree-node" open><summary><code>' + esc(n.name) + '</code> <span class="muted" style="font-weight:400;">' + esc(n.desc) + '</span></summary>' +
+        renderTree(n.children) + '</details>';
+    }).join("");
+  }
+  document.getElementById("dataTree").innerHTML = renderTree(DATA_TREE);
+
+  function statusPill(pair) {
+    var cls = pair[0] === "ok" ? "b-green" : (pair[0] === "warn" ? "b-amber" : "b-gray");
+    return '<span class="badge ' + cls + '">' + esc(pair[1]) + '</span>';
+  }
+  document.getElementById("platformBody").innerHTML = PLATFORMS.map(function (p) {
+    return '<tr><td><code>' + esc(p.id) + '</code></td><td>' + esc(p.zh) + '</td><td>' + statusPill(p.win) + '</td><td>' + statusPill(p.lin) + '</td><td>' + statusPill(p.mac) + '</td><td><code>' + esc(p.src) + '</code></td></tr>';
+  }).join("");
+
+  // View 6: Task Router & Checklist
+  function renderRouter() {
+    var q = searchQuery.trim().toLowerCase();
+    var list = ROUTES.filter(function (r) {
+      return !q || (r.task + " " + r.files + " " + r.entry + " " + r.test).toLowerCase().indexOf(q) >= 0;
+    });
+    var body = document.getElementById("routerBody");
+    if (!list.length) {
+      body.innerHTML = '<tr><td colspan="4" class="empty-hint">无匹配定位项。</td></tr>';
+      return;
+    }
+    body.innerHTML = list.map(function (r) {
+      return '<tr><td><strong>' + esc(r.task) + '</strong></td>' +
+        '<td><code>' + esc(r.files) + '</code></td>' +
+        '<td><code>' + esc(r.entry) + '</code></td>' +
+        '<td><code>' + esc(r.test) + '</code></td></tr>';
+    }).join("");
+  }
+
+  var checkState = {};
+  try {
+    var rawChecks = localStorage.getItem("petcore_map_checks");
+    if (rawChecks) checkState = JSON.parse(rawChecks) || {};
+  } catch (e) {}
+
+  function saveChecks() {
+    try { localStorage.setItem("petcore_map_checks", JSON.stringify(checkState)); } catch (e) {}
+  }
+
+  function renderChecklist() {
+    var box = document.getElementById("checklistBox");
+    var q = searchQuery.trim().toLowerCase();
+    var doneCount = 0;
+    CHECKLIST.forEach(function (c) { if (checkState[c.id]) doneCount++; });
+    document.getElementById("checkCount").textContent = "已核对 " + doneCount + " / " + CHECKLIST.length;
+    document.getElementById("checkProgress").style.width = Math.round((doneCount / CHECKLIST.length) * 100) + "%";
+
+    box.innerHTML = CHECKLIST.filter(function (c) {
+      return !q || (c.title + " " + c.detail + " " + c.cmd).toLowerCase().indexOf(q) >= 0;
+    }).map(function (c) {
+      var checked = !!checkState[c.id];
+      return '<label class="check-item ' + (checked ? "done" : "") + '">' +
+        '<input type="checkbox" data-cid="' + esc(c.id) + '" ' + (checked ? "checked" : "") + '>' +
+        '<div><strong style="display:block;font-size:13.8px;">' + esc(c.title) + '</strong>' +
+        '<div style="font-size:13px;color:var(--ink-2);margin:2px 0 4px;">' + esc(c.detail) + '</div>' +
+        '<div style="font-size:12px;color:var(--muted);">守卫：<code>' + esc(c.cmd) + '</code></div></div></label>';
+    }).join("");
+
+    Array.prototype.slice.call(box.querySelectorAll('input[type="checkbox"]')).forEach(function (cb) {
+      cb.addEventListener("change", function () {
+        checkState[cb.dataset.cid] = cb.checked;
+        saveChecks();
+        renderChecklist();
+      });
+    });
+  }
+
+  document.getElementById("resetChecksBtn").addEventListener("click", function () {
+    checkState = {};
+    saveChecks();
+    renderChecklist();
+  });
+
+  // Global Search
+  document.getElementById("globalSearch").addEventListener("input", function (e) {
+    searchQuery = e.target.value || "";
+    renderLayers();
+    renderPorts();
+    renderMods();
+    renderRouter();
+    renderChecklist();
+  });
+
+  // Init
+  renderLayers();
+  renderInspector();
+  renderChains();
+  renderPorts();
+  renderMods();
+  renderRouter();
+  renderChecklist();
+})();
+</script>
+</body>
+</html>

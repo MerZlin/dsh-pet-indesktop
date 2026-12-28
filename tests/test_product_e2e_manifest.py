@@ -18,7 +18,7 @@ from pathlib import Path
 
 from tests import product_e2e_manifest as manifest
 
-#: 现行规模：314 个文件 / 2226 个用例（2026-12-26），逐用例 AST + 有界本地解析，仅凭调用入表。
+#: 现行规模：317 个文件 / 2241 个用例（2026-12-27），逐用例 AST + 有界本地解析，仅凭调用入表。
 #: 这句话的数字由 `--update` 改写、由下面第一条读回，两边同一个格式（`scale_sentence`）；
 #: 下限 `MINIMUM_FILES` / `MINIMUM_CASES` 归清单模块所有，`--update` 用同一对常数自检。
 #: 保留 40 / 600 作为大批漏扫的粗略下限，不随解析口径放宽而抬高，也不是覆盖率目标；

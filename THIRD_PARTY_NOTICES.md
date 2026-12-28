@@ -12,6 +12,7 @@ notices in `android/NOTICE.txt`; its build includes these notices in the APK.
 - **Files**:
   - `assets/sounds/duck/Ya1.mp3`
   - `assets/sounds/duck/Ya2.mp3`
+  - `petcore/assets/sounds/duck/Ya1.wav`、`Ya2.wav`（仅 5.0 分发的同源转码）
 - **Origin / Source Repository**: [MeteorNOX/DeepSeek-Balance-Whale-Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget)
 - **License**: MIT License（正文见本节末尾）
 - **分发方式**（2026-10-17 起）：这两个文件随桌面三端产物与 APK 一起分发，**本节
@@ -54,6 +55,52 @@ SOFTWARE.
 - **Notes**: 角色 OC「溟月」出自画师上善无形，素材由社区成员整理制作。
   此类同人素材按 CC BY-NC-SA 类条款发布，**仅限个人非商业使用**，
   使用须保留署名与来源，不得用于任何商业/盈利场景。
+
+---
+
+## 2a. aboutme-pets（WebP 精灵表角色包，可选下载，不随安装包分发）
+
+- **Files**: 用户在应用内下载的 `pets/<id>/spritesheet/*.webp` 及其清单
+- **Origin / Source Repository**: [hunmer/aboutme-pets](https://github.com/hunmer/aboutme-pets)
+- **License**: 角色素材按 CC BY-NC-SA 4.0 / 上游 NOTICE 发布，**禁止商用**；
+  二创在公开渠道须署名上游仓库。转换/切片不授予额外授权。
+- **Distribution**: 本仓库**不收录**这些素材；应用只提供按清单逐文件下载，
+  每个角色包保留其 `NOTICE.txt` / `LICENSE-*.txt`。
+
+## 2b. 设计参考（不包含代码或素材）
+
+- [LorisYounger/VPet](https://github.com/LorisYounger/VPet)：桌宠动画分类、
+  事件动画与多宠设计参考；Apache License 2.0。
+- [MerZlin/dsh-pet-mod](https://github.com/MerZlin/dsh-pet-mod)（原 `MerZlin/Animations`）：本项目动画素材包与扩展
+  仓库（应用内下载源）。
+
+---
+
+## 2c. PetCore 用户提供的点击音效包（`Deep!Seek!` / `to鲸wu`）
+
+- **Files**（每个目录同时含原始 mp3 与转码后的同名 44.1kHz/16-bit PCM wav）：
+  - `petcore/assets/sounds/Deep!Seek!/`（11 组）
+  - `petcore/assets/sounds/to鲸wu/`（5 组）
+- **Origin**：文件由项目所有者从本机 QQ 音频片段目录（`音频片段/Deep!Seek!`、
+  `音频片段/to鲸wu`）提供，作为内置点击音效包随桌面产物分发。
+- **License / 权利口径**：素材随附方**未提供**第三方许可声明或来源授权文件；
+  本仓库仅记录来源，不对其可再分发性作任何陈述。若后续确认版权/授权限制，
+  应整体移除这两个目录并在 `petcore/config.py::_CLICK_SOUND_BUILTINS` 与
+  `petcore/media/click_sound.py::PETCORE_PACKS` 同步撤下对应 id（解析器对未知 id 返回空表，
+  不会回退到别的包）。
+- **转码说明**：wav 由 QtMultimedia 的 `QAudioDecoder` 离线转出（统一 44.1kHz /
+  双声道 / Int16），只为免去每次点击新建 `QMediaPlayer`；mp3 原文件保留不动。
+
+## 2d. PetCore Linux 候选包的 Fcitx5 Qt 插件（2026-11-07）
+
+- 来源：[fcitx/fcitx5-qt 5.1.14](https://github.com/fcitx/fcitx5-qt/tree/5.1.14)。
+  Qt6 平台输入上下文源码标记 `BSD-3-Clause`；署名保留上游源文件的 SPDX 记录。
+- 构建使用与 PySide6 完全同版本的 Qt 6.11.3 头文件/工具，运行时动态链接随包 Qt。
+  未修改 Fcitx 源码；只调整生成插件的运行期库搜索路径。
+- 候选包带 `licenses/fcitx5-qt/` 的原始许可、
+  `licenses/fcitx5-qt-5.1.14-source.tar.gz`（保留全部上游署名的源码快照）、
+  `licenses/qtbase/`，并收集 PySide6 Essentials/Addons、shiboken6 的发行元数据与许可。
+  此条不表示候选包已完成构建，当前交付状态见 [POSIX 报告](docs/PR-REPORT-PETCORE-POSIX-2026-11-07.md)。
 
 ---
 

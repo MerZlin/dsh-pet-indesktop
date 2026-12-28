@@ -11,6 +11,9 @@ AIGC:
 
 # onedir 打包流水线（绿色版 zip + Inno Setup 安装包）
 
+petcore 的 Linux/macOS 候选构建使用独立入口，见 [PETCORE-POSIX](PETCORE-POSIX.md)；
+本页旧版发布流程不因此切换。目标平台原生验收状态见该文档与关联交付报告。
+
 Android 原生测试包使用独立 Gradle 工程，共用角色素材；其工具链、资源导出和
 验收见 [Android 悬浮桌宠](ANDROID.md)，不使用下述 PyInstaller 流程。
 
@@ -175,7 +178,7 @@ macOS 的正式构建在最终签名前写入 `LSUIElement=true`：独立设置�
 | `resources/presentmon/PresentMon-2.6.0-x64.exe` | 上游 v2.6.0 release 的独立控制台程序（x86-64），sha256 `b2a706bc…f1af`，980320 字节 |
 | `resources/presentmon/LICENSE.txt` | 同一 release 源码树里的 MIT 许可原文（逐字节相同），随二进制一起进包 |
 
-- **只 Windows**：`--add-data` 只写在 `scripts/build_onedir.ps1`，四个 Windows 变体
+- **只 Windows**。4.5 在 `scripts/build_onedir.ps1` 加入资源，四个 Windows 变体
   （webm / webm-chat / gif / gif-chat）都带；`scripts/build_linux.sh` 与
   `scripts/build_macos.sh` 不加载也不捆它（`tests/test_presentmon_packaging.py` 钉住）。
   非 Windows 平台上 `pet/island/game_fps.py` 整段按「不支持」呈现。
@@ -184,14 +187,18 @@ macOS 的正式构建在最终签名前写入 `LSUIElement=true`：独立设置�
   **运行期也判架构**（`game_fps.platform_problem`：读 `PROCESSOR_ARCHITECTURE` /
   `PROCESSOR_ARCHITEW6432`，ARM64 与其它架构按 `unsupported` 降级并说明「ARM64 未验证」）
   ——构建期那道门只管"包里是哪个二进制"，管不了"跑在什么机器上"。
-- **两道门**（都在 `scripts/build_onedir.ps1` 里，非零即中止构建）：
+- **4.5 的两道门**。`scripts/build_onedir.ps1` 遇到任一非零退出码就中止构建。
   1. PyInstaller **之前**：`python scripts\verify_presentmon.py` 校验源目录里的文件；
   2. **产物里**：`python scripts\verify_presentmon.py --path <app>\_internal\resources\presentmon\<exe>`
      再验一次——`--add-data` 在源目录缺失时一个错都不报，产物会静默少一个后端，而
      界面看不出来（那一段只按「缺少内置采集程序」呈现，功能永远不出数）。
   判据只有一份，来自 `pet/island/game_fps.py` 的 `BACKEND_EXE_NAME` / `REQUIRED_SHA256`；
   本目录、构建脚本与验证脚本都不再写第二份字面量。
-- **升级 PresentMon**：换 exe 后同时改 `pet/island/game_fps.py` 的 `BACKEND_EXE_NAME` /
+- **5.0 的两道门**。`scripts/build_petcore.ps1` 在转帧前、打包后签名前分别运行
+  `python -m scripts.verify_petcore_presentmon <根目录>`。先传仓库根，再传目录包的 `_internal`。
+  文件名、相对目录和摘要来自 `petcore/platform/fps.py`，只复用通用的文件校验逻辑。
+  任一文件缺失、名称或摘要错误、架构不符都会中止。校验不启动采集程序。
+- **升级 PresentMon**。替换共享 exe 后同步改 `pet/island/game_fps.py` 与 `petcore/platform/fps.py` 的 `BACKEND_EXE_NAME` /
   `REQUIRED_SHA256` / `SOURCE_TEXT`、本节的表格与 `THIRD_PARTY_NOTICES.md` 第 6 节。
   文件名自带版本号，就是为了不让「同名不同版」成为静默替换。
 - **手工取得（换机 / 升级时）**：`curl -L -o resources/presentmon/PresentMon-2.6.0-x64.exe <release 资产 URL>`，
@@ -733,6 +740,24 @@ qtbase.git 取并覆盖，最终链接改写回 PySide6 自带 Qt——该脚本
 
 ### 帧序列素材在 CI 里怎么来
 
+**PetCore Windows 单独构建**走 `scripts/build_petcore.ps1`。自 2026-12-27 起默认输出到
+`dist-petcore/dsh-pet-core/`，工作文件、spec 和 `check.json` 落在 `dist-petcore/` 内。
+旧版仍用 `scripts/build_onedir.ps1` 输出到 `dist-onedir/`。两个包分别使用
+`petcore/integrations/dsh-pet-bridge/` 和 `integrations/dsh-pet-bridge/`，5.0 显式排除旧版 `pet` 包。
+参见[构建命令](PETCORE-GUIDE.md#候选构建)与[实测结果](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md)。
+
+4.5 的 `assets/skills` 由助手声明，技能目录、`NOTICE` 与许可文件随主分支提供。
+打包前按[技能来源说明](BUNDLED-SKILLS-PROVENANCE-2026-11-26.md)检查内容和许可。
+PetCore 不读取该目录，4.5 生成源码清单时也跳过 `dist-petcore/`。
+
+PetCore 构建脚本读取
+`packaging/petcore-webp.txt`，在独立目录准备深深的 38 段帧序列。完整缓存可复用，
+缺失或过期时按当前编码档从 WebM 生成。其余 68 段默认走 WebM，106 个原片全部保留。
+构建会用成品 `--check --strict --frameseq auto` 核对两类数量。更换片目时一并核对清单、
+构建校验和 `tests/test_petcore_candidate_packaging.py`。见[混合动画打包报告](PR-REPORT-PETCORE-MIXED-BUILD-2026-12-21.md)。
+清单也随角色安装。自动模式会忽略升级遗留的其他帧目录，并跳过此角色的空闲转换。
+以下 CI 全量转换要求适用于原版桌宠的构建流程。
+
 `assets/characters/<角色>/frameseq/` 是刻意不入库的派生产物（`.gitignore`），干净检出里
 必然没有；而构建对素材整树拷贝 `assets/characters`（缺了不报错）。因此三条 build
 工作流在构建前都会跑一次：
@@ -789,3 +814,113 @@ macOS / Linux 的真实构建必须在对应 runner 上跑过才算通过——�
 工作流的静态结构、shell 脚本语法与素材供给入口的真实命令行为。
 
 *（内容由AI生成，仅供参考）*
+
+
+## petcore 0.2.0 提醒域历法依赖（2026-10-24）
+
+`fun.festival`从已安装的扩展代码动态导入`lunar_python`，静态分析Core入口不足以发现依赖。`scripts/build_petcore.ps1`显式使用`--collect-submodules lunar_python`；现有requirements继续负责安装lunar-python，未新增网络历法服务。签文/节日表及文案随各扩展的host源文件分发，不读取旧pet业务模块。
+
+本轮有构建参数门禁与源码真实历法用例；隔离`.venv`没有PyInstaller，本阶段没有生成或运行新的冻结候选包。不能把该门禁说成安装包验收通过。扩展ZIP清单/依赖打包后运行、Smart App Control实际探针留到后续分发阶段；不得导入信任证书或关闭安全策略规避运行阻断。见[E报告](PR-REPORT-PETCORE-P4C3-E-2026-10-24.md)。
+
+## 候选包隔离输出（2026-10-24，T08）
+
+`scripts/build_petcore.ps1` 新增两个参数，用于「不污染根 `dist/`、不覆盖既有安装」的候选包构建：
+
+| 参数 | 作用 |
+|---|---|
+| `-OutputRoot <dir>` | `--distpath/--workpath/--specpath`、`--check` 结果与 Inno 的 `/O` 输出全部收束到该目录；拒绝仓库根目录，拒绝已含 `dsh-pet-core-setup.exe` 的目录（不静默覆盖） |
+| `-PythonPath <exe>` | 指定构建解释器；默认项目 `.venv/Scripts/python.exe` |
+
+`-Clean` 只传 PyInstaller 的 `--clean`，**不删除任何目录**；`tests/test_petcore_candidate_packaging.py` 锁定这两个参数与「无删除语句」的事实。
+
+示例（本机开发证书签名）：
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_petcore.ps1 `
+  -Clean -Installer -SignThumbprint 217337C099EC8624AC481BFC9F3E1664D0A442E1 `
+  -OutputRoot .scratch/petcore-p4c3-distribution/t08/dist
+```
+## 冒烟必须等待 GUI 子系统进程（2026-10-26，L095）
+
+`-Windowed` 产物是 **GUI 子系统** exe：PowerShell 用 `& $exe --check --strict --out …`
+调用时**不等待进程退出**。实测同机同一个已签名 exe：
+
+```text
+& $exe --check --strict --out <path>      → elapsed_ms=52   exists_now=False  $LASTEXITCODE=(空)
+& $exe --check --out <path> | Out-Null    → elapsed_ms=698  exists_now=True   exit=0
+```
+
+后果是构建在 dist 已经生成的情况下抛「找不到路径 …\check.json」，而报告稍后才由子进程写出；
+也就是说这道门一直在读上一份报告或直接崩，**没有真正校验任何东西**。现在脚本改为：
+
+```powershell
+$smoke = Start-Process -FilePath $exe -Wait -PassThru -NoNewWindow `
+    -ArgumentList @("--check --strict", "--out", "`"$checkOut`"")
+if ($smoke.ExitCode -ne 0) { throw "packaged --check --strict failed" }
+```
+
+并额外断言报告存在、且 `LastWriteTimeUtc` 比构建前更新（用时间戳识别旧报告，脚本里仍不出现
+`Remove-Item`）。成功时会打印
+`check: menu_template=json characters=N builtin_images=M strict=True`。
+`tests/test_petcore_candidate_packaging.py::test_smoke_waits_for_the_windowed_exe` 锁定这条。
+
+## petcore P5 更新安装器边界（2026-10-25）
+
+P5 的 Core 更新服务只消费已发布的 Windows 安装器资产，不改变现有 onedir 资源收集规则。构建机必须在项目专用环境生成安装器，并把实际文件名、大小和 SHA-256 写入 manifest；客户端不接受手填摘要或未声明大小的资产。
+
+当前开发机只验证了源码 `--check`、更新模型/下载器和冻结条件测试；`.venv` 中没有 `PyInstaller` 模块，未生成候选安装器。冻结 Windows 安装器的关闭旧进程、替换、重启、回滚由候选包验收任务在另一台机器完成；本轮不覆盖现有安装和不上传 Release。
+
+## Smart App Control 拦截 setup / 卸载器：签卸载器（2026-10-27）
+
+**症状**：本机装过一次 petcore 后，`setup.exe` 与 `uninstall.exe` 都会弹出「智能应用控制
+已阻止此应用」。
+
+**定性（同一台机器、只读事件日志）**：
+
+```text
+VerifiedAndReputablePolicyState = 1          # Smart App Control 处于「开启」（强制）
+Microsoft-Windows-CodeIntegrity/Operational:
+  2026-10-27 01:25:37 / 41 / 57、01:26:02   id=3077 + 3118（Smart App Control Block Details）
+    … explorer.exe attempted to load E:\dsh-pet-core\unins000.exe that did not meet the
+      Enterprise signing level requirements or violated code integrity policy
+      (Policy ID:{0283ac0f-fff1-49ae-ada1-8a933130cad6})
+Get-MpThreatDetection                        # Defender 0 条检出，不是杀毒误报
+```
+
+同时能看到 `2026-10-24 22:05` 一次**未签名**的 `dist\dsh-pet-core-setup.exe` 也被 3077 拦过。
+也就是说：**SAC 只看签名**，被拦的恰好是「安装时才生成、从未签过」的 `unins000.exe`，
+而用开发证书签过的 `setup.exe` / `dsh-pet-core.exe` 在这台机器上是放行的——实测
+`dist\dsh-pet-core\dsh-pet-core.exe`（签名 `CN=DSH Pet Core Dev`）跑 `--check` 退出码 0、
+事件日志 3077 增量为 0。
+
+**修复**：
+
+| 位置 | 改动 |
+|---|---|
+| `packaging/petcore/petcore.iss` | `#ifdef SignUninstaller` → `SignTool=devsign` + `SignedUninstaller=yes`（Inno 在安装时用它签 `unins000.exe`） |
+| `scripts/build_petcore.ps1` | 带 `-SignThumbprint` 时给 ISCC 传 `/Sdevsign=… -Path $q$f$q` 与 `/DSignUninstaller=1`；不带时行为不变 |
+| `scripts/sign_artifact.ps1`（新） | 单文件签名（SHA256 + 时间戳，时间戳不可达则退回无时间戳），充当 Inno 的 SignTool；本机没有 Windows SDK 的 `signtool.exe` |
+| `scripts/install_dev_cert.ps1`（新） | 换测试机时把公钥 `.cer` 装进 `CurrentUser\Root` + `TrustedPublisher`（`-Check` 只校验）；拒绝导入带私钥的文件 |
+
+**实测验收**（`.scratch/verify_sac_install.ps1`，静默装到 `.scratch/sac-install`）：
+
+```text
+setup 签名                 Valid / CN=DSH Pet Core Dev
+installer exit code        0
+dsh-pet-core.exe ->        Valid / CN=DSH Pet Core Dev
+unins000.exe ->            Valid / CN=DSH Pet Core Dev     ← 修复点
+已安装 exe --check         exit 0，报告已写出
+uninstaller exit code      0，安装目录已删除
+3077 新拦截事件            0
+```
+
+**边界**：
+
+- **不改安全策略**。SAC 一旦关闭，只能重置/重装 Windows 才能重新打开，所以本项目从不替用户
+  关它；上面（以及 2026-10-24 那条「不得关闭安全策略规避运行阻断」）仍然有效。
+- 自签证书只在你自己的测试机上成立：**换机器必须先把 `dsh-pet-core-dev.cer` 装进
+  该机的 `CurrentUser\Root` + `TrustedPublisher`**，否则同一个 setup 照样被拦。
+- 对外分发时自签证书不够：SAC 的「有信誉」判定看的是 CA 签发者与云端信誉，正式发布要换成
+  受信任 CA 的代码签名证书（EV 证书有即时信誉），并对 setup、主程序、卸载器三处都签。
+- Inno 的 `SignedUninstaller` 依赖构建机上 `pwsh` 在 PATH 里（签名工具就是那个脚本）；
+  正式发布应换成 `signtool.exe` 走同一套 `/S…=` 定义。

@@ -6,7 +6,7 @@
 一旦产品侧的键名、事件词表或目录约定变了，示例会**静默过期**，用户照抄后得到的
 现象是"配了但没反应"。本文件把示例与当前树之间的三条缝变成断言：
 
-1. **配置键真存在**：示例 JSON 里的每个键都必须被 `pet/config.py` 的 schema 认识。
+1. **配置键真存在**：旧版配置示例的每个键都必须被 `pet/config.py` 的 schema 认识。
    判据不用"抄一份键名清单"，而是把片段真的喂给 `_clean_agent_link_data()`——
    清洗器不认识/已退役的键会被丢掉，丢掉即红。
 2. **相对链接真存在**：示例 markdown 里的每条相对链接都必须指向仓库里真实存在的
@@ -61,6 +61,11 @@ def _json_files() -> list[Path]:
     return sorted(EXAMPLES.rglob("*.json")) if EXAMPLES.is_dir() else []
 
 
+def _config_files() -> list[Path]:
+    # PetCore 清单和资源由各自的加载器校验。通用 JSON、链接检查仍覆盖全目录。
+    return [path for path in _json_files() if not path.is_relative_to(EXAMPLES / "petcore-mods")]
+
+
 def _markdown_files() -> list[Path]:
     return sorted(EXAMPLES.rglob("*.md")) if EXAMPLES.is_dir() else []
 
@@ -72,7 +77,7 @@ def _load(path: Path) -> dict:
 def _custom_agent_entries() -> list[dict]:
     """示例里所有 `agent_link.custom_agents` 条目（清洗前原文）。"""
     entries: list[dict] = []
-    for path in _json_files():
+    for path in _config_files():
         payload = _load(path)
         block = payload.get("agent_link")
         if isinstance(block, dict):
@@ -118,7 +123,7 @@ def test_example_config_keys_exist_in_config_schema():
     """
     schema = Config._initial_data()
     checked = 0
-    for path in _json_files():
+    for path in _config_files():
         payload = _load(path)
         unknown_sections = sorted(set(payload) - set(schema))
         assert not unknown_sections, (

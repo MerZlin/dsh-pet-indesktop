@@ -2707,6 +2707,27 @@
   "test_perf_guards.py": [
     "test_task_log_render_p95_stays_under_budget"
   ],
+  "test_petcore_about_thanks.py": [
+    "test_summary_shows_the_live_bilibili_total",
+    "test_sections_exist_and_default_expansion",
+    "test_author_rows_put_the_role_next_to_the_handle",
+    "test_fans_paginate_and_search_without_network",
+    "test_empty_fans_explain_how_to_load",
+    "test_settings_search_expands_the_collapsed_fans_section",
+    "test_cookie_save_triggers_a_forced_refresh",
+    "test_refresh_is_coalesced_and_disposes_cleanly",
+    "test_refresh_failure_keeps_the_list_and_explains",
+    "test_draw_and_save_signature_overwrites",
+    "test_name_only_signature_is_saved_as_meta",
+    "test_clear_removes_the_saved_signature",
+    "test_refresh_on_first_open_even_when_the_system_just_booted"
+  ],
+  "test_petcore_dlc_ui.py": [
+    "test_download_panel_supports_over_2gib_percentage_and_multi_file_speed"
+  ],
+  "test_petcore_webm_metadata.py": [
+    "test_cold_metadata_probe_obeys_clip_ownership"
+  ],
   "test_question_request_wire.py": [
     "test_a_question_request_is_a_structured_prompt_not_an_unknown_notification",
     "test_a_malformed_question_request_is_a_visible_notice_not_a_silent_drop",

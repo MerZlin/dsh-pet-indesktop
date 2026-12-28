@@ -56,6 +56,8 @@ def _tree(root: Path) -> Path:
         "tools/tool.py": "print(1)\n",
         # 生成物 / 版本控制 / 缓存 / 运行历史：一条都不许进清单
         "target/debug/generated.rs": "compiled\n",
+        "dist-petcore/check.json": "{}\n",
+        "dist-petcore/.work/assets-copy/manifest.json": "{}\n",
         ".git/HEAD": "ref: refs/heads/main\n",
         "runs/session.jsonl": '{"event":"hi"}\n',
         ".scratch/notes.md": "scratch\n",

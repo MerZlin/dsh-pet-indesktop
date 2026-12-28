@@ -1,5 +1,7 @@
 # dsh-pet-indesktop
 
+> **5.0 开发版**的运行、扩展与独立打包方式见 [PetCore 指南](docs/PETCORE-GUIDE.md)。本页保留旧版的安装和使用说明。
+
 <p align="center">
   <a href="https://github.com/MerZlin/dsh-pet-indesktop/releases"><img alt="版本" src="https://img.shields.io/github/v/release/MerZlin/dsh-pet-indesktop?label=%E7%89%88%E6%9C%AC&color=blue"></a>
   <a href="https://github.com/MerZlin/dsh-pet-indesktop/releases"><img alt="总下载" src="https://img.shields.io/github/downloads/MerZlin/dsh-pet-indesktop/total?label=%E6%80%BB%E4%B8%8B%E8%BD%BD&color=brightgreen"></a>

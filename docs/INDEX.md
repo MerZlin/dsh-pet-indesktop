@@ -51,6 +51,12 @@
 ## 构建与发布
 
 | 文档 | 一句话内容 | 何时必读 |
+| --- | --- | --- |
+| [PETCORE-POSIX.md](PETCORE-POSIX.md) | petcore Linux/macOS 启动、输入、窗口策略、自启、候选构建与历史缺陷映射。 | 改 POSIX 平台分支、构建或开始 VMware 验收之前；与 ONEDIR_PACKAGING 和交付报告一起读，源码测试不等于原生认证。 |
+
+- [petcore P4-c3 分发阶段详细实施计划](superpowers/plans/2026-10-24-petcore-p4c3-distribution.md)：T00–T09、精确接口/文件分工、红绿种子与停止门；A–E完成后接手分发、派worker或准备候选包前必读。
+
+| 文档 | 一句话内容 | 何时必读 |
 |---|---|---|
 | [`ANDROID.md`](ANDROID.md) | Android 0.2.1 原生悬浮桌宠的安装、工具链、音效试听、Q 弹留白、碰撞坐标、设置兼容与设备验收入口。 | 修改 Android 客户端、资源导出、SDK/Gradle 构建或准备手机测试包时必读。 |
 | [`ONEDIR_PACKAGING.md`](ONEDIR_PACKAGING.md) | onedir 打包流水线：绿色版 zip + Inno Setup 安装包，目标是运行期零解压、不产生 `_MEI` 缓存；含随包资产三块（`resources/presentmon/` 第三方后端、帧序列素材）各自的构建门与诚实边界，以及帧率采集权限为何不随包任何提权组件、`keyring` 为何四个变体都要带、`LICENSE`/`THIRD_PARTY_NOTICES.md` 怎么随包。 | **改 edge-tts 版本门禁、排查打包后语音失效、改 PyInstaller spec、打包资源、`--exclude-module`/`--collect-all`/`--add-data` 清单、或平台构建脚本（`scripts/build_onedir.ps1` / `build_macos.sh` / `build_linux.sh`）时必读**（AGENTS.md 口径）。**「no-chat 变体到底排掉了什么」以本文第四节为准**（2026-10-17 起只排 `pet.chat`；2026-10-24 起 chat 的 `module.toml` 也只随 chat 变体打入——带上它会让 no-chat 产物因坏声明起不来，见 [`PR-REPORT-NONCHAT-MANIFEST-2026-10-24.md`](PR-REPORT-NONCHAT-MANIFEST-2026-10-24.md)）。 |
@@ -100,6 +106,7 @@
 | [Q5 视觉调研（文件名含外部品牌词，见编码链接）](SETTINGS-REDESIGN-Q5-OTTY-%43ODEX-VISUAL-RESEARCH.md) | Q5 调研：Otty 与某外部 AI 编程工具设置窗口的视觉语言与交互结构提炼（含第一方截图）。链接经 URL 编码（`%43`=C）：文件名含外部品牌词，直接书写会触发 `test_product_copy_has_no_external_brand_reference`。 | 参考外部产品视觉模式时；注意本文自标"不构成最终视觉规范"，且截图只反映 2026-09-01 版本。 |
 | [`SETTINGS-REDESIGN-IMPLEMENTATION-LOG.md`](SETTINGS-REDESIGN-IMPLEMENTATION-LOG.md) | 设置与菜单重构的实现及踩坑记录：菜单动作注册表、菜单编辑器、七个能力域、草稿写回语义。 | 需要了解菜单/设置重构的**实际实现结构**与其断点续作位置（`.scratch/settings-redesign/HANDOFF.md`）时。 |
 | [`SETTINGS-REDESIGN-UI-ACCEPTANCE.md`](SETTINGS-REDESIGN-UI-ACCEPTANCE.md) | 设置页逐页 UI 验收记录：窗口矩阵（尺寸×明暗）与最终保留的截图证据清单。 | 修改设置页视觉后需要对照既有验收矩阵重跑、或需要定位合理截图证据路径时。 |
+| [`decisions-official-dlc.md`](decisions-official-dlc.md) | 隐藏插件市场、官方「资源与 DLC」按需下载中心（5 类 DLC）与托管本地模型一条龙的 D1–D7 决策记录。 | 修改 DLC 清单 schema、下载域白名单、插件市场可见性或本地模型托管契约前必读。 |
 | [`SETTINGS-REPORT-PROBABILITY-2026-09-10.md`](SETTINGS-REPORT-PROBABILITY-2026-09-10.md) | 事件汇报概率门（`report_gates`）的设置变更记录：8 个门的准入契约（setting_id / domain / 搜索别名）与准出证据。 | 增删/调整汇报概率门、或按 `SETTINGS-CHANGE-GATES.md` 需要一份设置变更契约的书写范例时。 |
 | [`BUGFIX-AND-FEATURES-2026-08-24.md`](BUGFIX-AND-FEATURES-2026-08-24.md) | 一次性开发记录：气泡显示不抢输入焦点、EXE 图标裁剪、右键菜单「生小肥鱼」独立进程启动、菜单图标补齐。 | 改窗口激活/焦点策略（`WS_EX_NOACTIVATE` 类问题）、图标生成（`scripts/make_icon.py`）或子进程启动路径时。 |
 
@@ -110,6 +117,7 @@
 | 文档 | 一句话内容 | 何时必读 |
 |---|---|---|
 | [`CHAT-BACKGROUND-DISPLAY-2026-08-27.md`](CHAT-BACKGROUND-DISPLAY-2026-08-27.md) | AI 对话背景显示调整记录：两套窗口各自的背景图片/不透明度/填充模式，以及消息卡片可读性方案。 | 改对话窗口背景、`cover`/`contain`/`stretch` 语义、或消息区 QSS（`message-bubble` vs `message-surface`、`QScrollArea` 调色板）时。 |
+| [`LOCAL-MODELS.md`](LOCAL-MODELS.md) | 本地模型接入：llama.cpp 启动参数（`--reasoning off` 必加）、桌宠设置映射与本机实测；GPT-SoVITS api_v2 语音协议、参考音频配置与能力缺口。 | **接本地 GGUF / 自训 GPT-SoVITS、排查「本地服务明明起着却报网络不可达」或改 `gpt_sovits`/`select+read1` 读取器前必读**；无 CUDA 机器的数字只作参考。 |
 | [`ISSUE-EDGE-TTS-VOICE-DEPRECATION-2026-09-22.md`](ISSUE-EDGE-TTS-VOICE-DEPRECATION-2026-09-22.md) | 事故档案：edge 合成「没声音」的两条根因（微软下架音色 + 连发偶发空音频）与对策（音色表兜底、重试、非空缓存判定）。 | **改语音报时的合成/缓存路径、或再遇到「配置了却没声音」时必读**；它记录了 `NoAudioReceived` 为什么不等于网络问题的判断链。 |
 | [`ADDING-A-TTS-PROVIDER.md`](ADDING-A-TTS-PROVIDER.md) | 语音报时的 TTS **provider 接入指南**：`pet/tts` 的注册表/接口契约、四步接入流程、字段类型与红线。 | **新增、替换或修改任何合成后端（`pet/tts/*.py`）、或调整 `voice_chime_tts_*` 配置前必读**；改设置页的「合成后端」区之前也先看它，那里是 provider 声明驱动、不该写死后端。 |
 | [`grill-2026-08-21-ai-chat.md`](grill-2026-08-21-ai-chat.md) | AI 对话功能的需求对齐记录：多 Provider、流式、多轮上下文、JSON 会话、system prompt 优先级等已确认决策。 | 质疑"聊天窗口为什么这样设计/为什么用标准库 HTTP 而不是某个 SDK"时；这是原始决策依据。 |
@@ -342,6 +350,226 @@
 - [Hermes Agent Link 桥接（2026-10-17）](PR-REPORT-HERMES-PET-BRIDGE-2026-10-17.md)：把 Hermes 生命周期/审批 hook 接入桌宠既有 Agent Link，并记录 Chat 走 Hermes API Server 的接入方式；维护 Hermes 联动或排查状态气泡时必读。
 - [macOS 输入法焦点抢占（2026-10-21）](PR-REPORT-MACOS-IME-FOCUS-2026-10-21.md)：修复动态岛在 macOS 上通过 Qt `raise_()` 激活桌宠、打断拼音组合态；同时给合成窗加不接受键盘焦点标志；排查桌宠抢前台或输入法被打断时必读。
 
+### PetCore 5.0
+
+- [PetCore 独立打包与旧版兼容（2026-12-27）](PR-REPORT-PETCORE-ISOLATION-2026-12-27.md) 记录独立解码器、两套 DSH、Windows 双目录包、4.5 对齐和 WebM 预热回归。改 5.0 打包或与 4.5 对接前必读。
+- [PetCore 5.0 与主分支集成检查（2026-12-27）](PR-REPORT-PETCORE-471-2026-12-27.md) 记录 Python 3.11 目录联接、节假日数据、音频依赖及 Windows 分片。排查 #471 的跨平台回归时查阅。
+- [PetCore 本地 Webhook 重启与 Qt 定时器回归（2026-12-24）](PR-REPORT-PETCORE-WEBHOOK-RESTART-2026-12-24.md) 记录 Linux 和 macOS 同端口重启、Windows 互斥监听、Qt 排队调用及安装包自检。
+- [PetCore 第三轮线程及扩展生命周期审计（2026-12-23）](PR-REPORT-PETCORE-THREAD-REVIEW-2026-12-23.md) 记录定时器撤销、记忆隔离、启动失败回收与音乐线程配额的两轮验证。
+- [PetCore 搬迁后保留旧目录（2026-12-23）](PR-REPORT-PETCORE-ROOT-BACKUP-2026-12-23.md) 记录延迟重启的写入归属、历史待删记录处理、备份记录与指针提交顺序。修改目录搬迁和启动清理前必读。
+- [PetCore 延迟任务与文件归属（2026-12-23）](PR-REPORT-PETCORE-ASYNC-OWNERSHIP-2026-12-23.md) 记录搬迁提交边界、同路径下载互斥、截图撤销、DSH 出站顺序和 Qt 迟到回调。变更这些异步入口前必读。
+- [PetCore 线程生命周期和取消（2026-12-23）](PR-REPORT-PETCORE-THREAD-LIFECYCLE-2026-12-23.md) 记录进程隔离、队列容量、回调归属和实机测量。调整 Worker、调度器、LLM、QQ、DSH、语音、截图或余额取消路径前必读。
+- [音乐识别超时与播放控制（2026-12-23）](PR-REPORT-PETCORE-MUSIC-THREADS-2026-12-23.md) 记录读取线程退役、菜单与设置页串行控制、采样序号和压力测试。修改音乐超时或命令派发前必读。
+- [petcore 致谢 · 3D 纪念品陈列柜（2026-12-22）](PR-REPORT-PETCORE-SOUVENIRS-2026-12-22.md) 记录原画与赠言、检视进程退出、徽章镭射、旋转开关与声音来源。修改致谢名单、纪念品资源或 3D 检视生命周期前必读。
+- [petcore Windows 混合动画打包（2026-12-21）](PR-REPORT-PETCORE-MIXED-BUILD-2026-12-21.md) 记录 L220–L226 合入范围、38 段帧序列的选片依据与 68 段 WebM 的校验。排查安装包体积或播放方式变化时阅读。
+- [设置中导入旧配置（2026-12-21）](PR-REPORT-PETCORE-SETTINGS-IMPORT-2026-12-21.md) 说明旧版配置和单宠档案的兼容范围、预览、分文件备份及恢复。排查导入时哪些设置被保留、跳过或转换时阅读。
+- [新对话中的用户称呼与记忆召回（2026-12-21）](PR-REPORT-PETCORE-MEMORY-RECALL-2026-12-21.md) 记录提问挤掉事实的复现、分区字数预算和 Gemma 实测。排查新会话忘记名字、混淆说话人时阅读。
+- [Windows Setup 同步已有扩展（2026-12-20）](PR-REPORT-PETCORE-SETUP-MODS-2026-12-20.md) 记录 14 个随附扩展的升级、授信与用户文件保留。修改安装目录、DLC 同步或打包清单前必读。
+
+- [状态气泡池与肥鱼轻量高清素材包（2026-12-20）](PR-REPORT-PETCORE-STATE-POOLS-2026-12-20.md) 记录按宠状态台词、三包远程下载及即时切换。调整气泡来源或素材分片前必读。
+
+- [旅行肥鱼 2.2.0 与 Bongo Cat 1.9.4（2026-12-20）](PR-REPORT-TRAVEL-BONGO-2026-12-20.md) 记录三端手账、朝向、Setup 可选扩展和远端发行校验。调整旅行行囊、杂货铺或安装任务前必读。
+
+- [桌宠状态、点击与拖动动画和设置搜索（2026-12-19）](PR-REPORT-PETCORE-PET-STATES-2026-12-19.md) 记录 11 种状态、三级菜单、互动首屏、按宠保留动画和 12 页搜索验收。调整对应菜单或搜索定位前必读。
+
+- [桌宠动画分段循环试行版（2026-12-19）](PR-REPORT-PETCORE-ACTION-LOOP-2026-12-19.md) 记录 5 组切点、工作收尾、抛掷眩晕与回正、精灵表内存和 Windows 安装包验收。调整动画循环或大精灵表前必读。
+
+- [Bongo Cat 1.9.4 头身与肩部配准（2026-12-19）](PR-REPORT-BONGO-BUST-2026-12-19.md) 记录九套头身放大、画布加高与伸手遮挡检查。调整人物比例或键鼠坐标前必读。
+
+- [Bongo Cat 1.9.3 前景遮挡（2026-12-19）](PR-REPORT-BONGO-FOREGROUND-2026-12-19.md) 记录九套形象的 40% 大臂比例和发梢衣领分层。调整肘部、肩饰或遮挡前必读。
+
+- [Bongo Cat 1.9.2 手臂比例（2026-12-19）](PR-REPORT-BONGO-ELBOW-2026-12-19.md) 记录九套形象肘部位置、握鼠比例与双包实测。调整肩肘腕比例前必读。
+
+- [Bongo Cat 1.9.1 全套连袖（2026-12-19）](PR-REPORT-BONGO-SLEEVES-2026-12-19.md) 记录九套衣袖的曲线、肩部遮挡及握鼠实测。改衣袖、肘部或手腕前必读。
+
+- [Bongo Cat 1.9.0 九套形象（2026-12-19）](PR-REPORT-BONGO-NINE-2026-12-19.md) 记录 Grok 原画、四套新增角色、外设和安装包实测。改角色列表或表情遮罩前必读。
+
+- [Bongo Cat 1.8.0 连袖与原画头身（2026-12-19）](PR-REPORT-BONGO-PORTRAITS-2026-12-19.md) 记录三套头身、白眼重绘、连袖基线和双包复验。修改手臂或待机图层前必读。
+
+- [Bongo Cat 原画五官与眨眼（2026-12-19）](PR-REPORT-BONGO-FACES-2026-12-19.md) 记录 1.7.0 四组五官、白眼闭合与冬装去底色的实机复查。改表情图层前必读。
+
+- [Bongo Cat 五套形象与握鼠动作（2026-12-18）](PR-REPORT-BONGO-WARDROBE-2026-12-18.md) 记录 1.7.0 本地双包、角色图层和滚轮偏差实测。改形象、主题外设、表情或姿势前必读。
+
+- [肥鱼 Bongo Cat 1.6.0、DLC 跨盘安装与热加载（2026-12-18）](PR-REPORT-PETCORE-FEIYU-DLC-2026-12-18.md) 记录 Windows 真实双盘安装、Qt 响应测量和 Mod 发布复验。改安装暂存、扩展重载或肥鱼发行包前必读。
+
+- [AI 对话输入区模型切换按钮（两级菜单）/ 未签名 Setup 重建（2026-12-17）](PR-REPORT-PETCORE-CHAT-MODEL-SWITCH-2026-12-17.md)：在发送键左侧新增 `composer-model-button`，一级菜单列当前 API 服务 `/v1/models` 模型（首次打开/刷新时经共享 `QThreadPool` 异步拉取，3s 超时、最多 200 项、仅内存缓存），二级子菜单列 `ApiStore` 已登记服务商；选择写 `ai_model` / `ai_service` 并原子落盘、同步所有对话窗，保存失败回滚提示，桌面与手机共用 `ChatComposer`；含 8 例新回归、性能实测与 `dist-unsigned-2026-12-17b/` 未签名安装包。**改对话输入区、模型/服务商切换或排查模型列表不显示前必读**。
+- [Windows Qt 启动兜底 / `edge-tts` 风控节流熔断 / 自定义 DLC 热加载修复与按类一条龙 / 未签名分发构建（2026-12-17）](PR-REPORT-PETCORE-QT-TTS-DLC-2026-12-17.md)：补齐 Windows Qt 环境变量消毒、`qwindows.dll` 预检与原生中文报错框；`edge-tts` 增加 403/429/`NoAudioReceived` 限流归类、槽位节流、指数冷却熔断与本机离线 SAPI/回环回退；修复 `CoreHost.load_user_mods` 遗漏自定义 DLC 路径导致 `fun.travel` 未加载的根因，新增 `ExtensionsPage.sync_contributions()`、轻量 `_read_mod_identity()` 本地/Setup 扫描（实测 7.8 s → 7.1 ms，提速 1106×）与 6 类 DLC 按类别一条龙启用；更新 `MerZlin/dsh-pet-mod` 正式清单（16 项）并完成 `dist-unsigned-2026-12-17/` 安装器与便携 ZIP 构建、冻结版坏环境变量自愈实机冒烟及 3975 全量/513 聚焦/3× 压测验收。**改 Windows Qt 启动链路、`SpeechService` 限流熔断或 `petcore/dlc/` 热加载与本地扫描前必读**。
+
+- [旅行青蛙玩法插件 `fun.travel`：10 位 AI 娘串门、6 篇明日方舟旁观见证与三页手账 UI（2026-12-15）](PR-REPORT-PETCORE-TRAVEL-FROG-MOD-2026-12-15.md)：新增零 Core 侵入功能扩展 `examples/petcore-mods/fun.travel/`（含对齐 ZipZipPipe 与这个刀子真甜设定的 10 位 AI 娘/梗伙伴 Q 版串门、6 篇明日方舟旁观见证、16 张 768×432 随包 WebP 插画、48 篇离线精编来信 + 可选 `HostPorts.api` 现写、轻量行囊与好友回访，以及浅/深/440px 窄窗 8/8 视觉验收通过的三页「旅行手账」弹窗）；严格留在项目路径未写入 C 盘，接入 `petcore.iss` 默认不勾选任务与 `--strict` 白名单 ZIP 验证。**修改 `fun.travel` 扩展、旅行词库、手账 UI 或新增示例扩展接线前必读**。
+
+- [拖动不中断动画、主分支手感多宠碰撞与减速推动、桌宠互聊及聚众神秘仪式（2026-12-14）](PR-REPORT-PETCORE-DRAG-SOCIAL-RITUAL-COLLISION-2026-12-14.md)：落地按宠开关 `drag_keep_animation`（轻拖保留当前动画、抛掷仍切空中动画）；将主分支扫掠 TOI 与 4 轮多体碰撞求解移植至 `petcore/engine/collision.py`（O(N) 扫掠盒预计算，`N=99` 全员移动中位 0.989 ms）并补齐拖拽无限质量拍飞与 `resolve_walk_step` 走路减速推动（等重 0.50×、最多 6 宠链式推动）；新增 `PetSocialCoordinator`（全局键 `pet_social_enabled`、175 组随包预制多轮对话 + AI 批量扩充 + 语义匹配吃东西/捂嘴笑等动画）及右键 `mysterious_ritual` 子菜单 / 设置页聚众围圈神秘仪式（全员干饭祭典 / 全员敲桌召唤 / 随机）；含 3529 例全量 petcore 回归（0 回归）、3×106 并发压测、全量微基准与 Windows 原生字体 6/6 截图验收。**改多宠碰撞、走路推动、拖动动画保留或桌宠互聊/神秘仪式前必读**。
+
+- [统一 AI 控制面 Phase 3：可视化素材分组编辑器、stdio MCP Server、Watt Toolkit 加速推荐与未签名打包（2026-12-10）](PR-REPORT-PETCORE-AI-CONTROL-SURFACE-PHASE3-2026-12-10.md)：落地设置页非模态拖拽素材菜单分组编辑器（`anim_groups_editor.py`，与 `petcore anim-groups` 共享 `animation-groups.json`，支持一键前缀建组、匹配规则、别名、置顶收藏与实时预览，同时修复 `primary="true"` 主按钮样式与 `QLineEdit#settingHint` 浅色可见性）、零 Qt / 零端口薄封装 stdio MCP Server（`petcore mcp`，自动映射 13 域工具 + 4 只读资源，`ai surface` 升至 14 域且冻结版 `dsh-pet-core.exe mcp` 实测原生直通），在全部 GitHub 下载相关页面与手册 FAQ 接入 Watt Toolkit（`https://steampp.net/`）加速推荐（全部 720×500 零溢出、13/13 截图视觉验收 PASS），并产出隔离目录未签名 Windows 主程序与 Inno 安装包（`dist-unsigned-2026-12-10/`）；含 3910 例全量 petcore 回归、8 核 3× 压测、实测基准与冻结版实机冒烟。**改可视化素材分组编辑器、`petcore mcp` 或 GitHub 下载加速入口前必读**。
+
+- [统一 AI 控制面 Phase 2：人格卡、待办、长期记忆、表情包、API 非密钥规格与多宠视图（2026-12-10）](PR-REPORT-PETCORE-AI-CONTROL-SURFACE-PHASE2-2026-12-10.md)：在 Phase 1 底座上补齐剩余 6 个用户可自定义域（`petcore persona / todo / memory / meme / api-service / pets`），使 `petcore ai surface` 完整覆盖 13 域；下沉 `storage/personas.py` 与 `storage/todos.py` 共享读写并补齐 `ai.chat`/`reminder.todo`/`ApiStore` 外部热刷新，随包只读彩蛋图目录改落侧边覆盖 `<data_root>/meme-overrides.json`，严格拦截一切 API Key/Token/凭据字段与非法路径，并消除 `pets`/`catalog` 的传递 `PySide6` 导入（全部子进程实测 0 Qt 模块）；含 3901 例全量 petcore 回归、8 核 3× 压力复跑、微秒级稳态基准与 Windows 原生 Qt 实机热重载验收。**改 `persona/todo/memory/meme/api-service/pets` CLI 或外部热重载链前必读**。
+
+- [统一 AI 控制面 Phase 1：素材分组自定义、右键菜单开放编排与设置批量接口（2026-12-10）](PR-REPORT-PETCORE-AI-CONTROL-SURFACE-2026-12-10.md)：在既有 `petcore settings` 公开设置底座上扩展统一零 Qt JSON CLI 控制面——新增 `petcore ai`（自发现清单/路径/状态/导出）、`petcore catalog`（角色/动画清单与菜单预览）、`petcore anim-groups`（按角色 ID 保存 `<data_root>/animation-groups.json`，支持自定义「随机动作」等子菜单分组、前缀/关键词吸收、置顶收藏、显示别名与分类排序/隐藏，不改原始素材文件名、尊重 `anim_blocked`）、`petcore menu`（基于运行期 `menu-catalog.json` 快照开放核心与扩展菜单编排并默认保护 `modern_settings`/`quit`），增强 `petcore settings`（`value_hint`/`managed_by`/`--value-file`/`--dry-run`/`batch` 事务写），补齐 2s 外部配置热刷菜单与托盘，并在「菜单」设置页新增轻量分组预览/一键重置/交给 AI 整理入口与升级「给 AI 的提示词」；含 3890 例全量 petcore 回归、8 核 3× 压力复跑、亚毫秒性能基准与 Windows 原生明/暗/720×500 真机验收。**改 `petcore/ctl/`、`animation_groups`、`menu_catalog` 或公开 AI 接口规范前必读**。
+
+- [隐藏插件市场 / 官方资源与 DLC 下载中心 / 本地模型托管一条龙（2026-12-01）](PR-REPORT-OFFICIAL-DLC-AND-LOCAL-LLM-2026-12-01.md)：默认隐藏「插件市场」；设置侧栏新增「资源与 DLC」独立页（支持 `character_pack` / `local_llm` / `feature_mod` / `standalone_dlc` / `content_mod` 五类单包发现、更新、卸载与启动 5s 延迟静默角标）；「常规 → 数据」收敛为唯一入口「在线素材包与 DLC」；`LocalLlmService` 托管 `llama-server`（自动空闲端口/写 `api.json`/退出清理/`local_llm_autostart` 默认关/外挂 `.gguf` 绝不误删）；含 `MerZlin/Animations` 真机上传、GitHub HTTPS 实下载、真实 `Gemma-4-E4B` 流式对话与明暗 1100×700 / 720×520 原生截图。**改 `petcore/dlc/`、`petcore/net/dlc.py`、`page_dlc.py` 或插件市场入口前必读**。
+
+- [百战海克斯/遗物分栏与独立「海克斯抚琴益州」交付报告（2026-11-22）](PR-REPORT-FEIYU-FUQIN-HEX-2026-11-22.md)：百战成名「海克斯 / 遗物」左右双栏拆分，以及独立模式 `feiyu_fuqin_hex`（24 项海克斯池、全路线银/金/棱彩三阶段节点、公开图鉴与三阶敌军难度增幅、22 项真实 Noname 战斗场景实测）；**修改 `baizhan` 成长分栏或 `feiyu_fuqin_hex` 池/里程碑/缩放前必读**。
+
+- [API 页新增「本地模型指南」只读子页（2026-11-21）](PR-REPORT-API-LOCAL-MODEL-GUIDE-2026-11-21.md)：「API 与账户」新增可一键复制给 AI 的本地对话/语音模型启动与配置指南分页，含动态路径替换、搜索跳转与 720 px 窄窗分页宽度隔离；**修改 `ApiSettingsPage` 分页结构或本地模型指南文案前必读**。
+
+- [GitHub 公益加速镜像与自定义前缀选项（2026-11-20）](PR-REPORT-GITHUB-MIRROR-OPTIONS-2026-11-20.md)：`pack_mirror_policy` 新增 `gh-proxy.com` / `ghfast.top` / `ghproxy.net` / `ghproxy.cc` / 轮询与 `pack_mirror_custom_url` 自定义 HTTPS 前缀，覆盖素材包、aboutme 角色包、Core 更新包、市场包体与树目录安装五条链路（自动回退 + 清单不经第三方代理红线）；**修改 GitHub 下载源策略、镜像白名单或设置页「下载镜像」前必读**。
+
+- [孤城长夜据点与四人远征（2026-11-20）](PR-REPORT-FEIYU-LONGNIGHT-2026-11-20.md)：独立三国志怪模式、全队操控、压力伤病、标准/铁人损失与原素材UI；**修改孤城存档、远征结算、四人控制、军心或据点经济前必读**。
+
+- [百战难度与三玉隐藏终章（2026-11-20）](PR-REPORT-FEIYU-BAIZHAN-FINALE-2026-11-20.md)：三档难度、信物代价、可选四关终章、v1迁移与真实首领胜利；**修改百战难度、信物、四章推进或存档兼容前必读**。
+
+- [鲸鱼娘 COS 换肤与生图阻塞（2026-11-19）](PR-REPORT-FEIYU-WHALE-SKINS-2026-11-19.md)：66将76形态、原生换肤与18项实机检查；**当前0/76成品，修改换肤接口或恢复Gemini批量制作前必读**。
+
+- [百战成名三章Roguelike（2026-11-18）](PR-REPORT-FEIYU-BAIZHAN-2026-11-18.md)：独立模式、个人牌堆、无限技能、海克斯、队友与原素材UI，含纯状态及真实引擎验证；**修改百战征程、牌堆归属、技能筛选或海克斯结算前必读**。 难度与隐藏终章的后续规则见[终章报告](PR-REPORT-FEIYU-BAIZHAN-FINALE-2026-11-20.md)。
+
+- [抚琴益州地狱后六关试炼（2026-11-18）](PR-REPORT-FEIYU-FUQIN-ENDGAME-2026-11-18.md)：通关接续、六级敌军强化、继承构筑、奖励与失败重试，含旧档兼容和真实引擎验收；**修改试炼关卡、强化曲线或恢复通关存档前必读**。
+
+- [抚琴益州原版风格过程UI（2026-11-18）](PR-REPORT-FEIYU-FUQIN-UI-2026-11-18.md)：原地图、城池布局、纸卷预览、事件/奖励/商店/武库与本地261张贴图，含实机与性能证据；**修改抚琴过程界面、导入UI素材或核对缩放和截图验收前必读**。
+
+- [肥鱼工坊名单与原生版本切换（2026-11-18）](PR-REPORT-FEIYU-WORKSHOP-VERSIONS-2026-11-18.md)：移除练习及5个一将适配副本，15家族合并入口、原生切换与抚琴存档保护；**修改工坊名单、版本切换或恢复相关验收前必读**。
+
+- [Q萌群英双版武将与铁盆（2026-11-18）](PR-REPORT-FEIYU-CHIBI-2026-11-18.md)：29个新增角色、108项技能场景与29将自然终局、空牌堆AI/Doro裁切修正及0.4.0包；女管理员规则身份已更正，立绘重绘待生图环境；**核对群鱼、AI娘、MyGO与女管理员修正及实测边界前必读**。
+
+- [抚琴益州与蓝色大肥鱼（2026-11-18）](PR-REPORT-FEIYU-FUQIN-2026-11-18.md)：全武将自选征程、Q版立绘、饭标记技能、Deep语音、真实流程与原版资料缺项；**核对0.3.0交付和存档边界前必读；过程画面以[UI续作报告](PR-REPORT-FEIYU-FUQIN-UI-2026-11-18.md)为准**。
+
+- [一将成名武将补全（2026-11-17）](PR-REPORT-FEIYU-YJCM-2026-11-17.md)：66位映射、威曹彰、五项独立适配、实机场景/对局及威董卓素材缺项；**核对本批交付、版本边界与原版特效状态前必读**。
+
+- [肥鱼三国杀无名杀基础版（2026-11-17）](PR-REPORT-FEIYU-SANGUOSHA-NONAME-2026-11-17.md)：直接构建上游游戏与decadeUI、自定义武将真实对局、独立EXE和性能证据；**核对新主线交付与未通过边界前必读**。
+- [肥鱼三国杀独立基础演练（2026-11-17）](PR-REPORT-FEIYU-SANGUOSHA-FOUNDATION-2026-11-17.md)：独立 Godot 两人演练、原版头像/配音、全部宝玉兑换范围、真实测试/性能/导出及桌宠文件隔离证据；**继续游戏开发、核对已实现范围或准备桌宠接入前必读**。
+- [肥鱼三国杀资源与复刻项目核查（2026-11-17）](FEIYU-SANGUOSHA-RESOURCE-RESEARCH-2026-11-17.md)：官方公开加载链、五个复刻仓库、指定 12 将源码定位、53 份战斗贴图及精确复刻缺项；**寻找原版素材、核对武将来源或决定复用开源实现前必读**。
+
+- [本地 GGUF 对话 / GPT-SoVITS 语音协议 / aboutme 目录 URL（2026-11-15）](PR-REPORT-LOCAL-MODEL-VOICE-URL-2026-11-15.md)：Gemma-4-E4B 在 llama.cpp 上的实测（7.4–8.5 tok/s、冷首轮 8.6–22.4 s、2.44–2.93 GB RSS）、慢首字触发 `cannot read from timed out object` 的 SSE 读缓冲修复、`gpt_sovits` 协议与 4 个新键、GitHub 角色目录 URL 安装 + 打开/填入按钮；**接本地模型/自训语音或改 `petcore/api/chat.py` 读取器前必读**。
+
+- [petcore 反馈批次 7：移动收尾 / 播放速度 / 朋友的酒 BPM / 致谢 / 手机版（2026-11-15）](PR-REPORT-PETCORE-FEEDBACK-BATCH4-2026-11-15.md)：键盘移动显式分段与摔倒收尾、2x 播放速度与闲置降帧后端语义、朋友的酒 BPM、致谢作者角色、手机版 440 宽与 `[⋯][✕]`；**改键盘移动状态机、闲置降帧、音乐 Q 弹、致谢数据或手机版标题栏前必读**。
+
+- [petcore 反馈批次 6：手机版窄窗 / 模式返回 / 朗读 / 抛掷探头 / 键盘成本 / 朋友的酒 / 致谢 / URL 安装（2026-11-14）](PR-REPORT-PETCORE-FEEDBACK-BATCH3-2026-11-14.md)：手机版 380 宽与常驻模式栏、逐条朗读、抛掷探头守卫、键盘轮询成本、朋友的酒模式、B 站总数与从链接安装；**改手机版对话窗、`PresentationPort`、探头门控、音乐扩展或扩展安装入口前必读**。
+
+- [petcore 反馈批次 5：气泡回退 / 手机版 / 回收站 / 工作动画 / 键盘 / WebP / 设置公开接口（2026-11-13）](PR-REPORT-PETCORE-FEEDBACK-BATCH2-2026-11-13.md)：十条反馈的实现、性能实测与源码实机记录；**改对话窗布局/删除语义、工作动画选择、键盘控制、WebP 精灵表、设置 schema/CLI 或使用手册前必读**。
+
+
+- [petcore 反馈批次 4：朝向 / 岛按钮 / 气泡风格 / 岛全屏 / 拖动倾斜 / 静息成本（2026-11-13）](PR-REPORT-PETCORE-FEEDBACK-BATCH-2026-11-13.md)：六项用户反馈的实现与证据；**改动画朝向判定、岛卡片按钮、气泡绘制、全屏隐藏或闲置降帧门控前必读**。现场诊断：0.5.0 安装版贴边探头时单核 40%+ 不下降的根因是降帧门控把探头当满速条件。
+- [petcore 开发者 README 重写（2026-11-09）](PR-REPORT-PETCORE-README-2026-11-09.md)：根 README 改为分支开发者入口，同步 petcore 上手文档，解释两端适配及证据限制；删除只约束旧版用户教程的四项文字断言。**调整 README 受众或引用当前分支状态前必读**；无运行行为变化。
+
+- [petcore macOS 适配与原生验收记录（2026-11-08）](PR-REPORT-PETCORE-MACOS-2026-11-08.md)：Linux 推送后的截图/字体/时区/权限/GIF/托盘修复，Intel Cocoa、人工穿透恢复、登录自启、24 组性能及未过门禁；继续 macOS 验收或构建 arm64 包前必读。
+
+- [petcore 5.0 跨平台扩展与桌宠复位（2026-12-23）](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md) 记录 14 项随包扩展、音乐与网页、Bongo、主宠复位及虚拟机安装升级实测。修改 POSIX 分发、只读扩展或复位行为前必读。
+- [petcore Linux/macOS 源码适配与候选构建（2026-11-07）](PR-REPORT-PETCORE-POSIX-2026-11-07.md)：平台启动/输入/窗口/菜单/恢复/自启、构建门、历史缺陷映射、本机证据与 VM 待验清单。**改 POSIX 平台分支或开始原生候选验收前必读**；操作入口见 [PETCORE-POSIX](PETCORE-POSIX.md)。
+
+- [QQ 桥接修复 + 两份外部产物审查（2026-11-05）](PR-REPORT-QQ-BRIDGE-AND-UPSTREAM-AUDIT-2026-11-05.md)：QQ 设置页真正的 token 断点是读 `host.credentials` 而非 `api_credentials`（运行时能生成、设置页看不见），改为 `api_credentials` + `persisted()` 回读；webhook 接受裸 `Authorization`/`?access_token=`/尾斜杠，`?token=` 的「query 算进路径」说法被真实 loopback 回归否定；采纳补丁包 4 个缺陷修复，拒绝其护栏、明文 `secret_store.py`、8792 代理与加固版整体重构。**改 QQ 互通、webhook 鉴权、钥匙串凭据或搬迁旧根前必读**。
+
+- [快速对话深色模式黑底 + 人设卡角色扮演化与 MyGO/祥子扩卡（2026-11-04）](PR-REPORT-QUICKCHAT-PERSONAS-2026-11-04.md)：`QuickChatBubble` 自带浅色调色板并让scroll viewport / output_host / image_host 透明，修 Windows 深色模式下「黑底黑字」（像素级回归测试）；15 张现代人格卡统一 11 节骨架、新增「角色扮演约定」与默认六到八句话，升级 8 张并新增 MyGO 5 张与 `sakiko` / `sakiko_cs`；ai.chat 已安装时安装器同步刷新包内文件。**改快速对话样式或人格卡骨架前必读**。
+
+- [内置点击音效包 / 自启首帧后装扩展 / 点击反馈抗阻塞（2026-11-03）](PR-REPORT-CLICK-PACKS-STARTUP-2026-11-03.md)：新增 `Deep!Seek!` / `to鲸wu` 两个内置点击音效包（目录名即包名、mp3+转码 wav、解析器去 duck 硬编码）；`attach` 段拆成 shell + 三拍`feature_load_steps`，首帧后 120ms 起加载并补 `bootstrap/config/features` 分段日志；松手不再内联播音效、素材失败仍 Q 弹、Q 弹起点改为首帧绘制时锚定；修 `is_transparent_at` 镜像命中（朝右有一片点不到）与拖拽阈值跟系统走；内置/folder 候选缓存 + folder OSError 兜底。**改点击音效包/启动接线/点击反馈路径前必读**。
+
+- [4.4.0 反馈三项修复 + AI 表情包回复（2026-11-03）](PR-REPORT-AI-TOOLS-PROMPT-MEME-2026-11-03.md)：core 流式层剥离工具调用文本并把 `finish_reason="tool_calls"` 标成非完整回答（`ai.chat` 显示能力说明，不留空气泡）；`MAX_AI_SYSTEM_PROMPT=20000` 单一常量 + 设置页计数器/硬截断；聊天窗把本地/data 图片渲染成内联贴纸（GIF 只有最新一条起播、历史首帧、远程占位、图片-only 围栏解包）；新增全局 `ai_meme_reply_enabled` + 彩蛋目录/可选 `meme-manifest.json` 白名单取图（`[表情:]` 标记，绝不当路径）+ 24 张默认清单。**改 `petcore/api/chat.py` 的结束语义、聊天图片渲染、AI 提示词上限或表情包取图前必读**。
+
+- [每日播放池循环 / 点击台词初始句 / 人设卡扩容与重写（2026-11-03）](PR-REPORT-PERSONA-PLAYBACK-2026-11-03.md)：每日 12 句说完后与候选台词合并成播放池、按 `(day, slot, cycle)` 逐轮重洗（champion 不推进游标、配图 caption 按说过推进）；自言自语/点击台词编辑框补进内置初始句（保留用户内容，保存才写入），点击台词初始句扩到 12 条并加「恢复内置」；人设卡提示词上限 8000→20000、`ai_system_prompt` 4000→20000；爱莉希雅按两张参考卡重写（去 QQ bot 化）、新增鲸鱼厨娘波波、其余 6 张角色卡扩到 3k 字级。**改每日句/自语播放池、点击台词编辑框或人设卡上限/内容前必读**。
+
+- [AI 对话：联网失败纯 API 兜底 / 记忆页下拉配色 / 7 张角色人设卡（2026-11-02）](PR-REPORT-AI-CHAT-FALLBACK-PERSONAS-2026-11-02.md)：`QComboBox` 弹出列表是独立 `QAbstractItemView`，补 `QComboBox QAbstractItemView` 浅/深色规则（白字白底根因）；planner `_post_json` 改 `pollute=False`，不再污染进程级固定直连；正式回答传输层 `network` 且未吐字时用检索前原始消息 + 网络说明重发纯 API，并让模型说明「网络不可达、未联网核实」；新增妈妈/爱莉希雅/艾米莉亚/蕾姆/水原千鹤/林翩翩/庄方宜 7 张人设卡（默认 6–10 句）。**改对话窗下拉样式、`api/chat.py` 的重试/兜底、或角色人设卡前必读**。
+- [PR #424 审查 / 语音修复 / 身份接力与 feiyu 只读融合（2026-11-02）](PR-REPORT-PR424-REVIEW-AND-MEMORY-FUSION-2026-11-02.md)：PR #424 语音回调 P0（零参数 `finished` 导致只念第一句）、身份接力 mod 直写违反单写者/只读红线、非原子写/读失败当空/字面召回等阻断项；修语音并按 slot 隔离、预合成有界；身份接力与 feiyu 改为 core 只读外部源，跨源同文去重；`os.replace` Windows 竞态退避。**审查/合并记忆 PR 或改外部记忆源前必读**。
+- [AI 对话：用户气泡宽度与跨会话记忆召回（2026-11-02）](PR-REPORT-AI-CHAT-MEMORY-RECALL-2026-11-02.md)：用户气泡从「只设 maxWidth 被压到 120px」改成按 `QFontMetrics` 显式定宽（66%→86%、边距 76→44）；记忆渲染改相关度优先 top-K（不再被固定分区截断）、问句降权、reply/superseded 排除、AI↔DSH 互见 + QQ 隔离；真实卡 `max_entries=3` 能取到「星期四上课」。**改 `petcore/ui/chat/` 气泡布局或 `interop/memory.py` 渲染前必读**。
+- [AI 对话：记忆管理页、只增不改修复与 DSH 外部记忆互通（2026-11-02）](PR-REPORT-AI-CHAT-MEMORY-MANAGER-2026-11-02.md)：`MemoryEntry` 增 `superseded_by/origin`、RLock、单条编辑/删除/恢复/整理；重复合并 + 更正覆盖；助手回复标 `reply`；新增对话窗「记忆」页与 `ai_memory_import_dsh`；只读 dsh.memory facts + meow-memory `.dsh-meow/memory.db`（SQLite `mode=ro`），worker 同步不阻塞 GUI。**改记忆单写者、记忆页、外部记忆同步或 DSH 记忆互通前必读**；meow-memory 真机未验证。
+- [DSH v2 真机联调（2026-10-31）](PR-REPORT-DSH-REAL-MACHINE-2026-10-31.md)：在真实 DSH 44.7.0 上补齐 v1→v2 迁移（旧 junction / patch `insert` / 旧 channel 链接三处）、历史只回放 `source.kind=user`（实测注入 10,292 字符）、审批指纹忽略 `description`（修重复弹卡）、`pet_control` 改标准 JSON Schema 并如实报 `commands`、`/pet/new` 清旧审批。**改 DSH 安装器、审批闸、历史过滤或 `pet_control` 前必读**；未验证项见报告末节。
+- [聊天/DSH 稳定性与启动/静息 CPU（2026-11-01）](PR-REPORT-CHAT-FIX-CPU-2026-11-01.md)：最大化按钮归位；ChatPort/PresentationPort 后台线程调用收口 GUI（旧 `dsh.channel` 审批 AppHang：旧包第 1 次采样必挂、新代码 90 次采样全响应）；DSH 历史 20 条/批重放 + 400ms 合并落盘；首跑供给等系统空闲 60s（2 clip 实测 63.5s/67.2 CPU-s/平均 6.62%）；闲置降帧默认开（受控待机 1.736%→0.873%）。**改聊天端口线程模型、DSH 审批/落盘、首跑供给或待机帧率前必读**。
+- [视图回切 / 数据与缓存目录可搬 / 致谢独立页 / 素材包仓库与应用内下载（2026-11-01）](PR-REPORT-STORAGE-THANKS-PACKS-2026-11-01.md)：再点当前视图按钮回 AI 对话；`location.json` 引导指针 + 数据/缓存目录搬迁（缓存根绑定数据根，自动删旧根已由[保留备份](PR-REPORT-PETCORE-ROOT-BACKUP-2026-12-23.md)取代）；致谢升为侧边栏第 10 页并补 7 条鸣谢；`MerZlin/Animations` 仓库 + 应用内分段下载（进度/网速/取消/导入）。**改数据根解析、设置页「数据」卡片、致谢页或素材包下载链路前必读**。取消和重试见[文件归属报告](PR-REPORT-PETCORE-ASYNC-OWNERSHIP-2026-12-23.md)。
+- [对话窗深色模式 + `chat_view` 插件缝 + 网页 AI v2（2026-11-01）](PR-REPORT-CHAT-VIEW-DARK-2026-11-01.md)：深色按钮与 `DARK_OVERRIDES`（浅色路径字节不变）；新增 `chat_view` 贡献（QWidget + 四个可选生命周期，GUI 线程懒建、异常隔离、12px 内缩）；`ChatPort.show_view` 复用正在用的对话窗；`tool.ai-browser` v2 改成 QtWebView + Edge WebView2 面板（打开 1.28% 总 CPU / 关窗 0.09%，打包 +0.31 MB）；新增给 AI 用的 `PETCORE-MOD-AI-GUIDE.md`（两轮独立子代理实测可照它写出可装 mod）。**改对话窗视图栈、标题栏按钮、深色主题或扩展视图契约前必读**。
+- [聊天/DSH 视图、审批投递与网易云识别（2026-11-01）](PR-REPORT-CHAT-DSH-UX-2026-11-01.md)：审批升 `DshHub` 级并常驻订阅（真机：AI 视图也能收到卡，允许后 4.0s 续跑、无第二张卡）、SSE 关流移出 GUI 线程（切换 0.0ms）、DSH 行宽按 viewport（修 1186px→每行裁 450px）、工具/思考折叠 + Markdown、窗口圆角与最大化、`chat_dsh_mode` 侧栏开关与视图↔会话通道、音乐诊断有界化（8s 预算 + 15s 降级窗）与网易云标题。**改 `petcore/ui/chat/`、DSH 审批/订阅、聊天窗几何或音乐采样前必读**。 涉及读取线程退役或在飞序号时另读[音乐线程修复](PR-REPORT-PETCORE-MUSIC-THREADS-2026-12-23.md)。订阅重连见[线程生命周期报告](PR-REPORT-PETCORE-THREAD-LIFECYCLE-2026-12-23.md)。
+
+- [用户反馈批次 3：音频输出 / 每日千句 / 并行下载 / 桌宠×DSH×QQ 互通与人格记忆（2026-10-31）](PR-REPORT-FEEDBACK-BATCH3-2026-10-31.md)：音频输出设备（热插拔/不回退）；每日 1200 句池 + 每天 12 句；PCL2 式多连接分段下载 + 进度条；会话 schema 2 + 侧栏 AI/DSH/QQ 分组；分层人格记忆（inbox/衰减卡/预算渲染/迁移）；DSH v2 单插件（SSE 重放/审批/历史过滤/记忆注入）；QQ OneBot Beta（WebhookPort/白名单/AI 回复）；联网多引擎 + 正文抽取。**改上述任一模块前必读**；真机 DSH/QQ 未验证项见报告末节。
+
+- [用户反馈批次 2：聊天 / 语音 / 直播 / 设置搜索 / DSH / 人格 / 会话 / 自语（2026-10-31）](PR-REPORT-FEEDBACK-BATCH2-2026-10-31.md)：聊天输入区紧凑 + 拼音 placeholder；音频输出/麦克风设备；色键直播窗 + GDI 捕获自检；设置搜索定位动画树/下拉/折叠 mod 页；DSH 审批状态机 + 单 SSE + 通道超时；ASR partial 预览；人格卡覆盖/恢复；会话日期分节/归档/三点菜单；AI 助手二级菜单；每日一句/连说。**改聊天窗布局、语音、直播、设置搜索、DSH、人格卡、会话存储或自语前必读**。
+
+- [用户反馈八组需求：动画治理 / 聊天语义 / 语音 / API / DSH / 记忆（2026-10-30）](PR-REPORT-USER-FEEDBACK-BATCH-2026-10-30.md)：动画 12 类分类 + 随机动作总开关 + 逐动画「仅手动/禁用」；AI 回复语义动作与 DSH 六态动作；聊天字体族/字号与 6 个人设预设；WinMM 录音 + 本地 ASR/系统兜底 + 语音对话；API 本地模型预设与 opencode 可选免费档；同窗 DSH 页 + `pet_control` + 历史只读/带入；长期记忆 global/character 两域；附「桌宠卡死」分析不成立的证据。**改动画策略、聊天窗布局/字体、语音输入、API 预设、DSH 通道或记忆前必读**。
+
+- [桌宠身份上限 16 → 99 + 碰撞粗筛（2026-10-29 第五批）](PR-REPORT-PETCORE-MAX-PETS-2026-10-29.md)：`config.MAX_PETS = 99` 成为单一真值（`active_pets` 归一化、旧 slot 迁移、`PetManager`、设置页共用），`collide()` 入口加 `rects_may_touch()` 轴对齐粗筛、`PetManager` 按拍缓存身体矩形——99 只的碰撞拍从 **28.4ms 降到 1.2ms**。**改身份上限、`engine/collision.py` 的几何入口或 `_tick_collision` 前必读**。
+
+- [对话网络重试 + 音乐暂停收词 + 重置设置移植 + 语音出声（2026-10-29 第四批）](PR-REPORT-PETCORE-NETWORK-MUSIC-RESET-TTS-2026-10-29.md)：对话传输在「正文/思维链都还没吐」的 `network`/`tls` 抖动上自动重发一次（`HTTPError`/超时/协议错误从不重试），进程级「固定直连」改成 300s 过期，对话超时改取 `api.json`，`ai.chat` 的 reason 文案补全中文；音乐暂停时窗口源只认另一台播放器并立刻收掉歌词气泡（新增 `PresentationPort.hide(owner)`）；移植「重置本宠设置 / 重置全局设置」两枚侧栏按钮（`petcore/settings_reset.py`，按键作用域、保身份与位置、失败回滚）；修 TTS 整句静默（播放音量取 `SpeechResult.volume`，不再把 `None` 交给 `float()`）。**改 `api/chat.py` 的重试/超时、`net/http.py` 路由口径、音乐暂停判定、设置重置作用域或语音播放前必读**。
+
+- [联网失败不再谎报「网络不可达」 + 音乐暂停语义（2026-10-28 第三批）](PR-REPORT-AI-STARTUP-MUSIC-PAUSE-2026-10-28.md)：`ai.chat` 四类失败改走统一分类（未知异常 → 新分类 `internal`，只留一条可定位日志，无服务不发请求），真机探针排除「启动期路由污染」并把市场/更新也改成 `pollute=False` + 源码守卫；音乐侧「暂停立即停唱、暂停不取词不清歌词不报错、降级身份按同一首」。**改错误分类、`urlopen` 路由或音乐暂停/取词状态机前必读**。
+
+- [窗口层级修复 + 全屏自动隐藏 + 音乐三修 + 角色重命名（2026-10-28 第二批）](PR-REPORT-WINDOW-LAYERS-FULLSCREEN-MUSIC-RENAME-2026-10-28.md)：气泡/桌宠/右键菜单的 z 序修复（非置顶不抢前台、菜单会话期间不许 raise，含真机 `GW_HWNDPREV` 前后对照）、全屏自动隐藏（零 Qt 探测 + 唯一 1Hz 状态机 + 常规页开关）、音乐 mod 三修（唱歌循环重建、展示会话挡住自语气泡、单曲循环继续出词）、角色重命名（两个入口 + 全局别名键）。**改气泡层级、菜单弹出、全屏显隐、音乐/歌词状态机或角色显示名前必读**。
+
+- [AI 对话联网检索误伤 + 彩蛋 GIF + API 出厂默认值 + 素材包外链（2026-10-28）](PR-REPORT-AI-WEBSEARCH-GIF-API-DEFAULTS-2026-10-28.md)：修「不需要联网也报网络不可达」的两条真实缺陷（检索引擎请求污染进程级「固定直连」结论、断流时丢掉已流出的正文），图片彩蛋（气泡 + 弹窗）支持 GIF 动图并按 DPR 解码，API 页出厂预填 DeepSeek（只填 Key）+ 开放平台跳转按钮，常规页新增两个素材包外链模块；含实测数字与未验证项。**改 `net/http.py` 路由口径、彩蛋/气泡配图、API 设置页默认值或「常规 → 数据」卡片前必读**。
+
+- [AI 浏览器扩展 + mod 接口文档可行性实测（2026-10-27）](PR-REPORT-AI-BROWSER-MOD-2026-10-27.md)：新增 `tool.ai-browser` 1.0.0（8 个国模 AI 站白名单、内嵌 Chromium 窗口、Edge `--app`/系统浏览器三级降级、设置页内核档位），含真 CoreHost/真 WebEngine/真 SettingsDialog 与降级路径实测、进程树内存与首屏数字，并逐条列出文档与实机的五处差异（窗口能力、宿主 QtWebEngine 差异、capabilities 语义等）。**改扩展窗口/内核探测或 mod 文档前必读**。扩展包与对应测试是本地验证产物，本次仅提交文档。
+
+- [语音全链路 + champion 彩蛋 + 关于页致谢体系（2026-10-27）](PR-REPORT-PETCORE-THANKS-VOICE-2026-10-27.md)：新增侧边栏「语音」与本地 HTTP TTS provider（OpenAI 兼容 / 通用 JSON、强制直连、缓存键含 endpoint/model）、自言自语/点击台词语音与 8% champion 多气泡彩蛋、关于页「致谢」分页（作者账号/贡献者/特别鸣谢/issue·PR 协作者/B 站粉丝分页搜索/唯一手写签名）；含实测性能、真实 GUI 渲染与 B 站快照阻塞说明。**改语音后端、设置页分页、关于页或社区数据前必读**。
+
+- [音乐识别重写 + 扩展管理两轴弹性（2026-10-26）](PR-REPORT-MUSIC-RECOGNITION-2026-10-26.md)：`media.music` 1.2.0 三源识别（SMTC / WASAPI 音频会话 / 播放器窗口标题）与 8 个状态机缺陷修复、歌词候选打分 + lrclib + 查询词清洗、识别诊断与 `scripts/petcore_music_probe.py`、新增 `music_title_format`；设置「扩展管理」页导航宽/浏览器高/内容宽的弹性化（当前范围作下限）。**改识别判定、歌词匹配或扩展管理几何前必读**，含本机实测开销与实机验证记录。
+
+- [petcore 修复、重构收尾与分支交付（2026-10-25）](PR-REPORT-PETCORE-REFACTOR-FINAL-2026-10-25.md)：运行时迁移/Worker、媒体与角色导入、点击音效、彩蛋/余额设置、GraphType 入口、petcore-only 门禁与环境缺口；接手本轮提交或核对推送结果前必读。
+
+- [petcore 候选包构建与隔离验收任务（2026-10-25）](PETCORE-CANDIDATE-PACKAGING-TASK-2026-10-25.md)：交给另一台 Windows 电脑执行的 PyInstaller/Inno Setup 构建、候选包 `--check`、隔离安装验收、SHA 证据和阻断条件；不包含公开 Release。
+- [petcore 候选包构建交接（2026-10-25）](PETCORE-CANDIDATE-PACKAGING-HANDOFF-2026-10-25.md)：交给另一台 Windows 电脑的基线、已验证证据、执行顺序、停止条件和回传格式；详细步骤见候选包任务说明。
+- [petcore 摸头互动（2026-10-25）](PR-REPORT-PETCORE-HEAD-PAT-2026-10-25.md)：头部命中、连续往返判定、默认/自定义/全部单次动画池、按宠物设置与 petcore-only 自动化证据；Windows 实机交互仍待验证。
+
+- [D2/T09 收口：性能·整仓·安装器·发布准备](PR-REPORT-PETCORE-DISTRIBUTION-T09-2026-10-24.md)：before/after 无回退、整仓 9941 passed、安装器四组合矩阵与 MSYS 参数排查留痕；判断「能不能发」或接手发布前必读，配套 [发布手册](PETCORE-EXTENSIONS-RELEASE.md)。
+
+- [D2/T08 冻结候选包与签名](PR-REPORT-PETCORE-DISTRIBUTION-T08-2026-10-24.md)：`-OutputRoot` 隔离构建、iss 源目录覆盖（修「打旧包」）、开发证书签名与冻结包自检/四包安装证据；再打包或验收安装包前必读。
+
+- [P4-c3-D1/T07 真实装卸与回滚](PR-REPORT-PETCORE-DISTRIBUTION-T07-2026-10-24.md)：真实 ZIP + `file:` 索引的授权门、四包加载、合成升级/回滚与数据 SHA，60 循环资源证据；D1 收口验收前必读。
+
+- [P4-c3-D1/T06 根索引与离线链路](PR-REPORT-PETCORE-DISTRIBUTION-T06-2026-10-24.md)：待发布根索引、`file:` 索引/artifact（含不回落公网）、市场页销毁持有线程；改索引读取、离线验收或市场页生命周期前必读。
+
+- [P4-c3-D1/T04 授权与安装事务](PR-REPORT-PETCORE-DISTRIBUTION-T04-2026-10-24.md)：市场安装接 `fetch_artifact` 与预算、能力/api/core 四类交叉校验、锁失败回滚与回环 http 口径；改市场安装或授权路径前必读。
+
+- [P4-c3-D1/T02+T03+T05 传输·解包·构建](PR-REPORT-PETCORE-DISTRIBUTION-T020305-2026-10-24.md)：逐跳校验/读流预算/计数写入/可复现 ZIP 与独立校验器，含 25+9+16 回归与 4 包实测；改下载、安装或构建脚本前必读，注意生产路径尚未接线。
+
+- [P4-c3-D1/T01 分发契约冻结](PR-REPORT-PETCORE-DISTRIBUTION-T01-2026-10-24.md)：预算/传输/来源三契约、`fetch_artifact` 与 `install_package(origin=)`、11+63 测试与 ruff 证据；改市场下载/解包/授信前必读，解包预算仍待 T03。
+
+- [P4-c3 交接与提交交付](PR-REPORT-PETCORE-P4C3-HANDOFF-2026-10-24.md)：下一阶段计划、推送前复验与提交范围；接手继任任务或核对本轮远程交付前必读。
+
+- [P4-c3 E与提醒域联合验收](PR-REPORT-PETCORE-P4C3-E-2026-10-24.md)：48签、播放时序、历法打包门禁、C–E逐文件/性能/Windows及全仓证据；修改提醒生命周期或进入分发阶段前必读；进入分发另读[执行计划](superpowers/plans/2026-10-24-petcore-p4c3-distribution.md)。
+- [P4-c3 C待办提醒](PR-REPORT-PETCORE-P4C3-C-2026-10-24.md)：调度、迁移、CRUD及验证证据；修改待办数据/生命周期前必读。
+- [P4-c3 D节日与生日](PR-REPORT-PETCORE-P4C3-D-2026-10-24.md)：历法移植、生日、自动授权与调度证据；修改节日规则前必读。
+
+- [P4-c3 B通用提醒与语音端口](PR-REPORT-PETCORE-P4C3-B-2026-10-24.md)：交付/取消/实际播放完成、性能与实机证据；修改提醒端口前必读。
+
+- [petcore P4-c3 A 质量阻断收口（2026-10-24）](PR-REPORT-PETCORE-P4C3-A-2026-10-24.md)：保留48文件基线，Python3.11隔离环境、旧设置退出崩溃/菜单/Pillow根因修复及整仓、性能、原生运行证据；进入提醒域前必读，当前执行状态以报告为准。
+
+- [petcore 已有能力质量审查（2026-10-24）](PR-REPORT-PETCORE-QUALITY-REVIEW-2026-10-24.md)：安装清理、菜单所有权、采样与后台请求生命周期修复；五域审查、Python 3.11 回归、性能及 Windows 单屏源码证据与全量门禁缺口。判断 P4/P5 当前实现与验收状态、继续质量收口前必读。
+
+- [petcore 首版 core + mod 宿主（2026-10-20）](PR-REPORT-PETCORE-M0-M6-2026-10-20.md)：新分支 `feat/petcore-vpet-architecture` 的最小 core、mod 加载器、设置宿主与多屏；改 `petcore/` 或评估重构进度时必读。
+- [petcore P1-C 窗口/大小/实时预览（2026-10-20）](PR-REPORT-PETCORE-P1C-2026-10-20.md)：设置/关于非模态、10–300% 大小、设置实时预览与取消回滚、菜单/设置覆盖矩阵、文档体系；改这些行为或复测时必读。
+- [petcore P1-E 贴边按身体框（2026-10-20）](PR-REPORT-PETCORE-EDGE-BODY-2026-10-20.md)：贴边/落位/恢复/比例/跨屏迁移改用 `body_box`，透明画布允许出屏；改位置钳制或排查「靠边留一大截」时必读。
+- [petcore P1-F/P1-B/P1-D 边缘探头·核心体验·角色包（2026-10-20）](PR-REPORT-PETCORE-P1F-P1B-P1D-2026-10-20.md)：45° 探头、快捷键/自启/多实例/打包入口/首跑供给、`pack-character`；改这些模块或排查探头/快捷键/角色包时必读。
+- [petcore P2-A/P2-B1 交互·多宠·关于·打包（2026-10-20）](PR-REPORT-PETCORE-P2-2026-10-20.md)：Q弹/拖拽/弹弓/回旋/投喂/碰撞、单进程多宠、关于并入设置、菜单重排、PyInstaller/Inno 本地构建、内置/示例 mod；改这些行为或复测 P2 时必读。
+- [petcore P3 设置聚合·可导入 mod·移动同步（2026-10-20）](PR-REPORT-PETCORE-P3-2026-10-20.md)：设置页合并到「扩展管理」页内标签、5 个 mod 移到 examples、快捷启动移入工具与帮助、移动朝向/curve 位移同步；改设置宿主、mod 安装或移动逻辑时必读。
+- [petcore P4 交互缺陷修复·安装器选装扩展（2026-10-20）](PR-REPORT-PETCORE-P4-2026-10-20.md)：朝向镜像口径、点击后回旋起表、碰边逐次反馈、探头吸附、多宠防穿模与落座、设置搜索/分页溢出、安装向导勾选扩展与 `.trusted` 授信、无终端窗口；改这些行为或排查「朝向反了/碰撞穿模/扩展装不上」时必读。
+- [petcore P5 气泡·设置·扩展反馈·碰撞圆链（2026-10-20）](PR-REPORT-PETCORE-P5-2026-10-20.md)：气泡改按头部锚点贴近角色、候选台词改多行大框、Enter 保存退出、免打扰页补文案与状态、扩展命令 `say(force=)` 反馈、右键菜单对勾、多宠碰撞改内切三圆链 + 主分支分离规则；改这些行为或排查「气泡太远/点了没反应/没有对勾/碰撞穿模」时必读。
+- [petcore P6 动画节拍·事件动画·core 联网/API（2026-10-20）](PR-REPORT-PETCORE-P6-2026-10-20.md)：待机一圈改为掷骰（修一直 idle）、四项概率可调、播放动画分组、`events/<group>` 与 `play_event()`、`petcore/net` 代理兜底、`petcore/api` + keyring + 设置页「API 与账户」；改播放链、动画概率、事件动画或 core 联网/密钥时必读。
+- [petcore P7 探头/击飞·安装器·扩展管理·彩蛋音效（2026-10-21）](PR-REPORT-PETCORE-P7-2026-10-21.md)：击飞旋转改为碰撞授权、飞行接管态不掷骰/点击忽略、探头只 idle/转向、setup 鲸鱼娘图标与 `{app}\mods` 扩展、扩展页竖向分组导航、`name_zh`、彩蛋图片与点击音效包；改这些行为时必读。
+- [petcore P8 多宠推动·气泡跟随·设置重组·打包回归（2026-10-21）](PR-REPORT-PETCORE-P8-2026-10-21.md)：轻碰推动与探头优先、子宠单独退出、气泡跟随/图片、彩蛋菜单行、互动页 8 分页、Core 内置特性归位、扩展分组可折叠、安装向导目录页与菜单模板打包兜底；排查「推不动/气泡不跟/右键缺项/设置太长/安装路径消失」时必读。
+- [petcore P8.1 字号/彩蛋图片·菜单结构·弹弓与直播兼容（2026-10-21）](PR-REPORT-PETCORE-P8-1-2026-10-21.md)：界面/气泡字号、彩蛋图片大小、自语配图概率、彩蛋置顶与菜单尾部、播放动画缩略图、弹弓右键抑制、点击监听补挂、X 保存、直播捕获兼容；排查「字太小/彩蛋不在顶部/发射后弹菜单/点击台词不生效/直播抓不到」时必读。
+- [petcore P3 收口：AI 对话·截图提问·热键（2026-10-22）](PR-REPORT-PETCORE-P3-AI-2026-10-22.md)：Core 流式 SSE、ChatPort/ChatWindow、内存截图端口、四条全局热键与 ai.chat 参考扩展；改对话/截屏/热键，或排查「点 AI 没反应 / 热键无效 / 截图落盘」时必读。
+- [petcore P3 收口：对话窗/看看屏幕/截图提问效果对齐（2026-10-22）](PR-REPORT-PETCORE-P3-AI-UI-2026-10-22.md)：主分支现代双栏对话窗移植、看看屏幕气泡+静默入历史、框选截图问答窗与 10% 鲸蛙彩蛋、ScreenAskPort 与按宠命令派发；改 AI 窗口/识屏/截图或排查「对话窗又变简版 / 看屏幕强开窗口 / 子宠对话开成主宠」时必读。
+- [petcore AI 边界收口：mod 拆分/调度/配置/外观（2026-10-22）](PR-REPORT-PETCORE-AI-BOUNDARIES-2026-10-22.md)：`ai.chat` 拆成包入口 + prompts/runtime/settings、线程安全 Scheduler、只读 ConfigPort、聊天窗背景/强调色/跟随/置顶设置、截图历史明确不落盘；改 AI mod 结构、线程调度、配置访问或聊天窗外观时必读。
+- [petcore 插件市场 v1（2026-10-22）](PR-REPORT-PETCORE-MARKET-2026-10-22.md)：静态索引 + GitHub Release artifact + SHA-256 + 安装/更新/回滚、扩展管理左导航「插件市场」、`petcore market` CLI、npm 结论；改市场链路或评估分发方案时必读。
+- [petcore 截图四动作 + 快速对话气泡（2026-10-22）](PR-REPORT-PETCORE-P8-SCREEN-ACTIONS-QUICK-CHAT-2026-10-22.md)：动作条补齐提取文字/翻译/问问肥鱼/复制图像，OCR 归 `tool.ocr`（本地 rapidocr 优先、AI 兜底），core 只留端口与结果窗；点桌宠气泡开快速对话并与完整窗共用会话。排查「截图只有问答/没有 OCR/点气泡没反应」时必读。
+- [petcore 截图灰屏修复 + 深度思考/联网搜索（2026-10-22）](PR-REPORT-PETCORE-P7-THINKING-SEARCH-2026-10-22.md)：`grab_screen_image` 强制 QImage/DPR=1（Qt6 QPixmap 会让覆盖层整层不画=灰屏）、thinking/reasoning_effort 与思维链面板回显、联网 planner（web_search/fetch_url）+ 四引擎 + 搜索 Key 只进钥匙串；改 AI 思考/联网、截图冻结帧或排查「截图全灰/没有思考过程/联网没反应」时必读。
+- [petcore P4-b 语音端口·报时·音乐歌词（2026-10-22）](PR-REPORT-PETCORE-P4B-SPEECH-MUSIC-2026-10-22.md)：Core `SpeechPort`（edge/豆包/MiMo/SAPI + 缓存/预检/钥匙串）与 `play_animation(loop=True)`/`release_loop()`；`voice.chime`、`media.music` 重写为 1.1.0（歌词两源、SMTC、唱跳）。排查「报时没声音 / 唱歌动画不断 / 歌词不显示 / mod 里怎么合成语音」时必读。
+- [petcore P4-a 取数端口·天气·文件解读（2026-10-22）](PR-REPORT-PETCORE-P4A-HTTP-WEATHER-FILE-READER-2026-10-22.md)：新增 `HostPorts.http`（单请求路由、共享 deadline、4MB 上限）与 `tool.weather`、`tool.file-reader` 两个可导入 mod；安装器两条 unchecked 任务、`files.read` 能力、七条全局配置键。排查「天气没反应 / 拖文件不解读 / mod 里怎么发 HTTP」时必读。
+- [petcore P4-b2 扩展分组·可卸载·气泡分页·音乐识别（2026-10-23）](PR-REPORT-PETCORE-P4B2-2026-10-23.md)：右键「扩展」按 mod 分组、mod 设置页 H2/H3、`.trusted` 包可卸载（清单删除/保留未知文件与个人数据/草稿保护）、气泡 248→360 分页 + 页码 + 滚轮 + 副标题、音乐只识别已配置播放器与设置页切歌。**第二轮（P4-b2.1）**：修 hub children 绕过分组、旧 layout 把 links/快捷启动等留在扩展里、expand 设置行一字一行、4 字气泡折行/裁切（QLabel wordWrap + setMaximumWidth 陷阱）。排查「扩展菜单太乱 / 链接不在工具与帮助 / 设置提示挤成一条 / 短句气泡折行」时必读。
+- [petcore DPI 适配（2026-10-23）](PR-REPORT-PETCORE-DPI-2026-10-23.md)：送模型的图统一按物理像素封顶（`ScreenPort.shrink_for_vision`，150% 下 288 KB → 166 KB）、菜单图标/动画缩略图按 `screen_dpr()` 物理绘制、SPEC §27 固化「布局用逻辑像素、抓屏/模型用物理像素」口径；排查「高 DPI 下图标糊 / 截图发太大 / 抓窗失败」时必读。
+- [petcore P4-c1 窗口级抓屏·主动识屏（2026-10-23）](PR-REPORT-PETCORE-P4C1-2026-10-23.md)：`foreground_window_info` 补 hwnd/rect（DWM 扩展边框、cloaked 过滤）与 `idle_seconds()`；新 `capture_window()` + 64 位 dHash；`ScreenPort.foreground_window/capture_foreground`（前后双复核、只存内存）、`SystemPort.idle_seconds`、`ConfigPort.set`；`ai.chat` 主动识屏（8 s 心跳、白名单/停留 45 s/dHash 去重/日上限 15/冷却/熔断，只冒气泡不唤窗）、12 个 `ai_proactive_*` 全局键、菜单勾选项与设置分节。排查「主动识屏不触发 / 白名单不生效 / 识屏自己弹窗 / 额度被刷」时必读。
+- [petcore P4-c2 Agent 联动（2026-10-23）](PR-REPORT-PETCORE-P4C2-2026-10-23.md)：把主分支 `pet/agent_link.py` 的**只读联动**重做成可卸载扩展 `ai.agent`——读 DSH 桥目录 / `agent-events/*.jsonl` / 自定义文件，六态 → 联动动作池、过程气泡、800 ms 完成确认、三档音效；Core 只加 `StoragePort.data_root()`、`PresentationPort.visible()`、`PetHandle.animations()` 三条接缝与 13 个 `ai_agent_*` 全局键。排查「Agent 联动不触发 / 完成通知不弹 / 气泡刷屏 / 多实例互相打断」时必读。
+- [petcore P5-a1 灵动岛 v1（2026-10-23）](PR-REPORT-PETCORE-ISLAND-2026-10-23.md)：把主分支 4661 行的灵动岛拆成「零 Qt 契约（`petcore/island/segments.py`）+ 零 Qt 布局（`layout.py`）+ 平台采样（`sysmon/netmon`）+ 唯一 Qt 窗口（`ui/island.py`）」，交胶囊 + CPU/内存/网络段 + 告警色 + 展开卡片 + 13 个 `island_*` 键；排查「岛宽随读数抖 / 段被折叠后还在采样 / 卡片被裁 / 状态点压字」时必读。
+- [petcore P5 收口：灵动岛、余额、UI、性能与 Core 更新（2026-10-25）](PR-REPORT-PETCORE-P5-COMPLETE-2026-10-25.md)：P5 五个代码域、petcore-only 自动化、高负载三遍、性能实测、更新安全边界及 Windows/候选包缺口；继续实现或验收 P5 前必读。
+- [petcore P5 修复 + P6 迁移与 GPU/FPS 真探针（2026-10-26）](PR-REPORT-PETCORE-P5-FIX-P6-2026-10-26.md)：余额投递/取消死锁/菜单入口三处硬伤与四处口径修复，旧数据七域迁移（标记幂等、dry-run、回滚），PDH 与 PresentMon 真探针及岛侧接线；本机 GPU 真实读数、FPS 受权限限制。**改迁移、探针、岛段语义或排查「点余额没反应 / 退出卡死 / 帧率没数」时必读**。
+- [petcore 全量代码审计（2026-10-26）](PETCORE-CODE-AUDIT-2026-10-26.md)：只读审计，28 条发现（P0×1、P1×9、P2×12、P3×6）逐条给 `path:line`、复现命令、修法与验收标准；含红队证伪结果（推翻 1 条、降级 6 条、修正 4 处数字）。**动 `mods/install`、`migration`、`config`、`net/http`、`ui/island`、设置页或打包脚本之前必读**；按 §六 的 S0–S8 批次排期，S0（本地导入 `.trusted` 授权绕过）优先。
+- [petcore 审计缺陷修复（2026-10-26）](PR-REPORT-PETCORE-AUDIT-FIX-2026-10-26.md)：按 L088–L094 分七批修完 28 条审计发现（安全/配置迁移/网络对话/运行时/UI/构建/画质），新增 95 个用例；全量 1708 passed、ruff 全绿、`--check` 只读且有 `--strict` 构建门。**改这些域之前先读它末尾的「仍未做完」**。
+- [点击显示余额验收与构建冒烟等待修复（2026-10-26）](PR-REPORT-PETCORE-CLICK-BALANCE-2026-10-26.md)：确认余额点击链路自 P5 已实现（用户旧 setup 早于 P5 提交），补 4 例点击回归；修复 `-Windowed` 产物冒烟不等待（`& $exe` 52ms 返回）导致的构建假绿，改用 `Start-Process -Wait`；产出带签名候选包。**改 `scripts/build_petcore.ps1` 或排查「构建报找不到 check.json」时必读**。
+- [图标槽位与灵动岛停靠/动效移植（2026-10-26）](PR-REPORT-PETCORE-ICONS-ISLAND-2026-10-26.md)：菜单与设置侧栏图标收到 18px 槽位（设计稿按槽位缩放 + 笔宽补偿），动画预览先裁 alpha 包围盒再适配槽位；修灵动岛「拖不动」（`QWidget` 没有 `startDragDistance()`），移植 40px 贴边停靠 / 16px 细条 /悬停滑出 / 180ms 几何动画 / 悬停缩放 / 事件果冻，细条态停采样。**改 `ui/icons.py`、`ui/menu_style.py` 或 `ui/island.py` 之前必读**。
+- [图标重量与菜单/侧栏几何对齐（2026-10-26）](PR-REPORT-PETCORE-ICON-WEIGHT-2026-10-26.md)：先量后改——18px 下 `settings` 墨量初版 68 / 上一版 120 / 主分支 121，定位「图标又粗又大」的真根因是笔宽被钉成恒 1.6 逻辑像素；笔画改回随画布缩放（≈0.8px、地板 0.75px），菜单行高 32→24 + `icon-size: 18px` + `QMenu::icon { left: 9px }`，侧栏行高 34 / 图标按 16 绘制，缩略图填充率 1.04。**改 `ui/icons.py`、`ui/menu_style.py`、设置侧栏或排查「图标过大/过小」前必读**。
+- [外观页内分页、点击查看余额与峰谷提示（2026-10-26）](PR-REPORT-PETCORE-SETTINGS-BALANCE-2026-10-26.md)：「外观与交互」切四页；「点击查看余额」搬到「点击与音效 → 余额提示」；新增 `petcore/account/pricing.py`（北京时间峰谷档位、40 天扫描下一档位、三种措辞、`#e5484d`/`#30a46c`、HTML 转义）与 4 个全局键，余额气泡副标题接峰谷提示。**改余额提示、互动页设置组或外观页结构前必读**。
+- [灵动岛视觉动效收尾（2026-10-26）](PR-REPORT-PETCORE-ISLAND-VISUALS-2026-10-26.md)：状态点五态（含 4s 完成瞬态与感叹矢量）、工作态声纳环、回复后 5s 呼吸、130ms 内容淡化 + 内容位图缓存（命中 0.0044ms vs 重建 0.151ms）、三层投影/sheen/软陶 bevel/glass 渐变/竖线渐变/头标内环/单位 α；chat/截图/显隐/余额四处真实状态来源。**改 `ui/island.py`、`island/layout.py` 或排查「岛闪烁/变糊/动效不触发」前必读**。（头标内环已在 L101 随头标退役）
+- [菜单图标 DPR 修复与灵动岛去头标（2026-10-26）](PR-REPORT-PETCORE-ICON-DPR-2026-10-26.md)：非 100% 屏上「图标比槽位大、右下角缺一块」的真根因是 `icons._pixmap()` 把 DPR 乘了两次（150% 下 play/screen/quit 包围盒 (14,8,26,26)），改为只乘逻辑缩放并对齐主分支；勾选标记挪到行尾（`MenuCheckLayer`）让勾选项恢复图标、补齐 8 枚缺失字形、子菜单图标回退链；灵动岛删除头标与 `island_show_icon`，新增默认关闭的 `island_show_messages`。**改 `ui/icons.py`、`ui/menu_style.py`、`ui/menu_model.py` 或排查「图标被裁/勾选项没图标/岛上有圆点/卡片冒出历史消息」前必读**。
+- [灵动岛 × 桌宠碰撞回归 + C 盘剩余段（2026-10-26）](PR-REPORT-PETCORE-ISLAND-COLLISION-2026-10-26.md)：把主分支的「撞岛被弹 / 拖岛拍飞」重做成 petcore 的一套实现——几何在 `engine/island_field.py`（胶囊体育场 + 矩形径向半径 + 冲量），接线在 `ui/island_collision.py`（`host.island_field`，零定时器），墙挂 `PetWindow._clamp_position`、抛掷在 `_tick_throw` 反射、岛动时经同一出口推出被压住的桌宠；新增默认开的 `island_collision`。另加默认关的 C 盘剩余段（`platform/diskmon.py`，5s 一拍、33µs/次、折叠或隐藏即停采）。**改 `ui/island.py`、`ui/island_collision.py`、`engine/island_field.py`、`ui/motion.py` 的抛掷路径，或排查「桌宠穿岛/抽搐/被岛拍不动/落岛卡在飞行帧/C 盘段不显示」前必读**。
+
+- [性能热点修复 + 仅左键穿透/右键交互 + 可调 Q 弹（2026-10-29）](PR-REPORT-PERF-INTERACTION-2026-10-29.md)：FPS/ETW 探针隐藏即停采、停采定宽占位、目标退出不重开死 pid、残留会话清扫；QQ 音乐取词单飞/身份别名/60s 负缓存/采样降频；DSH 联动动画不再每 2s 重启；全屏连拍确认；对话 5xx 换路 + 钉直连 45s + 联网工具失败 system 提示；Windows 仅左键穿透（松手 SendInput 转发、左键长按拖动、右键单击反馈/长按菜单）+ `click_squash_bounces/strength/ms` 可调 Q 弹；单宠碰撞表停转、帧路径去每帧中间 pixmap、锁屏停播。**改穿透/鼠标交互、Q 弹、探针、音乐取词、对话网络或桌宠帧渲染前必读**。
+- [动画节拍回归 + SMTC 卡死自愈（音乐识别）（2026-10-29）](PR-REPORT-ANIMATION-PACING-MUSIC-RECOVERY-2026-10-29.md)：用户报「2 倍速仍慢」的根因是 L134 把帧表定时器换成 `CoarseTimer`（Windows 15.625ms 颗粒把 21ms 量化成 31ms → 2x 只有 32fps），改回 `PreciseTimer` 后 1x 23.8fps / 2x 47.6fps；「音乐识别不到」的根因是本机 SMTC `RequestAsync()` 永不返回、而 `asyncio.wait_for` 拦不住同步 COM 调用（采样线程 + `_inflight` 永久停摆），新增 `SmtcReader`（专用线程 + 0.5s 硬超时 + 30s 降级窗 + 自愈）与退化判窗口源，`recognizer.AUDIBLE_PEAK` 用峰值区分「残留 Active」与「SMTC 状态落后」。**改 `petcore/media/clip.py` 的帧表、`media.music` 的 SMTC 采样/判定、或排查「动画偏慢 / 音乐识别不到 / 识别诊断转圈」前必读**。
+
+### 旧版与通用工程报告
+
 | 文档 | 一句话内容 | 何时必读 |
 |---|---|---|
 | [`PR-REPORT-MEMORY-V2C-2026-10-23.md`](PR-REPORT-MEMORY-V2C-2026-10-23.md) | 全局记忆 v2c（分支 `feat/memory-v2c-semantic`，基线 `c83ec6cc`）：**索引源固定为原文/第一人称**（新增 `index_text()`；带 `text_summary`/`summary`/`digest_text` 的条目不再信任持久化 `keywords`，回到原文重算——第三人称纪要建索引 Recall@1 6.3% vs 原文 32.8%）；**默认纯本地 BM25**（`memory_recall` 不 import 任何网络栈，运行时 + 静态两道守卫）；**静态手册（手钉 lesson）进 planner system、动态 lesson 按动作命中**；**动作触发红线**——**6 个**动作类工具（`fs_write`/`fs_edit`/`fs_undo`/`memory_remember`/`memory_forget`/`exec_shell`）执行**之前**用「工具 + 动作词汇 + 参数」现算同一套 BM25，命中 lesson 以 `【红线约束…】` 块贴在结果最前面且**在不可信信封之外**，并写一行 `lesson_gate` 审计；`ROLEPLAY_GUIDE` 补 ⑨「工具约束永远压过扮演」。**写记忆也算写操作**（10-23 主线裁定，原「取舍 3」）：类级红线（「…写进记忆」）每次记忆写入都命中、内容级红线按正文判别。实测动作闸 0.547/0.636 ms（93 条库，p50/p95）、首回合 6.7 ms 含一次记忆读盘、命中审计 +0.67 ms/行、`memory_remember` 闸增量 +0.5 ms（handler 自己 16.6 ms）、`_entry_keywords` 索引源守卫 +0.014 ms/100 条。门：ruff 干净、新增 28 例、聚焦 636 passed、受影响族 1947 passed。**如实登记**：未跑全量套件；真实模型遵从性未自动化。 | 改 `pet/chat/memory_recall.py` 的 `_entry_keywords` / `index_text` / `recall` 打分链、`pet/chat/agent_tools.py` 的 `ToolRegistry.run` / `planner_prompt` / `_ACTION_TOOL_NAMES` / `_ACTION_VOCAB`、`pet/chat/prompt.py` 的 `ROLEPLAY_GUIDE`，或再遇「记忆明明写过却检索不到」「agent 动手前没看到教训」「新工具该不该过红线闸」时必读。**先例**：① 检索质量的最大变量是**索引文本形式**，不是算法——任何摘要/改写字段都不许成为首选索引源；② 约束块不能包进不可信信封（那是「资料」语义），否则红线自降等级；③ 红线判据要复用既有打分与门槛，不要新造阈值；④ 红线的失败方向取「可用」（读不到=不支持，不阻断工具），验收侧取「宁可多贴一次」；⑤ **新工具要不要过闸，判据是「它落不落盘 / 可不可逆」，不是「它属于哪一组工具」**（写记忆就是这么进来的）。 |
@@ -490,6 +718,23 @@
 
 ---
 
+## 独立游戏：肥鱼三国杀
+
+- [开源基础选型决策](decisions-feiyu-sanguosha-base.md)：按用户要求改用无名杀＋decadeUI，Godot原型暂停；**继续独立游戏开发或引用旧架构前必读**。
+- [基于无名杀的独立游戏入口](../games/feiyu_sanguosha_noname/README.md)：完整本机运行包、构建/同步/验证与源码目录；**运行或修改新主线前必读**。
+- [一将成名目标武将清单](../games/feiyu_sanguosha_noname/TARGET-ROSTER.md)：66位搜索名、引擎ID、兑换证据、复用/新增/适配及待核边界；**选将或修改本批角色映射前必读**。
+- [肥鱼工坊自定义武将指南](../games/feiyu_sanguosha_noname/CUSTOM-GENERALS.md)：角色JSON、技能JS和编辑保存边界；**新增或修改自定义武将前必读**。
+- [Q萌群英完整技能清单](../games/feiyu_sanguosha_noname/extension/CHIBI-ROSTER.md)：15位角色的神群30版本、体力、搜索ID与实际技能说明；**选将或调整本批平衡设计前必读**。
+- [Q萌群英立绘图鉴](../games/feiyu_sanguosha_noname/extension/CHIBI-GALLERY.html)：离线浏览完整Q版立绘、神群筛选与名称技能搜索；**查看本批美术与用户可见描述时使用**。
+- [无名杀基础版第三方声明](../games/feiyu_sanguosha_noname/THIRD_PARTY_NOTICES.md)：直接使用的上游源码、GPL、Electron与素材范围；**构建分发或复用源码前必读**。
+
+
+| 文档 | 一句话内容 | 何时必读 |
+|---|---|---|
+| [`FEIYU-SANGUOSHA-PLAN-2026-11-17.md`](FEIYU-SANGUOSHA-PLAN-2026-11-17.md) | 肥鱼版三国杀独立 Windows 离线游戏计划：Godot 技能内核、五类 PVE 与三种 1v1、全部宝玉可兑换武将及模式敌人、原版素材、离线养成设计与 M0–M6 验收边界；基础演练已开始开发。 | 开展三国杀规则/素材核验、开发独立游戏、拆分武将与玩法任务或接入桌宠 Mod 前必读；完整宝玉兑换目录、模式精确规则与素材仍待 M0 分批核验，不能把测试全解锁当正式养成策略。 |
+| [`../games/feiyu_sanguosha/README.md`](../games/feiyu_sanguosha/README.md) | 独立 Godot 工程的运行、操作、存档、测试、导出和已实现范围。 | 运行演练版、修改游戏、复跑验证或构建独立包前必读；完整目标以计划为准。 |
+| [`../games/feiyu_sanguosha/THIRD_PARTY_NOTICES.md`](../games/feiyu_sanguosha/THIRD_PARTY_NOTICES.md) | Godot 许可和本地原版头像/配音来源、分发边界；链接引擎完整许可。 | 下载或打包游戏素材、导出或分发游戏前必读。 |
+
 ## 调研与设计稿（尚未进入实现）
 
 ### 肥鱼助手 UI 重构（2026-11-21 一批，四份 + 一份施工合同）
@@ -556,6 +801,7 @@
 2. **`SETTINGS-INFORMATION-ARCHITECTURE-2026-08-27.md` 与 `SETTINGS-REDESIGN-Q4-CLASSIFICATION-RESEARCH.md`** — 两者都给出设置页的页面/侧栏归属方案：前者是 2026-08-27 已实现的归属表，后者是 2026-08-31 的分类调研结论（7 个稳定侧栏入口）。同一问题两个版本的答案并列存在。
 3. **`SETTINGS-REDESIGN-Q4-CLASSIFICATION-RESEARCH.md` 与 `SETTINGS-REDESIGN-Q6-Q7-DOMAIN-LAYOUT-DECISION.md`** — 重叠：Q6/Q7 文档第 1 节重复给出"能力域划分规则"（作用对象/用户意图/能力所有权/生命周期/平台差异五条），与 Q4 的结论范围重合；差异主要在布局系统与 skill 评估，可考虑收敛为一份。
 4. **三份 handover 并存**（`DEV-HANDOVER.md` / `HANDOVER_2026-09.md` / `PROJECT_HANDOFF.md`）— 职能相同（交接），基线各异（`feat/voice-chime` 2026-09-16 / `perf/stage-1` 2026-09-03 / v3.1.1 时期），且都未标注彼此取代关系，读者无法判断该读哪一份。
+5. **`PETCORE-FUNCTION-MATRIX-2026-10-22.md` 与 `PETCORE-V43-V44-PARITY-2026-11-05.md`** — 都是「主分支 ↔ petcore」功能矩阵；前者停在 v4.3.4（2026-10-22），后者覆盖到 v4.4.0 并补了 core/mod 归属与重写记录。**以 2026-11-05 快照为当前口径**，旧矩阵保留作历史对照，不删除。
 5. **`DSH-HUMAN-REQUEST-RESEARCH-2026-09-02.md` 与 `DSH-REQUEST-EVENT-CATALOG.md`** — 后者自述基于前者的调研结果，属"调研 + 速查表"的伴生关系，重叠度可控（一份叙述、一份字段表）。**不建议合并**，但建议在两份文档中互相显式标注"速查看 catalog、背景看 research"以消除歧义。
 6. **`PROACTIVE_SCREEN_PLAN.md` 与 `PROACTIVE_SCREEN_IMPLEMENTATION_MANUAL.md`** — 同一功能的"设计方案"与"实施手册"，内容范围大量重合（技术依据、验收清单），且两份都停留在"未动工"状态。建议合并为一份设计档案。
 
@@ -571,6 +817,42 @@
 | Phase 5 | [`plugin-phase-05-distribution/`](plugin-phase-05-distribution/) | 增加本地、GitHub、CDN 或 Workshop 来源前必读。 |
 | Phase 6 | [`plugin-phase-06-ecosystem/`](plugin-phase-06-ecosystem/) | 开放第三方插件 SDK、签名和社区 catalog 前必读。 |
 | Phase 7 | [`plugin-phase-07-release/`](plugin-phase-07-release/) | 做跨平台正式发布和生态运维前必读。 |
+
+## petcore（新 core + mod 架构）
+
+| 文档 | 一句话内容 | 何时必读 |
+|---|---|---|
+| [PetCore 指南](PETCORE-GUIDE.md) | 5.0 的运行、扩展开发与各平台构建入口。 | 首次运行 PetCore 或分别构建两套 dist 前必读，旧版使用说明见根 README。 |
+| [PetCore 设置变更记录](PETCORE-SETTINGS-CHANGE-GATES.md) | 独立归档 5.0 设置项和交互的验证历史。 | 改 5.0 设置前与 [统一门禁](SETTINGS-CHANGE-GATES.md) 一起读。 |
+| [`PETCORE-ARCHITECTURE-MAP.md`](PETCORE-ARCHITECTURE-MAP.md) | **现行架构与上手总手册（2026-11-23 重铸）**：仓库五大疆域、五层架构与 9 条 AST 红线（含 PetCore 不导入旧版 `pet` 的约束）、五条端到端黄金链路、290 配置键/25 菜单覆盖、`HostPorts` 22/27 与 20 个扩展全表、数据与七域迁移树、12 条 AI 审查红线与 15 场景改代码定位地图。 | **想从头看懂项目全貌、审查 AI 改动不越界、或快速定位改哪几个文件时先读本文**；需要点开交互筛选与逐步追踪时打开同名 `.html`。 |
+| [`PETCORE-ARCHITECTURE-MAP.html`](PETCORE-ARCHITECTURE-MAP.html) | **离线交互式架构总图（2026-11-23 重铸）**：零 CDN 单文件 SPA，含五层可点击透视图、五条黄金链路步进追踪器、`HostPorts`/贡献矩阵、20 扩展生态浏览器、数据真源树与三端能力矩阵、改代码定位器及可勾选 AI 审查单。 | 第一次接手/向协作者讲清架构、需要逐层点击看入口与红线、或逐条核对 AI 改动清单时直接用浏览器打开。 |
+| [`PETCORE-ARCHITECTURE.md`](PETCORE-ARCHITECTURE.md) | `petcore` **分阶段演进设计档案**（2026-10-20 起 `§1–§27` 历史阶段实现细节与旧锚点）。 | 查阅某个历史阶段（P0–P8 / §23 对话占用等）的演进背景时；**看当前整体架构与上手入口请读上面的 `PETCORE-ARCHITECTURE-MAP.md` / `.html`**。 |
+| [`INTEROP-ARCHITECTURE.md`](INTEROP-ARCHITECTURE.md) | 桌宠 × DSH × QQ 互通的进程拓扑、通道契约、会话 schema 2、分层人格记忆（相关度渲染/可见性矩阵/外部只读镜像）、插件边界与未验证项（2026-11-02 基线）。 | 改 DSH 桥接/通道、QQ 互通、会话存储、记忆服务或 WebhookPort 前必读。 |
+| [`PETCORE-MOD-FORMAT.md`](PETCORE-MOD-FORMAT.md) | `mod.json` 字段、校验、发现/启停、安装与能力模型（**字段级参考**）。 | 新增/修改 mod 包、改加载器或安装流程前必读；**动手写一个 mod 先看 [PETCORE-MOD-DEVELOPMENT.md](PETCORE-MOD-DEVELOPMENT.md)**（建包、接线、安装、排错的完整流程）。接入肥鱼版三国杀启动型 Mod 前另读 [独立游戏计划](FEIYU-SANGUOSHA-PLAN-2026-11-17.md) 的 M6 边界。 |
+| [`PETCORE-MOD-DEVELOPMENT.md`](PETCORE-MOD-DEVELOPMENT.md) | **从零做一个 mod 的动手指南（0.5.0 基线）**：三类产物与今天做不到的事、数据目录/扫描顺序/授信闸门、最小可运行骨架（manifest+factory+runtime+设置页）、真正生效的三个接线点（menu / settings_page / chat_view）及其精确生命周期、22 个已注入端口与 5 个恒为 `None`、线程铁律、配置/数据/原子写、自建窗口与小游戏、本地安装/重载/排错闭环、ZIP 分发与角色包、提交 checklist。 | **第一次写 petcore 扩展、判断「这个功能该做成什么」、排查「装了为什么没生效 / 改代码为什么没更新」时先读这篇**；字段级细节再查 `PETCORE-MOD-FORMAT.md`，角色包规格查 `PETCORE-CHARACTER-PACKS.md`。接入肥鱼版三国杀前另读 [独立游戏计划](FEIYU-SANGUOSHA-PLAN-2026-11-17.md)，保持游戏独立运行与存档边界。 |
+| [`PETCORE-MARKET.md`](PETCORE-MARKET.md) | 插件市场 v1：静态索引契约、来源与缓存、下载校验、安装/更新/回滚、生效语义、npm 结论与信任边界。 | 改 `petcore/market/`、市场设置页、索引仓库，或排查「插件装不上 / 更新或回滚失败 / 索引过期」时必读。 |
+| [`PETCORE-MOD-AI-GUIDE.md`](PETCORE-MOD-AI-GUIDE.md) | **给 AI 看的、自包含的 mod 开发说明（0.5.0 基线）**：可直接整份交付；含包结构、`mod.json`、三个生效接线点与 `chat_view` 时序、22/5 端口清单、线程与 Qt 打包边界、配置/数据、自建窗口、错误对照表、安装命令，以及一段可直接粘贴的生成提示词。 | 想让**用户的 AI**（或新同事）从零写出一个能装的 petcore 扩展时，把这篇整份交给它；细节再回查 `PETCORE-MOD-FORMAT.md` / `PETCORE-MOD-DEVELOPMENT.md`。 |
+| [`PETCORE-AI-INTERFACE.md`](PETCORE-AI-INTERFACE.md) | **统一 AI 控制面接口规范（Phase 1 + Phase 2/3 路线）**：`petcore ai`/`catalog`/`anim-groups`/`menu`/`settings` 全命令与 Schema、`animation-groups.json` 与 `menu-catalog.json` 存储契约、热重载口径与只读/密钥红线。 | 给外部 AI 接入桌宠自定义能力、扩展 `petcore/ctl/` 或规划 Phase 2（人格卡/待办/记忆/表情包/API 非密钥规格）前必读。 |
+| [`PETCORE-CHARACTER-PACKS.md`](PETCORE-CHARACTER-PACKS.md) | 角色包目录、动画分类、manifest、move_strides、WebP 帧序列采纳规则。 | 制作角色包、改 `content/legacy.py` 或帧序列采纳逻辑前必读；**打包与导入流程（放哪个目录、三条入口、`pack-character` 的真实产物）见 [PETCORE-MOD-DEVELOPMENT.md](PETCORE-MOD-DEVELOPMENT.md) §9**。 |
+| [`PETCORE-ROADMAP.md`](PETCORE-ROADMAP.md) | 本轮里程碑状态、历史批次 H1–H8.4、当前交付阶段 P0–P6、编号约定（§0）与延后项。 | 规划后续功能迁包、评估重构进度，或分不清「P1」指哪套编号时必读。 |
+| [`PETCORE-MAIN-PARITY-BACKLOG.md`](PETCORE-MAIN-PARITY-BACKLOG.md) | petcore ↔ 主分支功能差距台账：已对齐 / 部分 / 未做、默认安装口径、计划批次与验收方式。 | 回答「还差什么」「这个域算不算完成」「示例 mod 能不能算默认功能」前必读；每轮收口更新。 |
+| [`PETCORE-FUNCTION-MATRIX-2026-10-22.md`](PETCORE-FUNCTION-MATRIX-2026-10-22.md) | 2026-10-22 主分支 v4.3.4 与 petcore 的完整功能矩阵、阶段归属和有意差异。 | 做主分支对齐审查、判断某项是否已交付或分派迁移阶段前必读。**这是 4.3.4 时点的历史快照；当前 v4.3–v4.4 对照见 [`PETCORE-V43-V44-PARITY-2026-11-05.md`](PETCORE-V43-V44-PARITY-2026-11-05.md)**。 |
+| [`PETCORE-V43-V44-PARITY-2026-11-05.md`](PETCORE-V43-V44-PARITY-2026-11-05.md) | **2026-11-05 快照**：v4.3.0–v4.4.0 全部新增功能与 petcore 的对照（已做/core、已做/mod、未做、形态不同），7 个内置 feature + 12 个可安装 mod 的归属，以及多屏/多宠、聊天、AI、设置、素材、语音、识屏、记忆、扩展、灵动岛、QQ 的重写方式。 | 回答「4.3 以来还差什么」「这个功能算 core 还是 mod」「为什么我们和主分支实现不同」前必读；后续补齐缺口时在文末追加轮次，不要直接改旧表当现状。 |
+| [`PETCORE-HANDOFF-PLAN-2026-10-22.md`](PETCORE-HANDOFF-PLAN-2026-10-22.md) | P0–P6 的 AI 交接计划：每阶段边界、依赖、验收、用户效果和提交标题。 | 把 petcore 后续阶段交给另一个 AI 或开始一个新阶段前必读。 |
+| [`PR-REPORT-PETCORE-AUDIT-2026-10-22.md`](PR-REPORT-PETCORE-AUDIT-2026-10-22.md) | 2026-10-22 petcore 主分支对齐审查报告，含门禁结果、性能口径和实机限制。 | 引用本次审查结论、复核当前基线或决定 P1 开始条件前必读。 |
+| [`PR-REPORT-PETCORE-P1-SCOPE-2026-10-22.md`](PR-REPORT-PETCORE-P1-SCOPE-2026-10-22.md) | P1 每宠配置作用域、feature 宠物生命周期和 standalone/slot 基础迁移报告。 | 改设置作用域、slot 配置、旧数据迁移或 feature timer 生命周期前必读。 |
+| [`PR-REPORT-PETCORE-P2-WORKER-OFFLINE-2026-10-22.md`](PR-REPORT-PETCORE-P2-WORKER-OFFLINE-2026-10-22.md) | P2 WorkerHost、离线扩展默认安装、角色目录导入和 Graph 映射报告。 | 改 worker 管道、安装器官方扩展任务或角色导入入口前必读。 |
+| [`PR-REPORT-PETCORE-P3-ACCOUNT-2026-10-22.md`](PR-REPORT-PETCORE-P3-ACCOUNT-2026-10-22.md) | P3 Core 账户/余额服务、缓存、钥匙串和 `ApiPort` 基础报告。 | 改账户、余额、API port、钥匙串或余额 UI 前必读。 |
+| [`PETCORE-SPEC.md`](PETCORE-SPEC.md) | petcore 的**最终形态规格**：core/mod 边界、用户能力、菜单/设置契约、素材与角色包供应链、交付门、非目标与退出旧架构的判定。 | 判断「这个功能该不该进 core」「最终要做成什么样」「菜单和设置谁负责」前必读。 |
+| [`PETCORE-LOG.md`](PETCORE-LOG.md) | petcore 追加式变更日志：每条 `LNNN` 记录文件、行为、验证与遗留。 | 只在 log-index 命中后打开对应条目；不要把整份日志读进上下文。 |
+| [`PETCORE-LOG-INDEX.md`](PETCORE-LOG-INDEX.md) | 变更日志索引：`LNNN / 日期 / 批次 / 一句话 / 关键词`。 | **每次恢复 petcore 工作前先读本表**，再按关键词打开 log 条目；改完代码必须同步加行。 |
+| [`PETCORE-ANIMATION-BACKLOG.md`](PETCORE-ANIMATION-BACKLOG.md) | 动画/性能 backlog：已完成交互动画、P2-B2/P4 延后项、依赖与验收、明确不做。 | 规划动画批次、回答「这个动画什么时候做」或改播放/解码策略前必读；DPR/编码画质专项转下行评估计划。 |
+| [`PETCORE-ANIMATION-QUALITY-ASSESSMENT-2026-10-24.md`](PETCORE-ANIMATION-QUALITY-ASSESSMENT-2026-10-24.md) | 小小桌宠与 petcore 动画架构/画质调查，105/106 同源、DPR 与 Q70 证据及 T00–T06 串行任务书；仅计划未实施。 | 改动画缩放/DPR、比较编码档位、评估播放器移植或交给后继模型执行画质改善之前必读。 |
+| [`PETCORE-D1-ACCEPTANCE-2026-10-24.md`](PETCORE-D1-ACCEPTANCE-2026-10-24.md) | 分发能力 D1（T00–T07）对外验收说明：能做什么/不能做什么、15 项验收矩阵、复跑命令、四个设计决定、7 条已知缺口与给审查者的 4 个问题。 | 对外汇报分发进度、交给他人（含 AI）验收、或判断「市场到底能不能用」时先读这份，再按需打开各批 PR 报告。 |
+| [`PETCORE-EXTENSIONS-RELEASE.md`](PETCORE-EXTENSIONS-RELEASE.md) | 功能扩展发布手册（待执行）：产物 size/sha、三个先决确认、五步流程（重建/上传/索引/HTTPS 验收/切源）与逐步回滚、明确禁止的自动发布动作。 | **真正发布扩展或切换默认索引源之前必读**；确认「哪些是 agent 不许自动做的」也看这份。 |
+| [`../petcore/README.md`](../petcore/README.md) | petcore 开发接线指南：与根 README 共享当前平台状态，展开 CLI、目录、菜单/mod/角色包、测试门禁与边界。 | 开始修改 petcore 或创建扩展时；跨平台交付范围先核对根 README 和 POSIX 报告。 |
+| [`../examples/petcore-mods/README.md`](../examples/petcore-mods/README.md) | 10 个可导入 feature mod 样板：安装、`allow_feature_mods`、端口、菜单/设置规范。 | 写/安装 petcore feature mod、复制样板或排查「装了为什么没生效」时；先按 [PETCORE-MOD-DEVELOPMENT.md](PETCORE-MOD-DEVELOPMENT.md) 走一遍最小骨架，再挑样板扩展。 |
+| [`../petcore/AGENTS.md`](../petcore/AGENTS.md) | petcore 的 agent/贡献者约定：每次改动必须写 log + index、架构红线、菜单/设置一致性、非模态与大小上限。 | 在 `petcore/` 下改任何代码或文档之前必读。 |
 
 ## 在线更新与网络发布
 

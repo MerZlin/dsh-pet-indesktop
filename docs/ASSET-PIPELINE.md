@@ -9,6 +9,10 @@
 > 授权与署名见 [`../THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) 与 [`../LICENSE`](../LICENSE)；
 > 新增/替换素材时请同步维护这两处声明。
 
+> **清晰度排查入口**：[petcore 动画画质评估与计划](PETCORE-ANIMATION-QUALITY-ASSESSMENT-2026-10-24.md)。
+> 讨论“同素材为何显示更糊”、动画 DPR 或 Q70 再编码前先读；该文是调查与待执行计划，
+> 不变更本素材流水线，也不授权替换生产素材或透明修正 v5。
+
 ---
 
 ## 一、素材在仓库里的位置与约定
@@ -135,3 +139,8 @@ python scripts/convert_to_gif.py --force --clean
 5. 使用源码运行或重新打包验证角色切换、播放、气泡定位和 Chat 身份区。
 6. 新增/替换素材后同步维护 [`../THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) 的素材授权声明
    （含来源出处），这是硬要求——第三方素材的署名不能只活在 PR 里。
+
+> 上面的 1–3 是**官方入库**（改 `assets/characters/`，随包发布）。如果你只想给用户/自己做一只
+> 可安装的角色，走的是 content mod 那条路：`pack-character` 生成 `character.<id>` 再
+> `mods install`，落位与三条导入入口见
+> [`PETCORE-MOD-DEVELOPMENT.md`](PETCORE-MOD-DEVELOPMENT.md) §9。

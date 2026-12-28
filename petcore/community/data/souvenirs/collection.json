@@ -1,0 +1,23 @@
+[
+  {
+    "id": "ticket", "name": "双面镭射票", "model": "foil",
+    "width": 210, "height": 70, "thickness": 0.65, "radius": 0.8,
+    "front": "front.webp", "back": "back.webp",
+    "front_mask": "front-foil.png", "back_mask": "back-foil.png", "gloss": 0.42
+  },
+  {
+    "id": "photo", "name": "拍立得", "model": "paper",
+    "width": 70, "height": 100, "thickness": 0.5, "radius": 0.4,
+    "front": "photo.webp", "back": "photo-back.webp", "gloss": 0.12
+  },
+  {
+    "id": "card", "name": "小卡", "model": "laminate",
+    "width": 56, "height": 88, "thickness": 0.7, "radius": 3,
+    "front": "card.webp", "back": "card-back.webp", "gloss": 0.32
+  },
+  {
+    "id": "badge", "name": "银葱双闪徽章", "model": "dome",
+    "width": 58, "height": 58, "thickness": 5, "radius": 29,
+    "front": "badge.webp", "front_mask": "badge-foil.png", "gloss": 0.6
+  }
+]

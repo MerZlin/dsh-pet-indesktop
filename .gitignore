@@ -47,6 +47,10 @@ assets/characters/*/frameseq/
 build/
 dist/
 *.spec
+# 隔离输出根（scripts/build_petcore.ps1 -OutputRoot rel-<tag>）：整包安装器产物不入库
+rel-*/
+# 用户试跑用的未签名候选包（build_petcore.ps1 -OutputRoot dist-unsigned-<tag>）
+dist-unsigned-*/
 
 # 本地开发文档（不随仓库发布）
 LOG.md
@@ -55,7 +59,12 @@ SPEC.md
 _plan/
 # onedir build artifacts
 dist-onedir/
+dist-petcore/
 build-onedir/
+# 功能扩展候选 ZIP（T05 构建器产物，不入库）
+dist-extensions/
+dist-sac-*/
+dist-mod-kit/
 
 # 构建注入的变体标识（由 scripts/build_onedir.ps1 生成）
 packaging/build_variant.py
@@ -77,6 +86,14 @@ packaging/build_variant.py
 node_modules/
 dist-onedir-alt/
 
+# petcore：本地虚拟环境与开发期素材包（角色包由 pack-legacy 生成，不入库）
+.venv/
+/data/
+/mods/
+# 本项目内安装的打包工具（由 scripts/setup_packaging.ps1 生成）
+/tools/InnoSetup/
+/.cache/packaging/
+
 # Android tools, signing material, and generated outputs
 android/.gradle/
 android/.kotlin/
@@ -87,6 +104,8 @@ android/**/build/
 *.jks
 dist-android/
 
+# 素材包应用内下载的默认落地目录（桌宠目录下开 tmp）
+/tmp/
 # 素材包构建产物（发布门输出，发布到 Release 后即可删）
 dist-packs/
 

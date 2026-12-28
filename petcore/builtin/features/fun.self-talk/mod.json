@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "kind": "feature",
+  "id": "fun.self-talk",
+  "name": "Self talk bubbles",
+  "name_zh": "自言自语",
+  "version": "1.2.0",
+  "api_version": "1",
+  "core_requires": ">=0.1.0,<1.0.0",
+  "author": "dsh-pet",
+  "execution": "host-only",
+  "entrypoint": "host/factory.py:create_host",
+  "capabilities": [
+    "speech.present"
+  ]
+}

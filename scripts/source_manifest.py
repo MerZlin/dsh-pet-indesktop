@@ -65,7 +65,7 @@ EXCLUDED_DIRS = frozenset({
     "node_modules",
     "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".hypothesis",
     ".venv", "venv",
-    "dist", "dist-onedir", "build", "build-onedir", "out",
+    "dist", "dist-onedir", "dist-petcore", "build", "build-onedir", "out",
     ".scratch", "runs", "eval-out",
     ".cache", ".serde", ".idea", ".vscode",
 })

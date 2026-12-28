@@ -1,5 +1,7 @@
 # 设置变更准入与准出标准
 
+> PetCore 5.0 沿用这里的门禁，具体变更单独登记在 [PetCore 设置变更记录](PETCORE-SETTINGS-CHANGE-GATES.md)。
+
 本文件是 Settings System 的变更门禁。适用于新增、移动、重命名、删除或改变任何持久设置，以及修改设置页布局、保存语义、平台可见性和依赖关系。
 
 > **2026-11-29 · 行数预算现行读数（下文的门禁记录一律不改写）**：`pet/modern_settings_dialog.py` 在「C 线第三刀」
