@@ -7,10 +7,73 @@
 from __future__ import annotations
 
 import json
+import re
 
 from .protocol import EVENT_STATES, SIX_STATES
 
 _STATES = frozenset(SIX_STATES)
+_AGY_SEP_RE = re.compile(r"[\s_\-/]+")
+_AGY_EVENT_FIELDS = (
+    "event",
+    "hook_event_name",
+    "hookEventName",
+    "event_name",
+    "eventName",
+    "type",
+    "name",
+)
+_AGY_TOOL_FIELDS = ("tool", "tool_name", "toolName")
+_AGY_EVENT_MAP: dict[str, str] = {
+    # thinking
+    "thinking": "thinking",
+    "userpromptsubmit": "thinking",
+    "turnstart": "thinking",
+    "usermessage": "thinking",
+    # working
+    "pretooluse": "working",
+    "posttooluse": "working",
+    "tool": "working",
+    "toolcall": "working",
+    "toolresult": "working",
+    "working": "working",
+    "running": "working",
+    "busy": "working",
+    "stepstart": "working",
+    "stepend": "working",
+    "commandrun": "working",
+    "commanddone": "working",
+    "assistantmessage": "working",
+    # attention
+    "approval": "attention",
+    "waitingapproval": "attention",
+    "ask": "attention",
+    "attention": "attention",
+    "question": "attention",
+    "permissionrequest": "attention",
+    "approvalasked": "attention",
+    "approvalrequest": "attention",
+    "questionrequested": "attention",
+    # error
+    "error": "error",
+    "failed": "error",
+    "failure": "error",
+    "posttoolusefailure": "error",
+    "stopfailure": "error",
+    "executionfailed": "error",
+    "llmerror": "error",
+    # idle (busy -> idle triggers LinkEngine done confirmation cleanly)
+    "stop": "idle",
+    "completed": "idle",
+    "complete": "idle",
+    "done": "idle",
+    "success": "idle",
+    "turnend": "idle",
+    "subagentstop": "idle",
+    "idle": "idle",
+    "sleeping": "idle",
+    "sessionstart": "idle",
+    "sessionend": "idle",
+}
 
 
 def _explicit(record: dict) -> str:
@@ -100,3 +163,88 @@ def parse_opencode_row(event_type: str, data) -> tuple[str, str]:
     if kind.startswith("session.created"):
         return "idle", ""
     return "", ""
+
+
+def _agy_tool_name(record: dict) -> str:
+    for field in _AGY_TOOL_FIELDS:
+        value = str(record.get(field) or "").strip()
+        if value:
+            return value
+    tool_calls = record.get("tool_calls")
+    if isinstance(tool_calls, list):
+        for item in tool_calls:
+            if not isinstance(item, dict):
+                continue
+            fn = item.get("function")
+            if isinstance(fn, dict) and fn.get("name"):
+                return str(fn["name"]).strip()
+            name = str(item.get("name") or item.get("tool") or "").strip()
+            if name:
+                return name
+    func_call = record.get("function_call")
+    if isinstance(func_call, dict) and func_call.get("name"):
+        return str(func_call["name"]).strip()
+    for block in _cursor_content(record):
+        if isinstance(block, dict) and block.get("type") in ("tool_use", "function_call"):
+            name = str(block.get("name") or "").strip()
+            if name:
+                return name
+    content = record.get("content")
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict) and block.get("type") in ("tool_use", "function_call"):
+                name = str(block.get("name") or "").strip()
+                if name:
+                    return name
+    return ""
+
+
+def _has_agy_tool_call(record: dict) -> bool:
+    if isinstance(record.get("tool_calls"), list) and record["tool_calls"]:
+        return True
+    if isinstance(record.get("function_call"), dict) and record["function_call"]:
+        return True
+    for blocks in (_cursor_content(record), record.get("content")):
+        if isinstance(blocks, list):
+            for block in blocks:
+                if isinstance(block, dict) and block.get("type") in (
+                    "tool_use",
+                    "function_call",
+                ):
+                    return True
+    return False
+
+
+def parse_agy_line(record: dict) -> tuple[str, str]:
+    """Antigravity (AGY) 事件与本地 transcript 解析。
+
+    同时兼容：
+    1. AGY hook / ``agy-events.jsonl``（显式六态或 ``event`` / ``hook_event_name``）；
+    2. Antigravity 只读本地会话日志 ``transcript.jsonl``（``role`` + ``tool_calls``）。
+    不认识的记录返回 ``("", "")``，绝不默认当成 ``working``。
+    """
+    if not isinstance(record, dict):
+        return "", ""
+    tool = _agy_tool_name(record)
+    explicit = _explicit(record)
+    if explicit:
+        return explicit, tool
+    for field in _AGY_EVENT_FIELDS:
+        raw = str(record.get(field) or "").strip()
+        if not raw:
+            continue
+        canonical = _AGY_SEP_RE.sub("", raw.lower())
+        mapped = _AGY_EVENT_MAP.get(canonical, "")
+        if mapped:
+            return mapped, ("" if mapped == "idle" else tool)
+    role = str(record.get("role") or "").strip().lower()
+    if role == "user":
+        return "thinking", ""
+    if role == "tool":
+        return "working", tool
+    if role == "assistant":
+        if _has_agy_tool_call(record):
+            return "working", tool
+        return "idle", ""
+    return "", ""
+

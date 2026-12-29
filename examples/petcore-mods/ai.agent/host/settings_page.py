@@ -12,6 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QComboBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -23,6 +24,20 @@ from PySide6.QtWidgets import (
 from petcore.ui.settings.base import SettingsPage, make_button, make_checkbox
 
 from . import claude_hooks
+from .native_sources import default_agy_brain_dir, default_agy_event_paths
+from .routing import ROUTE_ALL, ROUTE_NONE, normalize_pet_routes
+
+#: 多宠路由下拉预设（data 值, 中文文案）。
+PET_ROUTE_CHOICES: tuple[tuple[str, str], ...] = (
+    (ROUTE_ALL, "全部来源（默认）"),
+    ("dsh", "仅 DSH"),
+    ("agy", "仅 Antigravity (AGY)"),
+    ("claude", "仅 Claude Code"),
+    ("cursor", "仅 Cursor"),
+    ("codex", "仅 Codex"),
+    ("opencode", "仅 OpenCode"),
+    (ROUTE_NONE, "关闭联动"),
+)
 
 #: 自定义 Agent 行的字段分隔符（``key | 显示名 | 事件文件路径``）。
 CUSTOM_SEPARATOR = "|"
@@ -123,6 +138,8 @@ class AgentLinkPage(SettingsPage):
         self.codex.setChecked(bool(config.get("ai_agent_codex_enabled", False)))
         self.opencode = make_checkbox(self)
         self.opencode.setChecked(bool(config.get("ai_agent_opencode_enabled", False)))
+        self.agy = make_checkbox(self)
+        self.agy.setChecked(bool(config.get("ai_agent_agy_enabled", False)))
         self.claude_status = QLabel("", self)
         self.claude_status.setObjectName("settingHint")
         self.claude_status.setWordWrap(True)
@@ -160,7 +177,32 @@ class AgentLinkPage(SettingsPage):
             self.opencode,
             "只读 ~/.local/share/opencode/opencode.db 的 event 表（rowid 增量）。",
         )
+        builtin.add_row(
+            "Antigravity (AGY)",
+            self.agy,
+            "只读 AGY 事件文件（agy-events.jsonl）与 ~/.gemini/antigravity/brain 会话日志。",
+        )
         self._refresh_claude_status()
+
+        # ------------------------------------------------------- 多宠路由
+        self._initial_routes = normalize_pet_routes(
+            config.get("ai_agent_pet_routes", {})
+        )
+        self.pet_route_combos: dict[int, QComboBox] = {}
+        routing_card = self.section("多宠路由", level=3)
+        for slot, pet_label in self._discover_pet_slots():
+            combo = QComboBox(self)
+            combo.setObjectName(f"aiAgentRouteSlot_{slot}")
+            for value, text in PET_ROUTE_CHOICES:
+                combo.addItem(text, value)
+            current = self._initial_routes.get(str(slot), ROUTE_ALL)
+            self._select_route_combo(combo, current)
+            self.pet_route_combos[slot] = combo
+            routing_card.add_row(
+                pet_label,
+                combo,
+                "为这只桌宠指定专属 Agent 来源；保持「全部来源」则沿用默认联动行为。",
+            )
 
         # ------------------------------------------------------ 动画与气泡
         self.animation = make_checkbox(self)
@@ -350,6 +392,57 @@ class AgentLinkPage(SettingsPage):
 
         return value_field(value, self)
 
+    def _discover_pet_slots(self) -> list[tuple[int, str]]:
+        pets = getattr(self.host, "pets", None)
+        handles = []
+        if pets is not None:
+            for method_name in ("each", "pets"):
+                lister = getattr(pets, method_name, None)
+                if callable(lister):
+                    try:
+                        handles = list(lister() or ())
+                    except Exception:  # noqa: BLE001
+                        handles = []
+                    if handles:
+                        break
+        found: dict[int, str] = {}
+        for handle in handles:
+            raw_slot = getattr(handle, "slot", None)
+            if not isinstance(raw_slot, int) or isinstance(raw_slot, bool) or raw_slot < 0:
+                continue
+            char_id = ""
+            cfg = getattr(handle, "config", None)
+            getter = getattr(cfg, "get", None)
+            if callable(getter):
+                try:
+                    char_id = str(getter("character", "") or "").strip()
+                except Exception:  # noqa: BLE001
+                    char_id = ""
+            base = "主桌宠 (slot 0)" if raw_slot == 0 else f"子宠 {raw_slot} (slot {raw_slot})"
+            found[raw_slot] = f"{base} · {char_id}" if char_id else base
+        if not found:
+            found[0] = "主桌宠 (slot 0)"
+        return sorted(found.items(), key=lambda item: item[0])
+
+    @staticmethod
+    def _select_route_combo(combo: QComboBox, value: str) -> None:
+        target = str(value or ROUTE_ALL).strip().lower() or ROUTE_ALL
+        index = combo.findData(target)
+        if index < 0:
+            combo.addItem(f"自定义：{target}", target)
+            index = combo.count() - 1
+        combo.setCurrentIndex(index)
+
+    def _collect_pet_routes(self) -> dict[str, str]:
+        merged = dict(self._initial_routes)
+        for slot, combo in self.pet_route_combos.items():
+            value = str(combo.currentData() or ROUTE_ALL).strip().lower()
+            if value == ROUTE_ALL:
+                merged.pop(str(slot), None)
+            else:
+                merged[str(slot)] = value
+        return normalize_pet_routes(merged)
+
     def _connect_live(self) -> None:
         for widget, key in (
             (self.enabled, "ai_agent_enabled"),
@@ -358,6 +451,7 @@ class AgentLinkPage(SettingsPage):
             (self.cursor, "ai_agent_cursor_enabled"),
             (self.codex, "ai_agent_codex_enabled"),
             (self.opencode, "ai_agent_opencode_enabled"),
+            (self.agy, "ai_agent_agy_enabled"),
             (self.animation, "ai_agent_animation_enabled"),
             (self.commands, "ai_agent_command_enabled"),
             (self.activity, "ai_agent_activity_bubbles"),
@@ -365,6 +459,8 @@ class AgentLinkPage(SettingsPage):
             (self.sound, "ai_agent_sound_enabled"),
         ):
             widget.toggled.connect(lambda value, key=key: self._write(key, bool(value)))
+        for combo in self.pet_route_combos.values():
+            combo.currentIndexChanged.connect(self._on_pet_routes_changed)
         self.custom.textChanged.connect(self._on_custom)
         self.interval.valueChanged.connect(self._on_interval)
         self.volume.valueChanged.connect(
@@ -397,6 +493,9 @@ class AgentLinkPage(SettingsPage):
         self._write(
             "ai_agent_custom_agents", parse_custom_rows(self.custom.toPlainText())
         )
+
+    def _on_pet_routes_changed(self, _index: int = 0) -> None:
+        self._write("ai_agent_pet_routes", self._collect_pet_routes())
 
     # ---------------------------------------------------------------- 诊断
 
@@ -438,8 +537,21 @@ class AgentLinkPage(SettingsPage):
             ("Cursor", Path.home() / ".cursor" / "projects"),
             ("Codex", Path.home() / ".codex" / "sessions"),
             ("OpenCode", Path.home() / ".local" / "share" / "opencode" / "opencode.db"),
+            ("Antigravity (AGY) 会话目录", default_agy_brain_dir()),
         ):
             lines.append(f"{label}：{path} —— {'存在' if path.exists() else '缺失'}")
+        agy_files = default_agy_event_paths(self._data_root())
+        agy_hit = next((p for p in agy_files if p.is_file()), None)
+        if agy_hit is not None:
+            lines.append(f"Antigravity (AGY) 事件文件：{agy_hit} —— 存在")
+        elif agy_files:
+            lines.append(f"Antigravity (AGY) 事件文件：{agy_files[0]} —— 缺失")
+        routes = self._collect_pet_routes()
+        if routes:
+            summary = ", ".join(f"slot {slot}→{src}" for slot, src in routes.items())
+            lines.append(f"多宠路由：{summary}")
+        else:
+            lines.append("多宠路由：默认（全部来源）")
         lines.append(
             "Claude Code hooks："
             + ("已安装" if self.claude_status.text().startswith("已安装") else "未安装")
@@ -499,6 +611,7 @@ class AgentLinkPage(SettingsPage):
             self.cursor.isChecked(),
             self.codex.isChecked(),
             self.opencode.isChecked(),
+            self.agy.isChecked(),
             self.animation.isChecked(),
             self.commands.isChecked(),
             self.activity.isChecked(),
@@ -509,6 +622,10 @@ class AgentLinkPage(SettingsPage):
             self.volume.value(),
             self.cooldown.value(),
             tuple(field.text() for field in self.sound_paths.values()),
+            tuple(
+                (slot, str(combo.currentData() or ROUTE_ALL))
+                for slot, combo in sorted(self.pet_route_combos.items())
+            ),
         )
 
     def dirty(self) -> bool:
@@ -523,6 +640,8 @@ class AgentLinkPage(SettingsPage):
             "ai_agent_cursor_enabled": self.cursor.isChecked(),
             "ai_agent_codex_enabled": self.codex.isChecked(),
             "ai_agent_opencode_enabled": self.opencode.isChecked(),
+            "ai_agent_agy_enabled": self.agy.isChecked(),
+            "ai_agent_pet_routes": self._collect_pet_routes(),
             "ai_agent_animation_enabled": self.animation.isChecked(),
             "ai_agent_command_enabled": self.commands.isChecked(),
             "ai_agent_activity_bubbles": self.activity.isChecked(),
@@ -540,6 +659,7 @@ class AgentLinkPage(SettingsPage):
         return values
 
     def confirm_save(self) -> None:
+        self._initial_routes = self._collect_pet_routes()
         for key, value in self._config_values().items():
             self._write(key, value)
         self._initial = self._snapshot()
@@ -554,6 +674,7 @@ class AgentLinkPage(SettingsPage):
             self.cursor,
             self.codex,
             self.opencode,
+            self.agy,
             self.animation,
             self.commands,
             self.activity,
@@ -564,6 +685,7 @@ class AgentLinkPage(SettingsPage):
             self.volume,
             self.cooldown,
             *self.sound_paths.values(),
+            *self.pet_route_combos.values(),
         ]
         for widget in widgets:
             widget.blockSignals(True)
@@ -576,6 +698,15 @@ class AgentLinkPage(SettingsPage):
             self.opencode.setChecked(
                 bool(values.get("ai_agent_opencode_enabled", False))
             )
+            self.agy.setChecked(bool(values.get("ai_agent_agy_enabled", False)))
+            restored_routes = normalize_pet_routes(
+                values.get("ai_agent_pet_routes", {})
+            )
+            self._initial_routes = dict(restored_routes)
+            for slot, combo in self.pet_route_combos.items():
+                self._select_route_combo(
+                    combo, restored_routes.get(str(slot), ROUTE_ALL)
+                )
             self.animation.setChecked(
                 bool(values.get("ai_agent_animation_enabled", True))
             )

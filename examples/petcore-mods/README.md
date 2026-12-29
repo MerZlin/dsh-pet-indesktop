@@ -17,7 +17,7 @@
 | `tool.weather` | 1.0.0 | 天气实况（中国天气网直连 + open-meteo 代理兜底） |
 | `tool.file-reader` | 1.0.0 | 拖文件解读（读文本类文件 → AI 摘要，只读不删） |
 | `tool.ai-browser` | 2.0.0 | **`chat_view` 样板**：在 AI 对话窗里加一页「网页 AI」（QtWebView + Edge WebView2） |
-| `ai.agent` | 1.1.0 | Agent 联动（DSH 桥目录 / 统一 `agent-events/*.jsonl` / Claude Code hooks / Cursor / Codex / OpenCode；六态动画 + 进度气泡 + 完成通知；Claude hooks 只在设置页显式安装） |
+| `ai.agent` | 1.2.0 | Agent 联动（DSH 桥目录 / 统一 `agent-events/*.jsonl` / Claude Code hooks / Cursor / Codex / OpenCode / Antigravity (AGY)；支持多宠按来源独立路由、六态动画 + 进度气泡 + 完成通知；Claude hooks 只在设置页显式安装） |
 | `im.qq` | 0.1.0 | OneBot v11 / QQ 互通（入站 Webhook + 出站 `HttpPort`，Qt-free 运行时） |
 | `fun.travel` | 2.2.0 | 旅行肥鱼完整手账与小屋大厅：手绘日夜小屋（肥鱼复用真实帧动画自主逛玩吃睡 + 7 点位 37 件家具美食与 22 张透明手绘食物素材 + 墙面挂明信片 + 桌边留粮实物图）、窗台 20 株三叶草/金四叶草收割、杂货铺与 5 券 8 保底福引摇奖、18 款零食便当、10 位透明 Q 版团子 AI 娘上门做客投喂、12 项称号与 30 种奇遇明信片 |
 

@@ -11,10 +11,21 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import time
 from pathlib import Path
+from typing import Mapping, Sequence
 
+from .native import parse_agy_line
 from .tailer import ByteTailer
+
+ENV_AGY_EVENTS = "DSH_PET_AGY_EVENTS"
+_AGY_EVENTS_FILENAME = "agy-events.jsonl"
+_AGY_LEGACY_APP_DIRS = (
+    "dsh-agy-desktop-pet-webm-chat",
+    "dsh-pet-standalone-webm-chat",
+)
 
 
 def _mtime(path: Path) -> float:
@@ -202,3 +213,121 @@ class OpenCodeSource:
                 continue
             result.append((self.db_path, _line("opencode", state, tool)))
         return result
+
+
+def _user_config_root(env: Mapping[str, str]) -> Path:
+    if os.name == "nt":
+        base = env.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(base)
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support"
+    base = env.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base)
+
+
+def default_agy_event_paths(
+    data_root: Path | str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> list[Path]:
+    """返回 AGY 只读事件文件候选路径（优先 ``DSH_PET_AGY_EVENTS``，去重保序）。"""
+    environ = os.environ if env is None else env
+    override = str(environ.get(ENV_AGY_EVENTS) or "").strip()
+    if override:
+        return [Path(override).expanduser()]
+    candidates: list[Path] = []
+    if data_root is not None and str(data_root).strip():
+        candidates.append(Path(data_root) / _AGY_EVENTS_FILENAME)
+    config_root = _user_config_root(environ)
+    for app_dir in _AGY_LEGACY_APP_DIRS:
+        candidates.append(config_root / app_dir / _AGY_EVENTS_FILENAME)
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for path in candidates:
+        key = os.path.normcase(str(path))
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
+
+
+def default_agy_brain_dir(home: Path | str | None = None) -> Path:
+    """Antigravity 本地只读会话目录（``~/.gemini/antigravity/brain``）。"""
+    base = Path(home) if home is not None else Path.home()
+    return base / ".gemini" / "antigravity" / "brain"
+
+
+class AgyEventSource:
+    """Antigravity (AGY) 只读增量事件源。
+
+    同时消费：
+    1. 显式/默认 ``agy-events.jsonl``（hook 写入，首次存在跳末尾，新出现从头读）；
+    2. 可选 ``~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl``。
+    全链路只读，不创建目录或文件。
+    """
+
+    def __init__(
+        self,
+        event_paths: Sequence[Path | str] | None = None,
+        *,
+        brain_dir: Path | str | bool | None = None,
+        data_root: Path | str | None = None,
+        limit: int = 20,
+        max_age_s: float = 86400.0,
+        scan_interval: float = 30.0,
+    ) -> None:
+        raw_paths = (
+            default_agy_event_paths(data_root)
+            if event_paths is None
+            else [Path(p).expanduser() for p in event_paths if str(p).strip()]
+        )
+        self._event_paths: list[Path] = list(raw_paths)
+        self._tailers: dict[Path, ByteTailer] = {
+            path: ByteTailer(path, prime_to_end=True) for path in self._event_paths
+        }
+        if brain_dir is False or brain_dir == "":
+            self._brain: RecursiveJsonlSource | None = None
+        else:
+            target_brain = (
+                default_agy_brain_dir()
+                if brain_dir is None or brain_dir is True
+                else Path(brain_dir).expanduser()
+            )
+            self._brain = RecursiveJsonlSource(
+                target_brain,
+                "*/.system_generated/logs/transcript.jsonl",
+                "agy",
+                parse_agy_line,
+                limit=limit,
+                max_age_s=max_age_s,
+                scan_interval=scan_interval,
+            )
+
+    def paths(self) -> list[Path]:
+        found = [path for path in self._event_paths if path.is_file()]
+        if self._brain is not None:
+            found.extend(self._brain.paths())
+        return found
+
+    def read_lines(self) -> list[tuple[Path, bytes]]:
+        result: list[tuple[Path, bytes]] = []
+        for path in self._event_paths:
+            tailer = self._tailers[path]
+            for raw in tailer.read_lines():
+                try:
+                    record = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                try:
+                    state, tool = parse_agy_line(record)
+                except Exception:
+                    continue
+                if not state and not tool:
+                    continue
+                result.append((path, _line("agy", state, tool)))
+        if self._brain is not None:
+            result.extend(self._brain.read_lines())
+        return result
+
