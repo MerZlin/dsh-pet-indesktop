@@ -34,6 +34,18 @@ from ..engine.stack import (
     StackCandidate,
     StackEvent,
     StackWorld,
+    THETA_MAX,
+)
+from ..engine.stack_anims import (
+    STACK_COLLAPSE,
+    STACK_LAND,
+    STACK_POKE,
+    STACK_PULL_OUT,
+    STACK_TIRED_LEAVE,
+    STACK_WOBBLE,
+    pick_stack_animation,
+    pick_tower_role_animations,
+    stack_role_for,
 )
 from ..media.sound import SoundPlayer
 
@@ -57,6 +69,25 @@ _BUBBLE_DURATION_MS = 2200
 _EXTERNAL_IMPACT_MIN_SPEED = 40.0
 _EXTERNAL_IMPACT_OMEGA_PER_SPEED = 0.0016
 _EXTERNAL_IMPACT_MAX_OMEGA = 1.2
+#: 把塔角速度归一到与 THETA_MAX 可比的晃动强度（外部撞击上限量级）。
+_WOBBLE_OMEGA_REFERENCE = _EXTERNAL_IMPACT_MAX_OMEGA
+#: 单次叠叠乐事件动画的保护窗，避免下一拍 16ms 稳态循环把它顶掉。
+_ANIM_EVENT_HOLD_SECONDS: dict[str, float] = {
+    STACK_LAND: 1.2,
+    STACK_WOBBLE: 1.4,
+    STACK_POKE: 1.3,
+    STACK_PULL_OUT: 1.5,
+    STACK_COLLAPSE: 1.8,
+    STACK_TIRED_LEAVE: 1.8,
+}
+_EVENT_ANIM_TAG_BY_KIND: dict[str, str] = {
+    "landed": STACK_LAND,
+    "wobble": STACK_WOBBLE,
+    "poke": STACK_POKE,
+    "pull_out": STACK_PULL_OUT,
+    "collapse": STACK_COLLAPSE,
+    "tired_leave": STACK_TIRED_LEAVE,
+}
 #: 质量合法区间。
 STACK_MASS_MIN = 0.2
 STACK_MASS_MAX = 5.0
@@ -260,6 +291,8 @@ class PetStackCoordinator(QObject):
         self._last_sound_at: dict[str, float] = {}
         self._last_bubble_at: dict[int, float] = {}
         self._last_bubble_kind_at: dict[tuple[int, str], float] = {}
+        self._slot_anim_role: dict[int, tuple[str, str]] = {}
+        self._anim_hold_until: dict[int, float] = {}
 
         host = getattr(manager, "host", None)
         audio = getattr(host, "audio_output", None)
@@ -358,10 +391,224 @@ class PetStackCoordinator(QObject):
             self._clear_runtime_state()
 
     def _clear_runtime_state(self) -> None:
+        for slot in list(self._slot_anim_role):
+            self._forget_anim_slot(slot)
+        self._slot_anim_role.clear()
+        self._anim_hold_until.clear()
         self._z_order.clear()
         self._hover_targets.clear()
         self._last_bubble_at.clear()
         self._last_bubble_kind_at.clear()
+
+    # ------------------------------------------------------------------ 动画桥接
+    @staticmethod
+    def _invoke_play(player, name: str, *, loop: bool):
+        try:
+            return player(name, loop=loop)
+        except TypeError:
+            return player(name)
+
+    def _window_animation_policy(self, window):
+        fn = getattr(window, "_animation_policy", None)
+        if not callable(fn):
+            return None
+        try:
+            return fn()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _release_stack_loop(self, slot: int) -> None:
+        window = self._window_for(int(slot))
+        if window is None:
+            return
+        release = getattr(window, "release_loop", None)
+        if not callable(release):
+            return
+        try:
+            release()
+        except Exception:  # noqa: BLE001
+            logger.debug("stack release_loop failed: slot=%s", slot, exc_info=True)
+
+    def _forget_anim_slot(self, slot: int, *, release: bool = True) -> None:
+        try:
+            key = int(slot)
+        except (TypeError, ValueError):
+            return
+        record = self._slot_anim_role.pop(key, None)
+        self._anim_hold_until.pop(key, None)
+        if not release:
+            return
+        # collapse/tired_leave 刚播的是单次动作，不要立即解除或切走它。
+        if record is not None and record[0] in (
+            STACK_COLLAPSE,
+            STACK_TIRED_LEAVE,
+        ):
+            return
+        self._release_stack_loop(key)
+
+    def _clear_anim_slots(self, sprite_ids, *, release: bool = True) -> None:
+        seen: set[int] = set()
+        for sprite_id in sprite_ids or ():
+            slot = _slot_of(sprite_id)
+            if slot is None or slot in seen:
+                continue
+            seen.add(slot)
+            self._forget_anim_slot(slot, release=release)
+
+    @staticmethod
+    def _tower_wobble_intensity(tower) -> float:
+        try:
+            theta = abs(float(getattr(tower, "theta", 0.0) or 0.0))
+        except (TypeError, ValueError, OverflowError):
+            theta = 0.0
+        try:
+            omega = abs(float(getattr(tower, "omega", 0.0) or 0.0))
+        except (TypeError, ValueError, OverflowError):
+            omega = 0.0
+        if not math.isfinite(theta):
+            theta = 0.0
+        if not math.isfinite(omega):
+            omega = 0.0
+        theta_term = theta / max(1.0e-6, float(THETA_MAX))
+        omega_term = omega / max(1.0e-6, float(_WOBBLE_OMEGA_REFERENCE))
+        return max(0.0, min(1.0, max(theta_term, omega_term)))
+
+    def _apply_event_animation(
+        self,
+        kind: str,
+        event: StackEvent,
+        *,
+        allow_fx: bool,
+        now: float,
+    ) -> None:
+        if not allow_fx:
+            return
+        tag = _EVENT_ANIM_TAG_BY_KIND.get(kind)
+        if tag is None:
+            return
+        raw_ids = list(getattr(event, "member_ids", ()) or ())
+        if kind == "collapse":
+            sprite_id = getattr(event, "sprite_id", None)
+            targets = raw_ids or ([sprite_id] if sprite_id is not None else [])
+        else:
+            sprite_id = getattr(event, "sprite_id", None)
+            targets = (
+                [sprite_id]
+                if sprite_id is not None
+                else raw_ids[:1]
+            )
+        hold = _ANIM_EVENT_HOLD_SECONDS.get(tag, 1.3)
+        used: list[str] = []
+        for raw_id in targets:
+            slot = _slot_of(raw_id)
+            if slot is None:
+                continue
+            window = self._window_for(slot)
+            if window is None or not _window_visible(window):
+                continue
+            catalog = getattr(window, "catalog", None)
+            player = getattr(window, "play_animation", None)
+            if catalog is None or not callable(player):
+                continue
+            anim = pick_stack_animation(
+                catalog,
+                self._window_animation_policy(window),
+                tag,
+                rng=self._rng,
+                exclude=used,
+            )
+            if anim is None:
+                continue
+            try:
+                played = self._invoke_play(player, anim, loop=False)
+            except Exception:  # noqa: BLE001
+                logger.debug(
+                    "stack event animation failed: slot=%s anim=%s",
+                    slot,
+                    anim,
+                    exc_info=True,
+                )
+                continue
+            if played is False:
+                continue
+            used.append(anim)
+            self._slot_anim_role[slot] = (tag, anim)
+            self._anim_hold_until[slot] = now + hold
+
+    def _sync_tower_animations(self, tower, layout) -> None:
+        height = len(layout)
+        if height < 2:
+            return
+        now = self._now()
+        participants = []
+        entries: list[tuple[int | None, object | None]] = []
+        for sprite_id, _center_x, _bottom_y, _angle in layout:
+            slot = _slot_of(sprite_id)
+            window = self._window_for(slot) if slot is not None else None
+            entries.append((slot, window))
+            motion = getattr(window, "motion", None) if window is not None else None
+            usable = (
+                slot is not None
+                and window is not None
+                and _window_visible(window)
+                and not getattr(window, "dragging", False)
+                and not bool(getattr(motion, "thrown", False))
+                and getattr(window, "catalog", None) is not None
+            )
+            if usable:
+                participants.append(
+                    (
+                        window.catalog,
+                        self._window_animation_policy(window),
+                    )
+                )
+            else:
+                participants.append((None, None))
+        wobble = self._tower_wobble_intensity(tower)
+        names = pick_tower_role_animations(
+            participants,
+            wobble_intensity=wobble,
+            rng=self._rng,
+        )
+        for level, ((slot, window), name) in enumerate(zip(entries, names)):
+            if slot is None or window is None:
+                continue
+            role = stack_role_for(level, height, wobble_intensity=wobble)
+            hold = self._anim_hold_until.get(slot)
+            if hold is not None and now < hold:
+                continue
+            resumed_after_event = False
+            if hold is not None:
+                self._anim_hold_until.pop(slot, None)
+                resumed_after_event = True
+            if role == "idle" or name is None:
+                continue
+            if (
+                not resumed_after_event
+                and self._slot_anim_role.get(slot) == (role, name)
+            ):
+                continue
+            if getattr(window, "dragging", False):
+                continue
+            motion = getattr(window, "motion", None)
+            if bool(getattr(motion, "thrown", False)):
+                continue
+            player = getattr(window, "play_animation", None)
+            if not callable(player):
+                continue
+            try:
+                played = self._invoke_play(player, name, loop=True)
+            except Exception:  # noqa: BLE001
+                logger.debug(
+                    "stack animation failed: slot=%s anim=%s",
+                    slot,
+                    name,
+                    exc_info=True,
+                )
+                continue
+            if played is False:
+                continue
+            self._slot_anim_role[slot] = (role, name)
 
     def sync_timer(self) -> None:
         """``PetManager._sync_collision_timer`` 联动：改写配置后的热关闭/人数不足解散。"""
@@ -596,6 +843,19 @@ class PetStackCoordinator(QObject):
                             raise_hook()
                         except Exception:  # noqa: BLE001
                             pass
+            self._sync_tower_animations(tower, layout)
+        active_slots: set[int] = set()
+        for tower in towers:
+            for member in tower.members:
+                slot = _slot_of(member.sprite_id)
+                if slot is not None:
+                    active_slots.add(slot)
+        for slot in list(self._slot_anim_role):
+            if slot not in active_slots:
+                self._forget_anim_slot(slot)
+        for slot in list(self._anim_hold_until):
+            if slot not in active_slots:
+                self._anim_hold_until.pop(slot, None)
 
     # ------------------------------------------------------------------ 事件处理
     def _disband_all(self, reason: str) -> list[StackEvent]:
@@ -621,12 +881,23 @@ class PetStackCoordinator(QObject):
         return events
 
     def _apply_events(self, events: Sequence[StackEvent], *, allow_fx: bool = True) -> None:
+        now = self._now()
         for event in events or ():
             kind = getattr(event, "kind", "")
             if kind == "disband":
                 self._z_order.pop(getattr(event, "tower_id", ""), None)
+                self._clear_anim_slots(
+                    getattr(event, "member_ids", ())
+                    or (getattr(event, "sprite_id", None),)
+                )
                 continue
             if kind == "forget":
+                sprite_id = getattr(event, "sprite_id", None)
+                self._clear_anim_slots(
+                    (sprite_id,)
+                    if sprite_id is not None
+                    else getattr(event, "member_ids", ())
+                )
                 continue
             if kind == "scatter":
                 self._apply_scatter(event)
@@ -634,11 +905,21 @@ class PetStackCoordinator(QObject):
                 if allow_fx:
                     self._play_stack_sound("collapse")
                     self._bubble_for(event, "collapse")
+                self._clear_anim_slots(
+                    getattr(event, "member_ids", ())
+                    or (getattr(event, "sprite_id", None),)
+                )
                 continue
             if kind == "collapse":
                 if allow_fx:
                     self._play_stack_sound("collapse")
                     self._bubble_for(event, "collapse")
+                    self._apply_event_animation(
+                        kind,
+                        event,
+                        allow_fx=True,
+                        now=now,
+                    )
                 continue
             mapping = {
                 "base_brake": ("land", "base_hit"),
@@ -655,6 +936,12 @@ class PetStackCoordinator(QObject):
             if allow_fx:
                 self._play_stack_sound(sound_name)
                 self._bubble_for(event, phrase_kind)
+                self._apply_event_animation(
+                    kind,
+                    event,
+                    allow_fx=True,
+                    now=now,
+                )
 
     def _apply_scatter(self, event: StackEvent) -> None:
         velocities = getattr(event, "velocities", None) or {}
@@ -869,6 +1156,8 @@ class PetStackCoordinator(QObject):
         if self._world.is_stacked(str(s)):
             events = self._world.forget(str(s), now=self._now())
             self._apply_events(events)
+        if s in self._slot_anim_role or s in self._anim_hold_until:
+            self._forget_anim_slot(s)
         self._hover_targets.pop(s, None)
         self._last_bubble_at.pop(s, None)
         for key in [key for key in self._last_bubble_kind_at if key[0] == s]:
