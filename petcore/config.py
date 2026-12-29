@@ -197,6 +197,12 @@ GLOBAL_CONFIG_KEYS = frozenset(
         "spawn_inherit_size",
         "spawn_scale",
         "pet_social_enabled",
+        "cursor_chase_enabled",
+        "cursor_chase_min_interval",
+        "cursor_chase_max_interval",
+        "collision_low_bicker_prob",
+        "collision_high_bicker_prob",
+        "collision_chase_bicker_prob",
         "stream_capture_mode",
         "stream_capture_keycolor",
         "stream_key_color",
@@ -482,6 +488,12 @@ DEFAULTS: dict[str, Any] = {
     "spawn_inherit_size": True,
     "spawn_scale": 0.72,
     "pet_social_enabled": True,
+    "cursor_chase_enabled": True,
+    "cursor_chase_min_interval": 25.0,
+    "cursor_chase_max_interval": 45.0,
+    "collision_low_bicker_prob": 15,
+    "collision_high_bicker_prob": 85,
+    "collision_chase_bicker_prob": 100,
     "self_talk_enabled": False,
     "self_talk_texts": [
         "好女孩……",
@@ -1601,6 +1613,20 @@ class Config:
             normalized.get("spawn_scale"), DEFAULTS["spawn_scale"], SCALE_MIN, SCALE_MAX
         )
         normalized["pet_social_enabled"] = _bool(normalized.get("pet_social_enabled"), True)
+        normalized["cursor_chase_enabled"] = _bool(normalized.get("cursor_chase_enabled"), True)
+        chase_min = _number(normalized.get("cursor_chase_min_interval"), 25.0, 5.0, 600.0)
+        chase_max = _number(normalized.get("cursor_chase_max_interval"), 45.0, 5.0, 600.0)
+        normalized["cursor_chase_min_interval"] = min(chase_min, chase_max)
+        normalized["cursor_chase_max_interval"] = max(chase_min, chase_max)
+        normalized["collision_low_bicker_prob"] = int(
+            round(_number(normalized.get("collision_low_bicker_prob"), 15.0, 0.0, 100.0))
+        )
+        normalized["collision_high_bicker_prob"] = int(
+            round(_number(normalized.get("collision_high_bicker_prob"), 85.0, 0.0, 100.0))
+        )
+        normalized["collision_chase_bicker_prob"] = int(
+            round(_number(normalized.get("collision_chase_bicker_prob"), 100.0, 0.0, 100.0))
+        )
         normalized["self_talk_enabled"] = _bool(normalized.get("self_talk_enabled"), False)
         normalized["self_talk_texts"] = _rename_legacy_self_talk(
             _text_list(normalized.get("self_talk_texts"))

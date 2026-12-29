@@ -191,6 +191,12 @@ _LABELS = {
     "spawn_inherit_size": "子宠继承大小",
     "spawn_scale": "子宠大小",
     "pet_social_enabled": "桌宠靠近自动互聊",
+    "cursor_chase_enabled": "偶尔追逐鼠标",
+    "cursor_chase_min_interval": "追鼠标最短间隔",
+    "cursor_chase_max_interval": "追鼠标最长间隔",
+    "collision_low_bicker_prob": "轻碰斗嘴概率",
+    "collision_high_bicker_prob": "猛撞斗嘴概率",
+    "collision_chase_bicker_prob": "追鼠标碰撞斗嘴概率",
     "self_talk_enabled": "自言自语",
     "self_talk_texts": "自定义台词",
     "self_talk_state_pools": "状态气泡池",
@@ -446,7 +452,7 @@ def _group_for(key: str) -> str:
         return "天气"
     if key.startswith("hotkey_"):
         return "快捷键"
-    if key.startswith(("click_", "drag_", "throw_", "golden_", "collision_", "file_feeding", "no_move", "lock_position", "shift_drag", "pet_social_")):
+    if key.startswith(("click_", "drag_", "throw_", "golden_", "collision_", "file_feeding", "no_move", "lock_position", "shift_drag", "pet_social_", "cursor_chase_")):
         return "互动与物理"
     if key.startswith(("anim_", "animation_", "playback_", "idle_", "work_", "head_pat", "bubble_")):
         return "动画与气泡"

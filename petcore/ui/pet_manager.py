@@ -32,6 +32,7 @@ from ..engine.collision import (
 )
 from ..engine import spawn as spawn_mod
 from ..platform import screens as screen_mod
+from ..engine.pet_social import COLLISION_SOCIAL_MIN_J
 from .pet_social import PetSocialCoordinator
 from .pet_window import PetWindow
 
@@ -52,6 +53,12 @@ SHARED_KEYS = (
     "menu_layout",
     "menu_order",
     "pet_social_enabled",
+    "cursor_chase_enabled",
+    "cursor_chase_min_interval",
+    "cursor_chase_max_interval",
+    "collision_low_bicker_prob",
+    "collision_high_bicker_prob",
+    "collision_chase_bicker_prob",
     "quick_launch_apps",
     "spawn_inherit_size",
     "spawn_scale",
@@ -305,6 +312,8 @@ class PetManager(QObject):
             window.set_always_on_top(bool(window.config.get("always_on_top")), persist=False)
             window.set_click_through(bool(window.config.get("click_through")), persist=False)
             window.set_edge_probe_enabled(bool(window.config.get("edge_probe_enabled")), persist=False)
+        if hasattr(self, "social"):
+            self.social.on_config_changed()
 
     def set_visible_all(self, visible: bool) -> None:
         for window in self.each():
@@ -507,6 +516,7 @@ class PetManager(QObject):
         suppressed_by_slot: dict[int, list[float]] = {}
         dv_acc: dict[int, list[float]] = {}
         real_hit_pairs: list[tuple[PetWindow, PetWindow]] = []
+        social_contact_pairs: list[tuple[PetWindow, PetWindow, float]] = []
 
         for p in pairs:
             wa = by_slot.get(p.slot_a)
@@ -555,6 +565,9 @@ class PetManager(QObject):
                     pair_hit = True
             if pair_hit:
                 real_hit_pairs.append((wa, wb))
+                social_contact_pairs.append((wa, wb, float(p.j)))
+            elif float(p.j) >= COLLISION_SOCIAL_MIN_J:
+                social_contact_pairs.append((wa, wb, float(p.j)))
 
         # 位置一次写回（按亚像素残差累加器 + 身体框边界钳制 + 同步抛掷内部坐标）。
         for slot, (_dvx, _dvy, total_dx, total_dy) in combined.items():
@@ -610,6 +623,10 @@ class PetManager(QObject):
                     wa._play_click_sound()
                     self._last_hit_sound_at = now
                     sound_played = True
+
+        if social_contact_pairs and hasattr(self, "social"):
+            for wa, wb, impact_j in social_contact_pairs:
+                self.social.on_collision(wa.slot, wb.slot, impact_j)
 
         # 帧末快照：供下一拍帧间扫掠（按结算后的真实体框记录）。
         self._rect_cache.clear()

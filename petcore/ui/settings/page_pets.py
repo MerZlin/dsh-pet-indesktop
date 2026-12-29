@@ -194,6 +194,90 @@ class PetsPage(SettingsPage):
             self.social_enabled,
             "多只桌宠靠得较近时会主动走近并冒气泡聊天，按语义播放吃东西、捂嘴笑等动画。",
         )
+        self.cursor_chase_enabled = make_checkbox(self)
+        self.cursor_chase_enabled.setChecked(
+            bool(self.config().get("cursor_chase_enabled", True))
+        )
+        self.cursor_chase_enabled.setAccessibleName("偶尔追逐鼠标")
+        self.cursor_chase_enabled.toggled.connect(self._on_social_changed)
+        social_card.add_row(
+            "偶尔追逐鼠标",
+            self.cursor_chase_enabled,
+            "空闲桌宠会偶尔成群朝鼠标光标跑去；多宠在光标旁汇聚相撞时会触发抢鼠标斗嘴。",
+        )
+        chase_row = QWidget(self)
+        chase_layout = QHBoxLayout(chase_row)
+        chase_layout.setContentsMargins(0, 0, 0, 0)
+        chase_layout.setSpacing(8)
+        self.chase_min_spin = make_spin(chase_row)
+        self.chase_min_spin.setRange(5, 600)
+        self.chase_min_spin.setSuffix(" 秒")
+        self.chase_min_spin.setAccessibleName("追鼠标最短间隔")
+        self.chase_min_spin.setValue(
+            int(round(float(self.config().get("cursor_chase_min_interval", 25.0))))
+        )
+        self.chase_max_spin = make_spin(chase_row)
+        self.chase_max_spin.setRange(5, 600)
+        self.chase_max_spin.setSuffix(" 秒")
+        self.chase_max_spin.setAccessibleName("追鼠标最长间隔")
+        self.chase_max_spin.setValue(
+            int(round(float(self.config().get("cursor_chase_max_interval", 45.0))))
+        )
+        self.chase_min_spin.valueChanged.connect(self._on_social_changed)
+        self.chase_max_spin.valueChanged.connect(self._on_social_changed)
+        chase_layout.addWidget(QLabel("最短", chase_row))
+        chase_layout.addWidget(self.chase_min_spin)
+        chase_layout.addWidget(QLabel("最长", chase_row))
+        chase_layout.addWidget(self.chase_max_spin)
+        chase_layout.addStretch(1)
+        social_card.add_row(
+            "追鼠标间隔",
+            chase_row,
+            "每次追鼠标结束后的随机等待区间（5–600 秒）。",
+            expand=True,
+        )
+
+        bicker_row = QWidget(self)
+        bicker_layout = QHBoxLayout(bicker_row)
+        bicker_layout.setContentsMargins(0, 0, 0, 0)
+        bicker_layout.setSpacing(8)
+        self.bicker_low_spin = make_spin(bicker_row)
+        self.bicker_low_spin.setRange(0, 100)
+        self.bicker_low_spin.setSuffix(" %")
+        self.bicker_low_spin.setAccessibleName("轻碰斗嘴概率")
+        self.bicker_low_spin.setValue(
+            int(round(float(self.config().get("collision_low_bicker_prob", 15))))
+        )
+        self.bicker_high_spin = make_spin(bicker_row)
+        self.bicker_high_spin.setRange(0, 100)
+        self.bicker_high_spin.setSuffix(" %")
+        self.bicker_high_spin.setAccessibleName("猛撞斗嘴概率")
+        self.bicker_high_spin.setValue(
+            int(round(float(self.config().get("collision_high_bicker_prob", 85))))
+        )
+        self.bicker_chase_spin = make_spin(bicker_row)
+        self.bicker_chase_spin.setRange(0, 100)
+        self.bicker_chase_spin.setSuffix(" %")
+        self.bicker_chase_spin.setAccessibleName("追鼠标碰撞斗嘴概率")
+        self.bicker_chase_spin.setValue(
+            int(round(float(self.config().get("collision_chase_bicker_prob", 100))))
+        )
+        self.bicker_low_spin.valueChanged.connect(self._on_social_changed)
+        self.bicker_high_spin.valueChanged.connect(self._on_social_changed)
+        self.bicker_chase_spin.valueChanged.connect(self._on_social_changed)
+        bicker_layout.addWidget(QLabel("轻碰", bicker_row))
+        bicker_layout.addWidget(self.bicker_low_spin)
+        bicker_layout.addWidget(QLabel("猛撞", bicker_row))
+        bicker_layout.addWidget(self.bicker_high_spin)
+        bicker_layout.addWidget(QLabel("追鼠标", bicker_row))
+        bicker_layout.addWidget(self.bicker_chase_spin)
+        bicker_layout.addStretch(1)
+        social_card.add_row(
+            "碰撞斗嘴概率",
+            bicker_row,
+            "按撞击速度线性过渡；其余概率自动触发温柔贴贴对白。",
+            expand=True,
+        )
         self.ritual_random_btn = make_button("随机神秘仪式", self, primary=True)
         self.ritual_random_btn.clicked.connect(lambda: self._start_ritual("random"))
         self.ritual_eat_btn = make_button("全员干饭祭典", self)
@@ -323,10 +407,43 @@ class PetsPage(SettingsPage):
             "inherit": bool(self.config().get("spawn_inherit_size", True)),
             "scale": _percent(float(self.config().get("spawn_scale") or 0.72)),
             "social": bool(self.config().get("pet_social_enabled", True)),
+            "cursor_chase": bool(self.config().get("cursor_chase_enabled", True)),
+            "chase_min": int(
+                round(float(self.config().get("cursor_chase_min_interval", 25.0)))
+            ),
+            "chase_max": int(
+                round(float(self.config().get("cursor_chase_max_interval", 45.0)))
+            ),
+            "bicker_low": int(
+                round(float(self.config().get("collision_low_bicker_prob", 15)))
+            ),
+            "bicker_high": int(
+                round(float(self.config().get("collision_high_bicker_prob", 85)))
+            ),
+            "bicker_chase": int(
+                round(float(self.config().get("collision_chase_bicker_prob", 100)))
+            ),
         }
 
     def _on_social_changed(self, *_args) -> None:
+        lo = int(self.chase_min_spin.value())
+        hi = int(self.chase_max_spin.value())
+        if hi < lo:
+            hi = lo
+            self.chase_max_spin.blockSignals(True)
+            self.chase_max_spin.setValue(hi)
+            self.chase_max_spin.blockSignals(False)
         self.config().set("pet_social_enabled", self.social_enabled.isChecked())
+        self.config().set("cursor_chase_enabled", self.cursor_chase_enabled.isChecked())
+        self.config().set("cursor_chase_min_interval", float(lo))
+        self.config().set("cursor_chase_max_interval", float(hi))
+        self.config().set("collision_low_bicker_prob", int(self.bicker_low_spin.value()))
+        self.config().set("collision_high_bicker_prob", int(self.bicker_high_spin.value()))
+        self.config().set("collision_chase_bicker_prob", int(self.bicker_chase_spin.value()))
+        social = getattr(getattr(self.host, "pets", None), "social", None)
+        notify = getattr(social, "on_config_changed", None)
+        if callable(notify):
+            notify()
         self.changed.emit()
 
     def _start_ritual(self, mode: str) -> None:
@@ -501,9 +618,35 @@ class PetsPage(SettingsPage):
         self.social_enabled.blockSignals(True)
         self.social_enabled.setChecked(self._initial["social"])
         self.social_enabled.blockSignals(False)
+        for widget, key in (
+            (self.cursor_chase_enabled, "cursor_chase"),
+        ):
+            widget.blockSignals(True)
+            widget.setChecked(self._initial[key])
+            widget.blockSignals(False)
+        for widget, key in (
+            (self.chase_min_spin, "chase_min"),
+            (self.chase_max_spin, "chase_max"),
+            (self.bicker_low_spin, "bicker_low"),
+            (self.bicker_high_spin, "bicker_high"),
+            (self.bicker_chase_spin, "bicker_chase"),
+        ):
+            widget.blockSignals(True)
+            widget.setValue(self._initial[key])
+            widget.blockSignals(False)
         self.config().set("spawn_inherit_size", self._initial["inherit"])
         self.config().set("spawn_scale", self._initial["scale"] / 100.0)
         self.config().set("pet_social_enabled", self._initial["social"])
+        self.config().set("cursor_chase_enabled", self._initial["cursor_chase"])
+        self.config().set("cursor_chase_min_interval", float(self._initial["chase_min"]))
+        self.config().set("cursor_chase_max_interval", float(self._initial["chase_max"]))
+        self.config().set("collision_low_bicker_prob", int(self._initial["bicker_low"]))
+        self.config().set("collision_high_bicker_prob", int(self._initial["bicker_high"]))
+        self.config().set("collision_chase_bicker_prob", int(self._initial["bicker_chase"]))
+        social = getattr(getattr(self.host, "pets", None), "social", None)
+        notify = getattr(social, "on_config_changed", None)
+        if callable(notify):
+            notify()
         self.changed.emit()
 
     # ------------------------------------------------------------ 角色素材包

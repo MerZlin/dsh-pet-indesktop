@@ -486,3 +486,213 @@ def test_mysterious_ritual_menu_populates_options_and_stop(app, tmp_path: Path) 
         manager.social.stop_ritual()
     finally:
         manager.shutdown()
+
+
+# ---------------------------------------------------------------- P4: 追鼠标与速度分级贴贴/斗嘴
+
+
+def test_cursor_chase_offsets_and_planning() -> None:
+    from petcore.engine.pet_social import (
+        PetSnapshot,
+        cursor_chase_offsets,
+        plan_cursor_chase,
+    )
+
+    assert cursor_chase_offsets(0) == []
+    assert cursor_chase_offsets(1) == [0.0]
+    assert cursor_chase_offsets(2, spread_px=40.0) == [-40.0, 40.0]
+    assert cursor_chase_offsets(3, spread_px=40.0) == [-40.0, 0.0, 40.0]
+
+    bounds = (0, 0, 1280, 720)
+    other_bounds = (1280, 0, 1280, 720)
+    left_pet = PetSnapshot(slot=1, body_rect=(120, 300, 100, 100), screen_bounds=bounds, can_move=True, eligible=True)
+    right_pet = PetSnapshot(slot=0, body_rect=(620, 300, 100, 100), screen_bounds=bounds, can_move=True, eligible=True)
+    fixed_pet = PetSnapshot(slot=2, body_rect=(300, 300, 100, 100), screen_bounds=bounds, can_move=False, eligible=True)
+    remote_pet = PetSnapshot(slot=3, body_rect=(1500, 300, 100, 100), screen_bounds=other_bounds, can_move=True, eligible=True)
+
+    targets = plan_cursor_chase(
+        [right_pet, left_pet, fixed_pet, remote_pet],
+        (500.0, 360.0),
+        spread_px=42.0,
+    )
+    assert set(targets) == {0, 1}
+    # 按 cx 排序保持左右不交叉：left_pet(slot=1) 在左，right_pet(slot=0) 在右
+    assert targets[1].target_body_x < targets[0].target_body_x
+    assert targets[1].final_facing == "right"
+    assert targets[0].final_facing == "left"
+
+    # 光标贴近左上角时目标点仍在屏幕边界内
+    corner = plan_cursor_chase([left_pet], (2.0, 2.0))
+    assert corner[1].target_body_x >= 8.0
+    assert corner[1].target_body_y >= 8.0
+
+
+def test_collision_bicker_probability_and_mood_selection() -> None:
+    from petcore.engine.pet_social import (
+        COLLISION_BICKER_HIGH_J,
+        COLLISION_BICKER_LOW_J,
+        bicker_probability,
+        choose_collision_mood,
+        pick_collision_reaction,
+    )
+
+    assert bicker_probability(0.0) == pytest.approx(0.15)
+    assert bicker_probability(COLLISION_BICKER_LOW_J) == pytest.approx(0.15)
+    assert bicker_probability(COLLISION_BICKER_HIGH_J) == pytest.approx(0.85)
+    assert bicker_probability(9999.0) == pytest.approx(0.85)
+    mid_j = (COLLISION_BICKER_LOW_J + COLLISION_BICKER_HIGH_J) / 2.0
+    assert bicker_probability(mid_j) == pytest.approx(0.50)
+    assert bicker_probability(float("nan")) == pytest.approx(0.15)
+
+    # 追鼠标上下文默认 100% 斗嘴，且 0/1 概率短路不消耗 RNG
+    assert bicker_probability(50.0, context="cursor_chase") == pytest.approx(1.0)
+    assert bicker_probability(50.0, context="cursor_chase", chase_prob=0.4) == pytest.approx(0.4)
+
+    class _BoomRng:
+        def random(self):
+            raise AssertionError("0/1 概率短路不应调用 rng.random()")
+
+    assert choose_collision_mood(50.0, context="cursor_chase", chase_prob=1.0, rng=_BoomRng()) == "bicker"
+    assert choose_collision_mood(50.0, low_prob=0.0, rng=_BoomRng()) == "cuddle"
+
+    # 追鼠标且斗嘴走 cursor_chase 词库；低速调成 0% 斗嘴走 cuddle 词库
+    chase_react = pick_collision_reaction(80.0, context="cursor_chase", chase_prob=1.0, rng=random.Random(1))
+    assert chase_react.mood == "bicker"
+    assert chase_react.pool == "cursor_chase"
+    assert chase_react.line_a and chase_react.line_b
+
+    cuddle_react = pick_collision_reaction(80.0, low_prob=0.0, rng=random.Random(1))
+    assert cuddle_react.mood == "cuddle"
+    assert cuddle_react.pool == "cuddle"
+    assert cuddle_react.anim_a == "greet"
+
+    bicker_react = pick_collision_reaction(1500.0, high_prob=1.0, rng=random.Random(1))
+    assert bicker_react.mood == "bicker"
+    assert bicker_react.pool == "bicker"
+    assert bicker_react.anim_a == "slam"
+
+
+def test_social_coordinator_cursor_chase_and_collision_tiers(app, tmp_path: Path) -> None:
+    now = [100.0]
+
+    def fake_clock() -> float:
+        return now[0]
+
+    manager, _host, pets = _make_social_manager(tmp_path, count=2)
+    try:
+        a, b = pets
+        # 允许移动以验证追鼠标走位
+        for pet in (a, b):
+            pet.config.set("no_move", False)
+        a.move(100, 260)
+        b.move(520, 260)
+
+        social = manager.social
+        social._clock = fake_clock
+        social.collision_reply_delay_ms = 0
+        social._cursor_pos_provider = lambda: (360.0, 320.0)
+
+        # 1) 触发追鼠标：进入活跃态且至少为可移动桌宠下发引导走位
+        assert social.trigger_cursor_chase(duration_s=4.0) is True
+        assert social.cursor_chase_active is True
+        assert a._move_plan is not None or b._move_plan is not None
+
+        # 2) 追鼠标期间相撞：默认 100% 走 cursor_chase 抢鼠标斗嘴池，双宠均冒气泡
+        react_chase = social.on_collision(a.slot, b.slot, 60.0)
+        assert react_chase is not None
+        assert react_chase.mood == "bicker"
+        assert react_chase.pool == "cursor_chase"
+        assert a.bubble.label.text() == react_chase.line_a
+        assert b.bubble.label.text() == react_chase.line_b
+
+        # 冷却期内重复相撞不刷屏
+        assert social.on_collision(a.slot, b.slot, 1500.0) is None
+
+        # 3) 追鼠标超时收尾
+        now[0] += 5.0
+        social._on_chase_tick()
+        assert social.cursor_chase_active is False
+
+        # 4) 普通低速轻碰（low=0% 确定性贴贴）
+        manager.config.set("collision_low_bicker_prob", 0)
+        manager.config.set("collision_high_bicker_prob", 100)
+        now[0] += 5.0
+        react_cuddle = social.on_collision(a.slot, b.slot, 80.0)
+        assert react_cuddle is not None
+        assert react_cuddle.mood == "cuddle"
+        assert react_cuddle.pool == "cuddle"
+
+        # 5) 普通高速猛撞（high=100% 确定性斗嘴）
+        now[0] += 5.0
+        react_bicker = social.on_collision(a.slot, b.slot, 1500.0)
+        assert react_bicker is not None
+        assert react_bicker.mood == "bicker"
+        assert react_bicker.pool == "bicker"
+
+        # 6) 关闭追鼠标开关热更新后，不能再触发追鼠标
+        manager.config.set("cursor_chase_enabled", False)
+        social.on_config_changed()
+        assert social.trigger_cursor_chase() is False
+    finally:
+        manager.shutdown()
+
+
+def test_config_normalization_and_pets_page_chase_bicker_roundtrip(app, tmp_path: Path) -> None:
+    from petcore.ui.settings.dialog import SettingsDialog
+    from tests.test_petcore_settings import _host
+
+    # 归一化：区间自动排序与钳制，概率钳制到 0..100
+    cfg = Config(
+        tmp_path / "norm",
+        {
+            "cursor_chase_min_interval": 120.0,
+            "cursor_chase_max_interval": 30.0,
+            "collision_low_bicker_prob": -10,
+            "collision_high_bicker_prob": 150,
+            "collision_chase_bicker_prob": 60,
+        },
+    )
+    assert cfg.get("cursor_chase_min_interval") == 30.0
+    assert cfg.get("cursor_chase_max_interval") == 120.0
+    assert cfg.get("collision_low_bicker_prob") == 0
+    assert cfg.get("collision_high_bicker_prob") == 100
+    assert cfg.get("collision_chase_bicker_prob") == 60
+
+    host = _host(tmp_path / "ui")
+    host.root = tmp_path / "ui"
+    dialog = SettingsDialog(host)
+    try:
+        page = next(entry.page for entry in dialog._pages if entry.key == "pets")
+        assert page.cursor_chase_enabled.isChecked() is True
+        assert page.chase_min_spin.value() == 25
+        assert page.chase_max_spin.value() == 45
+        assert page.bicker_low_spin.value() == 15
+        assert page.bicker_high_spin.value() == 85
+        assert page.bicker_chase_spin.value() == 100
+
+        page.cursor_chase_enabled.setChecked(False)
+        page.chase_min_spin.setValue(60)  # 大于 max(45) 自动拉齐 max=60
+        assert page.chase_max_spin.value() == 60
+        page.bicker_low_spin.setValue(30)
+        page.bicker_high_spin.setValue(90)
+        page.bicker_chase_spin.setValue(75)
+
+        assert host.config.get("cursor_chase_enabled") is False
+        assert host.config.get("cursor_chase_min_interval") == 60.0
+        assert host.config.get("cursor_chase_max_interval") == 60.0
+        assert host.config.get("collision_low_bicker_prob") == 30
+        assert host.config.get("collision_high_bicker_prob") == 90
+        assert host.config.get("collision_chase_bicker_prob") == 75
+        assert page.dirty() is True
+
+        page.discard_changes()
+        assert host.config.get("cursor_chase_enabled") is True
+        assert host.config.get("cursor_chase_min_interval") == 25.0
+        assert host.config.get("cursor_chase_max_interval") == 45.0
+        assert host.config.get("collision_low_bicker_prob") == 15
+        assert host.config.get("collision_high_bicker_prob") == 85
+        assert host.config.get("collision_chase_bicker_prob") == 100
+        assert page.cursor_chase_enabled.isChecked() is True
+        assert page.bicker_low_spin.value() == 15
+    finally:
+        dialog.close()
