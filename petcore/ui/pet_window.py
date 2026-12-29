@@ -1075,6 +1075,18 @@ class PetWindow(PetSurface):
         if callable(notify):
             notify(self.slot, reason)
 
+    def _notify_stack(self, method_name: str, *args):
+        """堆叠乐限定回调：宿主没有多宠管理器/协调器时静默跳过。"""
+        stack = getattr(getattr(self.host, "pets", None), "stack", None)
+        handler = getattr(stack, method_name, None)
+        if not callable(handler):
+            return None
+        try:
+            return handler(self.slot, *args)
+        except Exception:  # noqa: BLE001 - 叠塔失败不能破坏拖拽/点击主流程
+            logger.debug("stack hook %s failed", method_name, exc_info=True)
+            return None
+
     def walk_to(
         self,
         body_x: float,
@@ -2417,6 +2429,7 @@ class PetWindow(PetSurface):
                     self._press_pos.x() + delta.x(), self._press_pos.y() + delta.y()
                 )
                 self.motion.drag_to(x, y)
+                self._notify_stack("on_drag_move")
             return
         if self._press_global is None or self._press_pos is None:
             return
@@ -2435,6 +2448,7 @@ class PetWindow(PetSurface):
             self._press_pos.x() + delta.x(), self._press_pos.y() + delta.y()
         )
         self.motion.drag_to(x, y)
+        self._notify_stack("on_drag_move")
 
     def _enter_drag(self) -> None:
         """进入鼠标拖动状态；开启 ``drag_keep_animation`` 时不打断当前动画。"""
@@ -2447,6 +2461,7 @@ class PetWindow(PetSurface):
         self._cancel_animation_gap()
         self._cancel_move_plan()
         self.motion.begin_drag(self.x(), self.y())
+        self._notify_stack("on_drag_start")
         keep = bool(self.config.get("drag_keep_animation")) and not self._effects_lock_active()
         if keep and self._clip is not None:
             self._drag_kept_animation = True
@@ -2654,6 +2669,17 @@ class PetWindow(PetSurface):
         self._press_pos = None
         self._click_sound_pair.cancel(self._click_sound_token)
         self._click_sound_token = None
+        if self._notify_stack("try_stack_drop"):
+            # 落背/落顶成功：由 StackWorld 接管姿态，跳过松手自由落体/投掷。
+            stop = getattr(self.motion, "stop", None)
+            if callable(stop):
+                stop()
+            self._drag_kept_animation = False
+            if not kept and not callable(stop):
+                self._play_idle()
+            self._remember_geometry()
+            self._edge_probe.on_release(True)
+            return
         # release() 会同步经 _begin_settle() -> _on_motion_stopped()：
         # 此时仍保留 _drag_kept_animation，让 _on_motion_stopped 不误切 idle。
         self.motion.release()
@@ -2694,6 +2720,8 @@ class PetWindow(PetSurface):
 
     def _on_click(self, *, sound_already_played: bool = False) -> None:
         self._note_activity()
+        if self._notify_stack("on_pet_clicked"):
+            return
         self._notify_social_interrupted("click")
         if self.motion.thrown or self.effects.throw_egg_active:
             # 主分支 on_sprite_clicked：非 normal 状态不消费点击。飞行中换素材

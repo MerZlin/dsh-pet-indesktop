@@ -194,6 +194,17 @@ class PetsPage(SettingsPage):
             self.social_enabled,
             "多只桌宠靠得较近时会主动走近并冒气泡聊天，按语义播放吃东西、捂嘴笑等动画。",
         )
+        self.stacking_enabled = make_checkbox(self)
+        self.stacking_enabled.setChecked(
+            bool(self.config().get("pet_stacking_enabled", True))
+        )
+        self.stacking_enabled.setAccessibleName("多宠叠叠乐")
+        self.stacking_enabled.toggled.connect(self._on_stacking_changed)
+        social_card.add_row(
+            "多宠叠叠乐",
+            self.stacking_enabled,
+            "把一只桌宠拖到或抛到另一只背上就能叠成一摞，支持抽积木与摇晃翻倒；关闭会立刻解散当前叠塔。",
+        )
         self.ritual_random_btn = make_button("随机神秘仪式", self, primary=True)
         self.ritual_random_btn.clicked.connect(lambda: self._start_ritual("random"))
         self.ritual_eat_btn = make_button("全员干饭祭典", self)
@@ -323,11 +334,24 @@ class PetsPage(SettingsPage):
             "inherit": bool(self.config().get("spawn_inherit_size", True)),
             "scale": _percent(float(self.config().get("spawn_scale") or 0.72)),
             "social": bool(self.config().get("pet_social_enabled", True)),
+            "stacking": bool(self.config().get("pet_stacking_enabled", True)),
         }
 
     def _on_social_changed(self, *_args) -> None:
         self.config().set("pet_social_enabled", self.social_enabled.isChecked())
         self.changed.emit()
+
+    def _on_stacking_changed(self, checked: bool) -> None:
+        enabled = bool(checked)
+        self.config().set("pet_stacking_enabled", enabled)
+        self.changed.emit()
+        manager = getattr(self.host, "pets", None)
+        stack = getattr(manager, "stack", None)
+        if stack is None:
+            return
+        set_enabled = getattr(stack, "set_enabled", None)
+        if callable(set_enabled):
+            set_enabled(enabled)
 
     def _start_ritual(self, mode: str) -> None:
         manager = getattr(self.host, "pets", None)
@@ -481,11 +505,13 @@ class PetsPage(SettingsPage):
             "inherit": self.inherit_size.isChecked(),
             "scale": int(self.scale_spin.value()),
             "social": self.social_enabled.isChecked(),
+            "stacking": self.stacking_enabled.isChecked(),
         }
 
     def confirm_save(self) -> None:
         self._on_size_changed()
         self._on_social_changed()
+        self._on_stacking_changed(self.stacking_enabled.isChecked())
         self._initial = self._snapshot()
 
     def discard_changes(self) -> None:
@@ -501,9 +527,18 @@ class PetsPage(SettingsPage):
         self.social_enabled.blockSignals(True)
         self.social_enabled.setChecked(self._initial["social"])
         self.social_enabled.blockSignals(False)
+        self.stacking_enabled.blockSignals(True)
+        self.stacking_enabled.setChecked(self._initial["stacking"])
+        self.stacking_enabled.blockSignals(False)
         self.config().set("spawn_inherit_size", self._initial["inherit"])
         self.config().set("spawn_scale", self._initial["scale"] / 100.0)
         self.config().set("pet_social_enabled", self._initial["social"])
+        self.config().set("pet_stacking_enabled", self._initial["stacking"])
+        manager = getattr(self.host, "pets", None)
+        stack = getattr(manager, "stack", None)
+        set_enabled = getattr(stack, "set_enabled", None)
+        if callable(set_enabled):
+            set_enabled(self._initial["stacking"])
         self.changed.emit()
 
     # ------------------------------------------------------------ 角色素材包
@@ -841,6 +876,10 @@ class PetsPage(SettingsPage):
             "pets",
             "multi",
             "互聊",
+            "叠叠乐",
+            "堆堆乐",
+            "叠罗汉",
+            "stacking",
             "聊天",
             "神秘仪式",
             "聚众",
