@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
 from pathlib import Path
 
 from .. import paths
@@ -12,6 +14,8 @@ from ..engine.geometry import HEAD_FALLBACK_RATIO
 logger = logging.getLogger("petcore.content.legacy")
 
 MEDIA_SUFFIXES = (".webm", ".gif", ".webp")
+_AGENT_SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
+_MAX_STACK_MASS = 100.0
 
 _FOLDER_MAP: dict[str, tuple[GraphType, AnimatType, str, bool]] = {
     "idle": (GraphType.IDEL, AnimatType.B_LOOP, "ground", True),
@@ -78,6 +82,45 @@ def _valid_box(value, canvas: tuple[int, int] = (640, 360)) -> tuple[int, int, i
     if not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height):
         return None
     return x1, y1, x2, y2
+
+
+def _valid_stack_mass(value) -> float | None:
+    """正有限浮点数 ``(0, 100]``；bool/非法/越界回退 ``None``。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        mass = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(mass) or mass <= 0.0 or mass > _MAX_STACK_MASS:
+        return None
+    return mass
+
+
+def _valid_agent_source(value) -> str:
+    """规范化默认 Agent 来源标识（小写安全 key）；非法回退空串。"""
+    if not isinstance(value, str):
+        return ""
+    cleaned = value.strip().lower()
+    if not cleaned or not _AGENT_SOURCE_RE.match(cleaned):
+        return ""
+    return cleaned
+
+
+def _safe_subpath(root: Path, value) -> Path | None:
+    """解析角色包内相对路径，拦截绝对路径与 ``..``/符号链接逃逸。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if Path(raw).is_absolute() or raw.startswith("~"):
+        return None
+    try:
+        base = root.resolve()
+        candidate = (base / raw).resolve()
+        candidate.relative_to(base)
+    except (OSError, ValueError):
+        return None
+    return candidate if candidate.is_file() else None
 
 
 def _first_int(raw: dict, *keys: str) -> int:
@@ -404,9 +447,23 @@ def load_character(
     canvas = _canvas_from_manifest(manifest)
     body_box = _valid_box(manifest.get("body_box"), canvas)
     head_box = _valid_box(manifest.get("head_box"), canvas)
+    stack_box = _valid_box(manifest.get("stack_box"), canvas)
+    stack_mass = _valid_stack_mass(manifest.get("stack_mass"))
+    default_agent_source = _valid_agent_source(manifest.get("default_agent_source"))
     if head_box is None and body_box is not None:
         x1, y1, x2, y2 = body_box
         head_box = (x1, y1, x2, y1 + round((y2 - y1) * HEAD_FALLBACK_RATIO))
+
+    phrases_path = (
+        _safe_subpath(character_dir, manifest.get("phrases"))
+        or _safe_subpath(character_dir, "videos/phrases.json")
+        or _safe_subpath(character_dir, "phrases.json")
+    )
+    interaction_phrases_path = (
+        _safe_subpath(character_dir, manifest.get("interaction_phrases"))
+        or _safe_subpath(character_dir, "videos/interaction_phrases.json")
+        or _safe_subpath(character_dir, "interaction_phrases.json")
+    )
 
     frameseq_root = character_dir / "frameseq"
     animations = build_animations(videos_dir, frameseq_root, frameseq_mode)
@@ -439,8 +496,12 @@ def load_character(
         move_curves=_read_move_curves(videos_dir),
         move_segments=_read_move_segments(videos_dir),
         text_clips=_read_text_clips(videos_dir),
-        phrases_path=(videos_dir / "phrases.json") if (videos_dir / "phrases.json").exists() else None,
+        phrases_path=phrases_path,
         owner="legacy",
+        stack_box=stack_box,
+        stack_mass=stack_mass,
+        default_agent_source=default_agent_source,
+        interaction_phrases_path=interaction_phrases_path,
     )
 
 

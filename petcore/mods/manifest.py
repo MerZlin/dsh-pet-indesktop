@@ -55,6 +55,8 @@ PATH_KEYS = frozenset(
         "text_clips",
         "phrases",
         "phrases_path",
+        "interaction_phrases",
+        "interaction_phrases_path",
         "sound",
         "icon",
         "preview",

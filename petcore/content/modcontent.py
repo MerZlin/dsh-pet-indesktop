@@ -6,13 +6,16 @@ from pathlib import Path
 from ..contracts.content import CharacterSpec
 from .legacy import (
     build_animations,
+    _canvas_from_manifest,
     _clean_curve,
     _clean_segments,
     _read_move_curves,
     _read_move_segments,
     _read_move_strides,
     _read_text_clips,
+    _valid_agent_source,
     _valid_box,
+    _valid_stack_mass,
 )
 
 
@@ -80,20 +83,35 @@ def build_character(
         except (OSError, ValueError):
             pass
 
+    canvas = _canvas_from_manifest(character)
+    phrases_path = (
+        _declared_path(pack, character.get("phrases"))
+        or _declared_path(pack, "videos/phrases.json")
+        or _declared_path(pack, "phrases.json")
+    )
+    interaction_phrases_path = (
+        _declared_path(pack, character.get("interaction_phrases"))
+        or _declared_path(pack, "videos/interaction_phrases.json")
+        or _declared_path(pack, "interaction_phrases.json")
+    )
     return CharacterSpec(
         id=character_id,
         name=display_name,
         root=pack,
         media_kind="mod",
         animations=animations,
-        canvas=tuple(character.get("canvas") or (640, 360))[:2],
+        canvas=canvas,
         feet_y=int(character.get("feet_y") or 330),
-        body_box=_valid_box(character.get("body_box")),
-        head_box=_valid_box(character.get("head_box")),
+        body_box=_valid_box(character.get("body_box"), canvas),
+        head_box=_valid_box(character.get("head_box"), canvas),
         move_strides=strides,
         move_curves=curves,
         move_segments=segments,
         text_clips=text_clips,
-        phrases_path=_declared_path(pack, character.get("phrases")),
+        phrases_path=phrases_path,
         owner=owner,
+        stack_box=_valid_box(character.get("stack_box"), canvas),
+        stack_mass=_valid_stack_mass(character.get("stack_mass")),
+        default_agent_source=_valid_agent_source(character.get("default_agent_source")),
+        interaction_phrases_path=interaction_phrases_path,
     )
