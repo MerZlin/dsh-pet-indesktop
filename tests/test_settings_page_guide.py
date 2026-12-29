@@ -1406,3 +1406,85 @@ def test_old_words_still_find_the_rewritten_rows(tmp_path, monkeypatch):
                 f"搜「{query}」找不到 {key}（旧词要进 settings_search.ROW_ALIASES）；实得 {hits}")
     finally:
         dialog.close()
+
+
+def test_jump_to_preserves_viewport_width_when_size_hint_is_narrower():
+    """跳转推平布局时必须保持视口宽，不能因 adjustSize() 缩回窄 sizeHint 导致多折行滚过头。
+
+    macOS 上标签页或内容容器的 sizeHint().width() 可能窄于视口宽：旧实现调用
+    ``content.adjustSize()`` 会把容器临时压窄，使上方 ``wordWrap`` 标签多折几行，
+    导致 ``jump_to`` 算出的目标 y 偏大、滚过头；下一拍 ``QScrollArea`` 拉回视口宽后
+    目标反而上移出视口上沿。
+    """
+    from PySide6.QtCore import QSize
+
+    seen_widths: list[int] = []
+
+    class _NarrowHintContent(QWidget):
+        def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
+            hint = super().sizeHint()
+            return QSize(min(hint.width(), 220), hint.height())
+
+        def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+            seen_widths.append(event.size().width())
+            super().resizeEvent(event)
+
+    host = QWidget()
+    host.resize(760, 420)
+    host_layout = QVBoxLayout(host)
+    host_layout.setContentsMargins(0, 0, 0, 0)
+
+    heading = QWidget(host)
+    QVBoxLayout(heading)
+    host_layout.addWidget(heading)
+
+    scroll = QScrollArea(host)
+    scroll.setWidgetResizable(True)
+    host_layout.addWidget(scroll, 1)
+
+    content = _NarrowHintContent()
+    content_layout = QVBoxLayout(content)
+    content_layout.setContentsMargins(16, 16, 16, 16)
+    content_layout.setSpacing(12)
+
+    long_note = QLabel(
+        "这是一段会在容器被临时压窄时自动折成多行的说明文案，用来复现 macOS 上 "
+        "adjustSize() 缩回窄 sizeHint 宽度后导致下方分区 y 坐标虚高并滚过头的缺陷。" * 3,
+    )
+    long_note.setWordWrap(True)
+    sec1 = SettingsSection("第一区", [long_note], content)
+    content_layout.addWidget(sec1)
+
+    spacer = QWidget()
+    spacer.setMinimumHeight(240)
+    sec2 = SettingsSection("目标区", [spacer], content)
+    content_layout.addWidget(sec2)
+
+    tail = QWidget()
+    tail.setMinimumHeight(240)
+    sec3 = SettingsSection("末尾区", [tail], content)
+    content_layout.addWidget(sec3)
+
+    scroll.setWidget(content)
+    padding = settings_page_guide._PastEndPadding(scroll)
+    bar = settings_page_guide._SettingsAnchorBar(heading, scroll, padding)
+
+    host.show()
+    try:
+        _settle(6)
+        viewport_w = scroll.viewport().width()
+        assert viewport_w >= 600, f"前提：视口足够宽（实得 {viewport_w}）"
+        assert content.sizeHint().width() < viewport_w, "前提：内容 sizeHint 窄于视口"
+
+        seen_widths.clear()
+        bar.jump_to(sec2)
+        assert content.width() == viewport_w, (
+            f"jump_to 推平布局时应保持视口宽 {viewport_w}，实得 {content.width()}")
+        assert all(w == viewport_w for w in seen_widths), (
+            f"jump_to 期间不许把滚动内容压窄到 sizeHint 宽（期望全程 {viewport_w}，实录 {seen_widths}）")
+        _settle(6)
+        landed_y = sec2.mapTo(scroll.viewport(), QPoint(0, 0)).y()
+        assert landed_y == 8, f"目标区应顶对齐到视口 y=8，实得 y={landed_y}（疑似滚过头）"
+    finally:
+        host.close()
+
