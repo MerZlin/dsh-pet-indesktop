@@ -197,6 +197,7 @@ GLOBAL_CONFIG_KEYS = frozenset(
         "spawn_inherit_size",
         "spawn_scale",
         "pet_social_enabled",
+        "pet_stacking_enabled",
         "stream_capture_mode",
         "stream_capture_keycolor",
         "stream_key_color",
@@ -482,6 +483,7 @@ DEFAULTS: dict[str, Any] = {
     "spawn_inherit_size": True,
     "spawn_scale": 0.72,
     "pet_social_enabled": True,
+    "pet_stacking_enabled": True,
     "self_talk_enabled": False,
     "self_talk_texts": [
         "好女孩……",
@@ -1601,6 +1603,9 @@ class Config:
             normalized.get("spawn_scale"), DEFAULTS["spawn_scale"], SCALE_MIN, SCALE_MAX
         )
         normalized["pet_social_enabled"] = _bool(normalized.get("pet_social_enabled"), True)
+        normalized["pet_stacking_enabled"] = _bool(
+            normalized.get("pet_stacking_enabled"), True
+        )
         normalized["self_talk_enabled"] = _bool(normalized.get("self_talk_enabled"), False)
         normalized["self_talk_texts"] = _rename_legacy_self_talk(
             _text_list(normalized.get("self_talk_texts"))

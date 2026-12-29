@@ -191,6 +191,7 @@ _LABELS = {
     "spawn_inherit_size": "子宠继承大小",
     "spawn_scale": "子宠大小",
     "pet_social_enabled": "桌宠靠近自动互聊",
+    "pet_stacking_enabled": "多宠叠叠乐",
     "self_talk_enabled": "自言自语",
     "self_talk_texts": "自定义台词",
     "self_talk_state_pools": "状态气泡池",

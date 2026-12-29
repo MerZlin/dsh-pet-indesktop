@@ -33,6 +33,7 @@ from ..engine.collision import (
 from ..engine import spawn as spawn_mod
 from ..platform import screens as screen_mod
 from .pet_social import PetSocialCoordinator
+from .pet_stack import PetStackCoordinator
 from .pet_window import PetWindow
 
 logger = logging.getLogger("petcore.ui.pets")
@@ -52,6 +53,7 @@ SHARED_KEYS = (
     "menu_layout",
     "menu_order",
     "pet_social_enabled",
+    "pet_stacking_enabled",
     "quick_launch_apps",
     "spawn_inherit_size",
     "spawn_scale",
@@ -89,12 +91,14 @@ class PetManager(QObject):
         #: 全静止豁免签名（对齐主分支 `_last_motion_sig`）。
         self._last_motion_sig: tuple | None = None
         self._last_hit_sound_at: float = -1.0
+        self._last_stack_tick_at: float | None = None
         self._collision_timer = QTimer(self)
         self._collision_timer.setInterval(16)
         # 对齐主分支 TickDriver（16ms PreciseTimer），且单宠时整表停掉零开销。
         self._collision_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._collision_timer.timeout.connect(self._tick_collision)
         self.social = PetSocialCoordinator(self, clock=self._clock)
+        self.stack = PetStackCoordinator(self, clock=self._clock)
 
     # ---------------------------------------------------------------- 创建/恢复
     def create_primary(self, character) -> PetWindow:
@@ -119,6 +123,8 @@ class PetManager(QObject):
             self._collision_timer.stop()
         if hasattr(self, "social"):
             self.social.sync_timer()
+        if hasattr(self, "stack"):
+            self.stack.sync_timer()
 
     def seed_config(self, slot: int) -> Config:
         path = paths.pet_config_path(self.root, slot)
@@ -255,6 +261,8 @@ class PetManager(QObject):
         self._last_motion_sig = None
         if hasattr(self, "social"):
             self.social.on_pet_removed(slot)
+        if hasattr(self, "stack"):
+            self.stack.on_slot_removed(slot)
         self._sync_collision_timer()
         self._detach_interaction(window)
         try:
@@ -319,6 +327,8 @@ class PetManager(QObject):
         self._collision_timer.stop()
         if hasattr(self, "social"):
             self.social.pause()
+        if hasattr(self, "stack"):
+            self.stack.pause()
         for window in self.each():
             pause = getattr(window, "pause_animation", None)
             if callable(pause):
@@ -330,6 +340,8 @@ class PetManager(QObject):
             resume = getattr(window, "resume_animation", None)
             if callable(resume):
                 resume()
+        if hasattr(self, "stack"):
+            self.stack.resume()
         self._sync_collision_timer()
         if hasattr(self, "social"):
             self.social.resume()
@@ -338,6 +350,8 @@ class PetManager(QObject):
         self._collision_timer.stop()
         if hasattr(self, "social"):
             self.social.shutdown()
+        if hasattr(self, "stack"):
+            self.stack.shutdown()
         for slot in sorted(self.windows, reverse=True):
             window = self.windows.pop(slot, None)
             if window is None:
@@ -422,33 +436,59 @@ class PetManager(QObject):
         self._prev_drag_sample = new_prev
 
     def _tick_collision(self) -> None:
-        if not bool(self.config.get("collision_enabled", True)):
-            return
+        now = float(self._clock())
+        last_tick = self._last_stack_tick_at
+        dt = 0.016 if last_tick is None else max(0.001, min(0.05, now - last_tick))
+        self._last_stack_tick_at = now
         windows = [
             window
             for window in self.each()
             if window.isVisible() and window.character is not None
         ]
+        stack = getattr(self, "stack", None)
         if len(windows) < 2:
+            if stack is not None:
+                try:
+                    stack.tick(dt)
+                except Exception:  # noqa: BLE001 - 堆叠失败不能拖垮多宠拍
+                    logger.debug("pet stack tick failed", exc_info=True)
             self._last_motion_sig = None
             return
+        stack_active = bool(
+            stack is not None
+            and (
+                getattr(stack, "has_active_towers", False)
+                or any(w.dragging or w.motion.thrown for w in windows)
+            )
+        )
         sig = self._motion_signature(windows)
         if (
-            sig == self._last_motion_sig
+            not stack_active
+            and sig == self._last_motion_sig
             and not self._overlap_streak
             and not self._position_only_at
         ):
             return
+        if stack is not None:
+            try:
+                stack.tick(dt)
+            except Exception:  # noqa: BLE001
+                logger.debug("pet stack tick failed", exc_info=True)
         self._rect_cache.clear()
+        if not bool(self.config.get("collision_enabled", True)):
+            self._last_motion_sig = self._motion_signature(windows)
+            return
         self._sample_drag_velocities(windows)
         by_slot = {int(w.slot): w for w in windows}
         bodies = [self._body(w) for w in windows]
+        ignored_pairs = self._stack_ignored_pairs(windows)
 
         pairs, combined, new_history = solve_multi_body(
             bodies,
             prev_circles=self._prev_circles,
             prev_positions=self._prev_positions,
             overlap_history=self._overlap_streak,
+            ignored_pairs=ignored_pairs,
         )
 
         # 探头宠保护与击飞彩蛋（主分支口径）：低速接触按无限质量不退探头；
@@ -494,7 +534,13 @@ class PetManager(QObject):
                 prev_circles=self._prev_circles,
                 prev_positions=self._prev_positions,
                 overlap_history=self._overlap_streak,
+                ignored_pairs=ignored_pairs,
             )
+
+        if stack is not None:
+            pairs = [
+                p for p in pairs if not stack.same_tower(p.slot_a, p.slot_b)
+            ]
 
         for slot in hit_probing:
             win = by_slot[slot]
@@ -513,6 +559,29 @@ class PetManager(QObject):
             wb = by_slot.get(p.slot_b)
             if wa is None or wb is None:
                 continue
+            if stack is not None:
+                if stack.same_tower(int(wa.slot), int(wb.slot)):
+                    continue
+                wa_member = stack.is_stacked(int(wa.slot))
+                wb_member = stack.is_stacked(int(wb.slot))
+                if wa_member != wb_member:
+                    member = wa if wa_member else wb
+                    m_dvx = p.dvx_a if wa_member else p.dvx_b
+                    m_dvy = p.dvy_a if wa_member else p.dvy_b
+                    rel_speed = abs(
+                        (self._body(wb).vx - self._body(wa).vx) * p.nx
+                        + (self._body(wb).vy - self._body(wa).vy) * p.ny
+                    )
+                    impact = max(math.hypot(m_dvx, m_dvy), rel_speed)
+                    if impact >= HIT_MIN_DV:
+                        try:
+                            stack.on_external_impact(
+                                int(member.slot), float(m_dvx), float(m_dvy)
+                            )
+                        except Exception:  # noqa: BLE001
+                            logger.debug(
+                                "stack external impact notify failed", exc_info=True
+                            )
             active_motion = (
                 wa.dragging
                 or wb.dragging
@@ -544,6 +613,9 @@ class PetManager(QObject):
             for win, dvx, dvy in ((wa, p.dvx_a, p.dvy_a), (wb, p.dvx_b, p.dvy_b)):
                 if win.dragging:
                     continue
+                if stack is not None and stack.is_stacked(int(win.slot)):
+                    # 塔成员的速度由 StackWorld 角动力学接管，碰撞冲量只作用于外部宠。
+                    continue
                 hit_dv = math.hypot(dvx, dvy)
                 is_real = hit_dv >= HIT_MIN_DV
                 already_thrown = bool(win.motion.thrown)
@@ -560,6 +632,8 @@ class PetManager(QObject):
         for slot, (_dvx, _dvy, total_dx, total_dy) in combined.items():
             win = by_slot.get(slot)
             if win is None or win.dragging:
+                continue
+            if stack is not None and stack.is_stacked(slot):
                 continue
             cut = suppressed_by_slot.get(slot)
             if cut is not None:
@@ -582,6 +656,8 @@ class PetManager(QObject):
         for slot, (dvx, dvy) in dv_acc.items():
             win = by_slot.get(slot)
             if win is None or win.dragging:
+                continue
+            if stack is not None and stack.is_stacked(slot):
                 continue
             win.motion.apply_impulse(dvx, dvy)
 
@@ -636,6 +712,24 @@ class PetManager(QObject):
                 self._position_only_at.pop(k, None)
 
         self._last_motion_sig = self._motion_signature(windows)
+
+    def _stack_ignored_pairs(self, windows: list[PetWindow]) -> set[tuple[int, int]]:
+        """同塔成员对不参与多体碰撞（既不分离也不吃冲量）。"""
+        stack = getattr(self, "stack", None)
+        if stack is None:
+            return set()
+        try:
+            members = sorted(int(slot) for slot in stack.tower_member_slots())
+        except Exception:  # noqa: BLE001
+            return set()
+        present = {int(w.slot) for w in windows}
+        present_members = [slot for slot in members if slot in present]
+        pairs: set[tuple[int, int]] = set()
+        for index, slot_a in enumerate(present_members):
+            for slot_b in present_members[index + 1:]:
+                if stack.same_tower(slot_a, slot_b):
+                    pairs.add((slot_a, slot_b))
+        return pairs
 
     def resolve_walk_step(
         self, mover: PetWindow, step_dx: float, step_dy: float
@@ -786,6 +880,9 @@ class PetManager(QObject):
 
     def _collide_pair(self, first: PetWindow, second: PetWindow) -> bool:
         # 保留单对入口兼容既有测试；拖拽中按无限质量参与结算（不再跳过）。
+        stack = getattr(self, "stack", None)
+        if stack is not None and stack.same_tower(int(first.slot), int(second.slot)):
+            return False
         if not rects_may_touch(self._body_rect(first), self._body_rect(second)):
             if self._overlap_streak:
                 self._overlap_streak.pop(
