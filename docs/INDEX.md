@@ -177,6 +177,8 @@
 
 ## PR 报告存档
 
+- [PetCore `ai.agent` Mod 支持 Antigravity (AGY) 原生监听与多宠独立联动路由（2026-12-29）](PR-REPORT-PETCORE-AI-AGENT-AGY-ROUTING-2026-12-29.md)：零侵入 `petcore/` 核心，为 `examples/petcore-mods/ai.agent`（v1.2.0）补齐 Antigravity (AGY) 只读增量事件源（`parse_agy_line` + `AgyEventSource`，兼容 hook JSONL 与本地 `transcript.jsonl`）及基于 `PresentationPort.for_slot(slot)` 的多宠按来源独立路由（`routing.py` + 按槽位隔离 `LinkEngine` + 设置页「多宠路由」卡片）；附 151 例门禁回归、微基准实测与隔离目录 `mods install` + `--check --strict` 验收。**改 `ai.agent` 原生事件源或多宠联动路由前必读**。
+
 - [助手旧 lane 死栈与孤儿死模块清理（2026-12-28）](PR-REPORT-LEGACY-LANE-DEAD-STACK-CLEANUP-2026-12-28.md)：承接旧面板清理，切除 5 个零活调用桥接定义后删除 `harness_lane.py` 等 21 个生产不可达模块及死测试；附源码字面量扫描 `lru_cache` 与重试退避睡眠桩两处零弱化提速，实测收集与受影响测试证据。
 
 - [肥鱼助手废弃旧界面与死原型模块清理（2026-12-28）](PR-REPORT-ASSISTANT-LEGACY-UI-CLEANUP-2026-12-28.md)：彻底删除旧 `panel.py`/`sidebar.py`、24 个旧专属组件、6 个死 `k32_*` 原型模块和 5 个只渲染旧面板的脚本；清理 hidden-import 清单中的死模块；测试精确剔除旧栈引用并保留跨文件共享假后端，附受影响 2,041 条实跑与全量收集证据。

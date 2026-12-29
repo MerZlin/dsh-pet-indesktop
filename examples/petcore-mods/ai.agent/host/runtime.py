@@ -15,8 +15,9 @@ from petcore.mods.workers import try_start_worker
 
 from .links import LinkEngine, LinkPrefs
 from .native import parse_codex_line, parse_cursor_line
-from .native_sources import OpenCodeSource, RecursiveJsonlSource
+from .native_sources import AgyEventSource, OpenCodeSource, RecursiveJsonlSource
 from .protocol import parse_command, parse_line
+from .routing import normalize_pet_routes, resolve_target_slots
 from .tailer import ByteTailer, GlobTailer, agent_key_for
 
 #: 轮询间隔（协议 §1 的 1.5s 节拍）。
@@ -42,35 +43,37 @@ class _Source:
         return [(self.reader.path, line) for line in self.reader.read_lines()]
 
     def paths(self) -> list[Path]:
-        if isinstance(self.reader, GlobTailer):
-            return self.reader.paths()
+        getter = getattr(self.reader, "paths", None)
+        if callable(getter):
+            return list(getter())
         return [self.reader.path]
 
 
 class _Bridge:
-    def __init__(self, runtime: "AgentLinkRuntime") -> None:
+    def __init__(self, runtime: "AgentLinkRuntime", *, slot: int | None = None) -> None:
         self._runtime = runtime
+        self._slot = slot
 
     def prefs(self) -> LinkPrefs:
         return self._runtime.prefs()
 
     def visible(self) -> bool:
-        return self._runtime.visible()
+        return self._runtime.visible(slot=self._slot)
 
     def animations(self) -> tuple[str, ...]:
-        return self._runtime.animations()
+        return self._runtime.animations(slot=self._slot)
 
     def animation_state(self):
-        return self._runtime.animation_state()
+        return self._runtime.animation_state(slot=self._slot)
 
     def play_animation(self, name: str) -> None:
-        self._runtime.play_animation(name)
+        self._runtime.play_animation(name, slot=self._slot)
 
     def reset_idle(self) -> None:
-        self._runtime.reset_idle()
+        self._runtime.reset_idle(slot=self._slot)
 
     def say(self, text: str, important: bool = False) -> None:
-        self._runtime.say(text, important=important)
+        self._runtime.say(text, important=important, slot=self._slot)
 
     def play_sound(self, kind: str) -> None:
         self._runtime.play_sound(kind)
@@ -95,8 +98,10 @@ class AgentLinkRuntime:
         #: 本 runtime 是否真的请求过 loop=True 的动画；没有就绝不许 release_loop()，
         #: 否则会误清唱歌/报时等其它持有者的循环。
         self._requested_loop = False
+        self._slot_requested_loop: dict[int, bool] = {}
+        self._slot_engines: dict[int, LinkEngine] = {}
         self.engine = LinkEngine(
-            _Bridge(self),
+            _Bridge(self, slot=None),
             schedule=self._schedule,
             cancel=self._cancel,
             clock=time.monotonic,
@@ -143,7 +148,15 @@ class AgentLinkRuntime:
         self._stop.set()
         self._cancel(self._restart_handle)
         self._restart_handle = None
+        self._reset_engines()
+
+    def _reset_engines(self) -> None:
         self.engine.reset()
+        for engine in self._slot_engines.values():
+            engine.reset()
+        self._slot_engines.clear()
+        self._slot_requested_loop.clear()
+        self._requested_loop = False
 
     def close(self) -> None:
         self._closed = True
@@ -166,7 +179,7 @@ class AgentLinkRuntime:
             return
         if not value:
             self._generation += 1
-            self.engine.reset()
+            self._reset_engines()
             self._say_now("Agent 联动已关闭")
             return
         # Do not discover files (possibly network paths) on the GUI thread.
@@ -221,16 +234,26 @@ class AgentLinkRuntime:
     def _apply(self, batch) -> None:
         if self._closed or self._stop.is_set() or not self._enabled():
             return
+        active_slots = self._active_slots()
+        routes = self.pet_routes()
+        self._prune_slot_engines(active_slots)
         for event, writer in batch:
             self._log(
                 f"agent={event.agent} writer={writer} state={event.state} "
                 f"event={event.event} tool={event.tool}",
                 level="debug",
             )
-            try:
-                self.engine.handle(event, writer=writer)
-            except Exception:  # noqa: BLE001 - 单条事件失败不影响其余
-                self._log("agent link handle failed", exc_info=True)
+            decision = resolve_target_slots(event.agent, active_slots, routes)
+            targets = (
+                [self.engine]
+                if decision.use_default
+                else [self.engine_for_slot(slot) for slot in decision.slots]
+            )
+            for engine in targets:
+                try:
+                    engine.handle(event, writer=writer)
+                except Exception:  # noqa: BLE001 - 单条事件失败不影响其余
+                    self._log("agent link handle failed", exc_info=True)
             self._remember(event)
 
     def _apply_command(self, command) -> None:
@@ -238,42 +261,55 @@ class AgentLinkRuntime:
             return
         if not bool(self._config_value("ai_agent_command_enabled", True)):
             return
-        if not self.visible():
+        decision = resolve_target_slots(
+            command.agent, self._active_slots(), self.pet_routes()
+        )
+        slots: tuple[int | None, ...] = (
+            (None,) if decision.use_default else decision.slots
+        )
+        if not slots:
             return
         now = time.monotonic()
         if now - self._last_command_at < 1.0:
             self._log("pet command throttled", level="debug")
             return
-        self._last_command_at = now
-        if command.cmd == "play_animation":
-            names = self.animations()
-            if command.name not in names:
-                self._log(
-                    f"pet command ignored: unknown animation {command.name!r}",
-                    level="debug",
-                )
-                return
-            self.play_animation(command.name)
-            self._log(f"pet command: animation {command.name}", level="debug")
-            return
-        presentation = getattr(self.ports, "presentation", None)
-        speaker = getattr(presentation, "say", None)
-        if not callable(speaker):
-            return
-        try:
-            speaker(
-                command.text,
-                duration_ms=command.duration_ms or 5000,
-                force=True,
-            )
-        except TypeError:
+        dispatched = False
+        for slot in slots:
+            if not self.visible(slot=slot):
+                continue
+            if command.cmd == "play_animation":
+                names = self.animations(slot=slot)
+                if command.name not in names:
+                    self._log(
+                        f"pet command ignored: unknown animation {command.name!r}",
+                        level="debug",
+                    )
+                    continue
+                self.play_animation(command.name, slot=slot)
+                dispatched = True
+                self._log(f"pet command: animation {command.name}", level="debug")
+                continue
+            presentation = self._presentation_for(slot)
+            speaker = getattr(presentation, "say", None)
+            if not callable(speaker):
+                continue
             try:
-                speaker(command.text)
+                speaker(
+                    command.text,
+                    duration_ms=command.duration_ms or 5000,
+                    force=True,
+                )
+            except TypeError:
+                try:
+                    speaker(command.text)
+                except Exception:  # noqa: BLE001
+                    continue
             except Exception:  # noqa: BLE001
-                return
-        except Exception:  # noqa: BLE001
-            return
-        self._log(f"pet command: {command.cmd}", level="debug")
+                continue
+            dispatched = True
+            self._log(f"pet command: {command.cmd}", level="debug")
+        if dispatched:
+            self._last_command_at = now
 
     def _remember(self, event) -> None:
         self._recent.append(
@@ -309,6 +345,7 @@ class AgentLinkRuntime:
             bool(self._config_value("ai_agent_cursor_enabled", False)),
             bool(self._config_value("ai_agent_codex_enabled", False)),
             bool(self._config_value("ai_agent_opencode_enabled", False)),
+            bool(self._config_value("ai_agent_agy_enabled", False)),
             tuple(
                 (item.get("key"), item.get("path"))
                 for item in self._custom_agents()
@@ -376,6 +413,14 @@ class AgentLinkRuntime:
                     multi_file=True,
                 )
             )
+        if bool(self._config_value("ai_agent_agy_enabled", False)):
+            sources.append(
+                _Source(
+                    key="agy",
+                    reader=AgyEventSource(data_root=root),
+                    multi_file=True,
+                )
+            )
         for item in self._custom_agents():
             path = Path(str(item.get("path") or "")).expanduser()
             if not path.name:
@@ -430,8 +475,84 @@ class AgentLinkRuntime:
             ),
         )
 
-    def visible(self) -> bool:
+    def pet_routes(self) -> dict[str, str]:
+        return normalize_pet_routes(self._config_value("ai_agent_pet_routes", {}))
+
+    def engine_for_slot(self, slot: int) -> LinkEngine:
+        key = int(slot)
+        engine = self._slot_engines.get(key)
+        if engine is None:
+            engine = LinkEngine(
+                _Bridge(self, slot=key),
+                schedule=self._schedule,
+                cancel=self._cancel,
+                clock=time.monotonic,
+            )
+            self._slot_engines[key] = engine
+        return engine
+
+    def _active_slots(self) -> tuple[int, ...]:
+        registry = getattr(self.ports, "pets", None)
+        lister = getattr(registry, "pets", None)
+        if not callable(lister):
+            return ()
+        try:
+            handles = lister() or ()
+        except Exception:  # noqa: BLE001
+            return ()
+        slots: list[int] = []
+        for handle in handles:
+            raw = getattr(handle, "slot", None)
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+                slots.append(raw)
+        return tuple(sorted(set(slots)))
+
+    def _prune_slot_engines(self, active_slots: tuple[int, ...]) -> None:
+        if not self._slot_engines:
+            return
+        alive = set(active_slots)
+        for slot in [s for s in self._slot_engines if s not in alive]:
+            engine = self._slot_engines.pop(slot, None)
+            if engine is not None:
+                engine.reset()
+            self._slot_requested_loop.pop(slot, None)
+
+    def _presentation_for(self, slot: int | None = None):
         presentation = getattr(self.ports, "presentation", None)
+        if slot is None or presentation is None:
+            return presentation
+        binder = getattr(presentation, "for_slot", None)
+        if callable(binder):
+            try:
+                return binder(int(slot))
+            except Exception:  # noqa: BLE001
+                return presentation
+        return presentation
+
+    def _pet_handle(self, slot: int | None = None):
+        registry = getattr(self.ports, "pets", None)
+        if registry is None:
+            return None
+        if slot is not None:
+            lister = getattr(registry, "pets", None)
+            if callable(lister):
+                try:
+                    for handle in lister() or ():
+                        if getattr(handle, "slot", None) == int(slot):
+                            return handle
+                except Exception:  # noqa: BLE001
+                    return None
+            return None
+        primary = getattr(registry, "primary", None)
+        if not callable(primary):
+            return None
+        try:
+            return primary()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def visible(self, *, slot: int | None = None) -> bool:
+        presentation = self._presentation_for(slot)
         check = getattr(presentation, "visible", None)
         if not callable(check):
             return True
@@ -440,10 +561,8 @@ class AgentLinkRuntime:
         except Exception:  # noqa: BLE001
             return True
 
-    def animations(self) -> tuple[str, ...]:
-        registry = getattr(self.ports, "pets", None)
-        primary = getattr(registry, "primary", None)
-        handle = primary() if callable(primary) else None
+    def animations(self, *, slot: int | None = None) -> tuple[str, ...]:
+        handle = self._pet_handle(slot)
         lister = getattr(handle, "animations", None)
         if not callable(lister):
             return ()
@@ -452,20 +571,25 @@ class AgentLinkRuntime:
         except Exception:  # noqa: BLE001
             return ()
 
-    def play_animation(self, name: str, *, loop: bool = False) -> None:
-        presentation = getattr(self.ports, "presentation", None)
+    def play_animation(
+        self, name: str, *, loop: bool = False, slot: int | None = None
+    ) -> None:
+        presentation = self._presentation_for(slot)
         player = getattr(presentation, "play_animation", None)
         if callable(player):
-            self._requested_loop = bool(loop)
+            if slot is None:
+                self._requested_loop = bool(loop)
+            else:
+                self._slot_requested_loop[int(slot)] = bool(loop)
             try:
                 player(name, loop=loop)
             except TypeError:
                 # 旧 Core 的 play_animation 只收 name；本 mod 默认 loop=False。
                 player(name)
 
-    def animation_state(self):
+    def animation_state(self, *, slot: int | None = None):
         """当前动画状态；端口/窗口查不到（含旧 Core 没有这个方法）返回 ``None``。"""
-        presentation = getattr(self.ports, "presentation", None)
+        presentation = self._presentation_for(slot)
         query = getattr(presentation, "animation_state", None)
         if not callable(query):
             return None
@@ -474,26 +598,36 @@ class AgentLinkRuntime:
         except Exception:  # noqa: BLE001 - 读不到就当未知，别据此重试
             return None
 
-    def reset_idle(self) -> None:
+    def reset_idle(self, *, slot: int | None = None) -> None:
         """解除**自己**持有的循环动画；一次性动作播完会自然回行为链。
 
         本 mod 默认只请求一次性动作（``loop=False``），所以没有 ``_requested_loop``
         时**绝不**发 ``release_loop()``——``animation_state().loop`` 为真只说明
         *某个*持有者还在循环（唱歌/报时），盲发会把别人的循环一起清掉。
         """
-        if not self._requested_loop:
+        requested = (
+            self._requested_loop
+            if slot is None
+            else self._slot_requested_loop.get(int(slot), False)
+        )
+        if not requested:
             return
-        state = self.animation_state()
+        state = self.animation_state(slot=slot)
         if state is None or not bool(getattr(state, "loop", False)):
             return
-        self._requested_loop = False
-        presentation = getattr(self.ports, "presentation", None)
+        if slot is None:
+            self._requested_loop = False
+        else:
+            self._slot_requested_loop[int(slot)] = False
+        presentation = self._presentation_for(slot)
         release = getattr(presentation, "release_loop", None)
         if callable(release):
             release()
 
-    def say(self, text: str, *, important: bool = False) -> None:
-        presentation = getattr(self.ports, "presentation", None)
+    def say(
+        self, text: str, *, important: bool = False, slot: int | None = None
+    ) -> None:
+        presentation = self._presentation_for(slot)
         speaker = getattr(presentation, "say", None)
         if not callable(speaker):
             return

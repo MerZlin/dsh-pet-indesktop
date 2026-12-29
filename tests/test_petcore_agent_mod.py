@@ -1016,6 +1016,7 @@ def test_page_builds_with_grouped_sections(app, tmp_path: Path) -> None:
         "总开关",
         "事件来源",
         "内置 Agent",
+        "多宠路由",
         "动画与气泡",
         "音效",
         "诊断",
