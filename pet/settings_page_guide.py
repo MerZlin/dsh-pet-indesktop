@@ -541,19 +541,45 @@ class _SettingsAnchorBar(QWidget):
     def _settle(self, block: QWidget, content: QWidget) -> None:
         """把布局推平到「量坐标即最终坐标」。
 
-        两步都要：
-
-        - ``adjustSize()``：让滚动内容按 sizeHint 真 resize。只 ``activate()`` 布局不够
-          ——它按内容**旧的**高度重排，量出来的 y 落在半更新的位置上（实测展开收起组时
-          少算 74px；页面刚被展示出来时「模型与连接」少算 100px，720×500 下一次点击
-          落不到 y=8）。同步、不需要定时器，也就没有「延后一拍时目标已被销毁」的悬空。
-        - 从块往上逐层 ``activate()``：``adjustSize()`` 只保证**滚动内容**这一层的尺寸
-          落定，下面每一层（页内标签的 stack 页、页里的块）要等事件循环才重排，此时量
-          y 会落在半更新的布局上：实测 1600×1000 的标签页多算 252px，一次点击直接越过
-          目标滚到空白处（目标视口 y 从 8 变成 -244）。
+        按**当前视口宽**同步推平滚动内容与可见子布局：不能直接调 ``content.adjustSize()``，
+        后者会把宽改回 ``sizeHint().width()``——macOS 上若窄于视口宽，换行标签会临时多折
+        一行（实测 +39px），导致 ``jump_to`` 滚过头，下一拍 ``QScrollArea`` 把宽拉回视口宽
+        后目标反而上移。先对齐视口宽并推平可见子树（消掉隐藏期间改窗宽留下的陈旧折行高），
+        再按 ``max(视口高, minimumSizeHint, heightForWidth(vw))`` 同步 resize 并逐层激活。
         """
-        content.adjustSize()
-        self._activate_layouts(block, content)
+        viewport = self._scroll.viewport().size()
+        vw = viewport.width()
+        if vw > 0:
+            if content.width() != vw:
+                content.resize(vw, content.height())
+            self._activate_subtree(content)
+            h = max(
+                viewport.height(),
+                content.minimumSizeHint().height(),
+                content.heightForWidth(vw),
+            )
+            if content.height() != h:
+                content.resize(vw, h)
+            self._activate_layouts(block, content)
+        else:
+            content.adjustSize()
+            self._activate_layouts(block, content)
+
+    @staticmethod
+    def _activate_subtree(root: QWidget) -> None:
+        """自顶向下激活 ``root`` 下可见布局，使兄弟卡片在量坐标前已按当前宽度落定。"""
+        stack = [root]
+        while stack:
+            node = stack.pop()
+            if node.isHidden():
+                continue
+            layout = node.layout()
+            if layout is not None:
+                layout.activate()
+                for i in range(layout.count()):
+                    child = layout.itemAt(i).widget()
+                    if child is not None and not child.isHidden():
+                        stack.append(child)
 
     def _reveal(self, block: QWidget) -> None:
         """目标是收起的高级组 / 折叠框就先展开，否则滚过去是一片空白。"""
