@@ -94,118 +94,138 @@ _CUSTOM_KEYWORDS: dict[str, tuple[str, ...]] = {
 
 _PRIMARY_KEYWORDS: dict[str, tuple[str, ...]] = {
     STACK_BASE_LIGHT: (
+        "原地重力下蹲压缩",
+        "憋气鼓腮",
+        "深蹲举杠铃",
+        "服务生托盘",
         "待机呼吸休闲",
         "悠闲哼歌",
-        "轻快摇摆舞",
-        "轻快记录",
-        "东张西望",
-        "摇扇纳凉",
-        "漂浮踏步",
-        "服务生托盘",
-        "单脚闭眼平衡",
         "瑜伽树式",
+        "单脚闭眼平衡",
+        "carry",
+        "hold",
     ),
     STACK_BASE_HEAVY: (
+        "垂头叹气冒汗",
+        "脚麻了",
         "原地重力下蹲压缩",
-        "原地蹲下",
-        "深蹲",
-        "举杠铃",
-        "举哑铃",
+        "深蹲举杠铃",
         "平板支撑",
+        "憋气鼓腮",
+        "举哑铃弯举",
+        "生气鼓腮跺脚",
+        "被落叶淹没",
         "负重",
         "承重",
-        "扎马步",
         "重压",
+        "heavy",
+        "strain",
     ),
     STACK_MIDDLE: (
-        "漂浮踏步",
-        "东张西望",
         "单脚闭眼平衡",
         "瑜伽树式",
-        "服务生托盘",
         "踩高跷",
-        "打太极拳",
-        "夹心",
+        "漂浮踏步",
+        "憋气鼓腮",
+        "原地重力下蹲压缩",
+        "服务生托盘",
+        "害羞惊讶",
         "平衡",
+        "夹心",
+        "balance",
     ),
     STACK_TOP: (
-        "东张西望",
+        "雀跃庆祝",
+        "得意炫耀转圈",
+        "开心跃动",
+        "狂喜原地跳",
         "观星指认",
-        "得意炫耀",
+        "元气挥手",
+        "挠痒咯咯笑",
+        "轻快摇摆舞",
+        "悠闲哼歌",
         "超大伸懒腰",
+        "cheer",
+        "happy",
     ),
     STACK_LAND: (
         "原地重力下蹲压缩",
-        "原地蹲下",
-        "深蹲",
+        "深蹲举杠铃",
+        "单脚闭眼平衡",
+        "开心跃动",
+        "狂喜原地跳",
+        "雀跃庆祝",
         "落地",
         "缓冲",
-        "叠叠乐",
+        "land",
     ),
     STACK_WOBBLE: (
-        "轻快摇摆舞",
-        "摇扇纳凉",
-        "摇沙锤",
-        "抖空竹",
         "紧张搓手抖",
-        "抖腿",
-        "甩手甩水",
-        "转呼啦圈",
+        "单脚闭眼平衡",
+        "漂浮踏步",
+        "踩高跷",
+        "被风吹乱发型",
+        "被风吹跑帽子",
+        "害羞惊讶",
+        "被吓一跳",
+        "惊讶下巴掉",
         "摇晃",
         "晃动",
-        "摇摆",
-        "打太极拳",
+        "wobble",
+        "shake",
     ),
     STACK_POKE: (
         "被吓一跳",
-        "戳泡泡纸",
+        "惊讶下巴掉",
         "害羞惊讶",
+        "害羞捂脸偷看",
         "傲娇生气",
         "生气鼓腮跺脚",
-        "惊讶下巴掉",
-        "生气",
-        "惊讶",
-        "鼓腮跺脚",
+        "戳泡泡纸",
         "无语扶额",
-        "尴尬",
+        "poke",
+        "startle",
     ),
     STACK_PULL_OUT: (
         "被鼠标拖拽悬空反馈",
         "被风吹跑帽子",
+        "被吓一跳",
+        "打瞌睡被惊醒",
+        "惊讶下巴掉",
+        "害羞惊讶",
         "拖出",
         "抽出",
         "拔出",
         "悬空",
-        "被风吹跑",
-        "脱离",
-        "滑落",
-        "抽离",
+        "pull",
     ),
     STACK_COLLAPSE: (
-        "被落叶淹没",
         "踩到香蕉皮",
+        "玩游戏气急败坏",
+        "被落叶淹没",
         "打滚-原地",
+        "生气鼓腮跺脚",
+        "被吓一跳",
+        "打瞌睡被惊醒",
+        "被雨淋",
         "倒地",
-        "倒下",
         "倒塌",
         "散架",
-        "全倒",
-        "翻倒",
-        "塌",
+        "collapse",
+        "fall",
     ),
     STACK_TIRED_LEAVE: (
-        "哈欠连天",
-        "超大伸懒腰",
-        "打瞌睡",
-        "原地小憩沉眠",
-        "工作状态-垂头叹气冒汗",
         "垂头叹气冒汗",
         "脚麻了",
+        "站着晃神打瞌睡",
+        "沙发打瞌睡",
+        "哈欠连天",
+        "超大伸懒腰",
+        "原地小憩沉眠",
+        "无语扶额",
         "工作加班",
-        "累了",
-        "疲倦",
-        "犯困",
-        "疲惫",
+        "tired",
+        "yawn",
     ),
 }
 
@@ -391,16 +411,18 @@ def _match_by_keywords(
 ) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
-    for spec in specs:
-        name = spec.name
-        if name in seen:
-            continue
-        if skip_custom and _is_custom_stack_name(name):
-            continue
-        low = name.lower()
-        if any(str(kw).lower() in low for kw in keywords):
-            seen.add(name)
-            found.append(name)
+    # 按关键词优先级排序，确保最贴合语义的动作排在候选首位。
+    for kw in keywords:
+        needle = str(kw).lower()
+        for spec in specs:
+            name = spec.name
+            if name in seen:
+                continue
+            if skip_custom and _is_custom_stack_name(name):
+                continue
+            if needle in name.lower():
+                seen.add(name)
+                found.append(name)
     return found
 
 
