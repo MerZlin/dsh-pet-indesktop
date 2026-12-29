@@ -177,6 +177,8 @@
 
 ## PR 报告存档
 
+- [PetCore 角色包扩展元数据契约与 `fun.self-talk` 按角色台词接入（2026-12-29）](PR-REPORT-PETCORE-CHARACTER-META-AND-PHRASES-2026-12-29.md)：扩展 `CharacterSpec`（`stack_box`/`stack_mass`/`default_agent_source`/`interaction_phrases_path`），修复 `modcontent.build_character` 未按声明 `canvas` 校验盒子的缺陷，将 `interaction_phrases*` 纳入 `manifest.py` 路径逃逸扫描，新增零 Qt 有界缓存台词加载器 `petcore/content/phrases.py` 并首次在 `fun.self-talk` 消费 `CharacterSpec.phrases_path`（优先级：用户自定义 > 角色包 > 全局内置）；附 105 例门禁回归、冷热读取实测与 `--check --strict` 零诊断验收。**改角色包元数据、台词加载或 `fun.self-talk` 词库优先级前必读**。
+
 - [助手旧 lane 死栈与孤儿死模块清理（2026-12-28）](PR-REPORT-LEGACY-LANE-DEAD-STACK-CLEANUP-2026-12-28.md)：承接旧面板清理，切除 5 个零活调用桥接定义后删除 `harness_lane.py` 等 21 个生产不可达模块及死测试；附源码字面量扫描 `lru_cache` 与重试退避睡眠桩两处零弱化提速，实测收集与受影响测试证据。
 
 - [肥鱼助手废弃旧界面与死原型模块清理（2026-12-28）](PR-REPORT-ASSISTANT-LEGACY-UI-CLEANUP-2026-12-28.md)：彻底删除旧 `panel.py`/`sidebar.py`、24 个旧专属组件、6 个死 `k32_*` 原型模块和 5 个只渲染旧面板的脚本；清理 hidden-import 清单中的死模块；测试精确剔除旧栈引用并保留跨文件共享假后端，附受影响 2,041 条实跑与全量收集证据。

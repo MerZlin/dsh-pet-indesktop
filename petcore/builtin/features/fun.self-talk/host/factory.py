@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from petcore import paths
 from petcore.config import DEFAULTS
+from petcore.content.phrases import EMPTY_CHARACTER_PHRASES, load_character_phrases
 from petcore.engine.action_loop import STATE_LABELS
 from petcore.contracts.bubble_styles import STYLE_IDS, style_preset
 from petcore.contracts.contributions import Contribution
@@ -156,6 +157,21 @@ class SelfTalkRuntime:
             delay_ms, lambda slot=slot: self._speak(slot)
         )
 
+    def _character_phrases(self, pet):
+        host = getattr(self.context, "host", None)
+        window = (
+            getattr(pet, "window", pet)
+            if pet is not None
+            else getattr(host, "window", None)
+        )
+        character = getattr(window, "character", None)
+        if character is None:
+            return EMPTY_CHARACTER_PHRASES
+        return load_character_phrases(
+            getattr(character, "phrases_path", None),
+            allowed_root=getattr(character, "root", None),
+        )
+
     def _state_queue(self, config, pet, slot):
         window = getattr(pet, "window", pet) if pet is not None else getattr(self.context.host, "window", None)
         key = getattr(window, "bubble_state_key", "")
@@ -166,6 +182,8 @@ class SelfTalkRuntime:
         if mode == "main":
             return None
         lines = tuple(pool.get("lines", ())) if mode == "custom" else ()
+        if not lines:
+            lines = self._character_phrases(pet).states.get(key, ())
         lines = lines or state_lines(key)
         rounds = self._state_rounds.setdefault(slot, {})
         old_lines, queue, last = rounds.get(key, ((), [], None))
@@ -197,7 +215,7 @@ class SelfTalkRuntime:
                 presentation = binder(getattr(pet, "window", None))
             # 每天第一次先用每日句（确定性、每宠不同），再走彩蛋/普通随机。
             queue = self._state_queue(config, pet, slot)
-            if queue is None and self._speak_daily(config, presentation, slot):
+            if queue is None and self._speak_daily(config, presentation, slot, pet=pet):
                 return
             # 先掷彩蛋：命中时整段 champion 台词走多气泡 + 逐句朗读，不再选普通台词。
             if queue is None and self._champion_roll(config):
@@ -207,7 +225,7 @@ class SelfTalkRuntime:
             # 仍走原来的概率，只有文本真的显示出来才推进播放池游标。
             playback = None
             if queue is None:
-                playback = self._playback_line(config, slot)
+                playback = self._playback_line(config, slot, pet=pet)
                 texts = [playback[0]] if playback is not None else self._texts(config)
             else:
                 texts = queue[-1:]
@@ -266,14 +284,19 @@ class SelfTalkRuntime:
         except Exception:  # noqa: BLE001 - 存储不可用就跳过每日句
             return None
 
-    def _daily_pool(self, config) -> tuple[str, ...]:
-        """自定义台词优先；留空用随包内置池。"""
+    def _daily_pool(self, config, pet=None) -> tuple[str, ...]:
+        """用户自定义台词 > 角色包自带台词 > 全局随包内置池。"""
         texts = tuple(
             str(item).strip()
             for item in (config.get("self_talk_daily_texts") or [])
             if str(item).strip()
         )
-        return texts or daily_pool.load_pool()
+        if texts:
+            return texts
+        pack_daily = self._character_phrases(pet).daily
+        if pack_daily:
+            return pack_daily
+        return daily_pool.load_pool()
 
     @staticmethod
     def _daily_count(config) -> int:
@@ -287,7 +310,7 @@ class SelfTalkRuntime:
             if str(item).strip()
         ]
 
-    def _playback_line(self, config, slot, *, day: _dt.date | None = None):
+    def _playback_line(self, config, slot, *, day: _dt.date | None = None, pet=None):
         """每日句说完后的下一句播放池台词：``(文本, 当前游标)``；未到该阶段为 None。"""
         if not bool(config.get("self_talk_daily_enabled", True)):
             return None
@@ -297,7 +320,7 @@ class SelfTalkRuntime:
         current = day or _dt.date.today()
         slot_value = int(slot or 0)
         lines = daily_pool.daily_set(
-            self._daily_pool(config),
+            self._daily_pool(config, pet=pet),
             current,
             count=self._daily_count(config),
             salt=slot_value,
@@ -337,6 +360,7 @@ class SelfTalkRuntime:
         slot: int | None,
         *,
         day: _dt.date | None = None,
+        pet=None,
     ) -> bool:
         """说当天的这一句；返回 True 表示这次自语由每日台词占据。
 
@@ -352,7 +376,7 @@ class SelfTalkRuntime:
         current = day or _dt.date.today()
         slot_value = int(slot or 0)
         lines = daily_pool.daily_set(
-            self._daily_pool(config),
+            self._daily_pool(config, pet=pet),
             current,
             count=self._daily_count(config),
             salt=slot_value,

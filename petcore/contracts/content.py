@@ -53,6 +53,15 @@ class CharacterSpec:
     text_clips: frozenset[str] = frozenset()
     phrases_path: Path | None = None
     owner: str = "core"
+    #: 可选扩展元数据（角色包数据驱动契约，缺省均安全回退）：
+    #: - ``stack_box``：基于 ``canvas`` 的堆叠支撑盒（缺省回退 ``body_box``）；
+    #: - ``stack_mass``：正有限堆叠质量倍率（缺省回退 1.0）；
+    #: - ``default_agent_source``：默认 Agent 联动来源标识（如 ``"dsh"`` / ``"agy"``）；
+    #: - ``interaction_phrases_path``：角色包自带互动台词 JSON（包内安全路径）。
+    stack_box: tuple[int, int, int, int] | None = None
+    stack_mass: float | None = None
+    default_agent_source: str = ""
+    interaction_phrases_path: Path | None = None
 
 
 class Clip(Protocol):
